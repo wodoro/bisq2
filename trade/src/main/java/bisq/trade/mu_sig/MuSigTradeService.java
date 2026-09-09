@@ -119,6 +119,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -229,7 +230,8 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     // those operations can call blocking RPCs.
     private final Object pendingMessagesLock = new Object();
     // Serializes maker-side trade creation so two concurrent take requests for the same trade id
-    // cannot race a second trade or protocol into the registries. It also makes a change of newTradesAllowed and the
+    // cannot race a second trade or protocol into the registries, and so that the bound of one pending setup for an
+    // offer and a taker sees every trade created before it. It also makes a change of newTradesAllowed and the
     // registration of a new trade (maker and taker) one step each: a trade registered after the flag was cleared would
     // not be counted by the activation gate, which counts the open trades after it cleared the flag. The gate waits for
     // this lock while it holds its own, so no daemon call or other blocking call may run inside it.
@@ -1563,6 +1565,16 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         );
     }
 
+    // Taker trades share the store but never count: the bound is a maker-side admission rule.
+    private Optional<MuSigTrade> findPendingSetup(String offerId, String takerId) {
+        return List.copyOf(getTrades()).stream()
+                .filter(trade -> !trade.isTaker())
+                .filter(trade -> trade.getOffer().getId().equals(offerId))
+                .filter(trade -> trade.getTaker().getNetworkId().getId().equals(takerId))
+                .filter(trade -> trade.getTradeState().isMakerSetupPhase())
+                .findAny();
+    }
+
     public Collection<MuSigTrade> getTrades() {
         return persistableStore.getTrades();
     }
@@ -1626,6 +1638,16 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                 throw new TradeProtocolException(
                         "The maker has rejected the take offer request because the maker accepts no new trades.",
                         TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+            }
+            Optional<MuSigTrade> pendingSetup = findPendingSetup(claimedOffer.getId(), sender.getId());
+            if (pendingSetup.isPresent()) {
+                // The trade id hashes the taker-chosen take offer date, so the duplicate check
+                // above cannot bound how many setups one taker opens for one offer.
+                log.warn("Rejecting a take offer request: a setup for the same offer and taker is still pending. tradeId={}, pendingTradeId={}",
+                        StringUtils.sanitizeForLog(tradeId), StringUtils.sanitizeForLog(pendingSetup.get().getId()));
+                throw new TradeProtocolException(
+                        "The maker has rejected the take offer request because your previous take of this offer is still being set up.",
+                        TradeProtocolFailure.SETUP_ALREADY_PENDING);
             }
             boolean isBuyer = claimedOffer.getDirection().isBuy();
             // The maker's own identity/account can be gone while the offer is still active; reject

@@ -33,7 +33,8 @@ public enum TradeProtocolFailure implements ProtoEnum {
     // The maker does not hold the taker's burningman snapshot among its two newest; a retry with
     // another snapshot can succeed.
     BURNINGMAN_SNAPSHOT_NOT_ACCEPTED(false),
-    PROTOCOL_VERSION_MISMATCH(false);
+    PROTOCOL_VERSION_MISMATCH(false),
+    SETUP_ALREADY_PENDING(false);
 
     @Getter
     private final boolean isUnexpected;

@@ -1161,6 +1161,7 @@ public class DtoMappings {
                 case SELLER_REPUTATION_TOO_LOW -> TradeProtocolFailure.SELLER_REPUTATION_TOO_LOW;
                 case BURNINGMAN_SNAPSHOT_NOT_ACCEPTED -> TradeProtocolFailure.BURNINGMAN_SNAPSHOT_NOT_ACCEPTED;
                 case PROTOCOL_VERSION_MISMATCH -> TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH;
+                case SETUP_ALREADY_PENDING -> TradeProtocolFailure.SETUP_ALREADY_PENDING;
             };
         }
 
@@ -1178,6 +1179,7 @@ public class DtoMappings {
                 case SELLER_REPUTATION_TOO_LOW -> TradeProtocolFailureDto.SELLER_REPUTATION_TOO_LOW;
                 case BURNINGMAN_SNAPSHOT_NOT_ACCEPTED -> TradeProtocolFailureDto.BURNINGMAN_SNAPSHOT_NOT_ACCEPTED;
                 case PROTOCOL_VERSION_MISMATCH -> TradeProtocolFailureDto.PROTOCOL_VERSION_MISMATCH;
+                case SETUP_ALREADY_PENDING -> TradeProtocolFailureDto.SETUP_ALREADY_PENDING;
             };
         }
     }
