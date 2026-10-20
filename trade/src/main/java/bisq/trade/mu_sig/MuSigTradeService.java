@@ -310,10 +310,6 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                         log.info("The open trades resume once musigd reports that it is ready for trades");
                     }
 
-                    StartupReplay.forEach(networkService.getConfidentialMessageServices().stream()
-                                    .flatMap(service -> service.getProcessedEnvelopePayloadMessages().stream()),
-                            this::onMessage);
-
                     tradeByIdPin = getTradeById().addObserver(new HashMapObserver<>() {
                         @Override
                         public void put(String key, MuSigTrade value) {
@@ -335,7 +331,10 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                         }
                     });
 
-                    networkService.addConfidentialMessageListener(this);
+                    // Replays the messages which the node processed earlier in this run, and registers this service in
+                    // one step, so that no message is lost or arrives twice in between
+                    // (docs/specifications/network/startup-replay.md).
+                    networkService.subscribeToConfidentialMessages(this);
 
                     // The state observer of each protocol starts the deposit observation of a committed trade
 
