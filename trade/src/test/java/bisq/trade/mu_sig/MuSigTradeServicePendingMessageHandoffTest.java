@@ -148,6 +148,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
 
     private Server server;
     private ServiceProvider serviceProvider;
+    private NetworkService networkService;
     private UserService userService;
     private IdentityService identityService;
     private NetworkId peerNetworkId;
@@ -165,7 +166,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
                 .build()
                 .start();
 
-        NetworkService networkService = mock(NetworkService.class);
+        networkService = mock(NetworkService.class);
         when(networkService.getConfidentialMessageServices()).thenReturn(Set.of());
         when(networkService.confidentialSend(any(), any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(new SendMessageResult()));
@@ -791,6 +792,32 @@ class MuSigTradeServicePendingMessageHandoffTest {
         awaitIdleExecutor();
 
         verify(protocol).handle(any(PaymentReceiptConfirmedEvent.class));
+    }
+
+    // A copy of the take offer request of an existing trade is dropped before its validation
+    // (docs/specifications/trade/take-offer-request-validation.md). A rejection of the copy, for example because the
+    // offer was closed when it was taken, would send a report which fails the trade at the taker.
+    @Test
+    void copyOfTheTakeOfferRequestOfAnExistingTradeIsDroppedWithoutARejection() throws Exception {
+        service.initialize().get(5, SECONDS);
+        stubTheMakerOfTheOffer("my-account");
+        SetupTradeMessage_A copy = mock(SetupTradeMessage_A.class);
+        when(copy.getTradeId()).thenReturn(trade.getId());
+        when(copy.getSender()).thenReturn(peerNetworkId);
+        when(copy.getReceiver()).thenReturn(myNetworkId);
+        when(copy.getContract()).thenReturn(trade.getContract());
+
+        try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
+                     mockStatic(MuSigTakeOfferRequestValidator.class)) {
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateOffer(any(), any()))
+                    .thenThrow(new TradeProtocolException("The offer was closed when it was taken",
+                            TradeProtocolFailure.OFFER_NOT_AVAILABLE));
+            service.onMessage(copy);
+        }
+        awaitIdleExecutor();
+
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.INIT);
     }
 
     // The executor of the service has one thread and a queue, so it runs the tasks one after the other, in the order of

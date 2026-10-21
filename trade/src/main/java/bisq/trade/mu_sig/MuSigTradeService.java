@@ -446,38 +446,46 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                     StringUtils.sanitizeForLog(message.getTradeId()));
             return;
         }
-        // A request of a trade that exists is a resend or a replay at startup. It is dropped before the check of
-        // newTradesAllowed and before the validation, so that the peer's open trade never receives an error report.
-        if (isExistingTrade(message.getTradeId())) {
-            log.warn("Dropping a duplicate MuSig take offer request for an existing trade. tradeId={}",
-                    StringUtils.sanitizeForLog(message.getTradeId()));
-            return;
-        }
-        // BT-08: a trade whose take offer request could not be handled now would stay in INIT. Nothing is created,
-        // and the taker gets no report: its take times out, and it can take again.
-        if (!canRunTaskNow()) {
-            log.warn("Dropping a MuSig take offer request as the trade executor is busy or not running. tradeId={}",
-                    StringUtils.sanitizeForLog(message.getTradeId()));
-            return;
-        }
+        String tradeId = message.getTradeId();
+        Optional<MuSigProtocol> protocol;
         try {
-            // The request is validated before any trade is created or persisted; a rejected
-            // request must not leave a failed trade, a protocol entry or a contact-list entry.
-            ValidatedTakeOfferRequest validated = validateTakeOfferRequest(message);
-            MuSigContract muSigContract = message.getContract();
-            makerCreatesProtocol(muSigContract,
-                    validated.burningmanSnapshot(),
-                    validated.offer(),
-                    message.getTradeId(),
-                    message.getSender(),
-                    message.getReceiver())
-                    .ifPresent(protocol -> handleMuSigTradeMessage(message, protocol));
+            // The check, the validation and the creation of the trade are one step, because the maker can process two
+            // copies of a request at the same time. The check comes first: a rejection of a copy of a request which we
+            // have handled would fail the trade at the taker, for example when the offer was closed when it was taken
+            // (docs/specifications/trade/take-offer-request-validation.md).
+            synchronized (tradeCreationLock) {
+                // A request of a trade that exists is a resend or a replay at startup. It is dropped before the check
+                // of newTradesAllowed and before the validation, so that the peer's open trade never receives an
+                // error report.
+                if (isExistingTrade(tradeId)) {
+                    log.warn("Dropping a copy of the MuSig take offer request of an existing trade. tradeId={}",
+                            StringUtils.sanitizeForLog(tradeId));
+                    return;
+                }
+                // BT-08: a trade whose take offer request could not be handled now would stay in INIT. Nothing is
+                // created, and the taker gets no report: its take times out, and it can take again.
+                if (!canRunTaskNow()) {
+                    log.warn("Dropping a MuSig take offer request as the trade executor is busy or not running. "
+                            + "tradeId={}", StringUtils.sanitizeForLog(tradeId));
+                    return;
+                }
+                // The request is validated before any trade is created or persisted; a rejected
+                // request must not leave a failed trade, a protocol entry or a contact-list entry.
+                ValidatedTakeOfferRequest validated = validateTakeOfferRequest(message);
+                protocol = makerCreatesProtocol(message.getContract(),
+                        validated.burningmanSnapshot(),
+                        validated.offer(),
+                        tradeId,
+                        message.getSender(),
+                        message.getReceiver());
+            }
         } catch (TradeProtocolException e) {
-            log.warn("Dropping an invalid MuSig take offer request. tradeId={}",
-                    StringUtils.sanitizeForLog(message.getTradeId()));
+            // The report goes over the network, so it is sent after the lock was released
+            log.warn("Dropping an invalid MuSig take offer request. tradeId={}", StringUtils.sanitizeForLog(tradeId));
             reportTakeOfferRejection(networkService, identityService, message, e);
             return;
         }
+        protocol.ifPresent(muSigProtocol -> handleMuSigTradeMessage(message, muSigProtocol));
     }
 
     private record ValidatedTakeOfferRequest(MuSigOffer offer, BurningmanSnapshot burningmanSnapshot) {
