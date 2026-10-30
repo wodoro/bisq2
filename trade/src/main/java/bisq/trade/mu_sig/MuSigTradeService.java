@@ -234,6 +234,9 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     // The waiting tasks of all lanes, as the queue of the former single-worker executor
     static final int TRADE_TASK_CAPACITY = 100;
     private final AtomicInteger waitingResubmissions = new AtomicInteger();
+    // Two changes of the alerts can run at the same time. The lock lets each change compare the restrictions before and
+    // after its own update, so that no change misses the end of a restriction.
+    private final Object tradeRestrictionsLock = new Object();
     private volatile boolean isShutDown;
     // The wallet reported that it completed its sync (WalletService.getWalletSynced); the application passes it. False
     // until the application passed it, so an application which forgets the wiring holds the trades instead of funding
@@ -1966,13 +1969,18 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     }
 
     private void updateTradeRestrictions() {
-        boolean wasRestricted = isTradeRestricted();
-        haltTrading = AuthorizedAlertDataUtils.isTradingHalted(
-                alertService.getAuthorizedAlertDataSet().stream(), appType);
-        minRequiredVersionForTrading = AuthorizedAlertDataUtils.findMinRequiredVersionForTrading(
-                alertService.getAuthorizedAlertDataSet().stream(), appType);
-        // A resume which the restriction held back has nothing else that runs it again
-        if (wasRestricted && !isTradeRestricted()) {
+        boolean hasRestrictionEnded;
+        synchronized (tradeRestrictionsLock) {
+            boolean wasRestricted = isTradeRestricted();
+            haltTrading = AuthorizedAlertDataUtils.isTradingHalted(
+                    alertService.getAuthorizedAlertDataSet().stream(), appType);
+            minRequiredVersionForTrading = AuthorizedAlertDataUtils.findMinRequiredVersionForTrading(
+                    alertService.getAuthorizedAlertDataSet().stream(), appType);
+            hasRestrictionEnded = wasRestricted && !isTradeRestricted();
+        }
+        // A resume which the restriction held back has nothing else that runs it again. The resume applies the queued
+        // events of the trades (rule 4 of docs/specifications/trade/queued-trade-messages.md)
+        if (hasRestrictionEnded) {
             resumeTrades("the trade restriction was lifted");
         }
     }

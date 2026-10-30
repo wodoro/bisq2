@@ -145,6 +145,48 @@ class BisqEasyTradeServiceQueuedTradeMessagesTest {
         assertEquals(1, storedTrade.getEventQueue().size());
     }
 
+    // When the restriction ends, the trade service applies the queued events, as at a start without the restriction
+    @Test
+    void queuedTradeMessageIsProcessedWhenAStoredHaltOfTradingEnds() throws UnresolvableProtobufException {
+        BisqEasyTrade storedTrade = storedTradeWithQueuedConfirmFiatSent();
+        AuthorizedAlertData haltOfTrading = haltOfTrading();
+        alerts.add(haltOfTrading);
+        startServiceWith(storedTrade);
+
+        alerts.remove(haltOfTrading);
+
+        assertEquals(SELLER_RECEIVED_FIAT_SENT_CONFIRMATION, storedTrade.getState());
+        assertTrue(storedTrade.getEventQueue().isEmpty());
+    }
+
+    @Test
+    void queuedTradeMessageIsProcessedWhenAStoredMinimumVersionEnds() throws UnresolvableProtobufException {
+        BisqEasyTrade storedTrade = storedTradeWithQueuedConfirmFiatSent();
+        AuthorizedAlertData minimumVersionForTrading = minimumVersionForTrading();
+        alerts.add(minimumVersionForTrading);
+        startServiceWith(storedTrade);
+
+        alerts.remove(minimumVersionForTrading);
+
+        assertEquals(SELLER_RECEIVED_FIAT_SENT_CONFIRMATION, storedTrade.getState());
+        assertTrue(storedTrade.getEventQueue().isEmpty());
+    }
+
+    @Test
+    void queuedTradeMessageIsNotProcessedWhileAnotherRestrictionRemains() throws UnresolvableProtobufException {
+        BisqEasyTrade storedTrade = storedTradeWithQueuedConfirmFiatSent();
+        AuthorizedAlertData haltOfTrading = haltOfTrading();
+        alerts.add(haltOfTrading);
+        alerts.add(minimumVersionForTrading());
+        startServiceWith(storedTrade);
+
+        alerts.remove(haltOfTrading);
+
+        assertEquals(MAKER_SENT_TAKE_OFFER_RESPONSE__SELLER_SENT_ACCOUNT_DATA__SELLER_RECEIVED_BTC_ADDRESS,
+                storedTrade.getState());
+        assertEquals(1, storedTrade.getEventQueue().size());
+    }
+
     // A closed trade has no protocol, so it can never apply its queued trade messages, and they can carry private data
     // of the peer (rule 8 of docs/specifications/trade/queued-trade-messages.md)
     @Test

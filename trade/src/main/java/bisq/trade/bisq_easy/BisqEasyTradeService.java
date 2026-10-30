@@ -127,6 +127,9 @@ public class BisqEasyTradeService extends RateLimitedPersistenceClient<BisqEasyT
     private volatile boolean haltTrading;
     private volatile Optional<String> minRequiredVersionForTrading = Optional.empty();
     private volatile Optional<String> minRequiredVersionOfMaker = Optional.empty();
+    // Two changes of the alerts can run at the same time. The lock lets each change compare the restrictions before and
+    // after its own update, so that no change misses the end of a restriction.
+    private final Object tradeRestrictionsLock = new Object();
     @Nullable
     private Pin authorizedAlertDataSetPin, numDaysAfterRedactingTradeDataPin, chatChannelsPin;
     @Nullable
@@ -681,13 +684,33 @@ public class BisqEasyTradeService extends RateLimitedPersistenceClient<BisqEasyT
         });
     }
 
+    // When a restriction of trading ends, we apply the queued events of the stored trades, which we did not apply at
+    // startup during the restriction (rule 4 of docs/specifications/trade/queued-trade-messages.md)
     private void updateTradeRestrictions() {
-        haltTrading = AuthorizedAlertDataUtils.isTradingHalted(
-                alertService.getAuthorizedAlertDataSet().stream(), appType);
-        minRequiredVersionForTrading = AuthorizedAlertDataUtils.findMinRequiredVersionForTrading(
-                alertService.getAuthorizedAlertDataSet().stream(), appType);
-        minRequiredVersionOfMaker = AuthorizedAlertDataUtils.findMinRequiredVersionForTradingOfAnyMaker(
-                alertService.getAuthorizedAlertDataSet());
+        boolean hasRestrictionEnded;
+        synchronized (tradeRestrictionsLock) {
+            boolean wasTradingRestricted = isTradingRestricted();
+            haltTrading = AuthorizedAlertDataUtils.isTradingHalted(
+                    alertService.getAuthorizedAlertDataSet().stream(), appType);
+            minRequiredVersionForTrading = AuthorizedAlertDataUtils.findMinRequiredVersionForTrading(
+                    alertService.getAuthorizedAlertDataSet().stream(), appType);
+            minRequiredVersionOfMaker = AuthorizedAlertDataUtils.findMinRequiredVersionForTradingOfAnyMaker(
+                    alertService.getAuthorizedAlertDataSet());
+            hasRestrictionEnded = wasTradingRestricted && !isTradingRestricted();
+        }
+        if (hasRestrictionEnded) {
+            handleQueuedEventsOfStoredTrades();
+        }
+    }
+
+    private boolean isTradingRestricted() {
+        try {
+            verifyTradingNotOnHalt();
+            verifyMinVersionForTrading();
+            return false;
+        } catch (TradeRestrictedException e) {
+            return true;
+        }
     }
 
     private void verifyTradingNotOnHalt() {

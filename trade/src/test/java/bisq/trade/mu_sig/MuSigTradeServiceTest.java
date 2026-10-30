@@ -517,6 +517,25 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // The end of one restriction does not resume the trade while another restriction remains (rule 4 of
+    // docs/specifications/trade/queued-trade-messages.md)
+    @Test
+    void queuedTradeMessageOfAStoredTradeIsNotAppliedWhileAnotherRestrictionRemains() throws Exception {
+        MuSigTrade storedTrade = withQueuedErrorReportOfPeer(createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED));
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            AuthorizedAlertData haltOfTrading = haltOfTrading();
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading);
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(minimumVersionForTrading());
+            fixture.initialize();
+
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(haltOfTrading);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(storedTrade.getEventQueue()).hasSize(1);
+        }
+    }
+
     // BI-24: while the open wallet syncs, the resume runs no step of a setup; the end of the sync resumes it
     @Test
     void aSyncingWalletHoldsTheResumeOfASetupUntilTheEndOfTheSync() throws Exception {
