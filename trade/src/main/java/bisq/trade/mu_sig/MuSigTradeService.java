@@ -1682,8 +1682,9 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             return;
         }
         // The pending messages of the trade wait for the next message of the peer, as before (rule 1 of
-        // docs/specifications/trade/pending-trade-messages.md)
-        protocol.continueTrade();
+        // docs/specifications/trade/pending-trade-messages.md). The restrictions are checked again under the monitor:
+        // a halt can begin after the check at the start of this method
+        protocol.continueTrade(this::isTradeRestricted);
     }
 
     // ADR-0002 D2: retries before the commit point end at SETUP_TTL. The failure policy checks it when a step fails; a

@@ -48,6 +48,7 @@ import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 import static com.google.common.base.Preconditions.checkState;
 
@@ -337,7 +338,21 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
      * after it restored the trade, as the automatic step is not stored.
      */
     public void continueTrade() {
+        continueTrade(() -> false);
+    }
+
+    /**
+     * As {@link #continueTrade()}, but the trade service passes its trade restrictions. They are checked under the
+     * monitor, right before the queued events run: a halt which began after the caller checked keeps them in the event
+     * queue, and the end of that halt resumes the trade (rule 4 of docs/specifications/trade/queued-trade-messages.md).
+     */
+    public void continueTrade(BooleanSupplier isTradingRestricted) {
         synchronized (this) {
+            if (isTradingRestricted.getAsBoolean()) {
+                log.warn("We do not apply the queued events of trade {} as trading is currently not allowed",
+                        getModel().getId());
+                return;
+            }
             handleQueuedEvents();
             fireAutomaticStep();
         }

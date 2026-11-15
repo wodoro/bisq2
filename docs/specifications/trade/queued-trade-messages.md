@@ -45,7 +45,9 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
    service does not apply the queued events at startup. They stay in the event queue. When the restriction ends, the
    trade service applies the queued events of each trade once, as in rule 3. The MuSig trade service does it with the
    resume of its open trades, which also runs at the end of a restriction (rule 14 of
-   [Step failures](mu-sig/step-failures.md)).
+   [Step failures](mu-sig/step-failures.md)). Both trade services check the restrictions again under the lock of the
+   protocol, right before the protocol applies them, so a restriction which began in the meantime keeps them in the
+   event queue until it ends.
 5. A queued event whose handler fails at startup makes the trade fail, and the protocol reports the failure to the
    trade peer, as for a new message. When the queued events of one trade fail at startup in another way, the node logs
    the failure and continues with the next trade. The start of the trade service does not fail, as for the items of

@@ -536,6 +536,48 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // A halt can begin after the kept step checked the restrictions and before it applies the queued events, while it
+    // waits for the monitor. The check under the monitor keeps them in the event queue then (rule 4 of
+    // docs/specifications/trade/queued-trade-messages.md)
+    @Test
+    void queuedTradeMessageIsNotAppliedWhenAHaltBeginsWhileTheKeptStepWaitsForTheProtocol() throws Exception {
+        MuSigTrade storedTrade = withQueuedErrorReportOfPeer(createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED));
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            AuthorizedAlertData haltOfTrading = haltOfTrading();
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading);
+            fixture.initialize();
+            MuSigProtocol protocol = fixture.service.getTradeProtocolById().get(storedTrade.getId());
+            synchronized (protocol) {
+                // A kept step: the resume runs it without asking the daemon for the trade status first
+                storedTrade.setDaemonProblem(problemOfStep("PaymentInitiatedEvent", MuSigStepDecision.RETRY));
+            }
+
+            Thread keptStep = new Thread(() -> fixture.service.runKeptStep(protocol), "kept-step");
+            synchronized (protocol) {
+                fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(haltOfTrading);
+                keptStep.start();
+                awaitBlocked(keptStep);
+                fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading);
+            }
+            keptStep.join(SECONDS.toMillis(10));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(keptStep.isAlive()).isFalse();
+            assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(storedTrade.getEventQueue()).hasSize(1);
+        }
+    }
+
+    private static void awaitBlocked(Thread thread) throws InterruptedException {
+        long deadline = System.nanoTime() + SECONDS.toNanos(5);
+        while (thread.getState() != Thread.State.BLOCKED) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("The thread did not wait for the monitor of the protocol");
+            }
+            Thread.sleep(10);
+        }
+    }
+
     // BI-24: while the open wallet syncs, the resume runs no step of a setup; the end of the sync resumes it
     @Test
     void aSyncingWalletHoldsTheResumeOfASetupUntilTheEndOfTheSync() throws Exception {
