@@ -34,6 +34,8 @@ public class TakeOfferValidationException extends RuntimeException {
         INVALID_OFFER,
         INVALID_PAYMENT_METHOD_SPECS,
         INVALID_OFFER_OPTIONS,
+        MARKET_NOT_SUPPORTED,
+        SECURITY_DEPOSIT_NOT_SUPPORTED,
         AMOUNT_OUTSIDE_LIMITS
     }
 

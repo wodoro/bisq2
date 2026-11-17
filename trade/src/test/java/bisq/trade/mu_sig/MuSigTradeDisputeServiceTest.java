@@ -344,7 +344,9 @@ class MuSigTradeDisputeServiceTest {
                 arbitrator,
                 createPriceSpec(),
                 0
-        );
+        ,
+        1,
+        new byte[32]);
     }
 
     private PriceSpec createPriceSpec() {

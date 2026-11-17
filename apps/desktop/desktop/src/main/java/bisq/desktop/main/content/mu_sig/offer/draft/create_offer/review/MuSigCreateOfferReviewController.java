@@ -32,6 +32,7 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.KeyHandlerUtil;
 import bisq.desktop.common.view.Controller;
+import bisq.desktop.main.content.mu_sig.MuSigTradeFeeDisplay;
 import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigReviewDataDisplay;
 import bisq.desktop.navigation.NavigationTarget;
@@ -43,6 +44,7 @@ import bisq.offer.amount.OfferAmountUtil;
 import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.amount.spec.RangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferPolicyException;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.DraftSnapshot;
 import bisq.offer.options.AccountOption;
@@ -55,6 +57,7 @@ import bisq.offer.price.spec.PriceSpec;
 import bisq.presentation.formatters.AmountFormatter;
 import bisq.presentation.formatters.PercentageFormatter;
 import bisq.presentation.formatters.PriceFormatter;
+import bisq.trade.mu_sig.NoUsableBurningmanSnapshotException;
 import bisq.user.banned.RateLimitExceededException;
 import bisq.user.banned.UserProfileBannedException;
 import com.google.common.base.Joiner;
@@ -163,13 +166,24 @@ public class MuSigCreateOfferReviewController implements Controller {
                 offerOptions);
         model.setOffer(offer);
 
-        if (displayDirection.isSell()) {
-            model.setFee(Res.get("muSig.offer.create.review.sellerPaysMinerFee"));
-            model.setFeeDetails(Res.get("muSig.offer.create.review.noTradeFeesLong"));
-        } else {
-            model.setFee(Res.get("muSig.offer.create.review.noTradeFees"));
-            model.setFeeDetails(Res.get("muSig.offer.create.review.sellerPaysMinerFeeLong"));
+        // The maker's trade fee from the rule the DepositTx pays, as in the take review. The mining fee
+        // note keys on the Bitcoin-side offer direction, because the display direction is
+        // altcoin-denominated in Altcoin-Bitcoin markets.
+        model.setFee(formatMakersTradeFee(offer));
+        model.setFeeDetails(offerDirection.isSell()
+                ? Res.get("muSig.offer.create.review.makerPaysMinerFee")
+                : Res.get("muSig.offer.create.review.sellerPaysMinerFeeLong"));
+    }
+
+    private String formatMakersTradeFee(MuSigOffer offer) {
+        boolean isBaseCurrencyBitcoin = offer.getMarket().isBaseCurrencyBitcoin();
+        if (model.isRangeAmount()) {
+            Monetary min = isBaseCurrencyBitcoin ? model.getMinBaseSideAmount() : model.getMinQuoteSideAmount();
+            Monetary max = isBaseCurrencyBitcoin ? model.getMaxBaseSideAmount() : model.getMaxQuoteSideAmount();
+            return MuSigTradeFeeDisplay.formatFeeRange(offer, min.getValue(), max.getValue(), true);
         }
+        Monetary fixed = isBaseCurrencyBitcoin ? model.getFixBaseSideAmount() : model.getFixQuoteSideAmount();
+        return MuSigTradeFeeDisplay.formatFee(offer, fixed.getValue(), true);
     }
 
     public void publishOffer() {
@@ -199,6 +213,14 @@ public class MuSigCreateOfferReviewController implements Controller {
             // We do not inform banned users about being banned
         } catch (RateLimitExceededException e) {
             UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.create.rateLimitsExceeded.publish.warning")).show());
+        } catch (MuSigOfferPolicyException e) {
+            String key = switch (e.getRejection()) {
+                case MARKET_NOT_SUPPORTED -> "muSig.offer.policy.marketNotSupported";
+                case SECURITY_DEPOSIT_NOT_SUPPORTED -> "muSig.offer.policy.securityDepositNotSupported";
+            };
+            UIThread.run(() -> new Popup().warning(Res.get(key)).show());
+        } catch (NoUsableBurningmanSnapshotException e) {
+            UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.create.noBurningmanSnapshot.warning")).show());
         }
     }
 

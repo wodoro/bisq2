@@ -21,8 +21,11 @@ import bisq.account.AccountService;
 import bisq.bonded_roles.BondedRolesService;
 import bisq.bonded_roles.release.AppType;
 import bisq.burningman.BurningmanService;
+import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
 import bisq.chat.ChatService;
+import bisq.common.application.DevMode;
 import bisq.common.application.Service;
+import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.contract.ContractService;
 import bisq.identity.IdentityService;
 import bisq.network.NetworkService;
@@ -31,7 +34,6 @@ import bisq.persistence.PersistenceService;
 import bisq.settings.SettingsService;
 import bisq.support.SupportService;
 import bisq.trade.bisq_easy.BisqEasyTradeService;
-import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.user.UserService;
 import lombok.Getter;
@@ -68,8 +70,8 @@ public class TradeService implements Service, ServiceProvider {
     private final SettingsService settingsService;
     private final AccountService accountService;
     private final MuSigTradeService muSigTradeService;
-    private final DelayedPayoutTxReceiverService delayedPayoutTxReceiverService;
     private final BurningmanService burningmanService;
+    private final MuSigBurningmanSnapshotService muSigBurningmanSnapshotService;
 
     public TradeService(Config config,
                         NetworkService networkService,
@@ -98,7 +100,13 @@ public class TradeService implements Service, ServiceProvider {
         this.accountService = accountService;
         this.burningmanService = burningmanService;
 
-        delayedPayoutTxReceiverService = new DelayedPayoutTxReceiverService(burningmanService);
+        // The node has no Bitcoin network setting yet: dev mode is the local regtest setup, everything
+        // else mainnet. Only a dev mode node can use the regtest receiver fixture; mainnet and testnet
+        // have none.
+        // TODO Take the network from the daemon and drop this mapping (ADR-0008 D5, WP-16). MuSigReleasePhase
+        //  reads the same flag to select the DEV phase; change both together.
+        BitcoinNetwork bitcoinNetwork = DevMode.isDevMode() ? BitcoinNetwork.REGTEST : BitcoinNetwork.MAINNET;
+        muSigBurningmanSnapshotService = new MuSigBurningmanSnapshotService(burningmanService, bitcoinNetwork);
 
         bisqEasyTradeService = new BisqEasyTradeService(this, appType);
         muSigTradeService = new MuSigTradeService(MuSigTradeService.Config.from(config.getMuSigConfig()), this, appType);
@@ -111,15 +119,13 @@ public class TradeService implements Service, ServiceProvider {
 
     public CompletableFuture<Boolean> initialize() {
         log.info("initialize");
-        return delayedPayoutTxReceiverService.initialize()
-                .thenCompose(result -> bisqEasyTradeService.initialize());
+        return bisqEasyTradeService.initialize();
 
     }
 
     public CompletableFuture<Boolean> shutdown() {
         log.info("shutdown");
-        return delayedPayoutTxReceiverService.shutdown()
-                .thenCompose(result -> bisqEasyTradeService.shutdown());
+        return bisqEasyTradeService.shutdown();
     }
 
     public CompletableFuture<Boolean> initializeMuSigTradeService() {

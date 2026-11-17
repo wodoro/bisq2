@@ -36,6 +36,7 @@ import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import lombok.extern.slf4j.Slf4j;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
 @Slf4j
@@ -122,10 +123,11 @@ public final class MediationResultAcceptedEventHandler
         long proposedSellerPayoutAmount = mediationResult.getProposedSellerPayoutAmount().orElseThrow();
         long buyersPayoutAmountIncludingFee = customPayoutPsbt.getBuyersPayoutAmountIncludingFee();
         long sellersPayoutAmountIncludingFee = customPayoutPsbt.getSellersPayoutAmountIncludingFee();
-        // TODO: add checks as soon as deposit is used the right way
-//        checkArgument(buyersPayoutAmountIncludingFee <= proposedBuyerPayoutAmount,
-//                "Returned buyer payout must not exceed the proposed buyer payout");
-//        checkArgument(sellersPayoutAmountIncludingFee <= proposedSellerPayoutAmount,
-//                "Returned seller payout must not exceed the proposed seller payout");
+        // Setup and mediator derive the deposits from MuSigSecurityDeposits, so the escrow musigd
+        // splits equals the mediator's pot and neither side may get more than proposed.
+        checkArgument(buyersPayoutAmountIncludingFee <= proposedBuyerPayoutAmount,
+                "Returned buyer payout must not exceed the proposed buyer payout");
+        checkArgument(sellersPayoutAmountIncludingFee <= proposedSellerPayoutAmount,
+                "Returned seller payout must not exceed the proposed seller payout");
     }
 }

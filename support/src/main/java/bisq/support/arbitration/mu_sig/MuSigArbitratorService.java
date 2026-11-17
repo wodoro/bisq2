@@ -200,7 +200,7 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
                 "MuSigArbitrationResult contractHash does not match contract");
         Optional<MuSigArbitrationPayoutResolver.PayoutContext> optionalPayoutContext =
                 MuSigArbitrationPayoutResolver.createPayoutContext(contract);
-        checkArgument(optionalPayoutContext.isPresent(), "CollateralOption not found for MuSigContract");
+        checkArgument(optionalPayoutContext.isPresent(), "MuSigContract has no valid security deposits");
         MuSigArbitrationPayoutResolver.PayoutContext payoutContext = optionalPayoutContext.orElseThrow();
         MuSigArbitrationPayoutResolver.checkPayoutAmounts(
                 muSigArbitrationResult.getArbitrationPayoutDistributionType(),

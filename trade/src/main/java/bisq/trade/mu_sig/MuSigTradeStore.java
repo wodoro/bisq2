@@ -22,6 +22,7 @@ import bisq.common.proto.ProtoResolver;
 import bisq.common.proto.ProtobufUtils;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.proto.UnresolvableProtobufMessageException;
+import bisq.common.util.StringUtils;
 import bisq.persistence.PersistableStore;
 import com.google.protobuf.InvalidProtocolBufferException;
 import lombok.AccessLevel;
@@ -71,8 +72,12 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
     public static MuSigTradeStore fromProto(bisq.trade.protobuf.MuSigTradeStore proto)
             throws UnresolvableProtobufException {
         try {
+            // A trade of an older protocol version (for example without the burningman snapshot reference)
+            // cannot be read. The next write drops it, so the id is logged to make the loss explainable.
             var tradeById = ProtobufUtils.fromProtoEntryStreamSkippingInvalid(proto.getTradeByIdMap(),
-                            MuSigTrade::fromProto)
+                            MuSigTrade::fromProto,
+                            tradeId -> log.warn("Stored MuSig trade {} cannot be read and is not loaded",
+                                    StringUtils.sanitizeForLog(tradeId)))
                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
             return new MuSigTradeStore(tradeById);
         } catch (RuntimeException e) {

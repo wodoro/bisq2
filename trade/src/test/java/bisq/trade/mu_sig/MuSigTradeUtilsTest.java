@@ -137,7 +137,9 @@ class MuSigTradeUtilsTest {
                 Optional.empty(),
                 Optional.empty(),
                 null,
-                0);
+                0,
+                1,
+                new byte[32]);
     }
 
     private MuSigContract createContractWithPeerHashes(Market market, byte[] makerHash, byte[] takerHash) {
@@ -170,7 +172,9 @@ class MuSigTradeUtilsTest {
                 Optional.empty(),
                 Optional.empty(),
                 null,
-                0);
+                0,
+                1,
+                new byte[32]);
     }
 
     private MuSigTrade createTrade(MuSigContract contract, boolean isTaker) {

@@ -21,6 +21,8 @@ import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
+import bisq.common.application.DevMode;
 import bisq.common.market.Market;
 import bisq.common.monetary.Coin;
 import bisq.common.monetary.Fiat;
@@ -38,16 +40,21 @@ import bisq.offer.Direction;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.amount.spec.BaseSideRangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigReleasePhase;
 import bisq.offer.mu_sig.MyMuSigOffersService;
 import bisq.offer.price.spec.FixPriceSpec;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PubKeyShares;
+import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.user.profile.UserProfile;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
@@ -115,6 +122,44 @@ class MuSigTakeOfferRequestValidatorTest {
 
         assertThatCode(() -> MuSigTakeOfferRequestValidator.validateIdentity(contractService, message))
                 .doesNotThrowAnyException();
+    }
+
+    // INV-0007-09: a take request of another MuSigProtocol.VERSION is refused before any trade exists.
+    @Test
+    void takeRequestOfAnotherProtocolVersionIsRejected() throws GeneralSecurityException, UnresolvableProtobufException {
+        MuSigContract contract = createContract();
+        String tradeId = TradeId.create(contract.getOffer().getId(), contract.getTaker().getNetworkId().getId(),
+                contract.getTakeOfferDate());
+        ContractSignatureData signature = sign(contract, TAKER_KEY_PAIR);
+        SetupTradeMessage_A current = createMessage(contract, TAKER_NETWORK_ID, OFFER_MAKER_NETWORK_ID, signature, tradeId);
+        assertThatCode(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(current)).doesNotThrowAnyException();
+
+        for (String version : List.of("1.0.0", "2.0.1", "")) {
+            SetupTradeMessage_A other = createMessage(contract, TAKER_NETWORK_ID, OFFER_MAKER_NETWORK_ID, signature,
+                    tradeId, version);
+            assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(other))
+                    .isInstanceOf(TradeProtocolException.class)
+                    .satisfies(e -> org.assertj.core.api.Assertions.assertThat(
+                                    ((TradeProtocolException) e).getTradeProtocolFailure())
+                            .isEqualTo(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH));
+        }
+    }
+
+    // INV-0007-03 (validator part): the maker keeps its own copy of an accepted snapshot and refuses
+    // an unknown reference with the retryable reason.
+    @Test
+    void takersSnapshotIsAcceptedOnlyIfTheMakerHoldsIt() {
+        MuSigBurningmanSnapshotService snapshotService = MuSigTestTrades.regtestSnapshotService();
+        MuSigContract withFixture = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, true).getContract();
+        assertThat(MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(snapshotService, withFixture))
+                .isEqualTo(MuSigTestTrades.SNAPSHOT);
+
+        MuSigContract unknown = createContract();
+        assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(snapshotService, unknown))
+                .isInstanceOf(TradeProtocolException.class)
+                .satisfies(e -> org.assertj.core.api.Assertions.assertThat(
+                                ((TradeProtocolException) e).getTradeProtocolFailure())
+                        .isEqualTo(TradeProtocolFailure.BURNINGMAN_SNAPSHOT_NOT_ACCEPTED));
     }
 
     @Test
@@ -324,11 +369,12 @@ class MuSigTakeOfferRequestValidatorTest {
                 .build();
         MuSigContract contract = MuSigContract.fromProto(mutated);
 
-        bisq.common.application.DevMode.setDevMode(true);
+        boolean wasDevMode = DevMode.isDevMode();
+        DevMode.setDevMode(true);
         try {
             assertEconomicsRejected(contract, TradeProtocolFailure.OFFER_NOT_AVAILABLE);
         } finally {
-            bisq.common.application.DevMode.setDevMode(false);
+            DevMode.setDevMode(wasDevMode);
         }
     }
 
@@ -464,8 +510,37 @@ class MuSigTakeOfferRequestValidatorTest {
                 Optional.of(mediatorProfile),
                 Optional.of(arbitratorProfile),
                 offer.getPriceSpec(),
-                0);
+                0,
+                1,
+                new byte[32]);
         assertEconomicsRejected(contract, TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+    }
+
+    // INV-0008-04 and INV-0008-07: the maker applies the same offer policy as create and take.
+    @ParameterizedTest
+    @ValueSource(doubles = {0.01, 0.2499, 0.25005, 0.5001})
+    void depositFractionOutsideThePhaseRangeIsRejected(double fraction) {
+        assertEconomicsRejected(contractWithDeposit(fraction), TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+    }
+
+    @ParameterizedTest
+    @ValueSource(doubles = {0.25, 0.3333, 0.5})
+    void depositFractionInsideThePhaseRangeIsAccepted(double fraction) {
+        assertEconomicsAccepted(contractWithDeposit(fraction));
+    }
+
+    private MuSigContract contractWithDeposit(double fraction) {
+        long baseSats = 2_000_000L;
+        PriceQuote price = PriceQuote.fromFiatPrice(50_000, "USD");
+        Market market = new Market("BTC", "USD", "Bitcoin", "US Dollar");
+        PaymentMethodSpec<?> paymentMethodSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(
+                FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ACH_TRANSFER), "USD");
+        MuSigOffer offer = new MuSigOffer("test-id", OFFER_MAKER_NETWORK_ID, Direction.BUY, market,
+                new BaseSideFixedAmountSpec(baseSats), new FixPriceSpec(price),
+                List.of(paymentMethodSpec.getPaymentMethod()),
+                List.of(new bisq.offer.options.CollateralOption(fraction, fraction)), "1.0.0");
+        return createContract(offer, baseSats, 10_000_000L, offer.getPriceSpec(),
+                Optional.of(mediatorProfile), Optional.of(arbitratorProfile));
     }
 
     @Test
@@ -480,7 +555,7 @@ class MuSigTakeOfferRequestValidatorTest {
                 FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ACH_TRANSFER), "USD");
         MuSigOffer offer = new MuSigOffer("test-id", OFFER_MAKER_NETWORK_ID, Direction.BUY, market,
                 new BaseSideFixedAmountSpec(baseSats), new FixPriceSpec(price),
-                List.of(paymentMethodSpec.getPaymentMethod()), List.of(new bisq.offer.options.CollateralOption(0.15, 0.15)), "1.0.0");
+                List.of(paymentMethodSpec.getPaymentMethod()), List.of(new bisq.offer.options.CollateralOption(0.25, 0.25)), "1.0.0");
         MuSigContract contract = createContract(offer, baseSats, consistentQuote, offer.getPriceSpec(),
                 Optional.of(mediatorProfile), Optional.of(arbitratorProfile));
 
@@ -499,7 +574,7 @@ class MuSigTakeOfferRequestValidatorTest {
                 FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ACH_TRANSFER), "USD");
         MuSigOffer offer = new MuSigOffer("test-id", OFFER_MAKER_NETWORK_ID, Direction.SELL, market,
                 new BaseSideFixedAmountSpec(10_000_000L), new FixPriceSpec(PriceQuote.fromFiatPrice(50_000, "USD")),
-                List.of(paymentMethodSpec.getPaymentMethod()), List.of(new bisq.offer.options.CollateralOption(0.15, 0.15)), "1.0.0");
+                List.of(paymentMethodSpec.getPaymentMethod()), List.of(new bisq.offer.options.CollateralOption(0.25, 0.25)), "1.0.0");
         // base 0.1 BTC, quote 1,000,000,000 = $100,000 (expected $5,000).
         MuSigContract contract = createContract(offer, 10_000_000L, 1_000_000_000L, offer.getPriceSpec(),
                 Optional.of(mediatorProfile), Optional.of(arbitratorProfile));
@@ -520,7 +595,9 @@ class MuSigTakeOfferRequestValidatorTest {
                 Optional.of(mediatorProfile),
                 Optional.of(arbitratorProfile),
                 offer.getPriceSpec(),
-                0);
+                0,
+                1,
+                new byte[32]);
 
         assertEconomicsRejected(contract, TradeProtocolFailure.OFFER_NOT_AVAILABLE);
     }
@@ -538,7 +615,9 @@ class MuSigTakeOfferRequestValidatorTest {
                 Optional.of(mediatorProfile),
                 Optional.of(arbitratorProfile),
                 offer.getPriceSpec(),
-                0);
+                0,
+                1,
+                new byte[32]);
 
         assertEconomicsAccepted(contract);
     }
@@ -578,7 +657,7 @@ class MuSigTakeOfferRequestValidatorTest {
                 new BaseSideFixedAmountSpec(2_000_000L),
                 new bisq.offer.price.spec.MarketPriceSpec(),
                 List.of(nonBtcPaymentMethodSpec.getPaymentMethod()),
-                List.of(new bisq.offer.options.CollateralOption(0.15, 0.15)),
+                List.of(new bisq.offer.options.CollateralOption(0.25, 0.25)),
                 "1.0.0");
         MuSigContract contract = createContract(offer, 2_000_000L, 10_000_000L, offer.getPriceSpec(),
                 Optional.of(mediatorProfile), Optional.of(arbitratorProfile));
@@ -607,7 +686,7 @@ class MuSigTakeOfferRequestValidatorTest {
                 new bisq.offer.amount.spec.QuoteSideFixedAmountSpec(100_000L),
                 new bisq.offer.price.spec.MarketPriceSpec(),
                 List.of(cryptoSpec.getPaymentMethod()),
-                List.of(new bisq.offer.options.CollateralOption(0.15, 0.15)),
+                List.of(new bisq.offer.options.CollateralOption(0.25, 0.25)),
                 "1.0.0");
         MuSigContract contract = createContract(offer, 5_000_000_000_000L, 100_000L, offer.getPriceSpec(),
                 Optional.of(mediatorProfile), Optional.of(arbitratorProfile));
@@ -636,7 +715,7 @@ class MuSigTakeOfferRequestValidatorTest {
                 new BaseSideFixedAmountSpec(4_000_000_000_000L),
                 new bisq.offer.price.spec.MarketPriceSpec(),
                 List.of(cryptoSpec.getPaymentMethod()),
-                List.of(new bisq.offer.options.CollateralOption(0.15, 0.15)),
+                List.of(new bisq.offer.options.CollateralOption(0.25, 0.25)),
                 "1.0.0");
         // 4 XMR at 0.005 BTC/XMR = 2,000,000 sats, exactly the expected quote.
         MuSigContract contract = createContract(offer, 4_000_000_000_000L, 2_000_000L, offer.getPriceSpec(),
@@ -666,7 +745,7 @@ class MuSigTakeOfferRequestValidatorTest {
                 new bisq.offer.amount.spec.QuoteSideFixedAmountSpec(10_000_000L),
                 new FixPriceSpec(PriceQuote.fromPrice(1L, "XMR", "BTC")),
                 List.of(cryptoSpec.getPaymentMethod()),
-                List.of(new bisq.offer.options.CollateralOption(0.15, 0.15)),
+                List.of(new bisq.offer.options.CollateralOption(0.25, 0.25)),
                 "1.0.0");
         MuSigContract contract = createContract(offer, 2L, 10_000_000L, offer.getPriceSpec(),
                 Optional.of(mediatorProfile), Optional.of(arbitratorProfile));
@@ -694,7 +773,7 @@ class MuSigTakeOfferRequestValidatorTest {
                 new bisq.offer.amount.spec.QuoteSideFixedAmountSpec(1_000_000L),
                 new FixPriceSpec(PriceQuote.fromPrice(7L, "XMR", "BTC")),
                 List.of(cryptoSpec.getPaymentMethod()),
-                List.of(new bisq.offer.options.CollateralOption(0.15, 0.15)),
+                List.of(new bisq.offer.options.CollateralOption(0.25, 0.25)),
                 "1.0.0");
         MuSigContract overLimit = createContract(offer, 150_000_000_000_000_020L, 1_000_000L,
                 offer.getPriceSpec(), Optional.of(mediatorProfile), Optional.of(arbitratorProfile));
@@ -759,6 +838,41 @@ class MuSigTakeOfferRequestValidatorTest {
 
         assertEconomicsRejected(createContract(offer, 1_000_000_000L, 50_000_000L, offer.getPriceSpec(),
                 Optional.of(mediatorProfile), Optional.of(arbitratorProfile)), TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+    }
+
+    // INV-0008-07: the maker caps at the phase maximum times the rail factor and accepts the boundary.
+    @Test
+    void betaCapsAtTheBetaRailLimit() {
+        // ACH carries the factor 0.5: 500 USD in BETA. 0.01 BTC at $50,000 is exactly 500 USD.
+        assertEconomicsAccepted(fiatContract(1_000_000L, 5_000_000L, new BaseSideFixedAmountSpec(1_000_000L)),
+                MuSigReleasePhase.BETA);
+        // 0.01002 BTC is 501 USD.
+        assertEconomicsRejected(fiatContract(1_002_000L, 5_010_000L, new BaseSideFixedAmountSpec(1_002_000L)),
+                TradeProtocolFailure.OFFER_NOT_AVAILABLE, MuSigReleasePhase.BETA);
+    }
+
+    @Test
+    void gaCapsAtTheGaRailLimit() {
+        // 5,000 USD in GA for ACH; the 501 USD take refused in BETA passes.
+        assertEconomicsAccepted(fiatContract(10_000_000L, 50_000_000L, new BaseSideFixedAmountSpec(10_000_000L)),
+                MuSigReleasePhase.GA);
+        assertEconomicsAccepted(fiatContract(1_002_000L, 5_010_000L, new BaseSideFixedAmountSpec(1_002_000L)),
+                MuSigReleasePhase.GA);
+        assertEconomicsRejected(fiatContract(10_002_000L, 50_010_000L, new BaseSideFixedAmountSpec(10_002_000L)),
+                TradeProtocolFailure.OFFER_NOT_AVAILABLE, MuSigReleasePhase.GA);
+    }
+
+    @Test
+    void betaRefusesAMarketThatIsNotBtcFiat() {
+        MuSigContract xmrContract = altcoinContract(Direction.BUY, 4_000_000_000_000L, 2_050_000L);
+        assertEconomicsAccepted(xmrContract, MuSigReleasePhase.GA);
+        assertEconomicsRejected(xmrContract, TradeProtocolFailure.OFFER_NOT_AVAILABLE, MuSigReleasePhase.BETA);
+    }
+
+    @Test
+    void betaRefusesADepositOtherThanTwentyFivePercent() {
+        assertEconomicsAccepted(contractWithDeposit(0.5), MuSigReleasePhase.GA);
+        assertEconomicsRejected(contractWithDeposit(0.5), TradeProtocolFailure.OFFER_NOT_AVAILABLE, MuSigReleasePhase.BETA);
     }
 
     private void stubFreshBtcUsdPrice(PriceQuote price) {
@@ -924,7 +1038,7 @@ class MuSigTakeOfferRequestValidatorTest {
                 new BaseSideFixedAmountSpec(baseSideAmount),
                 new FixPriceSpec(PriceQuote.fromPrice(0.005, "XMR", "BTC")),
                 List.of(cryptoSpec.getPaymentMethod()),
-                List.of(new bisq.offer.options.CollateralOption(0.15, 0.15)),
+                List.of(new bisq.offer.options.CollateralOption(0.25, 0.25)),
                 "1.0.0");
         return createContract(offer, baseSideAmount, quoteSideAmount, offer.getPriceSpec(),
                 Optional.of(mediatorProfile), Optional.of(arbitratorProfile));
@@ -949,18 +1063,31 @@ class MuSigTakeOfferRequestValidatorTest {
                 mediator,
                 arbitrator,
                 priceSpec,
-                0);
+                0,
+                1,
+                new byte[32]);
     }
 
+    // The fixtures use the DEV limits (GA cap, every market); phase-specific tests pass the phase.
     private void assertEconomicsAccepted(MuSigContract contract) {
+        assertEconomicsAccepted(contract, MuSigReleasePhase.DEV);
+    }
+
+    private void assertEconomicsAccepted(MuSigContract contract, MuSigReleasePhase phase) {
         assertThatCode(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
-                settingsService, mediationService, arbitrationService, economicsMessage(contract)))
+                settingsService, mediationService, arbitrationService, economicsMessage(contract), phase))
                 .doesNotThrowAnyException();
     }
 
     private void assertEconomicsRejected(MuSigContract contract, TradeProtocolFailure expectedFailure) {
+        assertEconomicsRejected(contract, expectedFailure, MuSigReleasePhase.DEV);
+    }
+
+    private void assertEconomicsRejected(MuSigContract contract,
+                                         TradeProtocolFailure expectedFailure,
+                                         MuSigReleasePhase phase) {
         assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
-                settingsService, mediationService, arbitrationService, economicsMessage(contract)))
+                settingsService, mediationService, arbitrationService, economicsMessage(contract), phase))
                 .isInstanceOf(TradeProtocolException.class)
                 .satisfies(e -> org.assertj.core.api.Assertions.assertThat(
                                 ((TradeProtocolException) e).getTradeProtocolFailure())
@@ -1012,9 +1139,18 @@ class MuSigTakeOfferRequestValidatorTest {
                                                      NetworkId receiver,
                                                      ContractSignatureData contractSignatureData,
                                                      String tradeId) throws UnresolvableProtobufException {
+        return createMessage(contract, sender, receiver, contractSignatureData, tradeId, MuSigProtocol.VERSION);
+    }
+
+    private static SetupTradeMessage_A createMessage(MuSigContract contract,
+                                                     NetworkId sender,
+                                                     NetworkId receiver,
+                                                     ContractSignatureData contractSignatureData,
+                                                     String tradeId,
+                                                     String protocolVersion) throws UnresolvableProtobufException {
         return new SetupTradeMessage_A("message-id",
                 tradeId,
-                "1.0.0",
+                protocolVersion,
                 sender,
                 receiver,
                 contract,
@@ -1048,7 +1184,9 @@ class MuSigTakeOfferRequestValidatorTest {
                 Optional.empty(),
                 Optional.empty(),
                 offer.getPriceSpec(),
-                0);
+                0,
+                1,
+                new byte[32]);
     }
 
     private static MuSigOffer createOffer(bisq.offer.amount.spec.AmountSpec amountSpec) {
@@ -1067,7 +1205,7 @@ class MuSigTakeOfferRequestValidatorTest {
                 amountSpec,
                 new FixPriceSpec(price),
                 List.of(nonBtcPaymentMethodSpec.getPaymentMethod()),
-                List.of(new bisq.offer.options.CollateralOption(0.15, 0.15)),
+                List.of(new bisq.offer.options.CollateralOption(0.25, 0.25)),
                 "1.0.0");
     }
 

@@ -26,6 +26,20 @@ message BurningmanData {
   double cappedBurnAmountShare = 2;
 }
 
+// The burningman snapshot a MuSig trade fixed at take time (ADR-0007 D5), persisted with the trade.
+message MuSigBurningmanReceiver {
+  string address = 1;
+  bytes scriptPubKey = 2;
+  double share = 3;
+  sint32 weight = 4;
+}
+
+message MuSigBurningmanSnapshot {
+  sint32 height = 1;
+  bytes hash = 2;
+  repeated MuSigBurningmanReceiver receivers = 3;
+}
+
 message AuthorizedBurningmanListByBlock {
   sint32 version = 1;
   bool staticPublicKeysProvided = 2;

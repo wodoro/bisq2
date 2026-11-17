@@ -1,0 +1,46 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package bisq.trade.mu_sig;
+
+import lombok.Getter;
+
+/**
+ * The taker's node refuses to take a MuSig offer before any trade, key or message exists.
+ */
+@Getter
+public class MuSigTakeOfferRefusedException extends RuntimeException {
+    public enum Reason {
+        // No usable oracle burningman list (ADR-0007 D4); there is no fallback receiver.
+        NO_BURNINGMAN_SNAPSHOT,
+        // The buyer fee leaves no trade amount above dust, or the prepared fee rate is too high for
+        // the seller deposit (ADR-0007 D2, ADR-0008 D2).
+        TRADE_AMOUNTS_NOT_SUPPORTED
+    }
+
+    private final Reason reason;
+
+    public MuSigTakeOfferRefusedException(Reason reason, String message, Throwable cause) {
+        super(message, cause);
+        this.reason = reason;
+    }
+
+    public MuSigTakeOfferRefusedException(Reason reason, String message) {
+        super(message);
+        this.reason = reason;
+    }
+}

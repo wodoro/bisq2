@@ -259,7 +259,7 @@ public class MuSigArbitrationResultSection {
             Optional<MuSigArbitrationPayoutResolver.PayoutContext> optionalPayoutContext =
                     MuSigArbitrationPayoutResolver.createPayoutContext(contract);
             if (optionalPayoutContext.isEmpty()) {
-                log.warn("CollateralOption not found for tradeId={}",
+                log.warn("No valid security deposits in the MuSig contract. tradeId={}",
                         model.getMuSigArbitrationCaseListItem().getMuSigArbitrationCase().getMuSigArbitrationRequest().getTradeId());
             }
             return optionalPayoutContext;

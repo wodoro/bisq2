@@ -25,6 +25,7 @@ import bisq.bonded_roles.BondedRolesService;
 import bisq.bonded_roles.release.AppType;
 import bisq.bonded_roles.security_manager.alert.AlertService;
 import bisq.bonded_roles.security_manager.alert.AuthorizedAlertDataUtils;
+import bisq.burningman.mu_sig.BurningmanSnapshot;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.application.ApplicationVersion;
@@ -46,6 +47,8 @@ import bisq.network.identity.NetworkId;
 import bisq.network.p2p.message.EnvelopePayloadMessage;
 import bisq.network.p2p.services.confidential.ConfidentialMessageService;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferPolicy;
+import bisq.offer.mu_sig.MuSigOfferPolicyException;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.PriceSpec;
@@ -376,9 +379,11 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         }
         try {
             MuSigOffer claimedOffer;
+            BurningmanSnapshot burningmanSnapshot;
             try {
                 // The request is validated before any trade is created or persisted; a rejected
                 // request must not leave a failed trade, a protocol entry or a contact-list entry.
+                MuSigTakeOfferRequestValidator.validateProtocolVersion(message);
                 MuSigTakeOfferRequestValidator.validateIdentity(serviceProvider.getContractService(), message);
                 MuSigTakeOfferRequestValidator.validateTakerProfileKnown(userProfileService, message);
                 MuSigTakeOfferRequestValidator.validateEconomics(
@@ -387,6 +392,9 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                         muSigTraderMediationService,
                         muSigTraderArbitrationService,
                         message);
+                // Before the offer is claimed, so that a retry with another snapshot can still take it.
+                burningmanSnapshot = MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(
+                        serviceProvider.getMuSigBurningmanSnapshotService(), message.getContract());
                 claimedOffer = MuSigTakeOfferRequestValidator.validateOffer(
                         serviceProvider.getOfferService().getMuSigOfferService().getMyMuSigOffersService(), message);
             } catch (TradeProtocolException e) {
@@ -401,6 +409,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             }
             MuSigContract muSigContract = message.getContract();
             makerCreatesProtocol(muSigContract,
+                    burningmanSnapshot,
                     claimedOffer,
                     message.getTradeId(),
                     message.getSender(),
@@ -677,6 +686,22 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     // Setup
     /* --------------------------------------------------------------------- */
 
+    /**
+     * The create-side checks of a MuSig offer, in one place so that the publish path has one call to
+     * make (INV-0008-04, ADR-0007 D4). The release phase must allow the offer, and a usable burningman
+     * snapshot must exist, because without one nobody could take the offer. The lookup reads only
+     * stored oracle data and makes no network call, so it may run on the caller's thread.
+     *
+     * @throws MuSigOfferPolicyException          if the release phase does not allow the offer
+     * @throws NoUsableBurningmanSnapshotException if no usable snapshot exists
+     */
+    public void verifyOfferCanBePublished(MuSigOffer muSigOffer) {
+        MuSigOfferPolicy.validate(muSigOffer);
+        if (serviceProvider.getMuSigBurningmanSnapshotService().findNewestUsableSnapshot().isEmpty()) {
+            throw new NoUsableBurningmanSnapshotException("No usable burningman snapshot is available");
+        }
+    }
+
     public MuSigProtocol takerCreatesProtocol(Identity takerIdentity,
                                               MuSigOffer muSigOffer,
                                               Monetary baseSideAmount,
@@ -690,6 +715,12 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         verifyTradingNotOnHalt();
         verifyMinVersionForTrading();
 
+        // The taker names its newest usable snapshot; the maker accepts it if it is one of its own two
+        // newest (ADR-0007 D5). Without one there is no receiver to pay, so no trade starts.
+        BurningmanSnapshot burningmanSnapshot = serviceProvider.getMuSigBurningmanSnapshotService()
+                .findNewestUsableSnapshot()
+                .orElseThrow(() -> new MuSigTakeOfferRefusedException(MuSigTakeOfferRefusedException.Reason.NO_BURNINGMAN_SNAPSHOT,
+                        "No usable burningman snapshot is available"));
         NetworkId takerNetworkId = takerIdentity.getNetworkId();
         MuSigContract contract = new MuSigContract(
                 System.currentTimeMillis(),
@@ -702,10 +733,20 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                 mediator,
                 arbitrator,
                 priceSpec,
-                marketPrice);
+                marketPrice,
+                burningmanSnapshot.getHeight(),
+                burningmanSnapshot.getHash());
+        // Fails before the take request leaves and before any key exists (ADR-0007 D2, ADR-0008 D2).
+        try {
+            MuSigDepositParams.fromContract(contract).checkSwapTxCoverage(MuSigFeeRateProvider.getPreparedTxFeeRate());
+        } catch (IllegalArgumentException e) {
+            throw new MuSigTakeOfferRefusedException(MuSigTakeOfferRefusedException.Reason.TRADE_AMOUNTS_NOT_SUPPORTED,
+                    e.getMessage(), e);
+        }
         boolean isBuyer = muSigOffer.getTakersDirection().isBuy();
         NetworkId makerNetworkId = contract.getMaker().getNetworkId();
         MuSigTrade muSigTrade = new MuSigTrade(contract, isBuyer, true, takerIdentity, muSigOffer, takerNetworkId, makerNetworkId);
+        muSigTrade.setBurningmanSnapshot(burningmanSnapshot);
         checkArgument(findProtocol(muSigTrade.getId()).isEmpty(),
                 "We received the MuSigTakeOfferRequest for an already existing protocol");
 
@@ -845,6 +886,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     /* --------------------------------------------------------------------- */
 
     private Optional<MuSigProtocol> makerCreatesProtocol(MuSigContract contract,
+                                                         BurningmanSnapshot burningmanSnapshot,
                                                          MuSigOffer claimedOffer,
                                                          String tradeId,
                                                          NetworkId sender,
@@ -880,6 +922,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             }
             MuSigTrade trade = new MuSigTrade(
                     contract, isBuyer, false, myIdentity.get(), claimedOffer, sender, receiver);
+            trade.setBurningmanSnapshot(burningmanSnapshot);
 
             Optional<Account<? extends PaymentMethod<?>, ?>> myAccount = findMyAccount(trade, claimedOffer);
             if (myAccount.isEmpty()) {

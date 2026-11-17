@@ -29,7 +29,11 @@ public enum TradeProtocolFailure implements ProtoEnum {
     MEDIATORS_NOT_MATCHING(false),
     OFFER_NOT_AVAILABLE(false),
     CHANNEL_DATA_MISMATCH(false),
-    SELLER_REPUTATION_TOO_LOW(false);
+    SELLER_REPUTATION_TOO_LOW(false),
+    // The maker does not hold the taker's burningman snapshot among its two newest; a retry with
+    // another snapshot can succeed.
+    BURNINGMAN_SNAPSHOT_NOT_ACCEPTED(false),
+    PROTOCOL_VERSION_MISMATCH(false);
 
     @Getter
     private final boolean isUnexpected;

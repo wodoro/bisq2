@@ -44,6 +44,7 @@ import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.amount.spec.FixedAmountSpec;
 import bisq.offer.amount.spec.RangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.options.CollateralOption;
 import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.PriceUtil;
 import bisq.offer.price.spec.FixPriceSpec;
@@ -70,39 +71,47 @@ class MuSigOfferDetailsHelper {
     //
 
     static Optional<SecurityDepositInfo> createSecurityDepositInfo(MuSigOffer offer, Optional<OfferAmounts> offerAmounts) {
-        double securityDepositAsPercent = OfferOptionUtil.findSymmetricSecurityDepositPercent(offer.getOfferOptions())
-                .orElseThrow(() -> new IllegalArgumentException("CollateralOption must be present"));
+        // The view shows one percent for both traders, so an offer without a collateral option or with
+        // different deposits has no deposit info. The take policy refuses such an offer.
+        Optional<CollateralOption> collateralOption = OfferOptionUtil.findCollateralOption(offer.getOfferOptions())
+                .filter(option -> Double.compare(option.getBuyerSecurityDeposit(), option.getSellerSecurityDeposit()) == 0);
+        if (collateralOption.isEmpty()) {
+            return Optional.empty();
+        }
+        double securityDepositAsPercent = collateralOption.get().getBuyerSecurityDeposit();
         String formattedPercent = PercentageFormatter.formatToPercentWithSymbol(securityDepositAsPercent, 0);
-        Optional<Amount> securityDepositAsBTC = offerAmounts.map(amounts ->
-                calculateSecurityDepositAsBTC(offer.getMarket(), amounts, securityDepositAsPercent));
+        // A listed offer comes from a peer and no policy has checked it. Its fraction or its market can
+        // be one that the deposit rule refuses (not a whole number of basis points, no Bitcoin leg); such
+        // an offer cannot be taken, so it has no deposit amount to show.
+        Optional<Amount> securityDepositAsBTC = offerAmounts
+                .flatMap(amounts -> findSecurityDepositAsBTC(offer.getMarket(), amounts, securityDepositAsPercent));
         return Optional.of(new SecurityDepositInfo(securityDepositAsPercent, securityDepositAsBTC, formattedPercent));
     }
 
-    static Amount calculateSecurityDepositAsBTC(Market market,
-                                                OfferAmounts offerAmounts,
-                                                double securityDepositAsPercent) {
-        return
-                switch (offerAmounts) {
-                    case RangeOfferAmounts rangeAmounts -> {
-                        Monetary minSecurityDeposit = OfferAmountUtil.calculateSecurityDepositAsBTC(market,
-                                rangeAmounts.baseSide().minAmount(),
-                                rangeAmounts.quoteSide().minAmount(),
-                                securityDepositAsPercent);
-                        Monetary maxSecurityDeposit = OfferAmountUtil.calculateSecurityDepositAsBTC(market,
-                                rangeAmounts.baseSide().maxAmount(),
-                                rangeAmounts.quoteSide().maxAmount(),
-                                securityDepositAsPercent);
-                        yield new RangeAmount(minSecurityDeposit, maxSecurityDeposit);
-                    }
-                    case FixedOfferAmounts fixedAmounts -> {
-                        Monetary securityDeposit = OfferAmountUtil.calculateSecurityDepositAsBTC(market,
-                                fixedAmounts.baseSide().amount(),
-                                fixedAmounts.quoteSide().amount(),
-                                securityDepositAsPercent);
-                        yield new FixedAmount(securityDeposit);
-                    }
-                    default -> throw new IllegalStateException("Unexpected amounts type: " + offerAmounts);
-                };
+    static Optional<Amount> findSecurityDepositAsBTC(Market market,
+                                                     OfferAmounts offerAmounts,
+                                                     double securityDepositAsPercent) {
+        return switch (offerAmounts) {
+            case RangeOfferAmounts rangeAmounts -> {
+                Optional<Monetary> minSecurityDeposit = OfferAmountUtil.findSecurityDepositAsBTC(market,
+                        rangeAmounts.baseSide().minAmount(),
+                        rangeAmounts.quoteSide().minAmount(),
+                        securityDepositAsPercent);
+                Optional<Monetary> maxSecurityDeposit = OfferAmountUtil.findSecurityDepositAsBTC(market,
+                        rangeAmounts.baseSide().maxAmount(),
+                        rangeAmounts.quoteSide().maxAmount(),
+                        securityDepositAsPercent);
+                yield minSecurityDeposit.isPresent() && maxSecurityDeposit.isPresent()
+                        ? Optional.of(new RangeAmount(minSecurityDeposit.get(), maxSecurityDeposit.get()))
+                        : Optional.empty();
+            }
+            case FixedOfferAmounts fixedAmounts -> OfferAmountUtil.findSecurityDepositAsBTC(market,
+                            fixedAmounts.baseSide().amount(),
+                            fixedAmounts.quoteSide().amount(),
+                            securityDepositAsPercent)
+                    .map(FixedAmount::new);
+            default -> throw new IllegalStateException("Unexpected amounts type: " + offerAmounts);
+        };
     }
 
     // From bisq.offer.amount.OfferAmountFormatter#formatDepositAmountAsBTC(Monetary)

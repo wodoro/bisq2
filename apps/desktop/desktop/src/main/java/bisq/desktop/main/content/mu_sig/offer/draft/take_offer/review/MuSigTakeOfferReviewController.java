@@ -31,6 +31,7 @@ import bisq.desktop.common.threading.UIScheduler;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.components.overlay.Popup;
+import bisq.desktop.main.content.mu_sig.MuSigTradeFeeDisplay;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigPriceInput;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigReviewDataDisplay;
 import bisq.desktop.navigation.NavigationTarget;
@@ -55,6 +56,7 @@ import bisq.support.arbitration.mu_sig.NoMuSigArbitratorAvailableException;
 import bisq.support.mediation.mu_sig.NoMuSigMediatorAvailableException;
 import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.trade.TradeRestrictedException;
+import bisq.trade.mu_sig.MuSigTakeOfferRefusedException;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.user.banned.BannedUserService;
@@ -397,6 +399,13 @@ public class MuSigTakeOfferReviewController implements Controller {
             UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.taker.noMediatorAvailable.warning")).show());
         } catch (NoMuSigArbitratorAvailableException e) {
             UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.taker.noArbitratorAvailable.warning")).show());
+        } catch (MuSigTakeOfferRefusedException e) {
+            // Thrown before any trade or observer of this attempt exists.
+            String key = switch (e.getReason()) {
+                case NO_BURNINGMAN_SNAPSHOT -> "muSig.offer.taker.noBurningmanSnapshot.warning";
+                case TRADE_AMOUNTS_NOT_SUPPORTED -> "muSig.offer.taker.tradeAmountsNotSupported.warning";
+            };
+            UIThread.run(() -> new Popup().warning(Res.get(key)).show());
         } catch (RuntimeException e) {
             // Any other synchronous failure (e.g. channel creation failing because the maker
             // profile is gone) must release this attempt like the named business exceptions do,
@@ -472,10 +481,11 @@ public class MuSigTakeOfferReviewController implements Controller {
             toReceiveCode = fixBaseSideAmount.getCode();
         }
 
-        // The review deliberately omits a numeric trade fee until the UI and protocol share an
-        // authoritative fee policy. Showing the protocol placeholder or a separate UI estimate
-        // would present a value that the trade does not consistently enforce.
-        model.setFee(Res.get("data.na"));
+        // The taker's trade fee from the rule the DepositTx pays.
+        Monetary btcSideAmount = model.getMuSigOffer().getMarket().isBaseCurrencyBitcoin()
+                ? fixBaseSideAmount
+                : fixQuoteSideAmount;
+        model.setFee(MuSigTradeFeeDisplay.formatFee(model.getMuSigOffer(), btcSideAmount.getValue(), false));
         // The mining fee is charged to the Bitcoin seller. The display direction is
         // altcoin-denominated in Altcoin-Bitcoin markets, so the fee note keys on the
         // Bitcoin-side taker direction (the mirror of the Bitcoin-side offer direction).
@@ -619,14 +629,16 @@ public class MuSigTakeOfferReviewController implements Controller {
         }
     }
 
+    // The offer comes from the offerbook; the take is refused later for a fraction the rule refuses.
     private static String calculateSecurityDeposit(Market market,
                                                    Monetary takersBaseSideAmount,
                                                    Monetary takersQuoteSideAmount,
                                                    double securityDeposit) {
-        Monetary securityDepositAsBtc = OfferAmountUtil.calculateSecurityDepositAsBTC(market,
-                takersBaseSideAmount,
-                takersQuoteSideAmount,
-                securityDeposit);
-        return OfferAmountFormatter.formatDepositAmountAsBTC(securityDepositAsBtc);
+        return OfferAmountUtil.findSecurityDepositAsBTC(market,
+                        takersBaseSideAmount,
+                        takersQuoteSideAmount,
+                        securityDeposit)
+                .map(OfferAmountFormatter::formatDepositAmountAsBTC)
+                .orElseGet(() -> Res.get("data.na"));
     }
 }

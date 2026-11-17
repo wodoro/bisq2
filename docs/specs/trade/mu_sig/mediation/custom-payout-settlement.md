@@ -12,9 +12,6 @@ PSBT received before or after local acceptance. Once both PSBTs are available wi
 automatically invokes the guarded `CustomCloseTrade` handler and transitions to `CUSTOM_PAYOUT_CLOSED_TRADE` after a
 successful response. Service-side broadcast remains a placeholder.
 
-One response validation is temporarily disabled because existing trade setup sends fixed security-deposit amounts to
-the MuSig service. This known prerequisite is described under [Payout and fee rules](#payout-and-fee-rules).
-
 ## Scope
 
 This specification covers the flow after a mediator has produced a signed mediation result whose payout distribution
@@ -242,11 +239,9 @@ Despite their current `IncludingFee` names, `buyersPayoutAmountIncludingFee` and
 `sellersPayoutAmountIncludingFee` are the actual transaction output amounts after fee deduction. Java currently requires
 both values to be non-negative, validates the PSBT and transaction ID, and does not deduct another fee.
 
-The checks that each returned amount is no greater than its corresponding proposed payout are temporarily disabled.
-Existing `NonceSharesRequest` construction passes fixed 30,000-sat buyer and seller security deposits to the MuSig
-service, while the mediator derives the payout pool from the contract's collateral percentages. Except where those
-amounts happen to coincide, the service transaction and mediation result use different payout pools. Trade setup must be
-fixed to use the contract amounts and the upper-bound checks must be restored before finalization is safe for production.
+Java rejects a response in which a returned amount is greater than its corresponding proposed payout. The
+`NonceSharesRequest` of both setup handlers and the mediator's payout pool take the deposits from
+`MuSigSecurityDeposits.compute`, so the service transaction and the mediation result use the same payout pool.
 
 Java does not reproduce service-side fee or script-specific dust calculations. If `SignCustomPayoutTx` returns an error,
 Java stores no local PSBT and sends no peer PSBT message.
@@ -330,10 +325,6 @@ but not production recovery.
 * Treat the local gRPC endpoint as security-sensitive; localhost binding alone is not authorization.
 * Never silently change payout amounts, fee rate, destinations, or transaction inputs after a signature may have been
   produced.
-
-The disabled payout upper-bound checks and fixed deposit inputs are a known violation of the intended validation
-boundary. The current implementation must not be treated as safe for production transaction finalization until they are
-corrected.
 
 ## Deferred decisions
 

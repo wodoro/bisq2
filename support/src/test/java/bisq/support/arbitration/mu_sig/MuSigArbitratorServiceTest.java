@@ -247,6 +247,39 @@ class MuSigArbitratorServiceTest {
         assertThat(verifiedCase).isEmpty();
     }
 
+    // ADR-0004: a stored case of an older protocol version (contract without the snapshot reference)
+    // is skipped on its own, and the other cases of the store load.
+    @Test
+    void storeSkipsAnUnreadableCaseAndLoadsTheOthers() throws Exception {
+        MuSigArbitrationCase readable = new MuSigArbitrationCase(
+                createArbitrationRequest("trade-91", createUserProfile(3091), createUserProfile(3092),
+                        createUserProfile(3093), List.of()));
+        MuSigArbitrationCase older = new MuSigArbitrationCase(
+                createArbitrationRequest("trade-92", createUserProfile(3094), createUserProfile(3095),
+                        createUserProfile(3096), List.of()));
+        bisq.support.protobuf.MuSigArbitrationCase olderProto = older.toProto(false);
+        bisq.contract.protobuf.Contract contractProto = olderProto.getMuSigArbitrationRequest().getContract();
+        bisq.contract.protobuf.TwoPartyContract twoPartyContract = contractProto.getTwoPartyContract();
+        bisq.contract.protobuf.Contract withoutSnapshotReference = contractProto.toBuilder()
+                .setTwoPartyContract(twoPartyContract.toBuilder()
+                        .setMuSigContract(twoPartyContract.getMuSigContract().toBuilder()
+                                .clearBurningmanSnapshotHeight()
+                                .clearBurningmanSnapshotHash()))
+                .build();
+        bisq.support.protobuf.MuSigArbitratorStore proto = bisq.support.protobuf.MuSigArbitratorStore.newBuilder()
+                .addMuSigArbitrationCases(readable.toProto(false))
+                .addMuSigArbitrationCases(olderProto.toBuilder()
+                        .setMuSigArbitrationRequest(olderProto.getMuSigArbitrationRequest().toBuilder()
+                                .setContract(withoutSnapshotReference)))
+                .build();
+
+        MuSigArbitratorStore store = MuSigArbitratorStore.fromProto(proto);
+
+        assertThat(store.getMuSigArbitrationCases())
+                .extracting(arbitrationCase -> arbitrationCase.getMuSigArbitrationRequest().getTradeId())
+                .containsExactly("trade-91");
+    }
+
     private MuSigArbitrationRequest createArbitrationRequest(String tradeId,
                                                              UserProfile requester,
                                                              UserProfile peer,
@@ -341,8 +374,9 @@ class MuSigArbitratorServiceTest {
                 Optional.empty(),
                 Optional.of(arbitrator),
                 createPriceSpec(),
-                0
-        );
+                0,
+                1,
+                new byte[32]);
     }
 
     private PriceSpec createPriceSpec() {

@@ -22,6 +22,7 @@ import bisq.common.proto.ProtoResolver;
 import bisq.common.proto.ProtobufUtils;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.proto.UnresolvableProtobufMessageException;
+import bisq.common.util.StringUtils;
 import bisq.persistence.PersistableStore;
 import com.google.protobuf.InvalidProtocolBufferException;
 import lombok.AccessLevel;
@@ -58,10 +59,14 @@ final class MuSigArbitratorStore implements PersistableStore<MuSigArbitratorStor
     public static MuSigArbitratorStore fromProto(bisq.support.protobuf.MuSigArbitratorStore proto)
             throws UnresolvableProtobufException {
         try {
-            return new MuSigArbitratorStore(ProtobufUtils.fromProtoStreamSkippingInvalid(
+            // The next write drops a case that cannot be read, so its trade id is logged.
+            Set<MuSigArbitrationCase> cases = ProtobufUtils.fromProtoStreamSkippingInvalid(
                             proto.getMuSigArbitrationCasesList(),
-                            MuSigArbitrationCase::fromProto)
-                    .collect(Collectors.toSet()));
+                            MuSigArbitrationCase::fromProto,
+                            skipped -> log.warn("Stored MuSig case of trade {} cannot be read and is not loaded",
+                                    StringUtils.sanitizeForLog(skipped.getMuSigArbitrationRequest().getTradeId())))
+                    .collect(Collectors.toSet());
+            return new MuSigArbitratorStore(cases);
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }

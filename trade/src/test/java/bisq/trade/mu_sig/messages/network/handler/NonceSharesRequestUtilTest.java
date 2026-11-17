@@ -1,0 +1,139 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package bisq.trade.mu_sig.messages.network.handler;
+
+import bisq.common.proto.UnresolvableProtobufException;
+import bisq.offer.Direction;
+import bisq.offer.mu_sig.MuSigSecurityDeposits;
+import bisq.offer.mu_sig.MuSigTradeFee;
+import bisq.support.mediation.mu_sig.MuSigMediationPayoutResolver;
+import bisq.trade.mu_sig.MuSigTestTrades;
+import bisq.trade.mu_sig.MuSigDepositParams;
+import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.messages.network.mu_sig_data.PubKeyShares;
+import bisq.trade.protobuf.NonceSharesRequest;
+import com.google.protobuf.ByteString;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+// INV-0008-02
+class NonceSharesRequestUtilTest {
+    private static final MuSigTradeFee.Schedule FEE_SCHEDULE = new MuSigTradeFee.Schedule(50, 100, 546, 300);
+    private static final long DEFAULT_PREPARED_TX_FEE_RATE = 2_500;
+
+    @ParameterizedTest
+    @CsvSource({
+            // 0.0123 BTC at 25%, at the floor, at 50%
+            "1230000, 0.25, 307500",
+            "100000, 0.25, 50000",
+            "1230000, 0.5, 615000",
+    })
+    void makerAndTakerRequestsCarryTheDepositsOfTheProtocolRule(long btcAmount, double fraction, long deposit)
+            throws UnresolvableProtobufException {
+        MuSigTrade makerTrade = MuSigTestTrades.createTrade(btcAmount, fraction, Direction.SELL, true);
+        MuSigTrade takerTrade = MuSigTestTrades.createTrade(btcAmount, fraction, Direction.SELL, false);
+        PubKeyShares peersPubKeyShares = pubKeyShares();
+
+        NonceSharesRequest makerRequest = NonceSharesRequestUtil.createNonceSharesRequest(makerTrade, peersPubKeyShares);
+        NonceSharesRequest takerRequest = NonceSharesRequestUtil.createNonceSharesRequest(takerTrade, peersPubKeyShares);
+
+        // INV-0007-08: both requests carry exactly the values of MuSigDepositParams.fromContract.
+        MuSigDepositParams params = MuSigDepositParams.fromContract(makerTrade.getContract());
+        for (NonceSharesRequest request : new NonceSharesRequest[]{makerRequest, takerRequest}) {
+            assertThat(request.getBuyersSecurityDeposit() + request.getTradeAmount()).isEqualTo(deposit + btcAmount);
+            assertThat(request.getSellersSecurityDeposit()).isEqualTo(deposit);
+            assertThat(request.getBuyersSecurityDeposit()).isEqualTo(params.getBuyerDeposit());
+            assertThat(request.getTradeAmount()).isEqualTo(params.getTradeAmount());
+            assertThat(request.getSellersSecurityDeposit()).isEqualTo(params.getSellerDeposit());
+            assertThat(request.hasTradeFeeReceiver()).isEqualTo(params.getTradeFeeOutput() > 0);
+        }
+
+        MuSigSecurityDeposits deposits = makerTrade.getContract().getSecurityDeposits();
+        MuSigMediationPayoutResolver.PayoutContext payoutContext =
+                MuSigMediationPayoutResolver.createPayoutContext(makerTrade.getContract()).orElseThrow();
+        assertThat(payoutContext.buyerSecurityDeposit()).isEqualTo(deposits.getBuyerSecurityDeposit());
+        assertThat(payoutContext.sellerSecurityDeposit()).isEqualTo(deposits.getSellerSecurityDeposit());
+        assertThat(payoutContext.tradeAmount()).isEqualTo(btcAmount);
+        assertThat(payoutContext.totalPayoutAmount())
+                .isEqualTo(makerRequest.getBuyersSecurityDeposit() + makerRequest.getTradeAmount()
+                        + makerRequest.getSellersSecurityDeposit());
+    }
+
+    // INV-0007-08: with a non-zero schedule both roles give musigd the same request: one fee output of
+    // f_b + f_s to the receiver both derive from the snapshot, the buyer fee moved from the trade
+    // amount to the buyer deposit, and the escrows of the contract unchanged.
+    @ParameterizedTest
+    @EnumSource(Direction.class)
+    void nonZeroFeeRequestsOfMakerAndTakerAgree(Direction makersDirection) throws UnresolvableProtobufException {
+        long btcAmount = 1_230_000;
+        long deposit = 307_500;
+        // 50 bps of 1,230,000 is 6,150 for the maker, 100 bps is 12,300 for the taker.
+        long makerFee = 6_150;
+        long takerFee = 12_300;
+        long buyerFee = makersDirection.isBuy() ? makerFee : takerFee;
+        MuSigTrade makerTrade = MuSigTestTrades.createTrade(btcAmount, 0.25, makersDirection, true);
+        MuSigTrade takerTrade = MuSigTestTrades.createPeersTrade(makerTrade);
+        PubKeyShares peersPubKeyShares = pubKeyShares();
+
+        NonceSharesRequest makerRequest = NonceSharesRequestUtil.createNonceSharesRequest(makerTrade,
+                peersPubKeyShares, FEE_SCHEDULE, DEFAULT_PREPARED_TX_FEE_RATE);
+        NonceSharesRequest takerRequest = NonceSharesRequestUtil.createNonceSharesRequest(takerTrade,
+                peersPubKeyShares, FEE_SCHEDULE, DEFAULT_PREPARED_TX_FEE_RATE);
+
+        assertThat(takerRequest).isEqualTo(makerRequest);
+        assertThat(makerRequest.getBuyersSecurityDeposit()).isEqualTo(deposit + buyerFee);
+        assertThat(makerRequest.getTradeAmount()).isEqualTo(btcAmount - buyerFee);
+        assertThat(makerRequest.getSellersSecurityDeposit()).isEqualTo(deposit);
+        assertThat(makerRequest.getBuyersSecurityDeposit() + makerRequest.getTradeAmount()).isEqualTo(deposit + btcAmount);
+        assertThat(makerRequest.hasTradeFeeReceiver()).isTrue();
+        assertThat(makerRequest.getTradeFeeReceiver().getAmount()).isEqualTo(makerFee + takerFee);
+        assertThat(makerRequest.getTradeFeeReceiver().getAddress())
+                .isEqualTo(MuSigTestTrades.SNAPSHOT.selectTradeFeeReceiver(makerTrade.getId()).getAddress());
+        assertThat(MuSigDepositParams.fromContract(makerTrade.getContract(), FEE_SCHEDULE).getTradeFeeOutput())
+                .isEqualTo(makerFee + takerFee);
+    }
+
+    // INV-0008-05 (bisq2 part): the SwapTx coverage check fails before any nonce is requested.
+    @Test
+    void requestIsRefusedWhenThePreparedFeeRateExceedsTheSwapTxCoverage() throws UnresolvableProtobufException {
+        MuSigTrade trade = MuSigTestTrades.createTrade(100_000, 0.25, Direction.SELL, true);
+        PubKeyShares peersPubKeyShares = pubKeyShares();
+        // 56,500 sat/kwu (226 sat/vB) is above the 56,306 that a 50,000 sat seller deposit covers.
+        for (MuSigTradeFee.Schedule schedule : new MuSigTradeFee.Schedule[]{MuSigTradeFee.SCHEDULE, FEE_SCHEDULE}) {
+            assertThatThrownBy(() ->
+                    NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares, schedule, 56_500))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThat(NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares, schedule, 56_250)
+                    .getPreparedTxFeeRate())
+                    .isEqualTo(56_250);
+        }
+    }
+
+    private static PubKeyShares pubKeyShares() throws UnresolvableProtobufException {
+        return PubKeyShares.fromProto(bisq.trade.protobuf.PubKeyShares.newBuilder()
+                .setBuyerOutputPubKeyShare(ByteString.copyFrom(new byte[33]))
+                .setSellerOutputPubKeyShare(ByteString.copyFrom(new byte[33]))
+                .setMultisigScriptKey(ByteString.copyFrom(new byte[33]))
+                .build());
+    }
+}

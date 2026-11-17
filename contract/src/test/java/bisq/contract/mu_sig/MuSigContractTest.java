@@ -25,10 +25,12 @@ import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.market.Market;
 import bisq.offer.Direction;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigSecurityDeposits;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.OfferOption;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -83,7 +85,9 @@ class MuSigContractTest {
                 Optional.empty(),
                 Optional.empty(),
                 null,
-                0);
+                0,
+                1,
+                new byte[32]);
 
         assertEquals(selectedSpec, contract.getNonBtcSidePaymentMethodSpec());
         assertEquals(quoteSpec, contract.getBtcSidePaymentMethodSpec());
@@ -107,7 +111,9 @@ class MuSigContractTest {
                 Optional.empty(),
                 Optional.empty(),
                 null,
-                0);
+                0,
+                1,
+                new byte[32]);
 
         assertArrayEquals(expectedHash, contract.getMaker().getSaltedAccountPayloadHash().orElseThrow());
     }
@@ -130,7 +136,9 @@ class MuSigContractTest {
                 Optional.empty(),
                 Optional.empty(),
                 null,
-                0);
+                0,
+                1,
+                new byte[32]);
 
         assertArrayEquals(expectedHash, contract.getMaker().getSaltedAccountPayloadHash().orElseThrow());
     }
@@ -153,7 +161,9 @@ class MuSigContractTest {
                 Optional.empty(),
                 Optional.empty(),
                 null,
-                0);
+                0,
+                1,
+                new byte[32]);
 
         assertFalse(contract.getMaker().getSaltedAccountPayloadHash().isPresent());
     }
@@ -190,6 +200,78 @@ class MuSigContractTest {
                 () -> createContract(market, 1L, Long.MAX_VALUE, baseSpec, quoteSpec));
     }
 
+    // INV-0007-03 (contract part): the snapshot reference needs a positive height and a 32 byte hash.
+    @Test
+    void contractWithoutAValidBurningmanSnapshotReferenceCannotBeCreated() {
+        PaymentMethodSpec<?> baseSpec = PaymentMethodSpecUtil.createBitcoinMainChainPaymentMethodSpec().get(0);
+        PaymentMethodSpec<?> quoteSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(
+                FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ACH_TRANSFER), "USD");
+        Market market = createBtcFiatMarket();
+
+        MuSigContract contract = createContract(market, 111L, 222L, baseSpec, quoteSpec, 0, 850_000, hash((byte) 3, 32));
+        assertEquals(850_000, contract.getBurningmanSnapshotHeight());
+        assertArrayEquals(hash((byte) 3, 32), contract.getBurningmanSnapshotHash());
+        assertThrows(IllegalArgumentException.class,
+                () -> createContract(market, 111L, 222L, baseSpec, quoteSpec, 0, 0, hash((byte) 3, 32)));
+        assertThrows(IllegalArgumentException.class,
+                () -> createContract(market, 111L, 222L, baseSpec, quoteSpec, 0, -1, hash((byte) 3, 32)));
+        assertThrows(IllegalArgumentException.class,
+                () -> createContract(market, 111L, 222L, baseSpec, quoteSpec, 0, 850_000, hash((byte) 3, 31)));
+        assertThrows(IllegalArgumentException.class,
+                () -> createContract(market, 111L, 222L, baseSpec, quoteSpec, 0, 850_000, hash((byte) 3, 33)));
+    }
+
+    // INV-0008-01: the deposits come from the Bitcoin side, the base of BTC/fiat and the quote of
+    // altcoin/BTC markets.
+    @Test
+    void depositsUseTheBitcoinSideOnBothMarketTypes() {
+        PaymentMethodSpec<?> btcSpec = PaymentMethodSpecUtil.createBitcoinMainChainPaymentMethodSpec().get(0);
+        PaymentMethodSpec<?> usdSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(
+                FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ACH_TRANSFER), "USD");
+        PaymentMethodSpec<?> xmrSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(new CryptoPaymentMethod("XMR"), "XMR");
+        long expected = MuSigSecurityDeposits.computeDeposit(2_000_000L, 2_500);
+
+        MuSigContract btcFiat = createContract(createBtcFiatMarket(), 2_000_000L, 1_000_000L, btcSpec, usdSpec);
+        MuSigContract xmrBtc = createContract(createCryptoBtcMarket(), 50_000_000L, 2_000_000L, xmrSpec, btcSpec);
+
+        for (MuSigContract contract : List.of(btcFiat, xmrBtc)) {
+            assertEquals(expected, contract.getSecurityDeposits().getBuyerSecurityDeposit());
+            assertEquals(expected, contract.getSecurityDeposits().getSellerSecurityDeposit());
+        }
+    }
+
+    // A market without a Bitcoin leg has no sats to derive deposits and fees from.
+    @Test
+    void marketWithoutABitcoinLegHasNoDepositsOrFee() {
+        PaymentMethodSpec<?> xmrSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(new CryptoPaymentMethod("XMR"), "XMR");
+        PaymentMethodSpec<?> usdSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(
+                FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ACH_TRANSFER), "USD");
+        MuSigContract contract = createContract(new Market("XMR", "USD", "Monero", "US Dollar"),
+                2_000_000L, 1_000_000L, xmrSpec, usdSpec);
+
+        assertThrows(IllegalArgumentException.class, contract::getSecurityDeposits);
+        assertThrows(IllegalArgumentException.class, contract::getTradeFee);
+    }
+
+    // The dispute resolvers log the message; the market codes come from the peer's offer.
+    @Test
+    void refusalOfAMarketWithoutABitcoinLegCarriesNoLineBreakOfThePeer() {
+        PaymentMethodSpec<?> xmrSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(new CryptoPaymentMethod("XMR"), "XMR");
+        PaymentMethodSpec<?> usdSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(
+                FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ACH_TRANSFER), "USD");
+        MuSigContract contract = createContract(new Market("XMR", "USD\nX", "Monero", "US Dollar"),
+                2_000_000L, 1_000_000L, xmrSpec, usdSpec);
+
+        IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class, contract::getSecurityDeposits);
+        assertFalse(refusal.getMessage().contains("\n"));
+    }
+
+    private static byte[] hash(byte value, int length) {
+        byte[] bytes = new byte[length];
+        Arrays.fill(bytes, value);
+        return bytes;
+    }
+
     private MuSigContract createContract(Market market,
                                          long baseSideAmount,
                                          long quoteSideAmount,
@@ -204,6 +286,17 @@ class MuSigContractTest {
                                          PaymentMethodSpec<?> baseSpec,
                                          PaymentMethodSpec<?> quoteSpec,
                                          long marketPrice) {
+        return createContract(market, baseSideAmount, quoteSideAmount, baseSpec, quoteSpec, marketPrice, 1, new byte[32]);
+    }
+
+    private MuSigContract createContract(Market market,
+                                         long baseSideAmount,
+                                         long quoteSideAmount,
+                                         PaymentMethodSpec<?> baseSpec,
+                                         PaymentMethodSpec<?> quoteSpec,
+                                         long marketPrice,
+                                         int burningmanSnapshotHeight,
+                                         byte[] burningmanSnapshotHash) {
         PaymentMethodSpec<?> nonBtcPaymentMethodSpec = getNonBtcPaymentMethodSpec(market, baseSpec, quoteSpec);
         MuSigOffer offer = createOffer(market,
                 List.of(nonBtcPaymentMethodSpec.getPaymentMethod()),
@@ -218,7 +311,9 @@ class MuSigContractTest {
                 Optional.empty(),
                 Optional.empty(),
                 null,
-                marketPrice);
+                marketPrice,
+                burningmanSnapshotHeight,
+                burningmanSnapshotHash);
     }
 
     private PaymentMethodSpec<?> getNonBtcPaymentMethodSpec(Market market,

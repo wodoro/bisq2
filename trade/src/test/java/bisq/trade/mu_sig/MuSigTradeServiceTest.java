@@ -943,13 +943,16 @@ class MuSigTradeServiceTest {
                 List.of(paymentMethod), List.of(new CollateralOption(0.25, 0.25)), MuSigProtocol.VERSION);
         MuSigContract contract = new MuSigContract(System.currentTimeMillis(), offer, peerNetworkId, 100_000, 3_500_000,
                 PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod, market.getQuoteCurrencyCode()),
-                new byte[20], Optional.of(mediator), arbitrator, priceSpec, 0);
+                new byte[20], Optional.of(mediator), arbitrator, priceSpec, 0,
+                1,
+                new byte[32]);
         MuSigTrade initialTrade = new MuSigTrade(contract, isBuyer, false, identity, offer, peerNetworkId, myNetworkId);
         MuSigTrade trade = MuSigTrade.fromProto(initialTrade.toProto(false).toBuilder().setState(state.name()).build());
         trade.setProtocolVersion(MuSigProtocol.VERSION);
         MuSigMediationResult result = new MuSigMediationResult(ContractService.getContractHash(trade.getContract()),
                 MediationResultReason.OTHER, MediationPayoutDistributionType.CUSTOM_PAYOUT,
-                Optional.of(90_000L), Optional.of(60_000L), Optional.empty(), Optional.empty());
+                // The deposits are at the 50,000 sat floor, so the pot is 200,000 sat.
+                Optional.of(120_000L), Optional.of(80_000L), Optional.empty(), Optional.empty());
         trade.getTradeDispute().setMuSigMediationResult(result);
         trade.getTradeDispute().setMediationResultSignature(
                 MuSigMediationResultService.signMediationResult(result, mediatorKeyPair));

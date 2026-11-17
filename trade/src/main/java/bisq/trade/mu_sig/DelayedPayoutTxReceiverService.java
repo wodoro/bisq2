@@ -17,41 +17,65 @@
 
 package bisq.trade.mu_sig;
 
-import bisq.burningman.BurningmanData;
-import bisq.burningman.BurningmanService;
-import bisq.common.application.Service;
+import bisq.burningman.mu_sig.BurningmanReceiver;
+import bisq.burningman.mu_sig.BurningmanSnapshots;
 import bisq.trade.protobuf.ReceiverAddressAndAmount;
 import com.google.common.annotations.VisibleForTesting;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
-import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
-public class DelayedPayoutTxReceiverService implements Service {
+/**
+ * Computes the burningman receivers of the RedirectTx. This is the one production implementation;
+ * the Rust compute_receivers_from_shares is a test oracle. Its rules and constants are frozen per
+ * MuSigProtocol.VERSION (ADR-0007 D5, D6).
+ */
+public final class DelayedPayoutTxReceiverService {
+    // At most floor((40,000 - 444) / 172) receivers, so that a RedirectTx of any allowed output
+    // types stays within 40,000 wu and its output count fits in one byte (ADR-0007 D6).
+    public static final int MAX_REDIRECT_RECEIVERS = 229;
+    // The largest output count encoded as a one byte CompactSize.
+    static final int MAX_ONE_BYTE_COMPACT_SIZE = 252;
+    // The anchor output of the RedirectTx.
+    static final int NON_RECEIVER_OUTPUTS = 1;
+    // Value (8 bytes) and script length (1 byte) of an output, beside the scriptPubKey.
+    private static final int OUTPUT_OVERHEAD_BYTES = 9;
+    // Growth of the output count CompactSize from one to three bytes.
+    private static final int COMPACT_SIZE_GROWTH_BYTES = 2;
+    private static final int WITNESS_SCALE_FACTOR = 4;
+
     // Outputs paying less than this absolute satoshi amount are excluded:
     private static final long MIN_OUTPUT_AMOUNT = 1000;
     // Twice the cost (32 bytes) of a P2SH output -- outputs paying less than this weight-equivalent are excluded:
     private static final long MIN_OUTPUT_EQUIVALENT_WEIGHT = 256;
 
-    private static final Pattern P2SH_PATTERN = Pattern.compile("^[23][1-9A-HJ-NP-Za-km-z]{33,34}$");
-    private static final Pattern P2PKH_PATTERN = Pattern.compile("^[1mn][1-9A-HJ-NP-Za-km-z]{25,33}$");
-    private static final Pattern BECH32_PATTERN = Pattern.compile("^(?i)(?:bc|tb|bcrt)1([02-9ac-hj-np-z]{11,71})$");
-
-    private final BurningmanService burningmanService;
-
-    public DelayedPayoutTxReceiverService(BurningmanService burningmanService) {
-        this.burningmanService = burningmanService;
+    private DelayedPayoutTxReceiverService() {
     }
 
-    public static List<ReceiverAddressAndAmount> computeReceivers(List<BurningmanData> burningmanDataList,
+    /**
+     * @param receivers the usable receivers of the trade's burningman snapshot
+     * @throws IllegalArgumentException if no receiver can be included economically, or the included
+     *                                  shares sum below {@link BurningmanSnapshots#MIN_INCLUDED_SHARE_SUM}
+     */
+    public static List<ReceiverAddressAndAmount> computeReceivers(List<BurningmanReceiver> receivers,
                                                                   long availableAmountMsat,
                                                                   long feeRateSatPerKwu) {
-        // Sort the receivers by order of decreasing share size.
-        var sortedBM = new ArrayList<>(burningmanDataList);
-        sortedBM.sort(Comparator.comparingDouble(BurningmanData::getCappedBurnAmountShare).reversed());
+        return computeReceivers(receivers, availableAmountMsat, feeRateSatPerKwu,
+                MAX_REDIRECT_RECEIVERS, BurningmanSnapshots.MIN_INCLUDED_SHARE_SUM);
+    }
+
+    @VisibleForTesting
+    static List<ReceiverAddressAndAmount> computeReceivers(List<BurningmanReceiver> receivers,
+                                                           long availableAmountMsat,
+                                                           long feeRateSatPerKwu,
+                                                           int maxReceivers,
+                                                           double minIncludedShareSum) {
+        // The total order of ADR-0007 D4 (share descending, then scriptPubKey bytes) makes the
+        // result independent of the input order.
+        var sortedBM = new ArrayList<>(receivers);
+        sortedBM.sort(BurningmanSnapshots.COMPUTATION_ORDER);
 
         // Compute the total to receive after subtracting the tx fee, and which receivers can be economically included.
         long minOutputAmount = minOutputAmount(feeRateSatPerKwu);
@@ -59,10 +83,13 @@ public class DelayedPayoutTxReceiverService implements Service {
         double totalShare = 0.0;
         int numReceivers = 0;
         for (var bm : sortedBM) {
-            double newTotalShare = totalShare + bm.getCappedBurnAmountShare();
-            long newTotalToReceiveMsat = totalToReceiveMsat - outputCostMsat(bm.getReceiverAddress(), numReceivers, feeRateSatPerKwu);
+            if (numReceivers == maxReceivers) {
+                break;
+            }
+            double newTotalShare = totalShare + bm.getShare();
+            long newTotalToReceiveMsat = totalToReceiveMsat - outputCostMsat(bm.getScriptPubKey().length, numReceivers, feeRateSatPerKwu);
             long newTotalToReceive = newTotalToReceiveMsat / 1000;
-            long outputAmount = Math.round(newTotalToReceive * (bm.getCappedBurnAmountShare() / newTotalShare));
+            long outputAmount = Math.round(newTotalToReceive * (bm.getShare() / newTotalShare));
             if (outputAmount < minOutputAmount) {
                 // No further receivers with this share size or smaller can be economically added.
                 break;
@@ -80,13 +107,19 @@ public class DelayedPayoutTxReceiverService implements Service {
             throw new IllegalArgumentException("Could not economically include any receivers: " +
                     "availableAmountMsat=" + availableAmountMsat + ", feeRateSatPerKwu=" + feeRateSatPerKwu);
         }
+        if (totalShare < minIncludedShareSum) {
+            // Renormalising over too few receivers would hand them more than share / bound (ADR-0007 D7).
+            throw new IllegalArgumentException("The included receivers hold only " + totalShare
+                    + " of the shares, below the bound " + minIncludedShareSum + ": availableAmountMsat="
+                    + availableAmountMsat + ", feeRateSatPerKwu=" + feeRateSatPerKwu);
+        }
 
         // Convert the included shares into absolute satoshi amounts, subject to rounding errors.
         double finalTotalShare = totalShare;
         long totalToReceive = totalToReceiveMsat / 1000;
         long[] outputAmounts = sortedBM.stream()
                 .limit(numReceivers)
-                .mapToLong(bm -> Math.round(totalToReceive * (bm.getCappedBurnAmountShare() / finalTotalShare)))
+                .mapToLong(bm -> Math.round(totalToReceive * (bm.getShare() / finalTotalShare)))
                 .toArray();
 
         // Correct any slight total overpayment/underpayment to the receivers (likely just a few satoshis), by
@@ -100,33 +133,32 @@ public class DelayedPayoutTxReceiverService implements Service {
         }
         return IntStream.range(0, numReceivers)
                 .mapToObj(i -> ReceiverAddressAndAmount.newBuilder()
-                        .setAddress(sortedBM.get(i).getReceiverAddress())
+                        .setAddress(sortedBM.get(i).getAddress())
                         .setAmount(outputAmounts[i])
                         .build())
                 .toList();
     }
 
-    private static long minOutputAmount(long feeRateSatPerKwu) {
+    @VisibleForTesting
+    static long minOutputAmount(long feeRateSatPerKwu) {
         return Math.max(MIN_OUTPUT_AMOUNT, (MIN_OUTPUT_EQUIVALENT_WEIGHT * feeRateSatPerKwu + 999) / 1000);
     }
 
-    private static long outputCostMsat(String address, int index, long feeRateSatPerKwu) {
-        int weight = 4 * (scriptPubKeyLength(address) + (index == 251 ? 11 : 9));
-        return weight * feeRateSatPerKwu;
+    /**
+     * The fee cost of the receiver output at the zero-based index. The output that takes the output
+     * count past {@link #MAX_ONE_BYTE_COMPACT_SIZE} also pays for the longer count.
+     */
+    @VisibleForTesting
+    static long outputCostMsat(int scriptPubKeyLength, int index, long feeRateSatPerKwu) {
+        return outputWeight(scriptPubKeyLength, index, NON_RECEIVER_OUTPUTS) * feeRateSatPerKwu;
     }
 
     @VisibleForTesting
-    static int scriptPubKeyLength(String address) {
-        var matcher = BECH32_PATTERN.matcher(address);
-        if (matcher.matches()) {
-            return matcher.group(1).length() * 5 / 8 - 2;
+    static int outputWeight(int scriptPubKeyLength, int index, int nonReceiverOutputs) {
+        int bytes = scriptPubKeyLength + OUTPUT_OVERHEAD_BYTES;
+        if (index == MAX_ONE_BYTE_COMPACT_SIZE - nonReceiverOutputs) {
+            bytes += COMPACT_SIZE_GROWTH_BYTES;
         }
-        if (P2SH_PATTERN.matcher(address).matches()) {
-            return 23;
-        }
-        if (P2PKH_PATTERN.matcher(address).matches()) {
-            return 25;
-        }
-        throw new IllegalArgumentException("Unrecognized address type: " + address);
+        return WITNESS_SCALE_FACTOR * bytes;
     }
 }

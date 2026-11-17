@@ -20,7 +20,6 @@ package bisq.desktop.main.content.mu_sig.trade.pending.trade_details;
 import bisq.account.accounts.AccountPayload;
 import bisq.bonded_roles.explorer.ExplorerService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
-import bisq.common.monetary.Monetary;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.Browser;
@@ -28,6 +27,7 @@ import bisq.desktop.common.utils.ClipboardUtil;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.InitWithDataController;
 import bisq.desktop.common.view.NavigationController;
+import bisq.desktop.main.content.mu_sig.MuSigTradeFeeDisplay;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.desktop.overlay.OverlayController;
 import bisq.i18n.Res;
@@ -142,9 +142,10 @@ public class MuSigTradeDetailsController extends NavigationController implements
 
         model.setSecurityDepositInfo(createSecurityDepositInfo(contract));
 
-        // todo: set real fee amount and percent once we have that information, for now we set it to N/A
-        model.setFeeAmount(Res.get("data.na"));
-        model.setFeePercent(Res.get("data.na"));
+        // My own trade fee, from the rule the DepositTx pays.
+        long btcSideAmount = contract.getBtcSideAmount();
+        model.setFeeAmount(MuSigTradeFeeDisplay.formatFee(contract.getOffer(), btcSideAmount, trade.isMaker()));
+        model.setFeePercent(MuSigTradeFeeDisplay.formatFeeAsPercent(contract.getOffer(), btcSideAmount, trade.isMaker()));
     }
 
     @Override
@@ -181,10 +182,12 @@ public class MuSigTradeDetailsController extends NavigationController implements
     private static MuSigTradeDetailsModel.SecurityDepositInfo createSecurityDepositInfo(MuSigContract contract) {
         double percent = OfferOptionUtil.findSymmetricSecurityDepositPercent(contract.getOffer().getOfferOptions())
                 .orElseThrow(() -> new IllegalArgumentException("CollateralOption must be present"));
-        Monetary btcAmount = OfferAmountUtil.calculateSecurityDepositAsBTC(MuSigTradeUtils.getBtcSideMonetary(contract), percent);
+        String btcAmount = OfferAmountUtil.findSecurityDepositAsBTC(MuSigTradeUtils.getBtcSideMonetary(contract), percent)
+                .map(OfferAmountFormatter::formatDepositAmountAsBTC)
+                .orElseGet(() -> Res.get("data.na"));
         return new MuSigTradeDetailsModel.SecurityDepositInfo(
                 PercentageFormatter.formatToPercentWithSymbol(percent, 0),
-                OfferAmountFormatter.formatDepositAmountAsBTC(btcAmount));
+                btcAmount);
     }
 }
 

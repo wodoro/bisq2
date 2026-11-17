@@ -22,6 +22,7 @@ import bisq.account.payment_method.PaymentMethodSpecFormatter;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.market.Market;
 import bisq.common.monetary.PriceQuote;
+import bisq.common.util.StringUtils;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.view.InitWithDataController;
 import bisq.desktop.overlay.OverlayController;
@@ -158,7 +159,7 @@ public class MuSigOfferDetailsController implements InitWithDataController<MuSig
 
         Optional<SecurityDepositInfo> securityDepositInfo = createSecurityDepositInfo(muSigOffer, offerAmounts);
         if (securityDepositInfo.isEmpty()) {
-            log.warn("SecurityDepositInfo could not be created for offerId={}", muSigOffer.getId());
+            log.warn("SecurityDepositInfo could not be created for offerId={}", StringUtils.sanitizeForLog(muSigOffer.getId()));
             model.setSecurityDeposit(Res.get("data.na"));
         } else {
             SecurityDepositInfo deposit = securityDepositInfo.get();

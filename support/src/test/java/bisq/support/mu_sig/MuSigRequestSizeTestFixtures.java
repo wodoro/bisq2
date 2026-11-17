@@ -201,7 +201,9 @@ public final class MuSigRequestSizeTestFixtures {
                 mediator,
                 arbitrator,
                 new MarketPriceSpec(),
-                0);
+                0,
+                1,
+                new byte[32]);
     }
 
     private static AccountPayload<?> createNationalBankPayload(String id,

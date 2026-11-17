@@ -17,6 +17,10 @@
 
 package bisq.offer.mu_sig.use_case.create_offer.amount.limits;
 
+import bisq.account.accounts.Account;
+import bisq.account.payment_method.PaymentMethod;
+import bisq.account.payment_method.PaymentRail;
+import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.application.LifecycleScope;
 import bisq.common.market.Market;
@@ -26,30 +30,37 @@ import bisq.common.monetary.TradeAmount;
 import bisq.common.observable.Observable;
 import bisq.common.observable.ReadOnlyObservable;
 import bisq.offer.Direction;
+import bisq.offer.mu_sig.MuSigTradeAmountLimitsPolicy;
 import bisq.offer.mu_sig.use_case.create_offer.direction.DirectionSelection;
 import bisq.offer.mu_sig.use_case.create_offer.market.MarketSelection;
+import bisq.offer.mu_sig.use_case.create_offer.payment_method.PaymentMethodSelection;
 import bisq.offer.mu_sig.use_case.create_offer.price.PriceSelection;
 
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
 public class UserSpecificAmountLimitsProvider extends LifecycleScope {
-    private static final long USER_SPECIFIC_LIMIT_IN_USD = 4000;
-
     private final MarketPriceService marketPriceService;
     private final MarketSelection marketSelection;
     private final DirectionSelection directionSelection;
+    private final PaymentMethodSelection paymentMethodSelection;
     private final PriceSelection priceSelection;
     private final Observable<Optional<TradeAmount>> tradeAmountLimit = new Observable<>(Optional.empty());
 
     UserSpecificAmountLimitsProvider(MarketPriceService marketPriceService,
                                      MarketSelection marketSelection,
                                      DirectionSelection directionSelection,
+                                     PaymentMethodSelection paymentMethodSelection,
                                      PriceSelection priceSelection) {
         this.marketPriceService = checkNotNull(marketPriceService, "marketPriceService must not be null");
         this.marketSelection = marketSelection;
         this.directionSelection = directionSelection;
+        this.paymentMethodSelection = paymentMethodSelection;
         this.priceSelection = priceSelection;
     }
 
@@ -71,6 +82,10 @@ public class UserSpecificAmountLimitsProvider extends LifecycleScope {
                 update(marketSelection.getMarket(),
                         direction,
                         priceSelection.getPriceQuote())));
+        addDisposable(paymentMethodSelection.accountByPaymentMethodObservable().addObserver(() ->
+                update(marketSelection.getMarket(),
+                        directionSelection.getDisplayDirection(),
+                        priceSelection.getPriceQuote())));
         addDisposable(priceSelection.addPriceQuoteListener(priceQuote ->
                 update(marketSelection.getMarket(),
                         directionSelection.getDisplayDirection(),
@@ -88,9 +103,31 @@ public class UserSpecificAmountLimitsProvider extends LifecycleScope {
                 priceSelection.getPriceQuote());
     }
 
-    //todo
-    public static Fiat getUserSpecificLimitInUsd() {
-        return Fiat.fromFaceValue(USER_SPECIFIC_LIMIT_IN_USD, "USD");
+    /**
+     * The BTC buyer's limit without an attested account age: the new-user tier of the most
+     * restrictive given rail. Without a rail it is the tier of the most restrictive fiat rail, so a
+     * missing input never raises the limit (ADR-0008 D4).
+     */
+    public static Fiat getUserSpecificLimitInUsd(Collection<? extends PaymentRail> paymentRails) {
+        Collection<? extends PaymentRail> rails = paymentRails.isEmpty()
+                ? Arrays.asList(FiatPaymentRail.values())
+                : paymentRails;
+        return rails.stream()
+                .map(MuSigTradeAmountLimitsPolicy::getNewUserLimitInUsd)
+                .min(Comparator.comparingLong(Fiat::getValue))
+                .orElseThrow();
+    }
+
+    private List<PaymentRail> getSelectedPaymentRails() {
+        var accountByPaymentMethod = paymentMethodSelection.getAccountByPaymentMethod();
+        if (accountByPaymentMethod == null) {
+            return List.of();
+        }
+        return accountByPaymentMethod.values().stream()
+                .map(Account::getPaymentMethod)
+                .map(PaymentMethod::getPaymentRail)
+                .map(PaymentRail.class::cast)
+                .toList();
     }
 
 
@@ -118,7 +155,7 @@ public class UserSpecificAmountLimitsProvider extends LifecycleScope {
         // A missing rate retains the previous converted output instead of throwing inside a map
         // observer.
         resolvedRates.ifPresent(rates -> {
-            Fiat userSpecificLimitInUsd = getUserSpecificLimitInUsd();
+            Fiat userSpecificLimitInUsd = getUserSpecificLimitInUsd(getSelectedPaymentRails());
             TradeAmount limit = TradeAmountLimitUtils.toTradeAmountLimit(rates, market, priceQuote, userSpecificLimitInUsd);
             tradeAmountLimit.set(Optional.of(limit));
             outputMarket = market;

@@ -21,6 +21,8 @@ import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.protocol_type.TradeProtocolType;
 import bisq.bonded_roles.market_price.MarketPrice;
 import bisq.bonded_roles.market_price.MarketPriceService;
+import bisq.burningman.mu_sig.BurningmanSnapshot;
+import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
 import bisq.common.application.DevMode;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
@@ -37,6 +39,8 @@ import bisq.contract.TradeId;
 import bisq.network.identity.NetworkId;
 import bisq.offer.amount.spec.AmountSpecUtil;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferPolicy;
+import bisq.offer.mu_sig.MuSigReleasePhase;
 import bisq.offer.mu_sig.MuSigTradeAmountLimitsPolicy;
 import bisq.offer.mu_sig.MyMuSigOffersService;
 import bisq.offer.price.PriceUtil;
@@ -47,9 +51,12 @@ import bisq.offer.price.spec.PriceSpec;
 import bisq.settings.SettingsService;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigDepositParams;
+import bisq.trade.mu_sig.MuSigFeeRateProvider;
 import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
+import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
 import lombok.extern.slf4j.Slf4j;
@@ -76,6 +83,40 @@ public final class MuSigTakeOfferRequestValidator {
     private static final long MAX_BITCOIN_SUPPLY_SATS = 2_100_000_000_000_000L;
 
     private MuSigTakeOfferRequestValidator() {
+    }
+
+    /**
+     * The fee schedule, the deposit rule and the receiver rules are frozen per protocol version, so a
+     * take request of another version is refused before any trade or musigd call (INV-0007-09).
+     */
+    public static void validateProtocolVersion(SetupTradeMessage_A message) {
+        if (!MuSigProtocol.VERSION.equals(message.getProtocolVersion())) {
+            log.warn("Rejecting the MuSig take offer request before trade creation: protocol version {} is not {}",
+                    StringUtils.sanitizeForLog(message.getProtocolVersion()), MuSigProtocol.VERSION);
+            throw new TradeProtocolException(
+                    "The maker has rejected the take offer request because it uses another MuSig protocol version.",
+                    TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH);
+        }
+    }
+
+    /**
+     * The maker accepts the taker's snapshot only if it holds the same usable list at that height and
+     * the height is one of its two newest usable heights (ADR-0007 D5). A mismatch is an expected race,
+     * so it carries its own reason the taker can retry on.
+     *
+     * @return the maker's copy of the snapshot, which the trade keeps
+     */
+    public static BurningmanSnapshot validateBurningmanSnapshot(MuSigBurningmanSnapshotService snapshotService,
+                                                                MuSigContract contract) {
+        int height = contract.getBurningmanSnapshotHeight();
+        return snapshotService.findAcceptableSnapshot(height, contract.getBurningmanSnapshotHash())
+                .orElseThrow(() -> {
+                    log.warn("Rejecting the MuSig take offer request before trade creation: the burningman snapshot "
+                            + "at height {} is not one of the maker's accepted snapshots", height);
+                    return new TradeProtocolException(
+                            "The maker has rejected the take offer request because the burningman data of the traders differ.",
+                            TradeProtocolFailure.BURNINGMAN_SNAPSHOT_NOT_ACCEPTED);
+                });
     }
 
     public static void validateIdentity(ContractService contractService, SetupTradeMessage_A message) {
@@ -163,9 +204,23 @@ public final class MuSigTakeOfferRequestValidator {
                                          MuSigTraderMediationService mediationService,
                                          MuSigTraderArbitrationService arbitrationService,
                                          SetupTradeMessage_A message) {
+        validateEconomics(marketPriceService, settingsService, mediationService, arbitrationService, message,
+                MuSigReleasePhase.current());
+    }
+
+    static void validateEconomics(MarketPriceService marketPriceService,
+                                  SettingsService settingsService,
+                                  MuSigTraderMediationService mediationService,
+                                  MuSigTraderArbitrationService arbitrationService,
+                                  SetupTradeMessage_A message,
+                                  MuSigReleasePhase phase) {
         MuSigContract contract = message.getContract();
         MuSigOffer offer = contract.getOffer();
         Market market = offer.getMarket();
+        Optional<MuSigOfferPolicy.Rejection> policyRejection = MuSigOfferPolicy.findRejection(offer, phase);
+        if (policyRejection.isPresent()) {
+            throw reject("The offer is not allowed in this release. rejection=" + policyRejection.get());
+        }
         // The taker-chosen take date drives the trade id and UI time; allow the same clock-skew
         // window as generic network dates, but not an older backdate.
         if (contract.getTakeOfferDate() + TWO_HOURS < offer.getDate()) {
@@ -191,7 +246,8 @@ public final class MuSigTakeOfferRequestValidator {
         }
         boolean specIsBaseSide = validateAmountSpecMembership(offer, baseSideAmount, quoteSideAmount);
         validatePriceTolerance(marketPriceService, settingsService, offer, specIsBaseSide, baseSideAmount, quoteSideAmount);
-        validateUsdLimits(marketPriceService, contract, market, baseSideAmount, quoteSideAmount);
+        validateUsdLimits(marketPriceService, contract, market, baseSideAmount, quoteSideAmount, phase);
+        validateDepositParams(contract);
         validateDisputeAgents(mediationService, arbitrationService, contract, offer);
     }
 
@@ -255,10 +311,8 @@ public final class MuSigTakeOfferRequestValidator {
 
     // The side not pinned by the amount spec must be consistent with the offer's price spec
     // resolved at the maker's current market price, within the maker's configured tolerance.
-    // Whether a deviation is adverse depends on whether the maker gives or receives the derived
-    // asset. Offer.direction is the maker's raw BASE-currency direction (getDisplayDirection is
-    // the one that mirrors it for BTC-quote markets), so it is exactly whether the maker buys the
-    // base side - no market-dependent flip.
+    // The bound is symmetric, so the offer direction does not matter here. (Offer.direction is the
+    // Bitcoin-side direction on every market; see Direction.displayDirectionToOfferDirection.)
     private static void validatePriceTolerance(MarketPriceService marketPriceService,
                                                SettingsService settingsService,
                                                MuSigOffer offer,
@@ -332,7 +386,8 @@ public final class MuSigTakeOfferRequestValidator {
                                           MuSigContract contract,
                                           Market market,
                                           long baseSideAmount,
-                                          long quoteSideAmount) {
+                                          long quoteSideAmount,
+                                          MuSigReleasePhase phase) {
         long btcSideValue = market.isBaseCurrencyBitcoin() ? baseSideAmount : quoteSideAmount;
         if (btcSideValue > MAX_BITCOIN_SUPPLY_SATS) {
             throw reject("The Bitcoin-side amount exceeds the total supply. sats=" + btcSideValue);
@@ -371,10 +426,20 @@ public final class MuSigTakeOfferRequestValidator {
                 ? contract.getQuoteSidePaymentMethodSpec()
                 : contract.getBaseSidePaymentMethodSpec();
         Fiat railLimit = MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(
-                nonBtcSideSpec.getPaymentMethod().getPaymentRail());
+                nonBtcSideSpec.getPaymentMethod().getPaymentRail(), phase);
         if (cappedUsd.compareTo(BigDecimal.valueOf(railLimit.getValue())) > 0) {
             throw reject("The trade amount exceeds the payment rail's limit. usd=" + cappedUsd.toPlainString()
                     + ", limit=" + railLimit.getValue());
+        }
+    }
+
+    // The setup guard and the SwapTx coverage rule (ADR-0007 D2, ADR-0008 D2), before any trade
+    // or key exists.
+    private static void validateDepositParams(MuSigContract contract) {
+        try {
+            MuSigDepositParams.fromContract(contract).checkSwapTxCoverage(MuSigFeeRateProvider.getPreparedTxFeeRate());
+        } catch (IllegalArgumentException e) {
+            throw reject("The contract amounts cannot start a trade: " + e.getMessage());
         }
     }
 

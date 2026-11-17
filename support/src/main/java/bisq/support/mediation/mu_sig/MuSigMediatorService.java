@@ -238,7 +238,7 @@ public class MuSigMediatorService extends RateLimitedPersistenceClient<MuSigMedi
                 "MuSigMediationResult contractHash does not match contract");
         Optional<MuSigMediationPayoutResolver.PayoutContext> optionalPayoutContext =
                 MuSigMediationPayoutResolver.createPayoutContext(contract);
-        checkArgument(optionalPayoutContext.isPresent(), "CollateralOption not found for MuSigContract");
+        checkArgument(optionalPayoutContext.isPresent(), "MuSigContract has no valid security deposits");
         MuSigMediationPayoutResolver.PayoutContext payoutContext = optionalPayoutContext.orElseThrow();
         MuSigMediationPayoutResolver.checkPayoutAmounts(
                 muSigMediationResult.getMediationPayoutDistributionType(),

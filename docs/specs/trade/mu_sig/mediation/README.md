@@ -11,9 +11,9 @@ party-level persistence, and FSM integration. It also provides a guarded `Custom
 from `CUSTOM_PAYOUT_SIGNED` to `CUSTOM_PAYOUT_CLOSED_TRADE`. After either local signing or peer-PSBT processing, Java
 emits the internal finalization event when both partial PSBTs exist and their claimed transaction IDs match.
 
-The current implementation also temporarily omits the returned-payout upper-bound checks because trade setup still
-passes fixed 30,000-sat security deposits to the MuSig service instead of the contract's collateral amounts. This
-prerequisite must be corrected before the checks are restored and the settlement is safe to finalize.
+Trade setup, the mediator and the arbitrator derive both security deposits from one rule,
+`MuSigSecurityDeposits.compute` (ADR-0008 D3), so the escrow that the MuSig service splits equals the mediator's payout
+pool. Java therefore rejects a returned payout that is larger than its proposed gross payout.
 
 Custom signing is gated on the `DEPOSIT_TX_CONFIRMED` trade state, but automatic confirmation observation is disabled in
 the current development implementation. The state is currently reached through the existing development skip action.

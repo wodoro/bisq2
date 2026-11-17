@@ -24,7 +24,9 @@ import bisq.common.monetary.Monetary;
 import bisq.common.monetary.PriceQuote;
 import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
+import bisq.offer.mu_sig.MuSigSecurityDeposits;
 import org.junit.jupiter.api.Test;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -41,9 +43,41 @@ public class OfferAmountUtilTest {
 
     @Test
     void calculateSecurityDepositAsBTCRoundsHalfUp() {
+        Monetary input = Coin.asBtcFromValue(1_000_001L);
+        Monetary deposit = OfferAmountUtil.calculateSecurityDepositAsBTC(input, 0.5);
+        assertEquals(500_001L, deposit.getValue());
+    }
+
+    @Test
+    void calculateSecurityDepositAsBTCAppliesTheProtocolFloor() {
         Monetary input = Coin.asBtcFromValue(3L);
         Monetary deposit = OfferAmountUtil.calculateSecurityDepositAsBTC(input, 0.5);
-        assertEquals(2L, deposit.getValue());
+        assertEquals(MuSigSecurityDeposits.MIN_DEPOSIT_SATS, deposit.getValue());
+    }
+
+    @Test
+    void calculateSecurityDepositAsBTCRejectsAFractionBetweenBasisPoints() {
+        Monetary input = Coin.asBtcFromValue(100_000_000L);
+        assertThrows(IllegalArgumentException.class, () ->
+                OfferAmountUtil.calculateSecurityDepositAsBTC(input, 0.123456));
+    }
+
+    // Views of peer data show no deposit instead of failing on a value the rule refuses.
+    @Test
+    void findSecurityDepositAsBTCIsEmptyForValuesTheRuleRefuses() {
+        Monetary input = Coin.asBtcFromValue(100_000_000L);
+        for (double fraction : new double[]{0.123456, Double.NaN, Double.POSITIVE_INFINITY, -0.25, 1.5}) {
+            assertEquals(Optional.empty(), OfferAmountUtil.findSecurityDepositAsBTC(input, fraction));
+        }
+        assertEquals(Optional.empty(), OfferAmountUtil.findSecurityDepositAsBTC(Fiat.fromValue(10_000L, "USD"), 0.25));
+        assertEquals(Optional.empty(), OfferAmountUtil.findSecurityDepositAsBTC(Coin.asBtcFromValue(-1L), 0.25));
+        assertEquals(Optional.of(OfferAmountUtil.calculateSecurityDepositAsBTC(input, 0.25)),
+                OfferAmountUtil.findSecurityDepositAsBTC(input, 0.25));
+
+        Market market = new Market("XMR", "BTC", "Monero", "Bitcoin");
+        Monetary xmr = Coin.fromValue(10_000_000_000L, "XMR");
+        assertEquals(Optional.of(OfferAmountUtil.calculateSecurityDepositAsBTC(market, xmr, input, 0.25)),
+                OfferAmountUtil.findSecurityDepositAsBTC(market, xmr, input, 0.25));
     }
 
     @Test

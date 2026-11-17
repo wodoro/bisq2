@@ -22,6 +22,7 @@ import bisq.common.proto.ProtoResolver;
 import bisq.common.proto.ProtobufUtils;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.proto.UnresolvableProtobufMessageException;
+import bisq.common.util.StringUtils;
 import bisq.persistence.PersistableStore;
 import com.google.protobuf.InvalidProtocolBufferException;
 import lombok.AccessLevel;
@@ -58,10 +59,14 @@ final class MuSigMediatorStore implements PersistableStore<MuSigMediatorStore> {
     public static MuSigMediatorStore fromProto(bisq.support.protobuf.MuSigMediatorStore proto)
             throws UnresolvableProtobufException {
         try {
-            return new MuSigMediatorStore(ProtobufUtils.fromProtoStreamSkippingInvalid(
+            // The next write drops a case that cannot be read, so its trade id is logged.
+            Set<MuSigMediationCase> cases = ProtobufUtils.fromProtoStreamSkippingInvalid(
                             proto.getMuSigMediationCasesList(),
-                            MuSigMediationCase::fromProto)
-                    .collect(Collectors.toSet()));
+                            MuSigMediationCase::fromProto,
+                            skipped -> log.warn("Stored MuSig case of trade {} cannot be read and is not loaded",
+                                    StringUtils.sanitizeForLog(skipped.getMuSigMediationRequest().getTradeId())))
+                    .collect(Collectors.toSet());
+            return new MuSigMediatorStore(cases);
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }

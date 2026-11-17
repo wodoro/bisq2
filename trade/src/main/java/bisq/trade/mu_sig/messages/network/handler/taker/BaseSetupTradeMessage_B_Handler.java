@@ -36,10 +36,10 @@ import bisq.trade.mu_sig.messages.network.handler.PartialSignaturesRequestUtil;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.NonceShares;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PubKeyShares;
+import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import bisq.trade.protobuf.NonceSharesRequest;
 import bisq.trade.protobuf.PartialSignaturesRequest;
-import com.google.protobuf.ByteString;
 import lombok.extern.slf4j.Slf4j;
 
 import static com.google.common.base.Preconditions.checkArgument;
@@ -58,6 +58,7 @@ public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageH
 
     @Override
     protected void verify(SetupTradeMessage_B message) {
+        MuSigProtocol.verifyPeersVersion(message.getProtocolVersion());
         MuSigContract peersContract = message.getContract();
         ContractSignatureData peersContractSignatureData = message.getContractSignatureData();
         MuSigContract myContract = trade.getContract();
@@ -80,18 +81,7 @@ public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageH
             MuSigContract peersContract = message.getContract(); //todo needed?
             peersContractSignatureData = message.getContractSignatureData();
 
-            NonceSharesRequest nonceSharesRequest = NonceSharesRequest.newBuilder()
-                    .setTradeId(trade.getId())
-                    .setBuyerOutputPeersPubKeyShare(ByteString.copyFrom(peersPubKeyShares.getBuyerOutputPubKeyShare()))
-                    .setSellerOutputPeersPubKeyShare(ByteString.copyFrom(peersPubKeyShares.getSellerOutputPubKeyShare()))
-                    .setPeersMultisigScriptKey(ByteString.copyFrom(peersPubKeyShares.getMultisigScriptKey()))
-                    .setDepositTxFeeRate(NonceSharesRequestUtil.getDepositTxFeeRate())
-                    .setPreparedTxFeeRate(NonceSharesRequestUtil.getPreparedTxFeeRate())
-                    .setTradeAmount(NonceSharesRequestUtil.getTradeAmount(trade))
-                    .setBuyersSecurityDeposit(NonceSharesRequestUtil.getBuyerSecurityDeposit())
-                    .setSellersSecurityDeposit(NonceSharesRequestUtil.getSellersSecurityDeposit())
-                    .setTradeFeeReceiver(NonceSharesRequestUtil.getTradeFeeReceiver())
-                    .build();
+            NonceSharesRequest nonceSharesRequest = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares);
             myNonceSharesMessage = NonceSharesMessage.fromProto(blockingStub.getNonceShares(nonceSharesRequest));
             long redirectionAmountMsat = myNonceSharesMessage.getRedirectionAmountMsat();
 
@@ -99,7 +89,7 @@ public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageH
             PartialSignaturesRequest partialSignaturesRequest = PartialSignaturesRequest.newBuilder()
                     .setTradeId(trade.getId())
                     .setPeersNonceShares(peersNonceSharesMessage.toProto(true))
-                    .addAllRedirectionReceivers(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(redirectionAmountMsat))
+                    .addAllRedirectionReceivers(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(trade, redirectionAmountMsat))
                     .build();
             myPartialSignaturesMessage = PartialSignaturesMessage.fromProto(blockingStub.getPartialSignatures(partialSignaturesRequest));
         } catch (UnresolvableProtobufException e) {

@@ -20,7 +20,6 @@ package bisq.offer.mu_sig.use_case.create_offer.amount.limits;
 import bisq.account.accounts.Account;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentRail;
-import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.application.LifecycleScope;
 import bisq.common.market.Market;
@@ -29,6 +28,7 @@ import bisq.common.monetary.PriceQuote;
 import bisq.common.monetary.TradeAmount;
 import bisq.common.observable.Observable;
 import bisq.common.observable.ReadOnlyObservable;
+import bisq.offer.mu_sig.MuSigTradeAmountLimitsPolicy;
 import bisq.offer.mu_sig.use_case.create_offer.market.MarketSelection;
 import bisq.offer.mu_sig.use_case.create_offer.payment_method.PaymentMethodSelection;
 import bisq.offer.mu_sig.use_case.create_offer.price.PriceSelection;
@@ -42,7 +42,7 @@ import java.util.Optional;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 public class PaymentMethodBasedAmountLimitsProvider extends LifecycleScope {
-    private final Observable<Fiat> amountLimitInUsd = new Observable<>(AbsoluteAmountLimitsProvider.MAX_TRADE_AMOUNT_IN_USD); //todo remove
+    private final Observable<Fiat> amountLimitInUsd = new Observable<>(MuSigTradeAmountLimitsPolicy.getMaxUsdTradeAmount()); //todo remove
     private final Observable<TradeAmount> tradeAmountLimit = new Observable<>();
 
     private final MarketPriceService marketPriceService;
@@ -172,20 +172,11 @@ public class PaymentMethodBasedAmountLimitsProvider extends LifecycleScope {
                 .map(PaymentRail.class::cast)
                 .min(Comparator.comparing(PaymentMethodBasedAmountLimitsProvider::evaluateLimitInUsd))
                 .map(PaymentMethodBasedAmountLimitsProvider::evaluateLimitInUsd)
-                .orElse(AbsoluteAmountLimitsProvider.MAX_TRADE_AMOUNT_IN_USD);
+                .orElse(MuSigTradeAmountLimitsPolicy.getMaxUsdTradeAmount());
     }
 
     public static Fiat evaluateLimitInUsd(PaymentRail paymentRail) {
         checkNotNull(paymentRail, "paymentRail must not be null");
-        Fiat maxTradeLimitByProtocol = AbsoluteAmountLimitsProvider.MAX_TRADE_AMOUNT_IN_USD;
-        if (paymentRail instanceof FiatPaymentRail fiatPaymentRail) {
-            return switch (fiatPaymentRail.getChargebackRisk()) {
-                case VERY_LOW -> maxTradeLimitByProtocol;
-                case LOW -> maxTradeLimitByProtocol.multiply(0.8);
-                case MEDIUM -> maxTradeLimitByProtocol.multiply(0.65);
-                case MODERATE -> maxTradeLimitByProtocol.multiply(0.5);
-            };
-        }
-        return maxTradeLimitByProtocol;
+        return MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(paymentRail);
     }
 }

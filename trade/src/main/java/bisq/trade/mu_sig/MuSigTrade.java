@@ -17,6 +17,7 @@
 
 package bisq.trade.mu_sig;
 
+import bisq.burningman.mu_sig.BurningmanSnapshot;
 import bisq.common.fsm.Event;
 import bisq.common.market.Market;
 import bisq.common.observable.Observable;
@@ -44,6 +45,8 @@ import java.util.Set;
 
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.DEPOSIT_TX_CONFIRMED;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.INIT;
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
 
 @Slf4j
 @ToString(callSuper = true)
@@ -59,6 +62,9 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
     @Getter
     private Optional<Long> tradeCompletedDate = Optional.empty();
     private MuSigTradeDispute tradeDispute = new MuSigTradeDispute();
+    // The snapshot named in the contract, fixed at take time and kept for the whole trade
+    // (ADR-0007 D5), so that a newer oracle list never changes the trade's receivers.
+    private volatile Optional<BurningmanSnapshot> burningmanSnapshot = Optional.empty();
 
     public MuSigTrade(MuSigContract contract,
                       boolean isBuyer,
@@ -114,6 +120,7 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
         Optional.ofNullable(depositTxId.get()).ifPresent(builder::setDepositTxId);
         tradeCompletedDate.ifPresent(builder::setTradeCompletedDate);
         builder.setTradeDispute(tradeDispute.toProto(serializeForHash));
+        burningmanSnapshot.ifPresent(snapshot -> builder.setBurningmanSnapshot(snapshot.toProto(serializeForHash)));
         return builder;
     }
 
@@ -161,10 +168,31 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
                 trade.setTradeDispute(MuSigTradeDispute.fromProto(muSigTradeProto.getTradeDispute()));
             }
 
+            if (muSigTradeProto.hasBurningmanSnapshot()) {
+                trade.setBurningmanSnapshot(BurningmanSnapshot.fromProto(muSigTradeProto.getBurningmanSnapshot()));
+            }
+
             return trade;
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }
+    }
+
+    public Optional<BurningmanSnapshot> getBurningmanSnapshot() {
+        return burningmanSnapshot;
+    }
+
+    /**
+     * @throws IllegalArgumentException if the snapshot is not the one the contract names
+     * @throws IllegalStateException    if the trade already holds another snapshot
+     */
+    public synchronized void setBurningmanSnapshot(BurningmanSnapshot snapshot) {
+        MuSigContract contract = getContract();
+        checkArgument(snapshot.hasReference(contract.getBurningmanSnapshotHeight(), contract.getBurningmanSnapshotHash()),
+                "The burningman snapshot is not the one named in the contract");
+        checkState(burningmanSnapshot.isEmpty() || burningmanSnapshot.get().equals(snapshot),
+                "The trade's burningman snapshot is fixed already");
+        burningmanSnapshot = Optional.of(snapshot);
     }
 
     public MuSigTradeState getTradeState() {

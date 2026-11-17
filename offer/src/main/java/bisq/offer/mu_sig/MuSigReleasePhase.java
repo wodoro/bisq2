@@ -1,0 +1,50 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package bisq.offer.mu_sig;
+
+import bisq.common.application.DevMode;
+
+/**
+ * The release phase of the MuSig trade protocol (ADR-0008 D5). The phase a release ships with is a
+ * constant in code, so only a release changes it. It selects the trade limits, the allowed markets
+ * and the allowed deposit fractions. Activation (whether MuSig runs at all) is decided elsewhere.
+ */
+public enum MuSigReleasePhase {
+    /**
+     * Development and testing on test networks. It keeps the limits of GA so that every
+     * market and amount can be tested. Only dev mode selects it.
+     */
+    DEV,
+    BETA,
+    GA;
+
+    // Moving to GA needs maintainer ratification (ADR-0008 D1). Never DEV: see current().
+    public static final MuSigReleasePhase RELEASE = BETA;
+
+    /**
+     * DEV in dev mode, otherwise the release phase. A build that activates MuSig outside dev mode
+     * therefore runs with the BETA limits unless a release changes RELEASE (fail closed). Dev mode
+     * is set at startup, after this class is loaded, so callers read the phase at each use.
+     * TradeService maps the same flag to the regtest network. Both readers must move together when
+     * WP-16 replaces dev mode by the activation phase and the network the daemon reports; a mainnet
+     * daemon must never run with the DEV phase.
+     */
+    public static MuSigReleasePhase current() {
+        return DevMode.isDevMode() ? DEV : RELEASE;
+    }
+}

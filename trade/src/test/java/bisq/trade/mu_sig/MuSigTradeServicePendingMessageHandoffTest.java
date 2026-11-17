@@ -27,10 +27,15 @@ import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.bonded_roles.BondedRolesService;
 import bisq.bonded_roles.release.AppType;
 import bisq.bonded_roles.security_manager.alert.AlertService;
+import bisq.burningman.BurningmanService;
+import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
+import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.common.fsm.Event;
 import bisq.common.market.Market;
+import bisq.common.monetary.Coin;
+import bisq.common.monetary.Fiat;
 import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
@@ -46,6 +51,7 @@ import bisq.offer.Direction;
 import bisq.offer.OfferService;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferPolicyException;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.options.OfferOption;
@@ -60,6 +66,7 @@ import bisq.security.keys.PubKey;
 import bisq.security.keys.TorKeyGeneration;
 import bisq.settings.SettingsService;
 import bisq.trade.ServiceProvider;
+import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
@@ -79,6 +86,8 @@ import io.grpc.Server;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
@@ -98,6 +107,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -106,6 +117,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -372,6 +384,8 @@ class MuSigTradeServicePendingMessageHandoffTest {
         try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
                      mockStatic(MuSigTakeOfferRequestValidator.class)) {
             validator.when(() -> MuSigTakeOfferRequestValidator.validateOffer(any(), any())).thenReturn(offer);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(any(), any()))
+                    .thenReturn(MuSigTestTrades.SNAPSHOT);
             service.onMessage(request);
         }
         awaitIdleExecutor();
@@ -380,6 +394,137 @@ class MuSigTradeServicePendingMessageHandoffTest {
         assertThat(service.getPendingTradeMessages().isEmpty())
                 .as("the node passed the pending message to the protocol after the take offer request")
                 .isTrue();
+    }
+
+    // ADR-0007 D5, INV-0007-03: a version or snapshot refusal comes before the offer is claimed, so the
+    // offer stays takeable for a retry and no trade or protocol exists.
+    @ParameterizedTest
+    @EnumSource(value = TradeProtocolFailure.class, names = {"PROTOCOL_VERSION_MISMATCH", "BURNINGMAN_SNAPSHOT_NOT_ACCEPTED"})
+    void refusedTakeOfferRequestDoesNotClaimTheOffer(TradeProtocolFailure failure) throws Exception {
+        service.initialize().get(5, SECONDS);
+        MuSigOffer offer = createOffer("refused-take-offer-request", List.of(new CollateralOption(0.25, 0.25)));
+        MuSigTrade requestedTrade = createSellerAsMakerTrade(offer, System.currentTimeMillis());
+        String tradeId = requestedTrade.getId();
+        SetupTradeMessage_A request = mock(SetupTradeMessage_A.class);
+        when(request.getTradeId()).thenReturn(tradeId);
+        when(request.getSender()).thenReturn(peerNetworkId);
+        when(request.getReceiver()).thenReturn(myNetworkId);
+        when(request.getContract()).thenReturn(requestedTrade.getContract());
+        when(serviceProvider.getOfferService()).thenReturn(mock(OfferService.class, RETURNS_DEEP_STUBS));
+        int numTrades = service.getTrades().size();
+
+        try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
+                     mockStatic(MuSigTakeOfferRequestValidator.class)) {
+            TradeProtocolException refusal = new TradeProtocolException("refused", failure);
+            if (failure == TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH) {
+                validator.when(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(any())).thenThrow(refusal);
+            } else {
+                validator.when(() -> MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(any(), any()))
+                        .thenThrow(refusal);
+            }
+            service.onMessage(request);
+            awaitIdleExecutor();
+
+            if (failure == TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH) {
+                validator.verify(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(any()));
+            } else {
+                validator.verify(() -> MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(any(), any()));
+            }
+            validator.verify(() -> MuSigTakeOfferRequestValidator.validateOffer(any(), any()), never());
+        }
+        assertThat(service.findProtocol(tradeId)).isEmpty();
+        assertThat(service.getTrades()).hasSize(numTrades);
+    }
+
+    // ADR-0008 D2, INV-0008-05: amounts whose SwapTx the deposits cannot pay at the prepared fee rate
+    // are refused before the take request leaves, before any trade or key exists.
+    @Test
+    void takerWithACoverageFailureCreatesNoTrade() throws Exception {
+        service.initialize().get(5, SECONDS);
+        MuSigBurningmanSnapshotService regtestSnapshotService = MuSigTestTrades.regtestSnapshotService();
+        when(serviceProvider.getMuSigBurningmanSnapshotService()).thenReturn(regtestSnapshotService);
+        MuSigOffer offer = createOffer("coverage-failure-offer", List.of(new CollateralOption(0.25, 0.25)));
+        int numTrades = service.getTrades().size();
+        AccountPayload<?> accountPayload = mock(AccountPayload.class);
+        when(accountPayload.serializeForHash()).thenReturn(new byte[32]);
+        // 250 x 226 = 56,500 sat/kwu: the SwapTx fee of 25,086 sats is more than half of the 50,000 sats seller deposit.
+        MuSigFeeRateProvider.setOptimalSatPerVByte(226);
+        try {
+            assertThatThrownBy(() -> service.takerCreatesProtocol(identity,
+                    offer,
+                    Coin.asBtcFromValue(100_000),
+                    Fiat.fromValue(3_500_000, "EUR"),
+                    PaymentMethodSpecUtil.createPaymentMethodSpec(PAYMENT_METHOD, MARKET.getQuoteCurrencyCode()),
+                    accountPayload,
+                    Optional.empty(),
+                    Optional.empty(),
+                    new MarketPriceSpec(),
+                    0))
+                    .isInstanceOfSatisfying(MuSigTakeOfferRefusedException.class, e -> assertThat(e.getReason())
+                            .isEqualTo(MuSigTakeOfferRefusedException.Reason.TRADE_AMOUNTS_NOT_SUPPORTED));
+        } finally {
+            MuSigFeeRateProvider.setOptimalSatPerVByte(MuSigFeeRateProvider.DEFAULT_OPTIMAL_SAT_PER_V_BYTE);
+        }
+        assertThat(service.getTrades()).hasSize(numTrades);
+        assertThat(service.getTradeProtocolById()).doesNotContainKey(offer.getId());
+    }
+
+    // ADR-0007 D4: without a usable oracle burningman list the taker's node refuses the take before any
+    // trade, protocol or message exists. Mainnet has no fixture.
+    @Test
+    void takerWithoutAUsableBurningmanSnapshotCreatesNoTrade() throws Exception {
+        service.initialize().get(5, SECONDS);
+        BurningmanService burningmanService = mock(BurningmanService.class);
+        when(burningmanService.getCurrentlyAuthorizedBurningmanLists()).thenReturn(List.of());
+        when(serviceProvider.getMuSigBurningmanSnapshotService())
+                .thenReturn(new MuSigBurningmanSnapshotService(burningmanService, BitcoinNetwork.MAINNET));
+        MuSigOffer offer = createOffer("no-snapshot-offer", List.of(new CollateralOption(0.25, 0.25)));
+        int numTrades = service.getTrades().size();
+
+        assertThatThrownBy(() -> service.takerCreatesProtocol(identity,
+                offer,
+                Coin.asBtcFromValue(100_000),
+                Fiat.fromValue(3_500_000, "EUR"),
+                PaymentMethodSpecUtil.createPaymentMethodSpec(PAYMENT_METHOD, MARKET.getQuoteCurrencyCode()),
+                mock(AccountPayload.class),
+                Optional.empty(),
+                Optional.empty(),
+                new MarketPriceSpec(),
+                0))
+                .isInstanceOfSatisfying(MuSigTakeOfferRefusedException.class, e -> assertThat(e.getReason())
+                        .isEqualTo(MuSigTakeOfferRefusedException.Reason.NO_BURNINGMAN_SNAPSHOT));
+        assertThat(service.getTrades()).hasSize(numTrades);
+        assertThat(service.getTradeProtocolById()).doesNotContainKey(offer.getId());
+    }
+
+    // ADR-0007 D4, INV-0007-01: an offer is not published while no taker could take it.
+    @Test
+    void offerPublicationNeedsAUsableBurningmanSnapshot() throws Exception {
+        service.initialize().get(5, SECONDS);
+        MuSigOffer offer = createOffer("publish-offer", List.of(new CollateralOption(0.25, 0.25)));
+        BurningmanService burningmanService = mock(BurningmanService.class);
+        when(burningmanService.getCurrentlyAuthorizedBurningmanLists()).thenReturn(List.of());
+        when(serviceProvider.getMuSigBurningmanSnapshotService())
+                .thenReturn(new MuSigBurningmanSnapshotService(burningmanService, BitcoinNetwork.MAINNET));
+        assertThatThrownBy(() -> service.verifyOfferCanBePublished(offer))
+                .isInstanceOf(NoUsableBurningmanSnapshotException.class);
+
+        MuSigBurningmanSnapshotService regtestSnapshotService = MuSigTestTrades.regtestSnapshotService();
+        when(serviceProvider.getMuSigBurningmanSnapshotService()).thenReturn(regtestSnapshotService);
+        assertThatCode(() -> service.verifyOfferCanBePublished(offer)).doesNotThrowAnyException();
+    }
+
+    // INV-0008-04: the create side refuses an offer the release phase does not allow, also when a
+    // usable snapshot exists.
+    @Test
+    void offerPublicationRefusesAnOfferThePhaseDoesNotAllow() throws Exception {
+        service.initialize().get(5, SECONDS);
+        MuSigBurningmanSnapshotService regtestSnapshotService = MuSigTestTrades.regtestSnapshotService();
+        when(serviceProvider.getMuSigBurningmanSnapshotService()).thenReturn(regtestSnapshotService);
+        MuSigOffer onePercentOffer = createOffer("one-percent-offer", List.of(new CollateralOption(0.01, 0.01)));
+
+        assertThatThrownBy(() -> service.verifyOfferCanBePublished(onePercentOffer))
+                .isInstanceOf(MuSigOfferPolicyException.class);
     }
 
     // The executor of the service has one thread and a queue, so it runs the tasks one after the other, in the order of
@@ -509,7 +654,8 @@ class MuSigTradeServicePendingMessageHandoffTest {
         MuSigContract contract = new MuSigContract(takeOfferDate, offer, peerNetworkId,
                 100_000, 3_500_000,
                 PaymentMethodSpecUtil.createPaymentMethodSpec(PAYMENT_METHOD, MARKET.getQuoteCurrencyCode()),
-                new byte[20], Optional.empty(), Optional.empty(), new MarketPriceSpec(), 0);
+                new byte[20], Optional.empty(), Optional.empty(), new MarketPriceSpec(), 0,
+                MuSigTestTrades.SNAPSHOT.getHeight(), MuSigTestTrades.SNAPSHOT.getHash());
         return new MuSigTrade(contract, false, false, identity, offer, peerNetworkId, myNetworkId);
     }
 

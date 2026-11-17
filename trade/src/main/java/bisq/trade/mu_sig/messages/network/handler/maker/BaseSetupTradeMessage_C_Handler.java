@@ -31,6 +31,7 @@ import bisq.trade.mu_sig.messages.network.SetupTradeMessage_D;
 import bisq.trade.mu_sig.messages.network.handler.PartialSignaturesRequestUtil;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.NonceShares;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
+import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import bisq.trade.protobuf.DepositTxSignatureRequest;
 import bisq.trade.protobuf.PartialSignaturesRequest;
@@ -49,6 +50,7 @@ public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageH
 
     @Override
     protected void verify(SetupTradeMessage_C message) {
+        MuSigProtocol.verifyPeersVersion(message.getProtocolVersion());
     }
 
     @Override
@@ -64,7 +66,7 @@ public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageH
             PartialSignaturesRequest partialSignaturesRequest = PartialSignaturesRequest.newBuilder()
                     .setTradeId(trade.getId())
                     .setPeersNonceShares(peersNonceSharesMessage.toProto(true))
-                    .addAllRedirectionReceivers(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(redirectionAmountMsat))
+                    .addAllRedirectionReceivers(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(trade, redirectionAmountMsat))
                     .build();
             myPartialSignaturesMessage = PartialSignaturesMessage.fromProto(blockingStub.getPartialSignatures(partialSignaturesRequest));
 

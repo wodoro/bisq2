@@ -19,9 +19,9 @@ package bisq.trade;
 
 import bisq.account.AccountService;
 import bisq.bonded_roles.BondedRolesService;
+import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
 import bisq.settings.SettingsService;
 import bisq.trade.bisq_easy.BisqEasyTradeService;
-import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.user.UserService;
 
@@ -52,5 +52,5 @@ public interface ServiceProvider {
 
     AccountService getAccountService();
 
-    DelayedPayoutTxReceiverService getDelayedPayoutTxReceiverService();
+    MuSigBurningmanSnapshotService getMuSigBurningmanSnapshotService();
 }

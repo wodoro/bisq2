@@ -47,6 +47,7 @@ import bisq.offer.Direction;
 import bisq.offer.OfferService;
 import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferPolicyException;
 import bisq.offer.mu_sig.MuSigOfferService;
 import bisq.offer.options.OfferOption;
 import bisq.offer.price.spec.PriceSpec;
@@ -59,6 +60,7 @@ import bisq.support.mediation.mu_sig.NoMuSigMediatorAvailableException;
 import bisq.trade.TradeService;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
+import bisq.trade.mu_sig.NoUsableBurningmanSnapshotException;
 import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
@@ -234,9 +236,15 @@ public class MuSigService extends LifecycleService {
                 MuSigProtocol.VERSION);
     }
 
+    /**
+     * @throws MuSigOfferPolicyException          if the release phase does not allow the offer
+     * @throws NoUsableBurningmanSnapshotException if no taker could take it for lack of burningman data
+     */
     public CompletableFuture<BroadcastResult> publishOffer(MuSigOffer muSigOffer) throws UserProfileBannedException, RateLimitExceededException {
         checkArgument(isActivated());
         validateUserProfile(muSigOffer.getMakersUserProfileId());
+        // The create review calls this on the JavaFX thread; the checks read only local data.
+        muSigTradeService.verifyOfferCanBePublished(muSigOffer);
         return muSigOfferService.publishAndAddOffer(muSigOffer);
     }
 

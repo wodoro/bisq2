@@ -29,6 +29,7 @@ import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.account.protocol_type.TradeProtocolType;
 import bisq.bonded_roles.market_price.MarketPrice;
 import bisq.bonded_roles.market_price.MarketPriceService;
+import bisq.common.application.DevMode;
 import bisq.common.locale.Country;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
@@ -56,7 +57,11 @@ import bisq.offer.amount.spec.QuoteSideRangeAmountSpec;
 import bisq.offer.price.spec.FixPriceSpec;
 import bisq.offer.price.spec.FloatPriceSpec;
 import bisq.offer.price.spec.MarketPriceSpec;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Collections;
 import java.util.List;
@@ -82,6 +87,21 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class TakeOfferUseCaseTest {
+    // The fixtures use the DEV limits (GA cap, every market); the BETA limits have their own tests
+    // in MuSigTradeAmountLimitsPolicyTest and MuSigOfferPolicyTest.
+    private boolean wasDevMode;
+
+    @BeforeEach
+    void useDevPhase() {
+        wasDevMode = DevMode.isDevMode();
+        DevMode.setDevMode(true);
+    }
+
+    @AfterEach
+    void restoreDevMode() {
+        DevMode.setDevMode(wasDevMode);
+    }
+
     private final Market market = MarketRepository.getUSDBitcoinMarket();
     private final PriceQuote marketPriceQuote = PriceQuote.fromFiatPrice(100_000, "USD");
     private final PaymentMethod<?> wiseMethod = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.WISE);
@@ -282,6 +302,30 @@ public class TakeOfferUseCaseTest {
         when(offer.getOfferOptions()).thenReturn(options);
 
         assertRejected(useCase, offer, Reason.INVALID_OFFER_OPTIONS);
+    }
+
+    // INV-0008-04: a parsed offer whose fraction is outside the phase range or not a whole
+    // number of basis points is refused before any trade exists.
+    @ParameterizedTest
+    @ValueSource(doubles = {0.0, 0.01, 0.2499, 0.25005, 0.5001, 1.0})
+    public void securityDepositOutsideThePhaseRangeIsRejected(double fraction) {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        List<OfferOption> options = List.of(new CollateralOption(fraction, fraction), accountOption(wiseMethod));
+        when(offer.getOfferOptions()).thenReturn(options);
+
+        assertRejected(useCase, offer, Reason.SECURITY_DEPOSIT_NOT_SUPPORTED);
+    }
+
+    @Test
+    public void fiftyPercentSecurityDepositIsAcceptedOutsideBeta() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        List<OfferOption> options = List.of(new CollateralOption(0.5, 0.5), accountOption(wiseMethod));
+        when(offer.getOfferOptions()).thenReturn(options);
+
+        useCase.initialize(offer);
+        assertEquals(market, useCase.getMarket());
     }
 
     @Test
@@ -1298,17 +1342,18 @@ public class TakeOfferUseCaseTest {
         Account<?, ?> wiseAccount = accountFor(wiseMethod);
         TakeOfferUseCase useCase = createUseCase(market -> List.of(wiseAccount));
         MuSigOffer offer = offerWithMethods(Direction.SELL, wiseMethod);
-        applyRangeAmount(offer, 1000, 8000);
+        applyRangeAmount(offer, 100, 8000);
 
         useCase.initialize(offer);
 
-        // Effective maximum = 4000 USD user cap; slider base stays the pre-user range 1000-5000.
-        assertEquals(usd(4000), useCase.getAmountService().getTradeAmountLimits().getMax().getQuoteSideAmount());
+        // Effective maximum = 500 USD new-user cap of Wise (10% of its 5000 USD GA cap); slider
+        // base stays the pre-user range 100-5000.
+        assertEquals(usd(500), useCase.getAmountService().getTradeAmountLimits().getMax().getQuoteSideAmount());
         assertEquals(usd(5000), useCase.getAmountService().getInputAmountLimits().getMax());
-        assertEquals(usd(4000), useCase.getAmountService().getUserSpecificTradeAmountLimit().orElseThrow().getQuoteSideAmount());
-        assertEquals(0.75, useCase.getAmountService().getUserSpecificTradeAmountLimitAsSliderValue().orElseThrow(), 1e-9);
-        // Midpoint of the EFFECTIVE range 1000-4000.
-        assertEquals(usd(2500), useCase.getAmountService().getFixTradeAmount().getQuoteSideAmount());
+        assertEquals(usd(500), useCase.getAmountService().getUserSpecificTradeAmountLimit().orElseThrow().getQuoteSideAmount());
+        assertEquals(400.0 / 4900.0, useCase.getAmountService().getUserSpecificTradeAmountLimitAsSliderValue().orElseThrow(), 1e-9);
+        // Midpoint of the EFFECTIVE range 100-500.
+        assertEquals(usd(300), useCase.getAmountService().getFixTradeAmount().getQuoteSideAmount());
     }
 
     @Test
@@ -1324,8 +1369,8 @@ public class TakeOfferUseCaseTest {
         when(offer.getAmountSpec()).thenReturn(new QuoteSideRangeAmountSpec(1L, Fiat.fromFaceValue(20_000, "EUR").getValue()));
         when(offer.hasAmountRange()).thenReturn(true);
         // Every read of the BTC/USD price sees a newer price, as when the poller writes between
-        // two reads. The USD-defined limits (10 USD floor, 5000 USD Wise cap, 4000 USD user cap)
-        // keep their 1 : 500 : 400 proportions in EUR only when every limit, and both legs of
+        // two reads. The USD-defined limits (10 USD floor, 5000 USD Wise cap, 500 USD user cap)
+        // keep their 1 : 500 : 50 proportions in EUR only when every limit, and both legs of
         // each limit, convert at the same BTC/USD rate.
         stubUsdMarketPriceDriftingOnEveryRead();
 
@@ -1335,7 +1380,7 @@ public class TakeOfferUseCaseTest {
         long preUserMaximum = eurUseCase.getAmountService().getInputAmountLimits().getMax().getValue();
         long userCap = eurUseCase.getAmountService().getUserSpecificTradeAmountLimit().orElseThrow().getQuoteSideAmount().getValue();
         assertEquals(500 * minimum, preUserMaximum);
-        assertEquals(400 * minimum, userCap);
+        assertEquals(50 * minimum, userCap);
         assertEquals(userCap, eurUseCase.getAmountService().getTradeAmountLimits().getMax().getQuoteSideAmount().getValue());
     }
 
@@ -1361,14 +1406,14 @@ public class TakeOfferUseCaseTest {
         Account<?, ?> wiseAccount = accountFor(wiseMethod);
         TakeOfferUseCase useCase = createUseCase(market -> List.of(wiseAccount));
         MuSigOffer offer = offerWithMethods(Direction.SELL, wiseMethod);
-        applyRangeAmount(offer, 1000, 8000);
+        applyRangeAmount(offer, 100, 8000);
         useCase.initialize(offer);
 
         useCase.setFixTradeAmountFromSliderValue(1.0);
 
-        // Slider end = 5000 USD (pre-user maximum), capped at the 4000 USD user limit and re-emitted.
-        assertEquals(usd(4000), useCase.getAmountService().getFixTradeAmount().getQuoteSideAmount());
-        assertEquals(0.75, useCase.getAmountService().getFixAmountSliderValue(), 1e-9);
+        // Slider end = 5000 USD (pre-user maximum), capped at the 500 USD user limit and re-emitted.
+        assertEquals(usd(500), useCase.getAmountService().getFixTradeAmount().getQuoteSideAmount());
+        assertEquals(400.0 / 4900.0, useCase.getAmountService().getFixAmountSliderValue(), 1e-9);
     }
 
     @Test

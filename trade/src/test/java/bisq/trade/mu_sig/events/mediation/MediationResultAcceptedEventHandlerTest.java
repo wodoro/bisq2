@@ -54,7 +54,6 @@ import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.protobuf.MusigGrpc;
 import io.grpc.Status;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -138,7 +137,6 @@ class MediationResultAcceptedEventHandlerTest {
                 59_900));
     }
 
-    @Disabled("Enable after trade setup uses the contract security deposits and payout-bound checks are restored")
     @Test
     void givenBuyerPayoutAboveGrossAllocation_whenProcessingAcceptance_thenRejectsResponseWithoutSideEffects() {
         assertInvalidSigningResponse(new CustomPayoutPsbt(
@@ -148,7 +146,6 @@ class MediationResultAcceptedEventHandlerTest {
                 59_900));
     }
 
-    @Disabled("Enable after trade setup uses the contract security deposits and payout-bound checks are restored")
     @Test
     void givenSellerPayoutAboveGrossAllocation_whenProcessingAcceptance_thenRejectsResponseWithoutSideEffects() {
         assertInvalidSigningResponse(new CustomPayoutPsbt(
@@ -212,7 +209,9 @@ class MediationResultAcceptedEventHandlerTest {
                 Optional.empty(),
                 Optional.empty(),
                 priceSpec,
-                0);
+                0,
+                1,
+                new byte[32]);
         Identity myIdentity = new Identity(
                 "maker-identity",
                 makerNetworkId,

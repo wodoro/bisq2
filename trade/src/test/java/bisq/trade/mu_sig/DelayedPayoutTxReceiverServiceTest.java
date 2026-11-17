@@ -17,7 +17,10 @@
 
 package bisq.trade.mu_sig;
 
-import bisq.burningman.BurningmanData;
+import bisq.burningman.mu_sig.BurningmanReceiver;
+import bisq.burningman.mu_sig.BurningmanSnapshots;
+import bisq.common.bitcoin.BitcoinAddressDecoder;
+import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.trade.protobuf.ReceiverAddressAndAmount;
 import com.google.common.collect.ImmutableListMultimap;
 import com.google.common.collect.ImmutableMap;
@@ -30,9 +33,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-import static bisq.trade.mu_sig.DelayedPayoutTxReceiverService.scriptPubKeyLength;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DelayedPayoutTxReceiverServiceTest {
     @Test
@@ -88,8 +91,7 @@ class DelayedPayoutTxReceiverServiceTest {
                 "bcrt1p88h9s6lq8jw3ehdlljp7sa85kwpp9lvyrl077twvjnackk4lxt0sffnlrk", 2_672
         ).entrySet());
 
-        var receivers = DelayedPayoutTxReceiverService.computeReceivers(
-                burningmanDataList, availableAmountMsat, feeRateSatPerKwu);
+        var receivers = computeUncapped(burningmanDataList, availableAmountMsat, feeRateSatPerKwu);
 
         assertEquals(expectedReceivers, receivers);
     }
@@ -118,8 +120,7 @@ class DelayedPayoutTxReceiverServiceTest {
                 "bcrt1p88h9s6lq8jw3ehdlljp7sa85kwpp9lvyrl077twvjnackk4lxt0sffnlrk", 2_429
         ).entrySet());
 
-        var receivers = DelayedPayoutTxReceiverService.computeReceivers(
-                burningmanDataList, availableAmountMsat, feeRateSatPerKwu);
+        var receivers = computeUncapped(burningmanDataList, availableAmountMsat, feeRateSatPerKwu);
 
         assertEquals(expectedReceivers, receivers);
     }
@@ -139,8 +140,7 @@ class DelayedPayoutTxReceiverServiceTest {
 
         // Computing the receiver list fails, as none could be economically included.
         assertThrows(IllegalArgumentException.class, () ->
-                DelayedPayoutTxReceiverService.computeReceivers(
-                        burningmanDataList, availableAmountMsat, feeRateSatPerKwu));
+                computeUncapped(burningmanDataList, availableAmountMsat, feeRateSatPerKwu));
     }
 
     @Test
@@ -167,8 +167,7 @@ class DelayedPayoutTxReceiverServiceTest {
                 "2N2x2bA28AsLZZEHss4SjFoyToQV5YYZsJM", Collections.nCopies(2, 9_999)
         ).build().entries());
 
-        var receivers = DelayedPayoutTxReceiverService.computeReceivers(
-                burningmanDataList, availableAmountMsat, feeRateSatPerKwu);
+        var receivers = computeUncapped(burningmanDataList, availableAmountMsat, feeRateSatPerKwu);
 
         assertEquals(expectedReceivers, receivers);
 
@@ -179,16 +178,23 @@ class DelayedPayoutTxReceiverServiceTest {
         burningmanDataList.add(burningmanDataList.getFirst());
         expectedReceivers.add(250, expectedReceivers.getFirst());
 
-        receivers = DelayedPayoutTxReceiverService.computeReceivers(
-                burningmanDataList, availableAmountMsat, feeRateSatPerKwu);
+        receivers = computeUncapped(burningmanDataList, availableAmountMsat, feeRateSatPerKwu);
 
         assertEquals(expectedReceivers, receivers);
     }
 
-    private static List<BurningmanData> burningmanDataList(Collection<Map.Entry<String, Double>> entries) {
+    private static List<BurningmanReceiver> burningmanDataList(Collection<Map.Entry<String, Double>> entries) {
         return entries.stream()
-                .map(e -> new BurningmanData(e.getKey(), e.getValue()))
+                .map(e -> BurningmanReceiver.create(e.getKey(), BitcoinNetwork.REGTEST, e.getValue()))
                 .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    // The HEAD vectors predate the receiver cap and the share bound of ADR-0007 D6 and D7.
+    private static List<ReceiverAddressAndAmount> computeUncapped(List<BurningmanReceiver> receivers,
+                                                                  long availableAmountMsat,
+                                                                  long feeRateSatPerKwu) {
+        return DelayedPayoutTxReceiverService.computeReceivers(receivers, availableAmountMsat, feeRateSatPerKwu,
+                Integer.MAX_VALUE, 0);
     }
 
     private static List<ReceiverAddressAndAmount> receivers(Collection<Map.Entry<String, Integer>> entries) {
@@ -202,25 +208,31 @@ class DelayedPayoutTxReceiverServiceTest {
 
     @SuppressWarnings("SpellCheckingInspection")
     @Test
-    void testScriptPubKeyLength() {
-        assertEquals(25, scriptPubKeyLength("11111111111111111111BZbvjr")); // mainnet P2PKH
-        assertEquals(25, scriptPubKeyLength("1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH")); // mainnet P2PKH
-        assertEquals(25, scriptPubKeyLength("mrCDrCybB6J1vRfbwM5hemdJz73FwDBC8r")); // testnet/regtest P2PKH
-        assertEquals(25, scriptPubKeyLength("n42m3hGC52QTChUbXq3QAPVU6nWkG9xuWj")); // testnet/regtest P2PKH
-        assertEquals(23, scriptPubKeyLength("3LRW7jeCvQCRdPF8S3yUCfRAx4eqXFmdcr")); // mainnet P2SH
-        assertEquals(23, scriptPubKeyLength("2NByiBUaEXrhmqAsg7BbLpcQSAQs1EDwt5w")); // testnet/regtest P2SH
-        assertEquals(22, scriptPubKeyLength("BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4")); // mainnet P2WPKH
-        assertEquals(22, scriptPubKeyLength("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4")); // mainnet P2WPKH
-        assertEquals(22, scriptPubKeyLength("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx")); // testnet P2WPKH
-        assertEquals(22, scriptPubKeyLength("bcrt1qwk6p86mzqmstcsg99qlu2mhsp3766u68jktv6k")); // regtest P2WPKH
-        assertEquals(34, scriptPubKeyLength("bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3")); // mainnet P2WSH
-        assertEquals(34, scriptPubKeyLength("tb1qqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesrxh6hy")); // testnet P2WSH
-        assertEquals(34, scriptPubKeyLength("bcrt1qna5vangp5vpvjulxjtjncreygkrj2jt2dar5pvq8tn0qt0wqj60s83aga7")); // regtest P2WSH
-        assertEquals(34, scriptPubKeyLength("bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0")); // mainnet P2TR
-        assertEquals(34, scriptPubKeyLength("tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c")); // testnet P2TR
-        assertEquals(34, scriptPubKeyLength("bcrt1phc8m8vansnl4utths947mjquprw20puwrrdfrwx8akeeu2tqwklsnxsvf0")); // regtest P2TR
-        assertEquals(4, scriptPubKeyLength("bc1pfeessrawgf")); // mainnet P2A
-        assertEquals(4, scriptPubKeyLength("tb1pfees9rn5nz")); // testnet P2A
-        assertEquals(4, scriptPubKeyLength("bcrt1pfeesnyr2tx")); // regtest P2A
+    void testDecodedScriptPubKeyLength() {
+        assertEquals(25, scriptPubKeyLength("11111111111111111111BZbvjr", BitcoinNetwork.MAINNET)); // mainnet P2PKH
+        assertEquals(25, scriptPubKeyLength("1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH", BitcoinNetwork.MAINNET)); // mainnet P2PKH
+        assertEquals(25, scriptPubKeyLength("mrCDrCybB6J1vRfbwM5hemdJz73FwDBC8r", BitcoinNetwork.TESTNET)); // testnet/regtest P2PKH
+        assertEquals(25, scriptPubKeyLength("n42m3hGC52QTChUbXq3QAPVU6nWkG9xuWj", BitcoinNetwork.TESTNET)); // testnet/regtest P2PKH
+        assertEquals(23, scriptPubKeyLength("3LRW7jeCvQCRdPF8S3yUCfRAx4eqXFmdcr", BitcoinNetwork.MAINNET)); // mainnet P2SH
+        assertEquals(23, scriptPubKeyLength("2NByiBUaEXrhmqAsg7BbLpcQSAQs1EDwt5w", BitcoinNetwork.TESTNET)); // testnet/regtest P2SH
+        assertEquals(22, scriptPubKeyLength("BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4", BitcoinNetwork.MAINNET)); // mainnet P2WPKH
+        assertEquals(22, scriptPubKeyLength("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", BitcoinNetwork.MAINNET)); // mainnet P2WPKH
+        assertEquals(22, scriptPubKeyLength("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", BitcoinNetwork.TESTNET)); // testnet P2WPKH
+        assertEquals(22, scriptPubKeyLength("bcrt1qwk6p86mzqmstcsg99qlu2mhsp3766u68jktv6k", BitcoinNetwork.REGTEST)); // regtest P2WPKH
+        assertEquals(34, scriptPubKeyLength("bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3", BitcoinNetwork.MAINNET)); // mainnet P2WSH
+        assertEquals(34, scriptPubKeyLength("tb1qqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesrxh6hy", BitcoinNetwork.TESTNET)); // testnet P2WSH
+        assertEquals(34, scriptPubKeyLength("bcrt1qna5vangp5vpvjulxjtjncreygkrj2jt2dar5pvq8tn0qt0wqj60s83aga7", BitcoinNetwork.REGTEST)); // regtest P2WSH
+        assertEquals(34, scriptPubKeyLength("bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0", BitcoinNetwork.MAINNET)); // mainnet P2TR
+        assertEquals(34, scriptPubKeyLength("tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c", BitcoinNetwork.TESTNET)); // testnet P2TR
+        assertEquals(34, scriptPubKeyLength("bcrt1phc8m8vansnl4utths947mjquprw20puwrrdfrwx8akeeu2tqwklsnxsvf0", BitcoinNetwork.REGTEST)); // regtest P2TR
+        assertEquals(4, scriptPubKeyLength("bc1pfeessrawgf", BitcoinNetwork.MAINNET)); // mainnet P2A
+        assertEquals(4, scriptPubKeyLength("tb1pfees9rn5nz", BitcoinNetwork.TESTNET)); // testnet P2A
+        assertEquals(4, scriptPubKeyLength("bcrt1pfeesnyr2tx", BitcoinNetwork.REGTEST)); // regtest P2A
+        // P2A decodes but is not an allowed receiver type.
+        assertTrue(BurningmanSnapshots.decodeAllowed("bcrt1pfeesnyr2tx", BitcoinNetwork.REGTEST).isEmpty());
+    }
+
+    private static int scriptPubKeyLength(String address, BitcoinNetwork network) {
+        return BitcoinAddressDecoder.decode(address, network).orElseThrow().length;
     }
 }

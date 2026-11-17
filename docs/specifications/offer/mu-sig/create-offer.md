@@ -63,12 +63,18 @@ The user can select up to **4 payment methods** (as defined by `CreateOfferPayme
 
 Payment method selection affects the payment-rail based maximum trade amount. If multiple payment methods are selected, the method with the lowest maximum amount determines the effective payment-rail maximum.
 
-The user-specific trade amount limit is independent of the selected payment method, but it can further reduce the effective maximum in Bitcoin-Fiat buy offers.
+The user-specific trade amount limit depends on the selected payment methods: without an attested account age it is the new-user tier, 10% of the GA rail cap of the most restrictive selected rail (500 USD for SEPA). With no method selected it is the tier of the most restrictive fiat rail, so a missing input never raises it. It can further reduce the effective maximum in Bitcoin-Fiat buy offers. Account-age tiers above the new-user tier wait for the concept in discussion #4164.
+
+The absolute maximum depends on the MuSig release phase (`MuSigReleasePhase.current()`): 1,000 USD in BETA and 10,000 USD in GA and DEV, times the rail factor. The phase is DEV only in dev mode; otherwise it is the phase the release ships with (`MuSigReleasePhase.RELEASE`, BETA, never DEV), so a build that activates MuSig outside dev mode cannot run with the DEV limits by default. `MuSigTradeAmountLimitsPolicy.getMaxUsdTradeAmount(phase)` is the one source of the cap for the create flow, the take flow and the maker validator.
+
+Publishing an offer is refused with `MuSigOfferPolicyException` when the release phase does not allow it (`MuSigOfferPolicy`): in BETA only Bitcoin-Fiat markets are allowed, and the equal security deposit fraction must be a whole number of basis points, exactly 25% in BETA and from 25% to 50% otherwise. This is acceptance policy, not a protocol rule; parsing still accepts every fraction in [0, 1]. Every phase refuses a market without Bitcoin on one leg: deposits, fees and the musigd amounts are sats of the Bitcoin side.
+
+Publishing is also refused with `NoUsableBurningmanSnapshotException` while the client holds no usable oracle burningman snapshot (ADR-0007 D4): every taker would be refused with `NO_BURNINGMAN_SNAPSHOT`, so the offer could not be taken.
 
 #### Dependencies / update triggers
 
 * Payment-method availability depends on the selected market.
-* Changing the selected payment methods or accounts requires updating the payment-method-specific amount limit.
+* Changing the selected payment methods or accounts requires updating the payment-method-specific amount limit and the user-specific trade amount limit.
 * When the payment-method-specific amount limit changes, the effective amount limits and clamped trade amounts must be recomputed.
 
 ---

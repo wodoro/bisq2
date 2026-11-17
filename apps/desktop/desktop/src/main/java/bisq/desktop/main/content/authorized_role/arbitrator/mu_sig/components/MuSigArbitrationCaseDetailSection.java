@@ -18,7 +18,6 @@
 package bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.components;
 
 import bisq.common.encoding.Hex;
-import bisq.common.monetary.Monetary;
 import bisq.contract.ContractService;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.desktop.common.utils.ClipboardUtil;
@@ -141,11 +140,13 @@ public class MuSigArbitrationCaseDetailSection {
             model.setSecurityDepositInfo(Optional.empty());
         }
 
+        // The contract comes from a dispute request; no policy has checked its deposit fraction.
         private static String calculateSecurityDeposit(MuSigContract contract,
                                                        double securityDepositAsPercent) {
-            Monetary securityDeposit = OfferAmountUtil.calculateSecurityDepositAsBTC(
-                    MuSigTradeUtils.getBtcSideMonetary(contract), securityDepositAsPercent);
-            return OfferAmountFormatter.formatDepositAmountAsBTC(securityDeposit);
+            return OfferAmountUtil.findSecurityDepositAsBTC(
+                            MuSigTradeUtils.getBtcSideMonetary(contract), securityDepositAsPercent)
+                    .map(OfferAmountFormatter::formatDepositAmountAsBTC)
+                    .orElseGet(() -> Res.get("data.na"));
         }
     }
 

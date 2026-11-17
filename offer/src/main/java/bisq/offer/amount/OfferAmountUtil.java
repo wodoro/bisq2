@@ -21,7 +21,6 @@ import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.market.Market;
 import bisq.common.monetary.Monetary;
 import bisq.common.monetary.PriceQuote;
-import bisq.common.util.MathUtils;
 import bisq.offer.Offer;
 import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.amount.spec.AmountSpecFactory;
@@ -32,6 +31,7 @@ import bisq.offer.amount.spec.FixedAmountSpec;
 import bisq.offer.amount.spec.QuoteSideAmountSpec;
 import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
 import bisq.offer.amount.spec.RangeAmountSpec;
+import bisq.offer.mu_sig.MuSigSecurityDeposits;
 import bisq.offer.price.PriceUtil;
 import bisq.offer.price.spec.PriceSpec;
 
@@ -291,10 +291,46 @@ public class OfferAmountUtil {
         return calculateSecurityDepositAsBTC(btcSideMonetary, securityDeposit);
     }
 
+    /**
+     * Delegates to {@link MuSigSecurityDeposits#computeDeposit}, the protocol rule, so that every
+     * view shows the sats the DepositTx locks. A zero amount (no amount entered yet) shows no deposit.
+     *
+     * @throws IllegalArgumentException if the fraction is not a whole number of basis points
+     */
     public static Monetary calculateSecurityDepositAsBTC(Monetary btcSideMonetary,
                                                          double securityDeposit) {
         checkArgument(btcSideMonetary.getCode().equals("BTC"));
-        return Monetary.from(MathUtils.roundDoubleToLong(btcSideMonetary.getValue() * securityDeposit), btcSideMonetary.getCode());
+        int basisPoints = MuSigSecurityDeposits.toBasisPoints(securityDeposit);
+        long deposit = btcSideMonetary.getValue() == 0
+                ? 0
+                : MuSigSecurityDeposits.computeDeposit(btcSideMonetary.getValue(), basisPoints);
+        return Monetary.from(deposit, btcSideMonetary.getCode());
+    }
+
+    /**
+     * As {@link #calculateSecurityDepositAsBTC(Market, Monetary, Monetary, double)}, but empty for
+     * values the rule does not accept. Views of offers and contracts that peers sent use it: no policy
+     * has checked a dispute contract or a listed offer, so its fraction can be anything.
+     */
+    public static Optional<Monetary> findSecurityDepositAsBTC(Market market,
+                                                              Monetary baseSideMonetary,
+                                                              Monetary quoteSideMonetary,
+                                                              double securityDeposit) {
+        return findSecurityDepositAsBTC(market.isBaseCurrencyBitcoin() ? baseSideMonetary : quoteSideMonetary,
+                securityDeposit);
+    }
+
+    /**
+     * As {@link #calculateSecurityDepositAsBTC(Monetary, double)}, but empty for values the rule does
+     * not accept (see {@link #findSecurityDepositAsBTC(Market, Monetary, Monetary, double)}).
+     */
+    public static Optional<Monetary> findSecurityDepositAsBTC(Monetary btcSideMonetary, double securityDeposit) {
+        if (!btcSideMonetary.getCode().equals("BTC")
+                || btcSideMonetary.getValue() < 0
+                || !MuSigSecurityDeposits.isWholeNumberOfBasisPoints(securityDeposit)) {
+            return Optional.empty();
+        }
+        return Optional.of(calculateSecurityDepositAsBTC(btcSideMonetary, securityDeposit));
     }
 
     /* --------------------------------------------------------------------- */

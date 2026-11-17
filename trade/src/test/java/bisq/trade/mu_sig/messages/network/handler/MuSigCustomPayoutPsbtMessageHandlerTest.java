@@ -164,7 +164,7 @@ class MuSigCustomPayoutPsbtMessageHandlerTest {
                 fixture.peer().getNetworkId(), unexpectedNetworkId, MuSigProtocol.VERSION));
         handle(fixture, createMessage(
                 fixture, fixture.trade().getId(), resultHash, TX_ID, PSBT,
-                fixture.peer().getNetworkId(), fixture.myself().getNetworkId(), "2.0.0"));
+                fixture.peer().getNetworkId(), fixture.myself().getNetworkId(), MuSigProtocol.VERSION + "-other"));
 
         assertThat(fixture.peer().getCustomPayoutData()).isEmpty();
     }
@@ -309,7 +309,9 @@ class MuSigCustomPayoutPsbtMessageHandlerTest {
                 Optional.empty(),
                 Optional.empty(),
                 priceSpec,
-                0);
+                0,
+                1,
+                new byte[32]);
     }
 
     private static Identity createIdentity(int port, String keyId) {

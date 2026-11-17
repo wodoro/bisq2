@@ -23,6 +23,7 @@ import "common.proto";
 import "contract.proto";
 import "identity.proto";
 import "account.proto";
+import "burningman.proto";
 import "network_identity.proto";
 import "offer.proto";
 import "rpc.proto";
@@ -65,6 +66,8 @@ enum TradeProtocolFailure {
   TRADEPROTOCOLFAILURE_OFFER_NOT_AVAILABLE = 5;
   TRADEPROTOCOLFAILURE_CHANNEL_DATA_MISMATCH = 6;
   TRADEPROTOCOLFAILURE_SELLER_REPUTATION_TOO_LOW = 7;
+  TRADEPROTOCOLFAILURE_BURNINGMAN_SNAPSHOT_NOT_ACCEPTED = 8;
+  TRADEPROTOCOLFAILURE_PROTOCOL_VERSION_MISMATCH = 9;
 }
 
 message Trade {
@@ -272,6 +275,9 @@ message MuSigTrade {
   optional string depositTxId = 1;
   optional sint64 tradeCompletedDate = 2;
   MuSigTradeDispute tradeDispute = 3;
+  // 4 to 7 are allocated to later fields by the bisq-musig field registry (ADR-0009); do not use them
+  // for anything else. They are not declared reserved because those fields will use them.
+  optional burningman.MuSigBurningmanSnapshot burningmanSnapshot = 8;
 }
 
 message MuSigTradeStore {

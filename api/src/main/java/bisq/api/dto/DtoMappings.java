@@ -1159,6 +1159,8 @@ public class DtoMappings {
                 case OFFER_NOT_AVAILABLE -> TradeProtocolFailure.OFFER_NOT_AVAILABLE;
                 case CHANNEL_DATA_MISMATCH -> TradeProtocolFailure.CHANNEL_DATA_MISMATCH;
                 case SELLER_REPUTATION_TOO_LOW -> TradeProtocolFailure.SELLER_REPUTATION_TOO_LOW;
+                case BURNINGMAN_SNAPSHOT_NOT_ACCEPTED -> TradeProtocolFailure.BURNINGMAN_SNAPSHOT_NOT_ACCEPTED;
+                case PROTOCOL_VERSION_MISMATCH -> TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH;
             };
         }
 
@@ -1174,6 +1176,8 @@ public class DtoMappings {
                 case OFFER_NOT_AVAILABLE -> TradeProtocolFailureDto.OFFER_NOT_AVAILABLE;
                 case CHANNEL_DATA_MISMATCH -> TradeProtocolFailureDto.CHANNEL_DATA_MISMATCH;
                 case SELLER_REPUTATION_TOO_LOW -> TradeProtocolFailureDto.SELLER_REPUTATION_TOO_LOW;
+                case BURNINGMAN_SNAPSHOT_NOT_ACCEPTED -> TradeProtocolFailureDto.BURNINGMAN_SNAPSHOT_NOT_ACCEPTED;
+                case PROTOCOL_VERSION_MISMATCH -> TradeProtocolFailureDto.PROTOCOL_VERSION_MISMATCH;
             };
         }
     }

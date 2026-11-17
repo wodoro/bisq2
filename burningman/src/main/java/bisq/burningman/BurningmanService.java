@@ -26,6 +26,7 @@ import bisq.network.p2p.services.data.storage.auth.authorized.AuthorizedData;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 @Slf4j
@@ -57,6 +58,20 @@ public class BurningmanService implements Service, AuthorizedBondedRolesService.
     public CompletableFuture<Boolean> shutdown() {
         authorizedBondedRolesService.removeListener(this);
         return CompletableFuture.completedFuture(true);
+    }
+
+
+    /**
+     * The lists that an oracle key authorized now publishes, derived from the stored publications at
+     * each call. The set above keeps a list until its publication is removed, also after its key lost
+     * the authorization (a ban or the removal of the oracle role), and it holds one item for equal
+     * lists of two oracles, which the removal of one publication drops. MuSig trades must not start
+     * from a list whose key is no longer authorized (ADR-0007, oracle trust).
+     */
+    public List<AuthorizedBurningmanListByBlock> getCurrentlyAuthorizedBurningmanLists() {
+        return authorizedBondedRolesService.getAuthorizedPublishedData(AuthorizedBurningmanListByBlock.class,
+                        BondedRoleType.ORACLE_NODE)
+                .toList();
     }
 
 

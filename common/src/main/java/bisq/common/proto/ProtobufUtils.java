@@ -34,6 +34,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -143,6 +144,18 @@ public class ProtobufUtils {
      */
     public static <P, T> Stream<T> fromProtoStreamSkippingInvalid(Collection<P> protos,
                                                                 ProtoConverter<P, T> converter) {
+        return fromProtoStreamSkippingInvalid(protos, converter, skipped -> {
+        });
+    }
+
+    /**
+     * As {@link #fromProtoStreamSkippingInvalid(Collection, ProtoConverter)}, and hands each skipped proto to
+     * onSkipped, for example so that a store can log which of its entries the next write drops. onSkipped must not log
+     * private data of the proto.
+     */
+    public static <P, T> Stream<T> fromProtoStreamSkippingInvalid(Collection<P> protos,
+                                                                ProtoConverter<P, T> converter,
+                                                                Consumer<? super P> onSkipped) {
         List<T> results = new ArrayList<>(protos.size());
         int numSkipped = 0;
         for (P proto : protos) {
@@ -151,6 +164,7 @@ public class ProtobufUtils {
             } catch (UnresolvableProtobufException | RuntimeException e) {
                 SkippedEntryCounter.countSkippedEntry();
                 logSkippedEntry(proto, e, ++numSkipped);
+                onSkipped.accept(proto);
             }
         }
         logNumSkippedEntries(numSkipped, protos.size());
@@ -164,6 +178,18 @@ public class ProtobufUtils {
     public static <K, P, T> Stream<Map.Entry<K, T>> fromProtoEntryStreamSkippingInvalid(
             Map<K, P> protos,
             ProtoConverter<P, T> converter) {
+        return fromProtoEntryStreamSkippingInvalid(protos, converter, skippedKey -> {
+        });
+    }
+
+    /**
+     * As {@link #fromProtoEntryStreamSkippingInvalid(Map, ProtoConverter)}, and hands the key of each skipped entry to
+     * onSkippedKey (see {@link #fromProtoStreamSkippingInvalid(Collection, ProtoConverter, Consumer)}).
+     */
+    public static <K, P, T> Stream<Map.Entry<K, T>> fromProtoEntryStreamSkippingInvalid(
+            Map<K, P> protos,
+            ProtoConverter<P, T> converter,
+            Consumer<? super K> onSkippedKey) {
         List<Map.Entry<K, T>> results = new ArrayList<>(protos.size());
         int numSkipped = 0;
         for (Map.Entry<K, P> entry : protos.entrySet()) {
@@ -172,6 +198,7 @@ public class ProtobufUtils {
             } catch (UnresolvableProtobufException | RuntimeException e) {
                 SkippedEntryCounter.countSkippedEntry();
                 logSkippedEntry(entry.getValue(), e, ++numSkipped);
+                onSkippedKey.accept(entry.getKey());
             }
         }
         logNumSkippedEntries(numSkipped, protos.size());

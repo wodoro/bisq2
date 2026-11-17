@@ -21,6 +21,7 @@ import com.google.protobuf.NullValue;
 import com.google.protobuf.StringValue;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +49,34 @@ class ProtobufUtilsTest {
                 .collect(Collectors.toList());
 
         assertThat(results).containsExactly("A", "B", "C");
+    }
+
+    // A store logs the id of each entry that the next write drops, so it needs exactly the skipped entries.
+    @Test
+    void fromProtoStreamSkippingInvalidHandsOverExactlyTheSkippedProtos() {
+        List<StringValue> protos = List.of(of("a"), of("invalid"), of("b"), of("cast"));
+        List<StringValue> skipped = new ArrayList<>();
+
+        List<String> results = ProtobufUtils.fromProtoStreamSkippingInvalid(protos, CONVERTER, skipped::add)
+                .collect(Collectors.toList());
+
+        assertThat(results).containsExactly("A", "B");
+        assertThat(skipped).containsExactly(of("invalid"), of("cast"));
+    }
+
+    @Test
+    void fromProtoEntryStreamSkippingInvalidHandsOverExactlyTheSkippedKeys() {
+        Map<String, StringValue> protos = new LinkedHashMap<>();
+        protos.put("k1", of("a"));
+        protos.put("k2", of("invalid"));
+        protos.put("k3", of("cast"));
+        List<String> skippedKeys = new ArrayList<>();
+
+        Map<String, String> results = ProtobufUtils.fromProtoEntryStreamSkippingInvalid(protos, CONVERTER, skippedKeys::add)
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+
+        assertThat(results).containsOnlyKeys("k1");
+        assertThat(skippedKeys).containsExactly("k2", "k3");
     }
 
     @Test

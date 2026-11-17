@@ -26,14 +26,14 @@ import bisq.common.monetary.TradeAmount;
 import bisq.common.monetary.TradeAmountRange;
 import bisq.common.observable.Observable;
 import bisq.common.observable.ReadOnlyObservable;
+import bisq.offer.mu_sig.MuSigTradeAmountLimitsPolicy;
 import bisq.offer.mu_sig.use_case.create_offer.market.MarketSelection;
 import bisq.offer.mu_sig.use_case.create_offer.price.PriceSelection;
 
 import java.util.Optional;
 
 public class AbsoluteAmountLimitsProvider extends LifecycleScope {
-    public static final Fiat MIN_TRADE_AMOUNT_IN_USD = Fiat.fromFaceValue(10, "USD");
-    public static final Fiat MAX_TRADE_AMOUNT_IN_USD = Fiat.fromFaceValue(10000, "USD");
+    public static final Fiat MIN_TRADE_AMOUNT_IN_USD = MuSigTradeAmountLimitsPolicy.MIN_USD_TRADE_AMOUNT;
 
     private final Observable<TradeAmountRange> tradeAmountLimits = new Observable<>();
     private final MarketPriceService marketPriceService;
@@ -91,7 +91,7 @@ public class AbsoluteAmountLimitsProvider extends LifecycleScope {
             TradeAmount maxTradeAmount = TradeAmountLimitUtils.toTradeAmountLimit(rates,
                     market,
                     priceQuote,
-                    MAX_TRADE_AMOUNT_IN_USD);
+                    MuSigTradeAmountLimitsPolicy.getMaxUsdTradeAmount());
             tradeAmountLimits.set(new TradeAmountRange(minTradeAmount, maxTradeAmount));
             outputMarket = market;
         });

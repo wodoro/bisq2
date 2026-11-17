@@ -19,27 +19,89 @@ package bisq.offer.mu_sig;
 
 import bisq.account.payment_method.BitcoinPaymentRail;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.offer.mu_sig.MuSigReleasePhase;
 import bisq.common.monetary.Fiat;
+import bisq.offer.mu_sig.use_case.create_offer.amount.limits.AbsoluteAmountLimitsProvider;
+import bisq.offer.mu_sig.use_case.create_offer.amount.limits.PaymentMethodBasedAmountLimitsProvider;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MuSigTradeAmountLimitsPolicyTest {
     @Test
     void railDependentLimitsFollowTheChargebackRiskTiers() {
-        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.ADVANCED_CASH))
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.ADVANCED_CASH, MuSigReleasePhase.GA))
                 .isEqualTo(Fiat.fromFaceValue(10000, "USD"));
-        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.ALI_PAY))
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.ALI_PAY, MuSigReleasePhase.GA))
                 .isEqualTo(Fiat.fromFaceValue(8000, "USD"));
-        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.MONEY_GRAM))
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.MONEY_GRAM, MuSigReleasePhase.GA))
                 .isEqualTo(Fiat.fromFaceValue(6500, "USD"));
-        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.WISE))
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.WISE, MuSigReleasePhase.GA))
                 .isEqualTo(Fiat.fromFaceValue(5000, "USD"));
     }
 
     @Test
     void nonFiatRailsGetTheProtocolLimit() {
-        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(BitcoinPaymentRail.MAIN_CHAIN))
-                .isEqualTo(MuSigTradeAmountLimitsPolicy.MAX_USD_TRADE_AMOUNT);
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(BitcoinPaymentRail.MAIN_CHAIN, MuSigReleasePhase.GA))
+                .isEqualTo(MuSigTradeAmountLimitsPolicy.GA_MAX_USD_TRADE_AMOUNT);
+    }
+
+    // INV-0008-07: the phase sets the cap; DEV keeps the GA value for testing.
+    @Test
+    void phaseMaximumIsOneThousandUsdInBetaAndTenThousandOtherwise() {
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxUsdTradeAmount(MuSigReleasePhase.BETA))
+                .isEqualTo(Fiat.fromFaceValue(1000, "USD"));
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxUsdTradeAmount(MuSigReleasePhase.GA))
+                .isEqualTo(Fiat.fromFaceValue(10000, "USD"));
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxUsdTradeAmount(MuSigReleasePhase.DEV))
+                .isEqualTo(Fiat.fromFaceValue(10000, "USD"));
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxUsdTradeAmount())
+                .isEqualTo(MuSigTradeAmountLimitsPolicy.getMaxUsdTradeAmount(MuSigReleasePhase.current()));
+    }
+
+    @Test
+    void betaRailCapIsThePhaseCapTimesTheRailFactor() {
+        // SEPA and Zelle carry the MODERATE factor 0.5: 500 USD in BETA (ADR-0008 D1).
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.SEPA, MuSigReleasePhase.BETA))
+                .isEqualTo(Fiat.fromFaceValue(500, "USD"));
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.ZELLE, MuSigReleasePhase.BETA))
+                .isEqualTo(Fiat.fromFaceValue(500, "USD"));
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.ADVANCED_CASH, MuSigReleasePhase.BETA))
+                .isEqualTo(Fiat.fromFaceValue(1000, "USD"));
+    }
+
+    // INV-0008-07: create flow, take flow and maker validator read the same maximum. Tests run
+    // outside dev mode, so the providers apply the release phase.
+    @ParameterizedTest
+    @EnumSource(FiatPaymentRail.class)
+    void createAndTakeProvidersReturnThePolicyMaximum(FiatPaymentRail rail) {
+        assertThat(PaymentMethodBasedAmountLimitsProvider.evaluateLimitInUsd(rail))
+                .isEqualTo(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(rail, MuSigReleasePhase.RELEASE));
+        assertThat(AbsoluteAmountLimitsProvider.MIN_TRADE_AMOUNT_IN_USD)
+                .isEqualTo(MuSigTradeAmountLimitsPolicy.MIN_USD_TRADE_AMOUNT);
+    }
+
+    // INV-0008-08: without an attested account age the limit is 10% of the GA rail cap, and it
+    // never exceeds the rail cap of any phase.
+    @ParameterizedTest
+    @EnumSource(FiatPaymentRail.class)
+    void newUserLimitIsTenPercentOfTheGaRailCap(FiatPaymentRail rail) {
+        Fiat gaRailCap = MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(rail, MuSigReleasePhase.GA);
+        Fiat newUserLimit = MuSigTradeAmountLimitsPolicy.getNewUserLimitInUsd(rail);
+        assertThat(newUserLimit.getValue()).isEqualTo(gaRailCap.getValue() / 10);
+        for (MuSigReleasePhase phase : MuSigReleasePhase.values()) {
+            assertThat(newUserLimit.getValue())
+                    .isLessThanOrEqualTo(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(rail, phase).getValue());
+        }
+        // In BETA the phase cap equals the new-user tier on every rail (ADR-0008 D4).
+        assertThat(newUserLimit).isEqualTo(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(rail, MuSigReleasePhase.BETA));
+    }
+
+    @Test
+    void sepaNewUserLimitIsFiveHundredUsd() {
+        assertThat(MuSigTradeAmountLimitsPolicy.getNewUserLimitInUsd(FiatPaymentRail.SEPA))
+                .isEqualTo(Fiat.fromFaceValue(500, "USD"));
     }
 }

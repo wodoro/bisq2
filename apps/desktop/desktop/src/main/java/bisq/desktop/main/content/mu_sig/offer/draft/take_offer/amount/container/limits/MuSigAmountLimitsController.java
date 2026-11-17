@@ -21,6 +21,7 @@ import bisq.common.observable.Pin;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.view.Controller;
 import bisq.i18n.Res;
+import bisq.offer.mu_sig.MuSigTradeAmountLimitsPolicy;
 import bisq.offer.mu_sig.use_case.take_offer.TakeOfferUseCase;
 import bisq.offer.mu_sig.use_case.take_offer.amount.TakeOfferAmountService;
 import lombok.Getter;
@@ -29,7 +30,6 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.HashSet;
 import java.util.Set;
 
-import static bisq.offer.mu_sig.use_case.create_offer.amount.limits.AbsoluteAmountLimitsProvider.MAX_TRADE_AMOUNT_IN_USD;
 import static bisq.offer.mu_sig.use_case.create_offer.amount.limits.AbsoluteAmountLimitsProvider.MIN_TRADE_AMOUNT_IN_USD;
 import static bisq.presentation.formatters.AmountFormatter.formatAmountByMonetaryType;
 
@@ -45,7 +45,7 @@ public class MuSigAmountLimitsController implements Controller {
         takeOfferAmountService = takeOfferService.getAmountService();
 
         String minInUsd = Res.get("muSig.offer.create.amount.slider.limit.usd", formatAmountByMonetaryType(MIN_TRADE_AMOUNT_IN_USD));
-        String maxInInUsd = Res.get("muSig.offer.create.amount.slider.limit.usd", formatAmountByMonetaryType(MAX_TRADE_AMOUNT_IN_USD));
+        String maxInInUsd = Res.get("muSig.offer.create.amount.slider.limit.usd", formatAmountByMonetaryType(MuSigTradeAmountLimitsPolicy.getMaxUsdTradeAmount()));
         model = new MuSigAmountLimitsModel(minInUsd, maxInInUsd);
         view = new MuSigAmountLimitsView(model, this);
     }

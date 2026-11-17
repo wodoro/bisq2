@@ -59,7 +59,7 @@ public class AmountLimitsProvider extends LifecycleScope {
 
         absoluteAmountLimitsProvider = new AbsoluteAmountLimitsProvider(marketPriceService, marketService, priceService);
         paymentMethodSpecificAmountLimitsProvider = new PaymentMethodBasedAmountLimitsProvider(marketPriceService, marketService, paymentMethodService, priceService);
-        userSpecificAmountLimitsProvider = new UserSpecificAmountLimitsProvider(marketPriceService, marketService, directionService, priceService);
+        userSpecificAmountLimitsProvider = new UserSpecificAmountLimitsProvider(marketPriceService, marketService, directionService, paymentMethodService, priceService);
     }
 
     @Override

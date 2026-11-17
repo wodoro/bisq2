@@ -403,6 +403,8 @@ public class MuSigTakeOfferController extends NavigationController implements In
             case OWN_OFFER -> Res.get("muSig.takeOffer.validation.ownOffer");
             case NO_MARKET_PRICE -> Res.get("muSig.takeOffer.validation.noMarketPrice");
             case AMOUNT_OUTSIDE_LIMITS -> Res.get("muSig.takeOffer.validation.amountOutsideLimits");
+            case MARKET_NOT_SUPPORTED -> Res.get("muSig.offer.policy.marketNotSupported");
+            case SECURITY_DEPOSIT_NOT_SUPPORTED -> Res.get("muSig.offer.policy.securityDepositNotSupported");
             default -> Res.get("muSig.takeOffer.validation.invalidOffer");
         };
     }

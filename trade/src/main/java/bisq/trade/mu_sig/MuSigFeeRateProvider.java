@@ -25,6 +25,8 @@ public class MuSigFeeRateProvider {
 
     private static long optimalSatPerVByte = DEFAULT_OPTIMAL_SAT_PER_V_BYTE;
 
+    // Do not call this from a fee estimator before the prepared fee rate is agreed between the peers
+    // (ADR-0003): a rate that differs between maker and taker fails the setup after keys exist.
     public static void setOptimalSatPerVByte(long optimalSatPerVByte) {
         checkArgument(optimalSatPerVByte >= 1);
         checkArgument(optimalSatPerVByte <= 1000); // Just some sanity check. Maybe we let user set max fee rate in settings.
@@ -35,6 +37,9 @@ public class MuSigFeeRateProvider {
         return 300 * optimalSatPerVByte; // convert to sat per kwu, plus 20% extra
     }
 
+    // TODO Each peer reads its own local rate, but the Redirect amounts, the SwapTx coverage rule and the
+    //  presigned fees depend on it. Agree it between the peers before keys exist (ADR-0003); until then a
+    //  mismatch fails the setup at signature aggregation. Every reader of the rate calls this method.
     public static long getPreparedTxFeeRate() {
         return 250 * optimalSatPerVByte; // convert to sat per kwu
     }

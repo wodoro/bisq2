@@ -54,6 +54,11 @@ use case validates it at the trust boundary (per `docs/dev/input_validation_poli
   per taker-selectable payment method (duplicates for a method are rejected — contract
   creation must resolve the maker's account hash unambiguously); offers violating this
   shape are rejected
+* the offer must be allowed in this client's release phase (`MuSigOfferPolicy`): in BETA
+  only Bitcoin-Fiat markets (`MARKET_NOT_SUPPORTED`), and the security deposit fraction
+  must be a whole number of basis points, exactly 25% in BETA and 25% to 50% otherwise
+  (`SECURITY_DEPOSIT_NOT_SUPPORTED`). Such an offer still parses and stays listed, but no
+  trade is created from it. The maker validator applies the same policy
 * the **Bitcoin side** must contain exactly one `BitcoinPaymentMethodSpec` whose payment
   rail is `BitcoinPaymentRail.MAIN_CHAIN`. MuSig settles the Bitcoin leg through its own
   on-chain transactions, so no other Bitcoin settlement rail (e.g. Lightning) is valid
@@ -393,13 +398,24 @@ UI behavior:
 * Contextual information is shown in the UI and a detailed explanation can be opened in
   an overlay view.
 
-The data source for the user-specific limit is the buyer trade-limit concept discussed
+Value: without an attested account age the limit is the new-user tier, 10% of the GA
+rail cap of the selected payment rail; without a selected rail it is the tier of the most
+restrictive fiat rail (fail closed). It never exceeds the rail cap. In BETA the phase cap
+equals this tier on every rail.
+
+The data source for higher tiers is the buyer trade-limit concept discussed
 in [discussion #4164](https://github.com/bisq-network/bisq2/discussions/4164)
 (trade-rate and amount limits derived from the payment rail, account creation date,
 imported Bisq 1 account witness, and reputation score, backed by oracle attestations; a
 security deposit boost appears in the concept overview but is not yet part of the
-technical rule set). Until that concept is finalized the provider remains a
-placeholder, shared with the create-offer side.
+technical rule set). Until that concept is finalized only the new-user tier exists,
+shared with the create-offer side.
+
+Residual: the tier is enforced by the buyer's own client only. The maker checks the rail
+cap of the release phase, not the tier, so a modified buyer client can take up to the
+rail cap; seller side enforcement is GA work (ADR-0008 D4). The tier is converted with
+the last known rate of the market; before any rate of the market is known no tier is
+set (fail soft, `AmountLimitsProvidersFailSoftTest`).
 
 ##### Reserved: wallet affordability check
 
@@ -422,17 +438,16 @@ The review step summarizes the trade before confirmation:
 * the resolved price and its details
 * the taker's payment method and account
 * the security deposit derived from the offer's collateral option
-* the trade-fee status and the mining-fee payer (the Bitcoin seller pays the mining
+* the taker's trade fee and the mining-fee payer (the Bitcoin seller pays the mining
   fee)
 
-MuSig trades carry a trade fee, but the review does not show a numeric amount until
-the review and protocol consume the same authoritative fee policy. The protocol
-currently uses a hard-coded placeholder during nonce-shares setup; presenting either
-that placeholder or a separate UI estimate as the user-facing fee would be
-misleading. The review therefore shows `N/A` for the fee and still identifies the
-mining-fee payer. Defining the shared fee schedule, deciding whether it keys off the
-maximum or actual trade amount for range offers, and agreeing or persisting the fee
-are trade-protocol follow-ups outside this use case.
+The review shows the taker's trade fee from `MuSigTradeFee.compute` for the selected
+Bitcoin amount, the rule the protocol pays in the DepositTx (see
+`docs/specifications/trade/mu-sig/trade-fee.md`), so the review never shows a value
+the trade does not pay. The fee follows the actual trade amount of range offers. An
+amount without a valid fee (fees above the cap) shows `N/A`, and the handoff refuses
+it. With the current, unratified schedule the fee is 0. The trade details show each
+trader's own fee and its share of the Bitcoin amount from the same rule.
 
 The confirm action starts the trade. The review step owns the take-offer outcome
 handling: send timeout, success state, error and peer-error reporting, and the expected
@@ -466,8 +481,14 @@ validated input set:
   fetching a fresh price inside the handoff can store a price inconsistent with the
   contract's own amounts
 
+The trade domain adds the reference to its newest usable burningman snapshot to the
+contract (see `docs/specifications/trade/mu-sig/burningman-receivers.md`) and checks the
+trade fee setup guard and the SwapTx coverage rule (see
+`docs/specifications/trade/mu-sig/trade-fee.md`). If either fails it refuses the take
+with `MuSigTakeOfferRefusedException` (`NO_BURNINGMAN_SNAPSHOT` or
+`TRADE_AMOUNTS_NOT_SUPPORTED`) before any trade exists, and the review shows the reason.
+
 These guarantees are established at the use-case boundary; the trade protocol and the
 musigd backend are outside the scope of the take-offer process and must not need to
 re-derive or correct any of these values. The trade fee is not part of the handoff
-data. Defining and wiring the shared fee policy across the review and protocol is
-outside this use case (see Review).
+data: both traders derive it from the contract (see Review).

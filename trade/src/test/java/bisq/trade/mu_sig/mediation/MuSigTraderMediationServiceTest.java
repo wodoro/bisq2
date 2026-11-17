@@ -192,7 +192,9 @@ class MuSigTraderMediationServiceTest {
                 Optional.of(mediator),
                 Optional.empty(),
                 new MarketPriceSpec(),
-                0);
+                0,
+                1,
+                new byte[32]);
     }
 
     private static AccountPayload<?> createAccountPayload(String id, String accountNr) {

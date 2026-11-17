@@ -20,6 +20,7 @@ package bisq.burningman;
 import bisq.common.proto.NetworkProto;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.validation.NetworkDataValidation;
+import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
@@ -33,6 +34,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @Getter
 @ToString
+@EqualsAndHashCode
 public final class BurningmanData implements NetworkProto {
     private final String receiverAddress;
     private final double cappedBurnAmountShare;

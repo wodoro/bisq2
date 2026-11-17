@@ -186,11 +186,9 @@ The current implementation verifies:
 * both returned actual payouts are non-negative
 * no local custom-payout response was already stored, as enforced by the signing gate
 
-The intended checks that each actual payout is no greater than its corresponding gross mediation payout are temporarily
-disabled. Trade setup still sends fixed 30,000-sat security deposits to the MuSig service while the mediation result uses
-the contract's collateral percentages, so the two payout pools can differ. This is a known prerequisite bug, not a reason
-to treat a larger returned payout as valid. The setup amounts must be aligned and these checks restored before custom
-payout finalization is safe for production.
+Java also requires that each actual payout is no greater than its corresponding gross mediation payout. Trade setup
+and the mediator derive the deposits from the same rule, `MuSigSecurityDeposits.compute`, so the service transaction and
+the mediation result use the same payout pool.
 
 Java stores the successful response before constructing the P2P message.
 
@@ -290,9 +288,6 @@ attempt. The current Java flow does not reconcile that ambiguity.
 
 The current integration still has these production gaps:
 
-* trade initialization must derive buyer and seller security deposits from the contract's `CollateralOption` instead of
-  passing fixed 30,000-sat values to the MuSig service
-* the local signing-response checks against both gross mediation payouts must be restored
 * automatic DepositTx confirmation observation must be enabled or replaced; the current development code returns before
   subscribing and relies on the development skip action to enter `DEPOSIT_TX_CONFIRMED`
 * restart and ambiguous-RPC-outcome behavior remains undefined

@@ -22,6 +22,7 @@ import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.bonded_roles.market_price.MarketPriceService;
+import bisq.common.application.DevMode;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
 import bisq.common.monetary.Fiat;
@@ -31,12 +32,15 @@ import bisq.common.monetary.TradeAmount;
 import bisq.common.observable.Pin;
 import bisq.common.observable.map.ObservableHashMap;
 import bisq.offer.Direction;
+import bisq.offer.mu_sig.use_case.create_offer.amount.limits.UserSpecificAmountLimitsProvider;
 import bisq.offer.mu_sig.use_case.create_offer.direction.DirectionSelection;
 import bisq.offer.mu_sig.use_case.create_offer.market.MarketSelection;
 import bisq.offer.mu_sig.use_case.create_offer.payment_method.PaymentMethodSelection;
 import bisq.offer.mu_sig.use_case.create_offer.price.PriceSelection;
 import bisq.offer.mu_sig.use_case.dependencies.CreateOfferDraftCookieStore;
 import com.google.common.collect.ImmutableMap;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -53,6 +57,21 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 public class AmountSelectionTest {
+    // The fixtures use the DEV limits (GA cap, every market); the BETA limits have their own tests
+    // in MuSigTradeAmountLimitsPolicyTest and MuSigOfferPolicyTest.
+    private boolean wasDevMode;
+
+    @BeforeEach
+    void useDevPhase() {
+        wasDevMode = DevMode.isDevMode();
+        DevMode.setDevMode(true);
+    }
+
+    @AfterEach
+    void restoreDevMode() {
+        DevMode.setDevMode(wasDevMode);
+    }
+
     private final Market market = MarketRepository.getUSDBitcoinMarket();
     private final PriceQuote priceQuote = PriceQuote.fromFiatPrice(100_000, "USD");
 
@@ -71,9 +90,11 @@ public class AmountSelectionTest {
         selectPaymentMethod(FiatPaymentRail.ADVANCED_CASH);
         fireInitialState();
 
-        Fiat userSpecificLimit = bisq.offer.mu_sig.use_case.create_offer.amount.limits.UserSpecificAmountLimitsProvider.getUserSpecificLimitInUsd();
+        // The new-user limit follows the rail, so it is recomputed together with the range.
+        Fiat initialUserSpecificLimit = UserSpecificAmountLimitsProvider.getUserSpecificLimitInUsd(
+                List.of(FiatPaymentRail.ADVANCED_CASH));
         MonetaryRange initialRange = amountSelection.getInputAmountRange();
-        double expectedInitialSliderValue = AmountSelection.toSliderValueFromAmount(userSpecificLimit, initialRange);
+        double expectedInitialSliderValue = AmountSelection.toSliderValueFromAmount(initialUserSpecificLimit, initialRange);
         assertEquals(expectedInitialSliderValue,
                 amountSelection.getUserSpecificTradeAmountLimitAsSliderValue().orElseThrow(),
                 1e-9);
@@ -83,9 +104,11 @@ public class AmountSelectionTest {
         MonetaryRange changedRange = amountSelection.getInputAmountRange();
         assertNotEquals(initialRange.getMax().getValue(), changedRange.getMax().getValue(),
                 "test setup must actually change the amount range");
-        assertTrue(userSpecificLimit.getValue() < changedRange.getMax().getValue(),
-                "test setup must keep the user specific limit inside the new range so its clamped value stays equal");
-        double expectedSliderValue = AmountSelection.toSliderValueFromAmount(userSpecificLimit, changedRange);
+        Fiat changedUserSpecificLimit = UserSpecificAmountLimitsProvider.getUserSpecificLimitInUsd(
+                List.of(FiatPaymentRail.WISE));
+        assertTrue(changedUserSpecificLimit.getValue() < changedRange.getMax().getValue(),
+                "test setup must keep the user specific limit inside the new range so it is not clamped");
+        double expectedSliderValue = AmountSelection.toSliderValueFromAmount(changedUserSpecificLimit, changedRange);
         assertEquals(expectedSliderValue,
                 amountSelection.getUserSpecificTradeAmountLimitAsSliderValue().orElseThrow(),
                 1e-9);

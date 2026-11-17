@@ -137,7 +137,9 @@ class MuSigTradeFormatterTest {
                 Optional.empty(),
                 Optional.empty(),
                 null,
-                0);
+                0,
+                1,
+                new byte[32]);
     }
 
     private Market createBtcFiatMarket() {

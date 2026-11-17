@@ -20,6 +20,7 @@ package bisq.offer.mu_sig.use_case.create_offer.amount.limits;
 import bisq.account.accounts.Account;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.bonded_roles.market_price.MarketPriceService;
+import bisq.common.application.DevMode;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
 import bisq.common.monetary.PriceQuote;
@@ -33,6 +34,7 @@ import bisq.offer.mu_sig.use_case.create_offer.market.MarketSelection;
 import bisq.offer.mu_sig.use_case.create_offer.payment_method.PaymentMethodSelection;
 import bisq.offer.mu_sig.use_case.create_offer.price.PriceSelection;
 import com.google.common.collect.ImmutableMap;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -50,6 +52,21 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 public class AmountLimitsProvidersFailSoftTest {
+    // The fixtures use the DEV limits (GA cap, every market); the BETA limits have their own tests
+    // in MuSigTradeAmountLimitsPolicyTest and MuSigOfferPolicyTest.
+    private boolean wasDevMode;
+
+    @BeforeEach
+    void useDevPhase() {
+        wasDevMode = DevMode.isDevMode();
+        DevMode.setDevMode(true);
+    }
+
+    @AfterEach
+    void restoreDevMode() {
+        DevMode.setDevMode(wasDevMode);
+    }
+
     private final Market usdMarket = MarketRepository.getUSDBitcoinMarket();
 
     private final Map<Market, PriceQuote> quotes = new HashMap<>();
@@ -131,7 +148,7 @@ public class AmountLimitsProvidersFailSoftTest {
         selectUsdMarketAt(100_000);
         when(directionSelection.getDisplayDirection()).thenReturn(Direction.BUY);
         UserSpecificAmountLimitsProvider provider =
-                new UserSpecificAmountLimitsProvider(marketPriceService, marketSelection, directionSelection, priceSelection);
+                new UserSpecificAmountLimitsProvider(marketPriceService, marketSelection, directionSelection, paymentMethodSelection, priceSelection);
         provider.initialize();
         assertTrue(provider.getTradeAmountLimit().isPresent());
 
@@ -148,7 +165,7 @@ public class AmountLimitsProvidersFailSoftTest {
         selectUsdMarketAt(100_000);
         when(directionSelection.getDisplayDirection()).thenReturn(Direction.BUY);
         UserSpecificAmountLimitsProvider provider =
-                new UserSpecificAmountLimitsProvider(marketPriceService, marketSelection, directionSelection, priceSelection);
+                new UserSpecificAmountLimitsProvider(marketPriceService, marketSelection, directionSelection, paymentMethodSelection, priceSelection);
         provider.initialize();
         Optional<TradeAmount> before = provider.getTradeAmountLimit();
         assertTrue(before.isPresent());
@@ -185,7 +202,7 @@ public class AmountLimitsProvidersFailSoftTest {
         selectUsdMarketAt(100_000);
         when(directionSelection.getDisplayDirection()).thenReturn(Direction.SELL);
         UserSpecificAmountLimitsProvider provider =
-                new UserSpecificAmountLimitsProvider(marketPriceService, marketSelection, directionSelection, priceSelection);
+                new UserSpecificAmountLimitsProvider(marketPriceService, marketSelection, directionSelection, paymentMethodSelection, priceSelection);
         provider.initialize();
         assertEquals(Optional.empty(), provider.getTradeAmountLimit());
 

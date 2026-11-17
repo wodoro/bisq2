@@ -169,8 +169,9 @@ class MuSigDisputeContractIdentityChecksTest {
                 Optional.empty(),
                 Optional.empty(),
                 new MarketPriceSpec(),
-                0
-        );
+                0,
+                1,
+                new byte[32]);
     }
 
     private UserProfile createUserProfile(int port) {

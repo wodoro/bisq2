@@ -22,15 +22,20 @@ import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.protocol_type.TradeProtocolType;
 import bisq.common.market.Market;
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.common.util.StringUtils;
 import bisq.contract.Party;
 import bisq.contract.Role;
 import bisq.contract.TwoPartyContract;
 import bisq.network.identity.NetworkId;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferPolicy;
+import bisq.offer.mu_sig.MuSigSecurityDeposits;
+import bisq.offer.mu_sig.MuSigTradeFee;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.PriceSpec;
 import bisq.user.profile.UserProfile;
+import com.google.protobuf.ByteString;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.ToString;
@@ -43,6 +48,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 @Getter
 @EqualsAndHashCode(callSuper = true)
 public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
+    public static final int BURNINGMAN_SNAPSHOT_HASH_LENGTH = 32;
 
     private final long baseSideAmount;
     private final long quoteSideAmount;
@@ -52,6 +58,10 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
     private final Optional<UserProfile> arbitrator;
     private final PriceSpec priceSpec;
     private final long marketPrice;
+    // The oracle block height and the hash of the burningman snapshot both traders derive the fee
+    // receiver and the Redirect receivers from (ADR-0007 D5).
+    private final int burningmanSnapshotHeight;
+    private final byte[] burningmanSnapshotHash;
 
     public MuSigContract(long takeOfferDate,
                          MuSigOffer offer,
@@ -63,7 +73,9 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
                          Optional<UserProfile> mediator,
                          Optional<UserProfile> arbitrator,
                          PriceSpec priceSpec,
-                         long marketPrice) {
+                         long marketPrice,
+                         int burningmanSnapshotHeight,
+                         byte[] burningmanSnapshotHash) {
         this(takeOfferDate,
                 offer,
                 takerNetworkId,
@@ -74,6 +86,8 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
                 arbitrator,
                 priceSpec,
                 marketPrice,
+                burningmanSnapshotHeight,
+                burningmanSnapshotHash,
                 getBaseSidePaymentMethodSpec(offer, paymentMethodSpec),
                 getQuoteSidePaymentMethodSpec(offer, paymentMethodSpec));
     }
@@ -88,6 +102,8 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
                           Optional<UserProfile> arbitrator,
                           PriceSpec priceSpec,
                           long marketPrice,
+                          int burningmanSnapshotHeight,
+                          byte[] burningmanSnapshotHash,
                           PaymentMethodSpec<?> baseSidePaymentMethodSpec,
                           PaymentMethodSpec<?> quoteSidePaymentMethodSpec) {
         this(takeOfferDate,
@@ -102,7 +118,9 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
                 mediator,
                 arbitrator,
                 priceSpec,
-                marketPrice);
+                marketPrice,
+                burningmanSnapshotHeight,
+                burningmanSnapshotHash);
     }
 
     private MuSigContract(long takeOfferDate,
@@ -117,7 +135,9 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
                          Optional<UserProfile> mediator,
                          Optional<UserProfile> arbitrator,
                          PriceSpec priceSpec,
-                         long marketPrice) {
+                         long marketPrice,
+                         int burningmanSnapshotHeight,
+                         byte[] burningmanSnapshotHash) {
         super(takeOfferDate, offer, protocolType, maker, taker);
         this.baseSideAmount = baseSideAmount;
         this.quoteSideAmount = quoteSideAmount;
@@ -127,6 +147,8 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
         this.arbitrator = arbitrator;
         this.priceSpec = priceSpec;
         this.marketPrice = marketPrice;
+        this.burningmanSnapshotHeight = burningmanSnapshotHeight;
+        this.burningmanSnapshotHash = burningmanSnapshotHash.clone();
 
         verify();
     }
@@ -134,6 +156,13 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
     @Override
     public void verify() {
         super.verify();
+        checkArgument(burningmanSnapshotHeight > 0, "burningmanSnapshotHeight must be positive");
+        checkArgument(burningmanSnapshotHash.length == BURNINGMAN_SNAPSHOT_HASH_LENGTH,
+                "burningmanSnapshotHash must have " + BURNINGMAN_SNAPSHOT_HASH_LENGTH + " bytes");
+    }
+
+    public byte[] getBurningmanSnapshotHash() {
+        return burningmanSnapshotHash.clone();
     }
 
     @Override
@@ -158,7 +187,9 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
                 .setBaseSidePaymentMethodSpec(baseSidePaymentMethodSpec.toProto(serializeForHash))
                 .setQuoteSidePaymentMethodSpec(quoteSidePaymentMethodSpec.toProto(serializeForHash))
                 .setPriceSpec(priceSpec.toProto(serializeForHash))
-                .setMarketPrice(marketPrice);
+                .setMarketPrice(marketPrice)
+                .setBurningmanSnapshotHeight(burningmanSnapshotHeight)
+                .setBurningmanSnapshotHash(ByteString.copyFrom(burningmanSnapshotHash));
         mediator.ifPresent(mediator -> builder.setMediator(mediator.toProto(serializeForHash)));
         arbitrator.ifPresent(arbitrator -> builder.setArbitrator(arbitrator.toProto(serializeForHash)));
         return builder;
@@ -197,7 +228,9 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
                             Optional.of(UserProfile.fromProto(muSigContractProto.getArbitrator())) :
                             Optional.empty(),
                     PriceSpec.fromProto(muSigContractProto.getPriceSpec()),
-                    muSigContractProto.getMarketPrice());
+                    muSigContractProto.getMarketPrice(),
+                    muSigContractProto.getBurningmanSnapshotHeight(),
+                    muSigContractProto.getBurningmanSnapshotHash().toByteArray());
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }
@@ -252,5 +285,35 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
 
     public long getNonBtcSideAmount() {
         return offer.getMarket().isBaseCurrencyBitcoin() ? quoteSideAmount : baseSideAmount;
+    }
+
+    /**
+     * @throws IllegalArgumentException if the market has no Bitcoin leg or the offer's deposit fraction
+     *                                  is not a whole number of basis points
+     */
+    public MuSigSecurityDeposits getSecurityDeposits() {
+        return MuSigSecurityDeposits.compute(offer, getCheckedBtcSideAmount());
+    }
+
+    /**
+     * @throws IllegalArgumentException if the market has no Bitcoin leg or the fees exceed the
+     *                                  schedule's cap for the amount
+     */
+    public MuSigTradeFee getTradeFee() {
+        return MuSigTradeFee.compute(offer, getCheckedBtcSideAmount());
+    }
+
+    /**
+     * The Bitcoin side amount in sats, for the deposits, the fee and the musigd amounts.
+     * getBtcSideAmount takes the quote side for any market whose base is not BTC, so a market without
+     * a Bitcoin leg would read another currency's amount as sats.
+     *
+     * @throws IllegalArgumentException if the market has no Bitcoin leg
+     */
+    public long getCheckedBtcSideAmount() {
+        checkArgument(MuSigOfferPolicy.hasBitcoinLeg(offer.getMarket()),
+                // The codes come from the peer's offer and reach the logs of the dispute resolvers.
+                "The market " + StringUtils.sanitizeForLog(offer.getMarket().getMarketCodes()) + " has no Bitcoin leg");
+        return getBtcSideAmount();
     }
 }

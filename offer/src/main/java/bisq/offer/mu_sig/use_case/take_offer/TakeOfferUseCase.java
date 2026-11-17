@@ -35,6 +35,8 @@ import bisq.identity.IdentityService;
 import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.amount.spec.AmountSpecUtil;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferPolicy;
+import bisq.offer.mu_sig.MuSigTradeAmountLimitsPolicy;
 import bisq.offer.mu_sig.use_case.DraftOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.amount.AmountSelection;
 import bisq.offer.mu_sig.use_case.create_offer.amount.limits.AbsoluteAmountLimitsProvider;
@@ -410,6 +412,14 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
                             + " must contain exactly one Bitcoin main-chain payment method specification");
         }
         validateOfferOptions(offer, takerSideSpecs);
+        MuSigOfferPolicy.findRejection(offer).ifPresent(rejection -> {
+            Reason reason = switch (rejection) {
+                case MARKET_NOT_SUPPORTED -> Reason.MARKET_NOT_SUPPORTED;
+                case SECURITY_DEPOSIT_NOT_SUPPORTED -> Reason.SECURITY_DEPOSIT_NOT_SUPPORTED;
+            };
+            throw new TakeOfferValidationException(reason,
+                    "Offer " + offer.getId() + " is not allowed in this release: " + rejection);
+        });
     }
 
     private static List<PaymentMethodSpec<?>> getTakerSidePaymentMethodSpecs(MuSigOffer offer) {
@@ -726,7 +736,7 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
         TradeAmount absoluteMin = TradeAmountLimitUtils.toTradeAmountLimit(rates, market, resolvedQuote,
                 AbsoluteAmountLimitsProvider.MIN_TRADE_AMOUNT_IN_USD);
         TradeAmount absoluteMax = TradeAmountLimitUtils.toTradeAmountLimit(rates, market, resolvedQuote,
-                AbsoluteAmountLimitsProvider.MAX_TRADE_AMOUNT_IN_USD);
+                MuSigTradeAmountLimitsPolicy.getMaxUsdTradeAmount());
         TradeAmount minEndpoint = maxOnStoredSide(quoteSideStored, offerRange.getMin(), absoluteMin);
         TradeAmount maxEndpoint = minOnStoredSide(quoteSideStored, offerRange.getMax(), absoluteMax);
         if (selectedRail != null) {
@@ -738,7 +748,8 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
         // market (taken offer direction SELL). A seller-side cap is deliberately absent.
         Optional<TradeAmount> userSpecificLimit = market.isBtcFiatMarket() && offer.getDirection().isSell()
                 ? Optional.of(TradeAmountLimitUtils.toTradeAmountLimit(rates, market, resolvedQuote,
-                UserSpecificAmountLimitsProvider.getUserSpecificLimitInUsd()))
+                UserSpecificAmountLimitsProvider.getUserSpecificLimitInUsd(
+                        selectedRail == null ? List.of() : List.of(selectedRail))))
                 : Optional.empty();
         if (storedSideValue(quoteSideStored, minEndpoint) > storedSideValue(quoteSideStored, maxEndpoint)) {
             return new AmountConstraints(null, null, userSpecificLimit);

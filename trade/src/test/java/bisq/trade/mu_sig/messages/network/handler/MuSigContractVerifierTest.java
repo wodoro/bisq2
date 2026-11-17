@@ -167,7 +167,9 @@ class MuSigContractVerifierTest {
                 Optional.empty(),
                 Optional.empty(),
                 offer.getPriceSpec(),
-                0);
+                0,
+                1,
+                new byte[32]);
     }
 
     private static NetworkId createNetworkId(String keyIdSuffix, int port) {

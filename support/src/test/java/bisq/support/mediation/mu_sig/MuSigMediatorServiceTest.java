@@ -348,6 +348,37 @@ class MuSigMediatorServiceTest {
         assertThat(verifiedCase).isEmpty();
     }
 
+    // ADR-0004: a stored case of an older protocol version (contract without the snapshot reference)
+    // is skipped on its own, and the other cases of the store load.
+    @Test
+    void storeSkipsAnUnreadableCaseAndLoadsTheOthers() throws Exception {
+        MuSigMediationCase readable = new MuSigMediationCase(
+                createMediationRequest("trade-91", createUserProfile(1091), createUserProfile(1092)));
+        MuSigMediationCase older = new MuSigMediationCase(
+                createMediationRequest("trade-92", createUserProfile(1093), createUserProfile(1094)));
+        bisq.support.protobuf.MuSigMediationCase olderProto = older.toProto(false);
+        bisq.contract.protobuf.Contract contractProto = olderProto.getMuSigMediationRequest().getContract();
+        bisq.contract.protobuf.TwoPartyContract twoPartyContract = contractProto.getTwoPartyContract();
+        bisq.contract.protobuf.Contract withoutSnapshotReference = contractProto.toBuilder()
+                .setTwoPartyContract(twoPartyContract.toBuilder()
+                        .setMuSigContract(twoPartyContract.getMuSigContract().toBuilder()
+                                .clearBurningmanSnapshotHeight()
+                                .clearBurningmanSnapshotHash()))
+                .build();
+        bisq.support.protobuf.MuSigMediatorStore proto = bisq.support.protobuf.MuSigMediatorStore.newBuilder()
+                .addMuSigMediationCases(readable.toProto(false))
+                .addMuSigMediationCases(olderProto.toBuilder()
+                        .setMuSigMediationRequest(olderProto.getMuSigMediationRequest().toBuilder()
+                                .setContract(withoutSnapshotReference)))
+                .build();
+
+        MuSigMediatorStore store = MuSigMediatorStore.fromProto(proto);
+
+        assertThat(store.getMuSigMediationCases())
+                .extracting(mediationCase -> mediationCase.getMuSigMediationRequest().getTradeId())
+                .containsExactly("trade-91");
+    }
+
     private MuSigMediationRequest createMediationRequest(String tradeId,
                                                          UserProfile requester,
                                                          UserProfile peer) {
@@ -445,8 +476,9 @@ class MuSigMediatorServiceTest {
                 mediator,
                 Optional.empty(),
                 createPriceSpec(),
-                0
-        );
+                0,
+                1,
+                new byte[32]);
     }
 
     private PriceSpec createPriceSpec() {

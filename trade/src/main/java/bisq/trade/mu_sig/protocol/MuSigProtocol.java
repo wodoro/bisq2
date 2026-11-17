@@ -20,6 +20,7 @@ package bisq.trade.mu_sig.protocol;
 import bisq.common.fsm.Event;
 import bisq.common.fsm.EventHandler;
 import bisq.common.fsm.FsmException;
+import bisq.common.util.StringUtils;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.protocol.TradeProtocol;
@@ -29,7 +30,22 @@ import java.lang.reflect.InvocationTargetException;
 
 @Slf4j
 public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
-    public static final String VERSION = "1.0.0";
+    // Peers must use the same version (exact match), so bump it only when a fee, deposit or receiver
+    // rule changes, not for a change that keeps peers compatible.
+    public static final String VERSION = "2.0.0";
+
+    /**
+     * The fee, deposit and receiver rules are frozen per version, so every setup message of the peer
+     * must carry ours (INV-0007-09). Checked before the message is read further or musigd is called.
+     *
+     * @throws IllegalArgumentException if the peer uses another version
+     */
+    public static void verifyPeersVersion(String peersVersion) {
+        if (!VERSION.equals(peersVersion)) {
+            throw new IllegalArgumentException("The peer uses another MuSig protocol version: "
+                    + StringUtils.sanitizeForLog(peersVersion));
+        }
+    }
 
     public MuSigProtocol(ServiceProvider serviceProvider, MuSigTrade model) {
         super(VERSION, serviceProvider, model);

@@ -1,0 +1,160 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package bisq.trade.mu_sig;
+
+import bisq.account.payment_method.PaymentMethod;
+import bisq.account.payment_method.PaymentMethodSpec;
+import bisq.account.payment_method.PaymentMethodSpecUtil;
+import bisq.account.payment_method.fiat.FiatPaymentMethod;
+import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.burningman.BurningmanService;
+import bisq.burningman.mu_sig.BurningmanSnapshot;
+import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
+import bisq.common.bitcoin.BitcoinNetwork;
+import bisq.common.market.Market;
+import bisq.common.network.AddressByTransportTypeMap;
+import bisq.common.network.ClearnetAddress;
+import bisq.common.network.TransportType;
+import bisq.contract.mu_sig.MuSigContract;
+import bisq.identity.Identity;
+import bisq.network.identity.NetworkId;
+import bisq.offer.Direction;
+import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
+import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.options.CollateralOption;
+import bisq.offer.price.spec.MarketPriceSpec;
+import bisq.security.keys.I2PKeyGeneration;
+import bisq.security.keys.KeyBundle;
+import bisq.security.keys.KeyGeneration;
+import bisq.security.keys.PubKey;
+import bisq.security.keys.TorKeyGeneration;
+import bisq.trade.mu_sig.protocol.MuSigProtocol;
+
+import java.security.KeyPair;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * Builds a BTC/EUR MuSig trade with a fixed amount for tests that need real contract amounts.
+ */
+public final class MuSigTestTrades {
+    public static final BurningmanSnapshot SNAPSHOT = regtestSnapshotService().findNewestUsableSnapshot().orElseThrow();
+
+    private MuSigTestTrades() {
+    }
+
+    public static MuSigTrade createTrade(long btcAmount, double depositFraction, Direction makersDirection,
+                                         boolean isMaker) {
+        KeyPair makerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
+        KeyPair takerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
+        NetworkId makerNetworkId = createNetworkId(makerKeyPair, 9997, "maker-key");
+        NetworkId takerNetworkId = createNetworkId(takerKeyPair, 9998, "taker-key");
+        PaymentMethod<?> paymentMethod = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.NATIONAL_BANK);
+        Market market = new Market("BTC", "EUR", "Bitcoin", "Euro");
+        MarketPriceSpec priceSpec = new MarketPriceSpec();
+        MuSigOffer offer = new MuSigOffer(
+                "test-offer",
+                makerNetworkId,
+                makersDirection,
+                market,
+                new BaseSideFixedAmountSpec(btcAmount),
+                priceSpec,
+                List.of(paymentMethod),
+                List.of(new CollateralOption(depositFraction, depositFraction)),
+                MuSigProtocol.VERSION);
+        PaymentMethodSpec<?> paymentMethodSpec =
+                PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod, market.getQuoteCurrencyCode());
+        MuSigContract contract = new MuSigContract(
+                1_700_000_000_000L,
+                offer,
+                takerNetworkId,
+                btcAmount,
+                btcAmount * 35,
+                paymentMethodSpec,
+                new byte[20],
+                Optional.empty(),
+                Optional.empty(),
+                priceSpec,
+                0,
+                SNAPSHOT.getHeight(),
+                SNAPSHOT.getHash());
+        KeyPair myKeyPair = isMaker ? makerKeyPair : takerKeyPair;
+        NetworkId myNetworkId = isMaker ? makerNetworkId : takerNetworkId;
+        Identity myIdentity = new Identity(
+                "my-identity",
+                myNetworkId,
+                new KeyBundle("my-key-bundle",
+                        myKeyPair,
+                        TorKeyGeneration.generateKeyPair(),
+                        I2PKeyGeneration.generateKeyPair()));
+        boolean isBuyer = isMaker ? makersDirection.isBuy() : makersDirection.isSell();
+        MuSigTrade trade = new MuSigTrade(contract,
+                isBuyer,
+                !isMaker,
+                myIdentity,
+                offer,
+                takerNetworkId,
+                makerNetworkId);
+        trade.setBurningmanSnapshot(SNAPSHOT);
+        return trade;
+    }
+
+    /**
+     * The peer's trade of the same contract, with the peer's role and an own identity.
+     */
+    public static MuSigTrade createPeersTrade(MuSigTrade trade) {
+        MuSigContract contract = trade.getContract();
+        boolean isMaker = !trade.isMaker();
+        NetworkId myNetworkId = isMaker ? contract.getMaker().getNetworkId() : contract.getTaker().getNetworkId();
+        Identity myIdentity = new Identity(
+                "peers-identity",
+                myNetworkId,
+                new KeyBundle("peers-key-bundle",
+                        KeyGeneration.generateDefaultEcKeyPair(),
+                        TorKeyGeneration.generateKeyPair(),
+                        I2PKeyGeneration.generateKeyPair()));
+        MuSigTrade peersTrade = new MuSigTrade(contract,
+                !trade.isBuyer(),
+                !isMaker,
+                myIdentity,
+                contract.getOffer(),
+                contract.getTaker().getNetworkId(),
+                contract.getMaker().getNetworkId());
+        peersTrade.setBurningmanSnapshot(trade.getBurningmanSnapshot().orElseThrow());
+        return peersTrade;
+    }
+
+    /**
+     * The snapshot service on regtest with no oracle list, so it serves the developer fixture.
+     */
+    public static MuSigBurningmanSnapshotService regtestSnapshotService() {
+        BurningmanService burningmanService = mock(BurningmanService.class);
+        when(burningmanService.getCurrentlyAuthorizedBurningmanLists()).thenReturn(List.of());
+        return new MuSigBurningmanSnapshotService(burningmanService, BitcoinNetwork.REGTEST);
+    }
+
+    private static NetworkId createNetworkId(KeyPair keyPair, int port, String keyId) {
+        AddressByTransportTypeMap addresses = new AddressByTransportTypeMap(Map.of(
+                TransportType.CLEAR, new ClearnetAddress("127.0.0.1", port)));
+        return new NetworkId(addresses, new PubKey(keyPair.getPublic(), keyId));
+    }
+}

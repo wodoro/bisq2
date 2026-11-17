@@ -17,27 +17,22 @@
 
 package bisq.trade.mu_sig.messages.network.handler;
 
-import bisq.burningman.BurningmanData;
+import bisq.burningman.mu_sig.BurningmanSnapshot;
 import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
+import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.protobuf.ReceiverAddressAndAmount;
-import com.google.common.collect.ImmutableMap;
 
 public class PartialSignaturesRequestUtil {
-    // TODO We need to publish from the oracle data from bisq 1 to bisq 2 network so that the BM
-    // addresses and receiver shares are accessible.
-    // As this data is p2p network data we need some tolerance handling in case the traders have a different view of the
-    // p2p network data.
-    public static Iterable<ReceiverAddressAndAmount> getBurningMenDPTReceivers(long redirectionAmountMsat) {
-        //noinspection SpellCheckingInspection
-        var burningmanShares = ImmutableMap.of(
-                        "bcrt1phc8m8vansnl4utths947mjquprw20puwrrdfrwx8akeeu2tqwklsnxsvf0", 0.6,
-                        "bcrt1qwk6p86mzqmstcsg99qlu2mhsp3766u68jktv6k", 0.3,
-                        "2N2x2bA28AsLZZEHss4SjFoyToQV5YYZsJM", 0.1
-                )
-                .entrySet().stream()
-                .map(e -> new BurningmanData(e.getKey(), e.getValue()))
-                .toList();
+    /**
+     * The Redirect receivers from the burningman snapshot the trade fixed at take time, so that both
+     * traders pay the same list however the oracle data changed since (ADR-0007 D5).
+     *
+     * @throws IllegalStateException if the trade holds no snapshot
+     */
+    public static Iterable<ReceiverAddressAndAmount> getBurningMenDPTReceivers(MuSigTrade trade, long redirectionAmountMsat) {
+        BurningmanSnapshot snapshot = trade.getBurningmanSnapshot()
+                .orElseThrow(() -> new IllegalStateException("The trade holds no burningman snapshot. tradeId=" + trade.getId()));
         long feeRate = NonceSharesRequestUtil.getPreparedTxFeeRate();
-        return DelayedPayoutTxReceiverService.computeReceivers(burningmanShares, redirectionAmountMsat, feeRate);
+        return DelayedPayoutTxReceiverService.computeReceivers(snapshot.getReceivers(), redirectionAmountMsat, feeRate);
     }
 }

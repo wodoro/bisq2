@@ -98,4 +98,9 @@ message MuSigContract {
   optional user.UserProfile arbitrator = 6;
   offer.PriceSpec priceSpec = 7;
   sint64 marketPrice = 8;
+  // The burningman snapshot the taker fixed for this trade (ADR-0007 D5). Plain scalars on purpose: 0 and empty bytes
+  // are what a contract of protocol version 1.0.0 parses to, and MuSigContract.verify() refuses them. Do not make the
+  // parse lenient; a contract without the reference must not reach the contract hash.
+  sint32 burningmanSnapshotHeight = 9;
+  bytes burningmanSnapshotHash = 10;
 }

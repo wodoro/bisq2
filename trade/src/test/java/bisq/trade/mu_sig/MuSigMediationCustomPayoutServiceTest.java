@@ -34,6 +34,7 @@ import bisq.network.identity.NetworkId;
 import bisq.offer.Direction;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigSecurityDeposits;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.offer.price.spec.PriceSpec;
@@ -71,8 +72,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MuSigMediationCustomPayoutServiceTest {
     private static final String TX_ID = "ab".repeat(32);
     private static final long TRADE_AMOUNT = 100_000;
-    private static final long BUYER_SECURITY_DEPOSIT = 25_000;
-    private static final long SELLER_SECURITY_DEPOSIT = 25_000;
+    // 25% of the trade amount is below the protocol floor, so both deposits are the floor.
+    private static final long BUYER_SECURITY_DEPOSIT = MuSigSecurityDeposits.MIN_DEPOSIT_SATS;
+    private static final long SELLER_SECURITY_DEPOSIT = MuSigSecurityDeposits.MIN_DEPOSIT_SATS;
     private static final Market MARKET = new Market("BTC", "EUR", "Bitcoin", "Euro");
     private static final Set<MuSigTradeState> ALLOWED_TRADE_STATES = EnumSet.of(
             MuSigTradeState.DEPOSIT_TX_CONFIRMED,
@@ -80,8 +82,8 @@ class MuSigMediationCustomPayoutServiceTest {
             MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
     private static final ResultDefinition VALID_CUSTOM_PAYOUT = new ResultDefinition(
             MediationPayoutDistributionType.CUSTOM_PAYOUT,
-            Optional.of(90_000L),
-            Optional.of(60_000L),
+            Optional.of(120_000L),
+            Optional.of(80_000L),
             Optional.empty());
 
     private MuSigMediationCustomPayoutService service;
@@ -175,8 +177,8 @@ class MuSigMediationCustomPayoutServiceTest {
         SigningFixture invalidPayoutAmounts = createSigningFixture(
                 Optional.of(new ResultDefinition(
                         MediationPayoutDistributionType.CUSTOM_PAYOUT,
-                        Optional.of(90_000L),
-                        Optional.of(59_000L),
+                        Optional.of(120_000L),
+                        Optional.of(79_000L),
                         Optional.empty())),
                 SignatureState.VALID,
                 true);
@@ -203,8 +205,8 @@ class MuSigMediationCustomPayoutServiceTest {
         fixture.myself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(
                 new byte[]{1, 2, 3},
                 TX_ID,
-                90_000,
-                60_000));
+                120_000,
+                80_000));
 
         assertThat(service.canSignCustomPayout(fixture.trade())).isFalse();
     }
@@ -474,7 +476,9 @@ class MuSigMediationCustomPayoutServiceTest {
                 mediator,
                 Optional.empty(),
                 priceSpec,
-                0);
+                0,
+                1,
+                new byte[32]);
     }
 
     private static MuSigTrade createTrade(MuSigContract contract,

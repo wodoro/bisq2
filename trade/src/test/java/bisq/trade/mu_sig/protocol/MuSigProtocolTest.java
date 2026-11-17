@@ -1179,7 +1179,9 @@ class MuSigProtocolTest {
                 Optional.empty(),
                 Optional.empty(),
                 priceSpec,
-                0);
+                0,
+                1,
+                new byte[32]);
         NetworkId myNetworkId = isTaker ? takerNetworkId : makerNetworkId;
         KeyPair myKeyPair = isTaker ? takerKeyPair : makerKeyPair;
         Identity myIdentity = new Identity(

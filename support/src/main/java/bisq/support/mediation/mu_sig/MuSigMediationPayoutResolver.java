@@ -17,18 +17,18 @@
 
 package bisq.support.mediation.mu_sig;
 
-import bisq.common.monetary.Monetary;
 import bisq.common.util.MathUtils;
+import bisq.common.util.StringUtils;
 import bisq.contract.mu_sig.MuSigContract;
-import bisq.offer.amount.OfferAmountUtil;
-import bisq.offer.options.CollateralOption;
-import bisq.offer.options.OfferOptionUtil;
+import bisq.offer.mu_sig.MuSigSecurityDeposits;
 import bisq.support.mediation.MediationPayoutDistributionType;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.Optional;
 
 import static com.google.common.base.Preconditions.checkArgument;
 
+@Slf4j
 public final class MuSigMediationPayoutResolver {
     static final double MIN_REFUND_PERCENTAGE = 0.05; // 5%
 
@@ -51,19 +51,19 @@ public final class MuSigMediationPayoutResolver {
     }
 
     public static Optional<PayoutContext> createPayoutContext(MuSigContract contract) {
-        Optional<CollateralOption> collateralOption =
-                OfferOptionUtil.findCollateralOption(contract.getOffer().getOfferOptions());
-        if (collateralOption.isEmpty()) {
+        MuSigSecurityDeposits securityDeposits;
+        try {
+            securityDeposits = contract.getSecurityDeposits();
+        } catch (IllegalArgumentException e) {
+            // Create and take refuse such an offer, but a dispute request carries a contract the policy did not check.
+            log.warn("No payout context for the MuSig contract of offer {}: {}",
+                    StringUtils.sanitizeForLog(contract.getOffer().getId()), e.getMessage());
             return Optional.empty();
         }
 
-        long tradeAmount = contract.getBtcSideAmount();
-        long buyerSecurityDeposit = OfferAmountUtil.calculateSecurityDepositAsBTC(
-                getBtcSideMonetary(contract),
-                collateralOption.get().getBuyerSecurityDeposit()).getValue();
-        long sellerSecurityDeposit = OfferAmountUtil.calculateSecurityDepositAsBTC(
-                getBtcSideMonetary(contract),
-                collateralOption.get().getSellerSecurityDeposit()).getValue();
+        long tradeAmount = contract.getCheckedBtcSideAmount();
+        long buyerSecurityDeposit = securityDeposits.getBuyerSecurityDeposit();
+        long sellerSecurityDeposit = securityDeposits.getSellerSecurityDeposit();
         long minimumRefundAmount = MathUtils.roundDoubleToLong(tradeAmount * MIN_REFUND_PERCENTAGE);
         long totalPayoutAmount = tradeAmount + buyerSecurityDeposit + sellerSecurityDeposit;
         return Optional.of(new PayoutContext(
@@ -222,12 +222,5 @@ public final class MuSigMediationPayoutResolver {
                             "payoutAdjustmentPercentageValue must be within [0, 1]");
                     return MathUtils.roundDoubleToLong(tradeAmount * percentage);
                 });
-    }
-
-    private static Monetary getBtcSideMonetary(MuSigContract contract) {
-        return contract.getOffer().getMarket().isBaseCurrencyBitcoin()
-                ? Monetary.from(contract.getBaseSideAmount(), contract.getOffer().getMarket().getBaseCurrencyCode())
-                : Monetary.from(contract.getQuoteSideAmount(), contract.getOffer().getMarket().getQuoteCurrencyCode());
-
     }
 }

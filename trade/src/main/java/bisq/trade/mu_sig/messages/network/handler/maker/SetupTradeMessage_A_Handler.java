@@ -43,7 +43,6 @@ import bisq.trade.protobuf.PubKeySharesRequest;
 import bisq.trade.protobuf.Role;
 import bisq.user.identity.UserIdentity;
 import bisq.user.profile.UserProfile;
-import com.google.protobuf.ByteString;
 import lombok.extern.slf4j.Slf4j;
 
 import java.security.GeneralSecurityException;
@@ -99,6 +98,9 @@ public final class SetupTradeMessage_A_Handler extends MuSigTradeMessageHandlerA
             peersUserProfile = serviceProvider.getUserService().getUserProfileService().findUserProfile(message.getSender().getId())
                     .orElseThrow();
 
+            // Built first, so that a refused deposit or fee rate fails before musigd creates keys for the trade.
+            NonceSharesRequest nonceSharesRequest = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares);
+
             Role role = trade.isBuyer() ? Role.BUYER_AS_MAKER : Role.SELLER_AS_MAKER;
             PubKeySharesRequest pubKeySharesRequest = PubKeySharesRequest.newBuilder()
                     .setTradeId(trade.getId())
@@ -106,18 +108,6 @@ public final class SetupTradeMessage_A_Handler extends MuSigTradeMessageHandlerA
                     .build();
             myPubKeySharesResponse = PubKeySharesResponse.fromProto(blockingStub.initTrade(pubKeySharesRequest));
 
-            NonceSharesRequest nonceSharesRequest = NonceSharesRequest.newBuilder()
-                    .setTradeId(trade.getId())
-                    .setBuyerOutputPeersPubKeyShare(ByteString.copyFrom(peersPubKeyShares.getBuyerOutputPubKeyShare()))
-                    .setSellerOutputPeersPubKeyShare(ByteString.copyFrom(peersPubKeyShares.getSellerOutputPubKeyShare()))
-                    .setPeersMultisigScriptKey(ByteString.copyFrom(peersPubKeyShares.getMultisigScriptKey()))
-                    .setDepositTxFeeRate(NonceSharesRequestUtil.getDepositTxFeeRate())
-                    .setPreparedTxFeeRate(NonceSharesRequestUtil.getPreparedTxFeeRate())
-                    .setTradeAmount(NonceSharesRequestUtil.getTradeAmount(trade))
-                    .setBuyersSecurityDeposit(NonceSharesRequestUtil.getBuyerSecurityDeposit())
-                    .setSellersSecurityDeposit(NonceSharesRequestUtil.getSellersSecurityDeposit())
-                    .setTradeFeeReceiver(NonceSharesRequestUtil.getTradeFeeReceiver())
-                    .build();
             myNonceSharesMessage = NonceSharesMessage.fromProto(blockingStub.getNonceShares(nonceSharesRequest));
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
