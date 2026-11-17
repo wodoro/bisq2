@@ -71,6 +71,8 @@ public class WalletDashboardModel implements Model {
     private final StringProperty currencyConverterCodeProperty = new SimpleStringProperty();
 
     private final BooleanProperty shouldShowLatestTxs = new SimpleBooleanProperty();
+    private final BooleanProperty seedBackupVerified = new SimpleBooleanProperty(true);
+    private final BooleanProperty walletDatabaseRemoved = new SimpleBooleanProperty();
 
     private final ObservableList<WalletTxListItem> walletTxListItems = FXCollections.observableArrayList();
     private final FilteredList<WalletTxListItem> filteredWalletTxListItems = new FilteredList<>(walletTxListItems);
@@ -130,5 +132,10 @@ public class WalletDashboardModel implements Model {
     @Nullable
     static Coin availableOf(@Nullable BalanceBreakdown balanceBreakdown) {
         return balanceBreakdown == null ? null : Coin.asBtcFromValue(balanceBreakdown.getSpendable());
+    }
+
+    @Nullable
+    static Coin reservedOf(@Nullable BalanceBreakdown balanceBreakdown) {
+        return balanceBreakdown == null ? null : Coin.asBtcFromValue(balanceBreakdown.getLocked());
     }
 }

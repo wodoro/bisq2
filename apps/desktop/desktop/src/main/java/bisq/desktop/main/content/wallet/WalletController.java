@@ -30,6 +30,7 @@ import bisq.desktop.main.content.wallet.dashboard.WalletDashboardController;
 import bisq.desktop.main.content.wallet.settings.WalletSettingsController;
 import bisq.desktop.main.content.wallet.txs.WalletTxsController;
 import bisq.desktop.navigation.NavigationTarget;
+import bisq.i18n.Res;
 import bisq.wallet.WalletService;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -101,6 +102,8 @@ public class WalletController extends ContentTabController<WalletModel> {
     }
 
     void onRestoreWalletLinkClicked() {
-        //todo
+        new Popup().information(Res.get("wallet.restore.notAvailable"))
+                .owner(view.getRoot())
+                .show();
     }
 }

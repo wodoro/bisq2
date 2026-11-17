@@ -33,6 +33,8 @@ public final class Utxo {
     private final long amount;
     private final String address;
     private final int numConfirmations;
+    // Reserved by the daemon, for example for the deposit of a trade, and excluded from coin selection
+    private final boolean locked;
 
     public static Utxo fromProto(bisq.wallet.protobuf.Utxo utxo) throws UnresolvableProtobufException {
         try {
@@ -41,7 +43,8 @@ public final class Utxo {
                     utxo.getVout(),
                     utxo.getAmount(),
                     utxo.getAddress().getAddress(),
-                    utxo.getNumConfirmations()
+                    utxo.getNumConfirmations(),
+                    utxo.getIsLocked()
             );
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);

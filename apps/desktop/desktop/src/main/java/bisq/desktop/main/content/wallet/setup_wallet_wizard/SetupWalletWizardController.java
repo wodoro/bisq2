@@ -214,7 +214,15 @@ public class SetupWalletWizardController extends NavigationController {
             return;
         }
         int prevIndex = model.getCurrentIndex().get() - 1;
-        if (prevIndex >= 0) {
+        if (prevIndex < 0) {
+            // The first step labels this button "Restore wallet". A popup owner outside a scene keeps the popup from
+            // showing, so the wizard is the owner only while it is shown.
+            Popup popup = new Popup().information(Res.get("wallet.restore.notAvailable"));
+            if (activated) {
+                popup.owner(view.getRoot());
+            }
+            popup.show();
+        } else {
             model.setAnimateRightOut(true);
             model.getCurrentIndex().set(prevIndex);
             NavigationTarget nextTarget = model.getChildTargets().get(prevIndex);

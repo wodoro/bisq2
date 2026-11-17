@@ -19,18 +19,26 @@ package bisq.desktop.main.content.wallet;
 
 import bisq.common.monetary.Coin;
 import bisq.desktop.components.table.DateTableItem;
-import bisq.desktop.main.content.wallet.txs.TxUsage;
+import bisq.i18n.Res;
 import bisq.presentation.formatters.AmountFormatter;
 import bisq.presentation.formatters.DateFormatter;
 import bisq.wallet.vo.Transaction;
+import bisq.wallet.vo.TransactionOutput;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+
+import java.util.List;
+import java.util.function.Predicate;
 
 @Slf4j
 @Getter
 @EqualsAndHashCode(onlyExplicitlyIncluded = true)
 public final class WalletTxListItem implements DateTableItem {
+    // The sort key of a transaction without a block, so that it sorts as the newest. It is no point in time; the
+    // date strings say "Unconfirmed" instead.
+    public static final long UNCONFIRMED_DATE = Long.MAX_VALUE;
+
     @EqualsAndHashCode.Include
     private final Transaction transaction;
 
@@ -39,25 +47,51 @@ public final class WalletTxListItem implements DateTableItem {
             trade, type, destinationAddress;
     private final Coin amount;
     private final int numConfirmations;
-    private final TxUsage txUsage;
+    // A send without a confirmation may not have reached the network, for example after a failed broadcast.
+    // Broadcasting it again is harmless while it is in the mempool.
+    private final boolean rebroadcastable;
 
     public WalletTxListItem(Transaction transaction) {
         this.transaction = transaction;
 
-        date = transaction.getDate().getTime();
-        dateTimeString = DateFormatter.formatDateTimeNoSeconds(date);
-        dateString = DateFormatter.formatDate(date);
-        timeString = DateFormatter.formatTime(date);
+        // The daemon sends no date for a transaction which is not in a block yet. Such a transaction is the newest.
+        long transactionDate = transaction.getDate().getTime();
+        if (transactionDate > 0) {
+            date = transactionDate;
+            dateTimeString = DateFormatter.formatDateTimeNoSeconds(date);
+            dateString = DateFormatter.formatDate(date);
+            timeString = DateFormatter.formatTime(date);
+        } else {
+            date = UNCONFIRMED_DATE;
+            dateTimeString = Res.get("wallet.txs.unconfirmed");
+            dateString = dateTimeString;
+            timeString = "";
+        }
         txId = transaction.getTxId();
         amount = Coin.asBtcFromValue(transaction.getAmount());
         amountAsString = AmountFormatter.formatBaseAmount(amount);
         numConfirmations = transaction.getNumConfirmations();
         numConfirmationsAsString = String.valueOf(numConfirmations);
 
-        // TODO: Dummy for now
-        trade = "TUBDU32TH";
-        type = "Multisig payout";
-        destinationAddress = transaction.getOutputs().isEmpty() ? "" : transaction.getOutputs().get(0).getAddress();
-        txUsage = TxUsage.RESERVED;
+        // Transactions are not linked to trades yet
+        trade = "";
+        type = Res.get(transaction.isIncoming() ? "wallet.txs.type.received" : "wallet.txs.type.sent");
+        destinationAddress = destinationOf(transaction);
+        rebroadcastable = !transaction.isIncoming() && numConfirmations == 0;
+    }
+
+    // A payment we received shows our address it paid to, a send shows the recipient rather than our change. A send to
+    // one of our own addresses has only our outputs and shows the first one.
+    private static String destinationOf(Transaction transaction) {
+        List<TransactionOutput> outputs = transaction.getOutputs();
+        Predicate<TransactionOutput> destination = transaction.isIncoming()
+                ? TransactionOutput::isMine
+                : output -> !output.isMine();
+        return outputs.stream()
+                .filter(destination)
+                .findFirst()
+                .or(() -> outputs.stream().findFirst())
+                .map(TransactionOutput::getAddress)
+                .orElse("");
     }
 }

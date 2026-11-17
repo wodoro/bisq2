@@ -62,6 +62,46 @@ class WalletSendErrorsTest {
     }
 
     @Test
+    void aFailedBroadcastNamesTheTransactionAndWarnsAgainstASecondSend() {
+        String txId = "b".repeat(64);
+        WalletException exception = new WalletException(WalletException.Reason.BROADCAST_FAILED, "broadcast failed",
+                Optional.of("node rejected"), null, Optional.of(txId));
+
+        assertEquals(Res.get("wallet.send.error.broadcastFailed", txId), WalletSendErrors.toMessage(exception));
+    }
+
+    @Test
+    void aSendWithAnUnknownOutcomeAsksToCheckTheTransactionsBeforeASecondSend() {
+        WalletException unavailable = new WalletException(WalletException.Reason.DAEMON_UNAVAILABLE, "down", Optional.empty(), null);
+        WalletException undescribed = new WalletException(WalletException.Reason.DAEMON_ERROR, "boom", Optional.empty(), null);
+        // The daemon's insufficient funds error and a broken connection which grpc-java reports as INTERNAL look alike
+        WalletException described = new WalletException(WalletException.Reason.DAEMON_ERROR, "internal",
+                Optional.of("Insufficient funds"), null);
+
+        assertEquals(Res.get("wallet.send.error.outcomeUnknown", Res.get("wallet.protectWallet.error.daemonUnavailable")),
+                WalletSendErrors.toSendFailureMessage(unavailable));
+        assertEquals(Res.get("wallet.send.error.outcomeUnknown", Res.get("wallet.protectWallet.error.daemonError")),
+                WalletSendErrors.toSendFailureMessage(new CompletionException(undescribed)));
+        assertEquals(Res.get("wallet.send.error.outcomeUnknown", Res.get("wallet.send.error.failed", "Insufficient funds")),
+                WalletSendErrors.toSendFailureMessage(described));
+        assertEquals(Res.get("wallet.send.error.outcomeUnknown", Res.get("wallet.protectWallet.error.daemonError")),
+                WalletSendErrors.toSendFailureMessage(new RuntimeException("boom")));
+    }
+
+    @Test
+    void aSendWhichTheDaemonRefusedNeedsNoCheckBeforeASecondSend() {
+        WalletException wrongPassword = new WalletException(WalletException.Reason.WRONG_PASSWORD, "denied", Optional.empty(), null);
+        WalletException invalidAddress = new WalletException(WalletException.Reason.INVALID_REQUEST, "invalid",
+                Optional.of("invalid address"), null);
+        WalletException locked = new WalletException(WalletException.Reason.WALLET_NOT_OPEN, "not open",
+                Optional.of("wallet not open"), null);
+
+        assertEquals(WalletSendErrors.toMessage(wrongPassword), WalletSendErrors.toSendFailureMessage(wrongPassword));
+        assertEquals(WalletSendErrors.toMessage(invalidAddress), WalletSendErrors.toSendFailureMessage(invalidAddress));
+        assertEquals(WalletSendErrors.toMessage(locked), WalletSendErrors.toSendFailureMessage(locked));
+    }
+
+    @Test
     void otherFailuresFallBackToTheDaemonError() {
         WalletException daemonError = new WalletException(WalletException.Reason.DAEMON_ERROR, "boom", Optional.empty(), null);
 

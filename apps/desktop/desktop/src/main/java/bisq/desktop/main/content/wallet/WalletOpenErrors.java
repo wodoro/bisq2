@@ -32,6 +32,8 @@ public class WalletOpenErrors {
         if (walletException.isPresent()) {
             return switch (walletException.get().getReason()) {
                 case WRONG_PASSWORD -> Res.get("wallet.protectWallet.error.wrongPassword");
+                case WALLET_MISSING -> Res.get("wallet.protectWallet.error.walletMissing");
+                case WALLET_DIRECTORY_UNCHECKED -> Res.get("wallet.protectWallet.error.walletDirectoryUnchecked");
                 case DAEMON_UNAVAILABLE, CLIENT_NOT_READY -> Res.get("wallet.protectWallet.error.daemonUnavailable");
                 case CALL_TIMED_OUT -> Res.get("wallet.protectWallet.error.timedOut");
                 case INVALID_REQUEST -> Res.get("wallet.protectWallet.error.openRefused",

@@ -20,8 +20,10 @@ package bisq.trade.mu_sig.messages.network;
 import bisq.account.accounts.AccountPayload;
 import bisq.common.data.ByteArray;
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.common.validation.NetworkDataValidation;
 import bisq.network.identity.NetworkId;
 import bisq.network.p2p.services.data.storage.MetaData;
+import bisq.trade.mu_sig.messages.grpc.DepositPsbt;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.ToString;
@@ -54,9 +56,11 @@ public final class SendAccountPayloadAndDepositTxMessage extends MuSigTradeMessa
         verify();
     }
 
+    // The taker sends the bytes of its deposit PSBT, so the bound of the PSBT applies where they enter the maker
     @Override
     public void verify() {
         super.verify();
+        NetworkDataValidation.validateByteArray(depositTx.getBytes(), 1, DepositPsbt.MAX_LENGTH);
     }
 
     @Override

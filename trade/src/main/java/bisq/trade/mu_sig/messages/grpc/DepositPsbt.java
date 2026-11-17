@@ -19,6 +19,7 @@ package bisq.trade.mu_sig.messages.grpc;
 
 import bisq.common.proto.NetworkProto;
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.common.validation.NetworkDataValidation;
 import com.google.protobuf.ByteString;
 import lombok.Getter;
 
@@ -26,15 +27,23 @@ import java.util.Arrays;
 
 @Getter
 public final class DepositPsbt implements NetworkProto {
+    // Bounds what a peer can make us hold, persist and forward to the daemon; the daemon checks the content. The daemon
+    // allows 126 inputs and 126 outputs per half PSBT (MAX_ALLOWED_HALF_PSBT_INPUT_NUM in bisq-musig), so a signed
+    // deposit PSBT can take about 100 kB. That size is an estimate from the PSBT fields, not a measurement; the daemon
+    // side should confirm it. The bound leaves a wide margin and stays below NetworkEnvelope.MAX_SERIALIZED_SIZE.
+    public static final int MAX_LENGTH = 1_000_000;
+
     private final byte[] depositPsbt;
 
     public DepositPsbt(byte[] depositPsbt) {
         this.depositPsbt = depositPsbt;
+
+        verify();
     }
 
     @Override
     public void verify() {
-        //todo
+        NetworkDataValidation.validateByteArray(depositPsbt, 1, MAX_LENGTH);
     }
 
     @Override

@@ -18,12 +18,29 @@
 package bisq.desktop.main.content.wallet.settings;
 
 import bisq.desktop.common.view.Model;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.SimpleBooleanProperty;
+import javafx.beans.property.SimpleObjectProperty;
+import javafx.beans.property.SimpleStringProperty;
+import javafx.beans.property.StringProperty;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 @Getter
 public class WalletSettingsModel implements Model {
+    public enum SeedBackupStep {
+        START,
+        SHOW_WORDS,
+        VERIFY
+    }
+
+    private final BooleanProperty seedBackupVerified = new SimpleBooleanProperty();
+    private final ObjectProperty<SeedBackupStep> seedBackupStep = new SimpleObjectProperty<>(SeedBackupStep.START);
+    private final StringProperty password = new SimpleStringProperty("");
+    private final BooleanProperty verifyButtonVisible = new SimpleBooleanProperty();
+
     public WalletSettingsModel() {
     }
 }

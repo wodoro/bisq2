@@ -23,7 +23,9 @@ import lombok.Getter;
 import lombok.ToString;
 
 // The daemon's balance as BDK reports it, in satoshis. Spendable is what the daemon reports as the balance:
-// confirmed plus trusted pending, never untrusted pending or immature funds.
+// confirmed plus trusted pending of the outputs which are not locked, never untrusted pending or immature funds.
+// The other categories include locked outputs. Locked is the value of the unspent outputs which the daemon reserved,
+// for example for the deposit of a trade, and excludes from coin selection.
 @Getter
 @EqualsAndHashCode
 @ToString
@@ -34,4 +36,5 @@ public final class BalanceBreakdown {
     private final long trustedPending;
     private final long untrustedPending;
     private final long immature;
+    private final long locked;
 }

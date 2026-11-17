@@ -19,8 +19,11 @@ syntax = "proto3";
 
 // Copy of bisq-musig's rpc/src/main/proto/bmp_wallet.proto, the user-facing wallet service that musigd serves from a
 // BMPWallet. Change the contract there first and copy the file over; the two must stay identical (same package,
-// service, method names and field numbers). Copied at bisq-musig commit 6f8517c. The comments on the messages are
-// the daemon's; where they say "bisq2's copy" they mean the proto this file replaced.
+// service, method names and field numbers). Copied at bisq-musig commit ccb66f0, a merge of the open pull requests
+// bisq-musig#235 and #236 on the MuSig integration branch. RebroadcastTransaction and AbandonTransaction come from #235
+// and are not upstream yet; re-check this copy against bisq-musig main when #235 and #236 are merged, because a change
+// in their review changes the contract. The comments on the messages are the daemon's; where they say
+// "bisq2's copy" they mean the proto this file replaced.
 //
 // The messages of the persisted receive address store are in receive_address.proto; they never cross the wire.
 
@@ -37,14 +40,20 @@ service Wallet {
     // `OpenOrCreateWalletRequest`), failing with INVALID_ARGUMENT otherwise; a wrong password
     // for an existing wallet fails with PERMISSION_DENIED.
     rpc OpenOrCreateWallet (OpenOrCreateWalletRequest) returns (OpenOrCreateWalletResponse);
+    // Needs no password and works before `OpenOrCreateWallet`, so a client can learn whether
+    // that call would open an existing wallet or create a new one (see `IsWalletReadyResponse`).
     rpc IsWalletReady (IsWalletReadyRequest) returns (IsWalletReadyResponse);
     rpc GetUnusedAddress (GetUnusedAddressRequest) returns (GetUnusedAddressResponse);
     rpc GetWalletAddresses (GetWalletAddressesRequest) returns (GetWalletAddressesResponse);
     rpc ListTransactions (ListTransactionsRequest) returns (ListTransactionsResponse);
     rpc ListUtxos (ListUtxosRequest) returns (ListUtxosResponse);
     // Builds, signs and broadcasts a payment. `passphrase` must be the wallet password
-    // (PERMISSION_DENIED otherwise).
+    // (PERMISSION_DENIED otherwise). If broadcasting fails, the transaction stays recorded in
+    // the wallet; its id is in the `x-broadcast-failed-txid` response metadata.
     rpc SendToAddress (SendToAddressRequest) returns (SendToAddressResponse);
+    rpc RebroadcastTransaction (RebroadcastTransactionRequest) returns (RebroadcastTransactionResponse);
+    // Local only: does not cancel the transaction, which may still confirm.
+    rpc AbandonTransaction (AbandonTransactionRequest) returns (AbandonTransactionResponse);
     rpc GetBalance (GetBalanceRequest) returns (GetBalanceResponse);
     rpc GetSeedWords (GetSeedWordsRequest) returns (GetSeedWordsResponse);
     // Re-keys the wallet database from oldPassword to newPassword. Requires the password
@@ -59,7 +68,22 @@ service Wallet {
 message IsWalletReadyRequest {}
 
 message IsWalletReadyResponse {
+    // Whether the wallet is open and, if the server syncs it, has completed its first sync.
     bool ready = 1;
+    // Additions over bisq2's copy, so a client can tell "no wallet yet" from "wallet not opened
+    // yet" before it sends a password. Both are always set by this server; a client seeing one
+    // unset is talking to an older server that doesn't report it.
+    //
+    // Whether a wallet database exists in the server's wallet directory, open or not. False
+    // means `OpenOrCreateWallet` would create a new, empty wallet: a client whose own record
+    // says a wallet exists should not call it then, but tell the user (the wallet directory may
+    // have been wiped or moved). Reflects the directory as it is now, so it can be false even
+    // while `open` is true, if the database was removed from under the running server. Left
+    // unset if the directory can't be checked.
+    optional bool exists = 2;
+    // Whether `OpenOrCreateWallet` has opened the wallet. Unlike `ready`, this doesn't wait for
+    // the first sync.
+    optional bool open = 3;
 }
 
 message GetUnusedAddressRequest {}
@@ -101,18 +125,51 @@ message SendToAddressResponse {
     string txId = 1;
 }
 
+message RebroadcastTransactionRequest {
+    // The transaction to rebroadcast, as hex.
+    string txId = 1;
+}
+
+message RebroadcastTransactionResponse {
+    // Transactions the node accepted, in the order they were sent: unconfirmed ancestors first,
+    // the requested transaction last.
+    repeated string broadcastTxIds = 1;
+}
+
+message AbandonTransactionRequest {
+    // The wallet password.
+    string passphrase = 1;
+    // The transaction to abandon, as hex.
+    string txId = 2;
+}
+
+message AbandonTransactionResponse {
+    // The transactions that were abandoned: the requested one and its unconfirmed descendants.
+    // Empty if it had already been abandoned.
+    repeated string abandonedTxIds = 1;
+    // Reminder that the abandonment is local only; show it to the user.
+    string warning = 2;
+}
+
 message GetBalanceRequest {}
 
 message GetBalanceResponse {
-    // Balance in satoshis
+    // Trusted-spendable balance in satoshis from outputs that are not locked. This is the
+    // confirmed plus trusted-pending portion of the available balance; immature and untrusted
+    // pending amounts are excluded.
     uint64 balance = 1;
-    // Additions over bisq2's copy: the full BDK breakdown, so a client can distinguish settled
-    // funds from pending ones. `balance` above stays the trusted-spendable total for
-    // compatibility.
+    // Total confirmed balance in satoshis, including locked outputs.
     uint64 confirmed = 2;
+    // Total trusted-pending balance in satoshis, including locked outputs.
     uint64 trustedPending = 3;
+    // Total untrusted-pending balance in satoshis, including locked outputs.
     uint64 untrustedPending = 4;
+    // Total immature balance in satoshis, including locked outputs.
     uint64 immature = 5;
+    // Total value in satoshis of currently unspent locked outputs excluded from coin selection.
+    // This is the sum of all balance categories, so it can include immature and untrusted-pending
+    // amounts.
+    uint64 locked = 6;
 }
 
 message GetSeedWordsRequest {
@@ -190,4 +247,6 @@ message Utxo {
     // Absent when the script doesn't decode to a standard address.
     PubAddressInfo address = 4;
     uint32 numConfirmations = 5;
+    // Whether this unspent output is locked and excluded from coin selection.
+    bool isLocked = 6;
 }

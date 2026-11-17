@@ -45,6 +45,7 @@ public class MockWalletService extends WalletService {
     @Override
     public CompletableFuture<Boolean> initialize() {
         walletExists = DevMode.isDevMode() && DevMode.isDevModeWalletSetup();
+        seedBackupVerified.set(walletExists);
         return refreshState().thenApply(nothing -> true);
     }
 
@@ -75,6 +76,11 @@ public class MockWalletService extends WalletService {
     }
 
     @Override
+    public void markSeedBackupVerified() {
+        seedBackupVerified.set(true);
+    }
+
+    @Override
     public CompletableFuture<List<String>> getSeedWords(String password) {
         return CompletableFuture.completedFuture(List.of("car", "van", "lion",
                 "water", "bero", "cycle",
@@ -82,35 +88,40 @@ public class MockWalletService extends WalletService {
                 "wife", "husband", "trade"));
     }
 
+    @Override
     public CompletableFuture<ReceiveAddressEntry> getUnusedAddress() {
         String address = "1433be6e1769d40d8bcd7b7765333a4e6a";
         return CompletableFuture.completedFuture(address)
                 .thenApply(receiveAddressService::findOrAddReceiveAddressEntry);
     }
 
+    @Override
     public CompletableFuture<ReadOnlyObservableSet<String>> requestWalletAddresses() {
         return CompletableFuture.completedFuture(walletAddresses);
     }
 
+    @Override
     public CompletableFuture<List<Transaction>> listTransactions() {
         return CompletableFuture.completedFuture(List.of());
     }
 
+    @Override
     public CompletableFuture<List<Utxo>> listUtxos() {
-        Utxo u1 = new Utxo("tx1", 0, 100000L, "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh", 6);
-        Utxo u2 = new Utxo("tx2", 1, 200000L, "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", 3);
-        Utxo u3 = new Utxo("tx3", 0, 50000L, "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy", 0);
-        Utxo u4 = new Utxo("tx4", 2, 750000L, "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", 1);
-        Utxo u5 = new Utxo("tx5", 0, 150000L, "1BoatSLRHtKNngkdXEeobR76b53LETtpyT", 12);
-        Utxo u6 = new Utxo("tx6", 1, 300000L, "3P1oKqQ1oQf2t1Zb1p7b6g9a4n5v8x7y6z", 0);
-        Utxo u7 = new Utxo("tx7", 0, 125000L, "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", 2); // repeated address
-        Utxo u8 = new Utxo("tx8", 0, 28000L, "bc1qxy2kgQGefi2DMPTfTL5SLmv7DivfNayrf2493p", 6);
-        Utxo u9 = new Utxo("tx9", 0, 100000L, "bc1q5fe4gQGefi2DMPTfTL5SLmv7Diyrf2493pvfNa", 5);
-        Utxo u10 = new Utxo("tx10", 0, 300000L, "bc1qx8hEysxRefi2DMPTfTL5SLyrf2493pmv7DvfNa", 6);
-        Utxo u11 = new Utxo("tx11", 0, 250000L, "bc1cs3dkgqGefi2DMPTfTL5SLmv7Dyrf2493pivfNa", 1);
+        Utxo u1 = new Utxo("tx1", 0, 100000L, "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh", 6, false);
+        Utxo u2 = new Utxo("tx2", 1, 200000L, "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", 3, false);
+        Utxo u3 = new Utxo("tx3", 0, 50000L, "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy", 0, false);
+        Utxo u4 = new Utxo("tx4", 2, 750000L, "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", 1, true);
+        Utxo u5 = new Utxo("tx5", 0, 150000L, "1BoatSLRHtKNngkdXEeobR76b53LETtpyT", 12, false);
+        Utxo u6 = new Utxo("tx6", 1, 300000L, "3P1oKqQ1oQf2t1Zb1p7b6g9a4n5v8x7y6z", 0, false);
+        Utxo u7 = new Utxo("tx7", 0, 125000L, "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", 2, false); // repeated address
+        Utxo u8 = new Utxo("tx8", 0, 28000L, "bc1qxy2kgQGefi2DMPTfTL5SLmv7DivfNayrf2493p", 6, false);
+        Utxo u9 = new Utxo("tx9", 0, 100000L, "bc1q5fe4gQGefi2DMPTfTL5SLmv7Diyrf2493pvfNa", 5, false);
+        Utxo u10 = new Utxo("tx10", 0, 300000L, "bc1qx8hEysxRefi2DMPTfTL5SLyrf2493pmv7DvfNa", 6, false);
+        Utxo u11 = new Utxo("tx11", 0, 250000L, "bc1cs3dkgqGefi2DMPTfTL5SLmv7Dyrf2493pivfNa", 1, false);
         return CompletableFuture.completedFuture(List.of(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11));
     }
 
+    @Override
     public CompletableFuture<ReceiveAddressEntry> createReceiveAddress() {
         String address = "1" + (UUID.randomUUID().toString().replace("-", "")
                 + UUID.randomUUID().toString().replace("-", ""))
@@ -134,6 +145,11 @@ public class MockWalletService extends WalletService {
     }
 
     @Override
+    public CompletableFuture<List<String>> rebroadcastTransaction(String txId) {
+        return CompletableFuture.completedFuture(List.of(txId));
+    }
+
+    @Override
     public CompletableFuture<Boolean> isWalletEncrypted() {
         return CompletableFuture.completedFuture(true);
     }
@@ -142,10 +158,11 @@ public class MockWalletService extends WalletService {
     public CompletableFuture<Coin> requestBalance() {
         Coin total = Coin.asBtcFromValue(2501234);
         balance.set(total);
-        balanceBreakdown.set(new BalanceBreakdown(2501234, 2000000, 501234, 0, 0));
+        balanceBreakdown.set(new BalanceBreakdown(2501234, 2000000, 501234, 0, 0, 750000));
         return CompletableFuture.completedFuture(total);
     }
 
+    @Override
     public CompletableFuture<ReadOnlyObservableSet<Transaction>> requestTransactions() {
         TransactionInput input1 = new TransactionInput(
                 "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6a7b8c9d0e1f2",

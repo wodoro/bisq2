@@ -89,11 +89,16 @@ public class SetupWalletWizardVerifyModel implements Model {
         questionsReady.set(true);
     }
 
+    // The answers are seed words. The view reads the lists only while the questions are ready, so they are cleared after.
     public void reset() {
         questionsReady.set(false);
         currentQuestionIndex.set(0);
         selectedAnswerIndex.set(INVALID_INDEX);
         shouldTransitionToNextQuestion.set(false);
         shouldShowWrongWordOverlay.set(false);
+        currentScreenState.set(ScreenState.QUIZ);
+        questionPositions.clear();
+        answerChoices.clear();
+        correctAnswerIndices.clear();
     }
 }

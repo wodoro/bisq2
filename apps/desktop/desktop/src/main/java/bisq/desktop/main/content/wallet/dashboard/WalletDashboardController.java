@@ -57,7 +57,7 @@ public class WalletDashboardController implements Controller {
     private final MarketPriceService marketPriceService;
     private final SettingsService settingsService;
     private Pin balanceBreakdownPin, transactionsPin, marketPriceByCurrencyMapPin, selectedMarketPin,
-            addressBalancesPin, shouldShowLatestTxsPin;
+            addressBalancesPin, shouldShowLatestTxsPin, seedBackupVerifiedPin, walletDatabaseRemovedPin;
     private Subscription balanceAsCoinPin, selectedMarketItemPin;
 
     public WalletDashboardController(ServiceProvider serviceProvider) {
@@ -77,6 +77,7 @@ public class WalletDashboardController implements Controller {
                 UIThread.run(() -> {
                     model.getBalanceAsCoinProperty().set(WalletDashboardModel.totalOf(balanceBreakdown));
                     model.getAvailableBalanceAsCoinProperty().set(WalletDashboardModel.availableOf(balanceBreakdown));
+                    model.getReservedFundsAsCoinProperty().set(WalletDashboardModel.reservedOf(balanceBreakdown));
                 }));
 
         transactionsPin = FxBindings.<Transaction, WalletTxListItem>bind(model.getWalletTxListItems())
@@ -86,6 +87,9 @@ public class WalletDashboardController implements Controller {
         addressBalancesPin = FxBindings.<AddressBalance, WalletAddressBalanceListItem>bind(model.getWalletAddressBalanceListItems())
                 .map(WalletAddressBalanceListItem::new)
                 .to(walletService.getAddressBalances());
+
+        seedBackupVerifiedPin = FxBindings.bind(model.getSeedBackupVerified()).to(walletService.getSeedBackupVerified());
+        walletDatabaseRemovedPin = FxBindings.bind(model.getWalletDatabaseRemoved()).to(walletService.getWalletDatabaseRemoved());
 
         balanceAsCoinPin = EasyBind.subscribe(model.getBalanceAsCoinProperty(), balance ->
                 UIThread.run(() -> {
@@ -136,6 +140,12 @@ public class WalletDashboardController implements Controller {
         marketPriceByCurrencyMapPin.unbind();
         selectedMarketPin.unbind();
         shouldShowLatestTxsPin.unbind();
+        seedBackupVerifiedPin.unbind();
+        walletDatabaseRemovedPin.unbind();
+    }
+
+    void onBackUpSeedWords() {
+        Navigation.navigateTo(NavigationTarget.WALLET_SETTINGS);
     }
 
     void onSend() {

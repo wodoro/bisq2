@@ -56,7 +56,8 @@ public class SetupWalletWizardVerifyView extends View<StackPane, SetupWalletWiza
     private UIScheduler slideNextQuestionScheduler;
 
     public SetupWalletWizardVerifyView(SetupWalletWizardVerifyModel model,
-                                       SetupWalletWizardVerifyController controller) {
+                                       SetupWalletWizardVerifyController controller,
+                                       String successDescriptionKey) {
         super(new StackPane(), model, controller);
 
         root.setAlignment(Pos.CENTER);
@@ -96,7 +97,7 @@ public class SetupWalletWizardVerifyView extends View<StackPane, SetupWalletWiza
         createWalletSuccessOverlay = new WizardOverlay(root)
                 .info()
                 .headlineFromI18nKey("wallet.verifySeeds.success.title")
-                .descriptionFromI18nKey("wallet.verifySeeds.success.description")
+                .descriptionFromI18nKey(successDescriptionKey)
                 .buttons(createWalletSuccessButton)
                 .build();
 
@@ -127,7 +128,7 @@ public class SetupWalletWizardVerifyView extends View<StackPane, SetupWalletWiza
                     shouldShow,
                     controller::onKeyPressedWhileShowingWrongWordOverlay));
 
-        createWalletSuccessButton.setOnAction(e -> controller.onCreateWallet());
+        createWalletSuccessButton.setOnAction(e -> controller.onGoToWallet());
         wrongWordGoBackButton.setOnAction(e -> controller.onWrongWord());
 
         model.getCurrentQuestionIndex().addListener(questionIndexListener);

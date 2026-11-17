@@ -57,6 +57,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -371,6 +373,55 @@ class WalletGrpcClientTest {
 
         assertEquals(WalletException.Reason.DAEMON_ERROR, exception.getReason());
         assertEquals(Optional.of("sync failed"), exception.getDetail());
+    }
+
+    // A send which ends like this may have reached the daemon, so the error must not read as the daemon's refusal
+    @ParameterizedTest
+    @EnumSource(value = Status.Code.class, names = {"CANCELLED", "UNKNOWN"})
+    void aStatusWhichTheClientLibrarySetsCarriesNoDaemonDetail(Status.Code code) {
+        doAnswer(invocation -> {
+            StreamObserver<ListTransactionsResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onError(Status.fromCode(code).withDescription("connection reset").asRuntimeException());
+            return null;
+        }).when(serviceImpl).listTransactions(any(ListTransactionsRequest.class), any());
+
+        WalletException exception = getWalletException(client.listTransactions());
+
+        assertEquals(WalletException.Reason.DAEMON_ERROR, exception.getReason());
+        assertEquals(Optional.empty(), exception.getDetail());
+    }
+
+    @Test
+    void aSendWhoseBroadcastFailedNamesTheRecordedTransaction() {
+        String txId = "a".repeat(64);
+        doAnswer(invocation -> {
+            StreamObserver<SendToAddressResponse> responseObserver = invocation.getArgument(1);
+            io.grpc.Metadata trailers = new io.grpc.Metadata();
+            trailers.put(io.grpc.Metadata.Key.of("x-broadcast-failed-txid", io.grpc.Metadata.ASCII_STRING_MARSHALLER), txId);
+            responseObserver.onError(Status.INTERNAL.withDescription("broadcast failed").asRuntimeException(trailers));
+            return null;
+        }).when(serviceImpl).sendToAddress(any(SendToAddressRequest.class), any());
+
+        WalletException exception = getWalletException(client.sendToAddress(SendToAddressRequest.newBuilder().build()));
+
+        assertEquals(WalletException.Reason.BROADCAST_FAILED, exception.getReason());
+        assertEquals(Optional.of(txId), exception.getUnbroadcastTxId());
+    }
+
+    @Test
+    void aMalformedBroadcastFailureTxIdIsAnOrdinaryDaemonError() {
+        doAnswer(invocation -> {
+            StreamObserver<SendToAddressResponse> responseObserver = invocation.getArgument(1);
+            io.grpc.Metadata trailers = new io.grpc.Metadata();
+            trailers.put(io.grpc.Metadata.Key.of("x-broadcast-failed-txid", io.grpc.Metadata.ASCII_STRING_MARSHALLER), "not-a-txid");
+            responseObserver.onError(Status.INTERNAL.withDescription("broadcast failed").asRuntimeException(trailers));
+            return null;
+        }).when(serviceImpl).sendToAddress(any(SendToAddressRequest.class), any());
+
+        WalletException exception = getWalletException(client.sendToAddress(SendToAddressRequest.newBuilder().build()));
+
+        assertEquals(WalletException.Reason.DAEMON_ERROR, exception.getReason());
+        assertEquals(Optional.empty(), exception.getUnbroadcastTxId());
     }
 
     @Test

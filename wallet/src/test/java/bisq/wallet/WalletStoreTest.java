@@ -43,6 +43,22 @@ class WalletStoreTest {
     }
 
     @Test
+    void theSeedBackupFlagSurvivesTheProtoRoundTripAndApplyPersisted() throws UnresolvableProtobufException {
+        WalletStore store = new WalletStore();
+        assertFalse(store.isSeedBackupVerified());
+        assertTrue(store.setSeedBackupVerified());
+        assertFalse(store.setSeedBackupVerified());
+
+        WalletStore restored = (WalletStore) store.getResolver().fromAny(Any.pack(store.toProto(false)));
+        WalletStore target = new WalletStore();
+        target.applyPersisted(restored);
+
+        assertTrue(restored.isSeedBackupVerified());
+        assertTrue(target.isSeedBackupVerified());
+        assertTrue(store.getClone().isSeedBackupVerified());
+    }
+
+    @Test
     void theFlagSurvivesTheProtoRoundTripAndApplyPersisted() throws UnresolvableProtobufException {
         WalletStore store = new WalletStore();
         store.setWalletExists();

@@ -19,6 +19,8 @@ package bisq.trade.mu_sig.messages.network.mu_sig_data;
 
 import bisq.common.proto.NetworkProto;
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.common.validation.NetworkDataValidation;
+import bisq.trade.mu_sig.messages.grpc.DepositPsbt;
 import bisq.trade.mu_sig.messages.grpc.NonceSharesMessage;
 import com.google.protobuf.ByteString;
 import lombok.Getter;
@@ -90,9 +92,11 @@ public final class NonceShares implements NetworkProto {
         verify();
     }
 
+    // The peer's half deposit PSBT is forwarded to the daemon, so it is bounded where it enters, as the full deposit
+    // PSBT is. The other fields are still unchecked (SR-24).
     @Override
     public void verify() {
-        // TODO
+        NetworkDataValidation.validateByteArray(halfDepositPsbt, 1, DepositPsbt.MAX_LENGTH);
     }
 
     @Override

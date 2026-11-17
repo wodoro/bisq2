@@ -69,6 +69,7 @@ public class WalletView extends ContentTabView<WalletModel, WalletController> {
                 }
                 case LOCKED -> setContentToLocked();
                 case UNAVAILABLE -> setContentToUnavailable();
+                case MISSING -> setContentToMissing();
                 case OPEN -> setContentToTabs();
             }
         });
@@ -151,6 +152,19 @@ public class WalletView extends ContentTabView<WalletModel, WalletController> {
         retryButton.setOnAction(e -> controller.onRetryWalletConnection());
 
         setContentToMessage(Res.get("wallet.unavailable.headline"), retryButton);
+    }
+
+    private void setContentToMissing() {
+        Label description = new Label(Res.get("wallet.missing.description"));
+        description.setWrapText(true);
+        description.setMaxWidth(600);
+        description.getStyleClass().add("normal-text");
+
+        retryButton = new Button(Res.get("wallet.unavailable.button.retry"));
+        retryButton.setDefaultButton(true);
+        retryButton.setOnAction(e -> controller.onRetryWalletConnection());
+
+        setContentToMessage(Res.get("wallet.missing.headline"), description, retryButton);
     }
 
     private void setContentToMessage(String headline, Node... controls) {

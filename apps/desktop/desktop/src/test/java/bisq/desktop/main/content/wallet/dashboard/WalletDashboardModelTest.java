@@ -46,12 +46,31 @@ class WalletDashboardModelTest {
 
     @Test
     void theTotalCountsEverythingAndAvailableOnlyTheSpendablePart() {
-        BalanceBreakdown breakdown = new BalanceBreakdown(150, 100, 50, 30, 20);
+        BalanceBreakdown breakdown = new BalanceBreakdown(150, 100, 50, 30, 20, 0);
 
         assertEquals(Coin.asBtcFromValue(200), WalletDashboardModel.totalOf(breakdown));
         assertEquals(Coin.asBtcFromValue(150), WalletDashboardModel.availableOf(breakdown));
         assertNull(WalletDashboardModel.totalOf(null));
         assertNull(WalletDashboardModel.availableOf(null));
+    }
+
+    @Test
+    void theReservedFundsAreTheOutputsTheDaemonLockedForTrades() {
+        BalanceBreakdown breakdown = new BalanceBreakdown(150, 100, 50, 30, 20, 60);
+
+        assertEquals(Coin.asBtcFromValue(60), WalletDashboardModel.reservedOf(breakdown));
+        assertNull(WalletDashboardModel.reservedOf(null));
+    }
+
+    // The daemon counts locked outputs in every category and excludes them from the spendable balance. With 60 locked
+    // out of 100 confirmed, 50 trusted pending, 30 untrusted pending and 20 immature, 90 are spendable.
+    @Test
+    void reservedFundsAreInTheTotalButNotAvailable() {
+        BalanceBreakdown breakdown = new BalanceBreakdown(90, 100, 50, 30, 20, 60);
+
+        assertEquals(Coin.asBtcFromValue(200), WalletDashboardModel.totalOf(breakdown));
+        assertEquals(Coin.asBtcFromValue(90), WalletDashboardModel.availableOf(breakdown));
+        assertEquals(Coin.asBtcFromValue(60), WalletDashboardModel.reservedOf(breakdown));
     }
 
     @Test

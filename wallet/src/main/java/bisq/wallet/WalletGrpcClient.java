@@ -36,6 +36,8 @@ import bisq.wallet.protobuf.ListUtxosRequest;
 import bisq.wallet.protobuf.ListUtxosResponse;
 import bisq.wallet.protobuf.OpenOrCreateWalletRequest;
 import bisq.wallet.protobuf.OpenOrCreateWalletResponse;
+import bisq.wallet.protobuf.RebroadcastTransactionRequest;
+import bisq.wallet.protobuf.RebroadcastTransactionResponse;
 import bisq.wallet.protobuf.SendToAddressRequest;
 import bisq.wallet.protobuf.SendToAddressResponse;
 import bisq.wallet.protobuf.WalletGrpc;
@@ -43,6 +45,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.util.concurrent.ListenableFuture;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import io.grpc.Metadata;
 import io.grpc.Status;
 import lombok.extern.slf4j.Slf4j;
 
@@ -51,6 +54,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 import static bisq.common.util.CompletableFutureUtils.toCompletableFuture;
 
@@ -59,6 +63,10 @@ public class WalletGrpcClient implements Service {
     // The daemon holds its wallet lock while it syncs (bisq-network/bisq-musig#185), so a call may wait for a whole sync
     // tick. A call which outlasts the deadline fails with CALL_TIMED_OUT instead of hanging the caller.
     private static final Duration DEFAULT_CALL_DEADLINE = Duration.ofSeconds(60);
+    // The daemon names the recorded transaction of a send whose broadcast failed in this trailer
+    private static final Metadata.Key<String> BROADCAST_FAILED_TXID =
+            Metadata.Key.of("x-broadcast-failed-txid", Metadata.ASCII_STRING_MARSHALLER);
+    private static final Pattern TX_ID = Pattern.compile("[0-9a-f]{64}");
 
     private ManagedChannel managedChannel;
     private WalletGrpc.WalletFutureStub futureStub;
@@ -168,6 +176,12 @@ public class WalletGrpcClient implements Service {
         return call("SendToAddress", stub -> stub.sendToAddress(request), false);
     }
 
+    // Rebroadcasting the same transaction again is harmless, so this call keeps the deadline
+    public CompletableFuture<RebroadcastTransactionResponse> rebroadcastTransaction(String txId) {
+        var request = RebroadcastTransactionRequest.newBuilder().setTxId(txId).build();
+        return call("RebroadcastTransaction", stub -> stub.rebroadcastTransaction(request));
+    }
+
     public CompletableFuture<GetBalanceResponse> requestBalance() {
         var request = GetBalanceRequest.newBuilder().build();
         return call("GetBalance", stub -> stub.getBalance(request));
@@ -229,9 +243,29 @@ public class WalletGrpcClient implements Service {
             case DEADLINE_EXCEEDED -> WalletException.Reason.CALL_TIMED_OUT;
             default -> WalletException.Reason.DAEMON_ERROR;
         };
-        Optional<String> detail = Optional.ofNullable(status.getDescription());
-        String message = rpcName + " failed with " + status.getCode() + detail.map(d -> ": " + d).orElse("");
+        // musigd never sends CANCELLED or UNKNOWN; grpc-java sets them itself, for example when the call is cancelled or
+        // the connection breaks. Their description is no answer of the daemon, so the request may have taken effect.
+        Optional<String> detail = status.getCode() == Status.Code.CANCELLED || status.getCode() == Status.Code.UNKNOWN
+                ? Optional.empty()
+                : Optional.ofNullable(status.getDescription());
+        Optional<String> unbroadcastTxId = status.getCode() == Status.Code.INTERNAL
+                ? findUnbroadcastTxId(throwable)
+                : Optional.empty();
+        if (unbroadcastTxId.isPresent()) {
+            reason = WalletException.Reason.BROADCAST_FAILED;
+        }
+        // The txid is public, and the log is the place where the recorded transaction can be found again
+        String message = rpcName + " failed with " + status.getCode()
+                + Optional.ofNullable(status.getDescription()).map(d -> ": " + d).orElse("")
+                + unbroadcastTxId.map(txId -> "; the daemon recorded the transaction " + txId).orElse("");
         log.warn(message);
-        return new WalletException(reason, message, detail, throwable);
+        return new WalletException(reason, message, detail, throwable, unbroadcastTxId);
+    }
+
+    // The trailer comes from the daemon; a value which is not a txid is ignored rather than shown to the user
+    private static Optional<String> findUnbroadcastTxId(Throwable throwable) {
+        return Optional.ofNullable(Status.trailersFromThrowable(throwable))
+                .map(trailers -> trailers.get(BROADCAST_FAILED_TXID))
+                .filter(txId -> TX_ID.matcher(txId).matches());
     }
 }

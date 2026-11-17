@@ -25,4 +25,6 @@ option java_package = "bisq.wallet.protobuf";
 message WalletStore {
   // Set once this install created or opened a wallet on the daemon.
   bool walletExists = 1;
+  // Set once the user confirmed in the verify step that they wrote down the seed words of that wallet.
+  bool seedBackupVerified = 2;
 }

@@ -23,10 +23,13 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.Transitions;
 import bisq.desktop.components.overlay.Overlay;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
+import bisq.i18n.Res;
 import bisq.settings.SettingsService;
 import bisq.wallet.WalletException;
 import bisq.wallet.WalletService;
 import javafx.scene.Scene;
+import javafx.scene.control.Button;
+import javafx.scene.control.Label;
 import javafx.scene.layout.StackPane;
 import javafx.stage.Stage;
 import javafx.stage.Window;
@@ -39,6 +42,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.testfx.util.WaitForAsyncUtils;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -186,6 +190,98 @@ class WalletSendControllerTest {
         assertThat(model.getSentTxId().get()).isNull();
         assertThat(model.getAddress().get()).isEqualTo(ADDRESS);
         assertThat(model.getPassword().get()).isEqualTo("Wallet-Pa55!");
+    }
+
+    // The daemon recorded the transaction; a second click on Send would pay a second time if it still confirms
+    @Test
+    void aSendWhoseBroadcastFailedClearsTheFormSoThatItIsNotSentAgain() {
+        fillForm(ADDRESS, "0.5", "Wallet-Pa55!");
+        onFx(() -> controller.onSend());
+        int windowsBefore = Window.getWindows().size();
+
+        onFx(() -> sendResult.completeExceptionally(new WalletException(WalletException.Reason.BROADCAST_FAILED,
+                "broadcast failed", Optional.empty(), null, Optional.of(TX_ID))));
+
+        assertThat(Window.getWindows()).hasSize(windowsBefore + 1);
+        WalletSendModel model = controller.getModel();
+        assertThat(model.getSendInProgress().get()).isFalse();
+        assertThat(model.getAddress().get()).isEmpty();
+        assertThat(model.getAmount().get()).isEmpty();
+        assertThat(model.getPassword().get()).isEmpty();
+    }
+
+    @Test
+    void theRebroadcastAsksTheDaemonForTheRecordedTransaction() {
+        when(walletService.rebroadcastTransaction(any())).thenReturn(new CompletableFuture<>());
+
+        onFx(() -> controller.onRebroadcast(TX_ID));
+
+        verify(walletService).rebroadcastTransaction(TX_ID);
+    }
+
+    @Test
+    void theBroadcastFailurePopupRebroadcastsTheRecordedTransaction() throws Exception {
+        when(walletService.rebroadcastTransaction(any())).thenReturn(new CompletableFuture<>());
+        fillForm(ADDRESS, "0.5", "Wallet-Pa55!");
+        onFx(() -> controller.onSend());
+
+        onFx(() -> sendResult.completeExceptionally(new WalletException(WalletException.Reason.BROADCAST_FAILED,
+                "broadcast failed", Optional.empty(), null, Optional.of(TX_ID))));
+        Button rebroadcast = findRebroadcastButton().orElseThrow();
+        onFx(rebroadcast::fire);
+
+        verify(walletService).rebroadcastTransaction(TX_ID);
+    }
+
+    @Test
+    void aFailedRebroadcastOffersTheRebroadcastAgain() throws Exception {
+        when(walletService.rebroadcastTransaction(any())).thenReturn(CompletableFuture.failedFuture(
+                new WalletException(WalletException.Reason.DAEMON_ERROR, "failed", Optional.of("node not reachable"), null)));
+        int windowsBefore = Window.getWindows().size();
+
+        onFx(() -> controller.onRebroadcast(TX_ID));
+
+        assertThat(Window.getWindows()).hasSize(windowsBefore + 1);
+        assertThat(popupMessages()).contains(Res.get("wallet.send.rebroadcast.failed", TX_ID,
+                Res.get("wallet.send.error.failed", "node not reachable")));
+        Button rebroadcast = findRebroadcastButton().orElseThrow();
+        onFx(rebroadcast::fire);
+        verify(walletService, times(2)).rebroadcastTransaction(TX_ID);
+    }
+
+    @Test
+    void aSuccessfulRebroadcastOffersNoFurtherRebroadcast() throws Exception {
+        when(walletService.rebroadcastTransaction(any())).thenReturn(CompletableFuture.completedFuture(List.of(TX_ID)));
+        int windowsBefore = Window.getWindows().size();
+
+        onFx(() -> controller.onRebroadcast(TX_ID));
+
+        assertThat(Window.getWindows()).hasSize(windowsBefore + 1);
+        assertThat(popupMessages()).contains(Res.get("wallet.send.rebroadcast.success", TX_ID));
+        assertThat(findRebroadcastButton()).isEmpty();
+    }
+
+    // The popups are windows of their own; the action button carries the rebroadcast text
+    private static Optional<Button> findRebroadcastButton() throws Exception {
+        String text = Res.get("wallet.send.rebroadcast.button");
+        return WaitForAsyncUtils.asyncFx(() -> Window.getWindows().stream()
+                .map(Window::getScene)
+                .filter(Objects::nonNull)
+                .flatMap(scene -> scene.getRoot().lookupAll(".button").stream())
+                .filter(Button.class::isInstance)
+                .map(Button.class::cast)
+                .filter(button -> text.equals(button.getText()) && button.isVisible())
+                .findFirst()).get(10, TimeUnit.SECONDS);
+    }
+
+    private static List<String> popupMessages() throws Exception {
+        return WaitForAsyncUtils.asyncFx(() -> Window.getWindows().stream()
+                .map(Window::getScene)
+                .filter(Objects::nonNull)
+                .flatMap(scene -> scene.getRoot().lookupAll(".overlay-message").stream())
+                .filter(Label.class::isInstance)
+                .map(node -> ((Label) node).getText())
+                .toList()).get(10, TimeUnit.SECONDS);
     }
 
     @Test

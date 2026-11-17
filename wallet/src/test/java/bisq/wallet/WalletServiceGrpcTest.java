@@ -37,6 +37,8 @@ import bisq.wallet.protobuf.ListUtxosResponse;
 import bisq.wallet.protobuf.OpenOrCreateWalletRequest;
 import bisq.wallet.protobuf.OpenOrCreateWalletResponse;
 import bisq.wallet.protobuf.PubAddressInfo;
+import bisq.wallet.protobuf.RebroadcastTransactionRequest;
+import bisq.wallet.protobuf.RebroadcastTransactionResponse;
 import bisq.wallet.protobuf.SendToAddressRequest;
 import bisq.wallet.protobuf.SendToAddressResponse;
 import bisq.wallet.protobuf.TransactionOutput;
@@ -167,7 +169,30 @@ class WalletServiceGrpcTest {
 
         assertEquals(2000L, total.getValue());
         assertEquals(Coin.asBtcFromValue(2000), walletService.getBalance().get());
-        assertEquals(new BalanceBreakdown(2000, 1500, 500, 7, 3), walletService.getBalanceBreakdown().get());
+        assertEquals(new BalanceBreakdown(2000, 1500, 500, 7, 3, 40), walletService.getBalanceBreakdown().get());
+    }
+
+    @Test
+    void utxosSayWhetherTheDaemonReservedThemForATrade() throws ExecutionException, InterruptedException {
+        List<bisq.wallet.vo.Utxo> utxos = walletService.listUtxos().get();
+
+        assertTrue(utxos.get(0).isLocked());
+        assertFalse(utxos.get(1).isLocked());
+    }
+
+    @Test
+    void rebroadcastTransactionSendsTheTxIdAndRefreshesTheTransactions() throws Exception {
+        openWallet();
+        requests.clear();
+
+        List<String> broadcast = walletService.rebroadcastTransaction("tx_to_rebroadcast").get();
+
+        assertEquals(List.of("parent_tx", "tx_to_rebroadcast"), broadcast);
+        assertEquals("tx_to_rebroadcast", requests.stream()
+                .filter(RebroadcastTransactionRequest.class::isInstance)
+                .map(RebroadcastTransactionRequest.class::cast)
+                .findFirst().orElseThrow().getTxId());
+        awaitRequest(ListTransactionsRequest.class);
     }
 
     @Test
@@ -268,12 +293,197 @@ class WalletServiceGrpcTest {
     }
 
     @Test
-    void aNewInstallIsNotSetUpWithoutAskingTheDaemon() throws ExecutionException, InterruptedException {
+    void aNewInstallIsNotSetUpAndOnlyAsksWhetherTheDaemonHasAWallet() throws ExecutionException, InterruptedException {
         walletService.initialize().get();
         walletService.refreshState().get();
 
         assertEquals(WalletService.State.NOT_SET_UP, walletService.getState().get());
-        assertTrue(requests.isEmpty());
+        assertTrue(requests.stream().allMatch(IsWalletReadyRequest.class::isInstance));
+    }
+
+    @Test
+    void aWalletWhichTheDaemonNoLongerFindsIsMissing() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.walletOpen = false;
+        daemon.walletOnDisk = false;
+
+        walletService.refreshState().get();
+
+        assertEquals(WalletService.State.MISSING, walletService.getState().get());
+    }
+
+    @Test
+    void aMissingWalletIsNotCreatedAgain() throws Exception {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.walletOpen = false;
+        daemon.walletOnDisk = false;
+        requests.clear();
+
+        ExecutionException exception = assertThrows(ExecutionException.class,
+                () -> walletService.openOrCreateWallet("Wallet-Pa55!").get());
+
+        WalletException walletException = assertInstanceOf(WalletException.class, exception.getCause());
+        assertEquals(WalletException.Reason.WALLET_MISSING, walletException.getReason());
+        assertFalse(requests.stream().anyMatch(OpenOrCreateWalletRequest.class::isInstance));
+        assertFalse(daemon.walletOnDisk);
+        awaitState(WalletService.State.MISSING);
+    }
+
+    @Test
+    void aWalletOnTheDaemonWithoutALocalRecordIsLocked() throws ExecutionException, InterruptedException {
+        walletService.initialize().get();
+        daemon.reportsWalletDirectory = true;
+        daemon.walletOpen = false;
+
+        walletService.refreshState().get();
+
+        assertEquals(WalletService.State.LOCKED, walletService.getState().get());
+    }
+
+    @Test
+    void anEmptyWalletDirectoryWithoutALocalRecordIsNotSetUp() throws ExecutionException, InterruptedException {
+        walletService.initialize().get();
+        daemon.reportsWalletDirectory = true;
+        daemon.walletOpen = false;
+        daemon.walletOnDisk = false;
+
+        walletService.refreshState().get();
+
+        assertEquals(WalletService.State.NOT_SET_UP, walletService.getState().get());
+    }
+
+    @Test
+    void theSetupCreatesAWalletInAnEmptyWalletDirectory() throws ExecutionException, InterruptedException {
+        walletService.initialize().get();
+        daemon.reportsWalletDirectory = true;
+        daemon.walletOpen = false;
+        daemon.walletOnDisk = false;
+
+        walletService.openOrCreateWallet("Wallet-Pa55!").get();
+
+        assertTrue(daemon.walletOnDisk);
+        assertEquals(WalletService.State.OPEN, walletService.getState().get());
+    }
+
+    @Test
+    void aWalletWhichTheDaemonReportsClosedIsLockedWithoutABalanceCall() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.walletOpen = false;
+        requests.clear();
+
+        walletService.refreshState().get();
+
+        assertEquals(WalletService.State.LOCKED, walletService.getState().get());
+        assertFalse(requests.stream().anyMatch(GetBalanceRequest.class::isInstance));
+    }
+
+    @Test
+    void aWalletWhichTheDaemonReportsOpenIsOpenWhileItSyncs() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.ready = false;
+
+        walletService.refreshState().get();
+
+        assertEquals(WalletService.State.OPEN, walletService.getState().get());
+    }
+
+    @Test
+    void anOpenWalletWhoseDatabaseWasRemovedStaysOpenAndWarns() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.walletOnDisk = false;
+
+        walletService.refreshState().get();
+
+        assertEquals(WalletService.State.OPEN, walletService.getState().get());
+        assertTrue(walletService.getWalletDatabaseRemoved().get());
+
+        daemon.walletOnDisk = true;
+        walletService.refreshState().get();
+
+        assertFalse(walletService.getWalletDatabaseRemoved().get());
+    }
+
+    @Test
+    void thePollNoticesThatTheDatabaseOfTheOpenWalletWasRemoved() throws Exception {
+        WalletService polling = pollingService(Duration.ofMillis(50));
+        polling.initialize().get();
+        polling.startPolling();
+        polling.openOrCreateWallet("Wallet-Pa55!").get();
+        awaitBalance(polling, 2000);
+        assertFalse(polling.getWalletDatabaseRemoved().get());
+
+        daemon.reportsWalletDirectory = true;
+        daemon.walletOnDisk = false;
+
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (!polling.getWalletDatabaseRemoved().get() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertTrue(polling.getWalletDatabaseRemoved().get());
+        assertEquals(WalletService.State.OPEN, polling.getState().get());
+
+        // The user restored the wallet directory
+        daemon.walletOnDisk = true;
+
+        deadline = System.currentTimeMillis() + 5_000;
+        while (polling.getWalletDatabaseRemoved().get() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertFalse(polling.getWalletDatabaseRemoved().get());
+    }
+
+    @Test
+    void aLateWalletReportDoesNotOverwriteANewerOne() throws Exception {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.walletOnDisk = false;
+        daemon.holdWalletReadyReply = true;
+        CompletableFuture<Void> slow = walletService.refreshState();
+        awaitHeldWalletReadyReply();
+        daemon.holdWalletReadyReply = false;
+        daemon.walletOnDisk = true;
+        walletService.refreshState().get();
+        assertFalse(walletService.getWalletDatabaseRemoved().get());
+
+        daemon.heldWalletReadyReply.onNext(IsWalletReadyResponse.newBuilder().setOpen(true).setExists(false).build());
+        daemon.heldWalletReadyReply.onCompleted();
+        slow.get();
+
+        assertFalse(walletService.getWalletDatabaseRemoved().get());
+    }
+
+    @Test
+    void aClosedWalletInADirectoryWhichTheDaemonCannotCheckIsLocked() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.walletDirectoryReadable = false;
+        daemon.walletOpen = false;
+
+        walletService.refreshState().get();
+
+        assertEquals(WalletService.State.LOCKED, walletService.getState().get());
+    }
+
+    @Test
+    void aRecordedWalletIsNotOpenedWhileTheDaemonCannotCheckItsWalletDirectory() throws Exception {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.walletDirectoryReadable = false;
+        daemon.walletOpen = false;
+        requests.clear();
+
+        ExecutionException failure = assertThrows(ExecutionException.class,
+                () -> walletService.openOrCreateWallet("Wallet-Pa55!").get());
+
+        WalletException walletException = assertInstanceOf(WalletException.class, failure.getCause());
+        assertEquals(WalletException.Reason.WALLET_DIRECTORY_UNCHECKED, walletException.getReason());
+        assertFalse(requests.stream().anyMatch(OpenOrCreateWalletRequest.class::isInstance));
+        assertFalse(daemon.walletOpen);
     }
 
     @Test
@@ -294,6 +504,27 @@ class WalletServiceGrpcTest {
 
         assertEquals(WalletService.State.OPEN, restarted.getState().get());
         assertTrue(requests.stream().anyMatch(GetBalanceRequest.class::isInstance));
+    }
+
+    @Test
+    void aVerifiedSeedBackupIsRecordedAndSurvivesARestart() throws Exception {
+        openWallet();
+        assertFalse(walletService.getSeedBackupVerified().get());
+
+        walletService.markSeedBackupVerified();
+
+        assertTrue(walletService.getSeedBackupVerified().get());
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (!isSeedBackupRecordStored() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        PersistenceService restartedPersistenceService = new PersistenceService(tempDirPath);
+        WalletService restarted = new WalletService(new WalletService.Config(true, "localhost", 0, false),
+                restartedPersistenceService, client);
+        restartedPersistenceService.readAllPersisted().join();
+        restarted.initialize().get();
+
+        assertTrue(restarted.getSeedBackupVerified().get());
     }
 
     @Test
@@ -369,7 +600,7 @@ class WalletServiceGrpcTest {
         walletService.refreshState().get();
 
         assertEquals(WalletService.State.OPEN, walletService.getState().get());
-        assertFalse(requests.stream().anyMatch(IsWalletReadyRequest.class::isInstance));
+        assertFalse(requests.stream().anyMatch(OpenOrCreateWalletRequest.class::isInstance));
     }
 
     @Test
@@ -532,14 +763,31 @@ class WalletServiceGrpcTest {
     }
 
     @Test
+    void aChangedBreakdownAlsoRefreshesTheUtxos() throws Exception {
+        WalletService polling = pollingService(Duration.ofMillis(50));
+        polling.initialize().get();
+        polling.startPolling();
+        polling.openOrCreateWallet("Wallet-Pa55!").get();
+        awaitBalance(polling, 2000);
+        awaitSettledPoll();
+        daemon.untrustedPending = 500;
+
+        awaitRequest(ListUtxosRequest.class);
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (polling.getUtxos().isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertEquals(2, polling.getUtxos().size());
+    }
+
+    @Test
     void anIncomingPaymentThatIsStillPendingRefreshesTheTransactions() throws Exception {
         WalletService polling = pollingService(Duration.ofMillis(50));
         polling.initialize().get();
         polling.startPolling();
         polling.openOrCreateWallet("Wallet-Pa55!").get();
         awaitBalance(polling, 2000);
-        Thread.sleep(150);
-        requests.clear();
+        awaitSettledPoll();
         daemon.untrustedPending = 500;
 
         awaitRequest(ListTransactionsRequest.class);
@@ -557,6 +805,23 @@ class WalletServiceGrpcTest {
 
         daemon.failure = null;
         daemon.walletOpen = false;
+
+        awaitState(polling, WalletService.State.LOCKED);
+    }
+
+    @Test
+    void aMissingWalletIsProbedByThePollUntilItIsBack() throws Exception {
+        WalletService polling = pollingService(Duration.ofMillis(50));
+        polling.initialize().get();
+        polling.startPolling();
+        polling.openOrCreateWallet("Wallet-Pa55!").get();
+        awaitBalance(polling, 2000);
+        daemon.reportsWalletDirectory = true;
+        daemon.walletOpen = false;
+        daemon.walletOnDisk = false;
+        awaitState(polling, WalletService.State.MISSING);
+
+        daemon.walletOnDisk = true;
 
         awaitState(polling, WalletService.State.LOCKED);
     }
@@ -759,6 +1024,55 @@ class WalletServiceGrpcTest {
     }
 
     @Test
+    void aSendWhoseBroadcastFailedStillRefreshesTheBalanceAndTheTransactions() throws Exception {
+        openWallet();
+        awaitBalance();
+        requests.clear();
+        daemon.broadcastFailedTxId = "ab".repeat(32);
+
+        ExecutionException failure = assertThrows(ExecutionException.class,
+                () -> walletService.sendToAddress(Optional.of("Wallet-Pa55!"), "bcrt1qsomeone", 1000).get());
+
+        WalletException walletException = assertInstanceOf(WalletException.class, failure.getCause());
+        assertEquals(WalletException.Reason.BROADCAST_FAILED, walletException.getReason());
+        assertEquals(Optional.of("ab".repeat(32)), walletException.getUnbroadcastTxId());
+        awaitRequest(GetBalanceRequest.class);
+        awaitRequest(ListTransactionsRequest.class);
+    }
+
+    // grpc-java ends a call with CANCELLED when the connection breaks, also after the daemon sent the payment
+    @Test
+    void aSendWithAnUnknownOutcomeStillRefreshesTheBalanceAndTheTransactions() throws Exception {
+        openWallet();
+        awaitBalance();
+        requests.clear();
+        daemon.sendFailure = Status.CANCELLED.withDescription("connection reset");
+
+        ExecutionException failure = assertThrows(ExecutionException.class,
+                () -> walletService.sendToAddress(Optional.of("Wallet-Pa55!"), "bcrt1qsomeone", 1000).get());
+
+        WalletException walletException = assertInstanceOf(WalletException.class, failure.getCause());
+        assertEquals(WalletException.Reason.DAEMON_ERROR, walletException.getReason());
+        assertEquals(Optional.empty(), walletException.getDetail());
+        assertEquals(Optional.empty(), walletException.getUnbroadcastTxId());
+        awaitRequest(GetBalanceRequest.class);
+        awaitRequest(ListTransactionsRequest.class);
+    }
+
+    @Test
+    void aFailedRebroadcastReportsTheDaemonError() throws Exception {
+        openWallet();
+        daemon.rebroadcastFailure = Status.INTERNAL.withDescription("node not reachable");
+
+        ExecutionException failure = assertThrows(ExecutionException.class,
+                () -> walletService.rebroadcastTransaction("ab".repeat(32)).get());
+
+        WalletException walletException = assertInstanceOf(WalletException.class, failure.getCause());
+        assertEquals(WalletException.Reason.DAEMON_ERROR, walletException.getReason());
+        assertEquals(Optional.of("node not reachable"), walletException.getDetail());
+    }
+
+    @Test
     void aLateBalanceAnswerDoesNotOverwriteANewerOne() throws Exception {
         openWallet();
         daemon.holdBalanceReply = true;
@@ -773,6 +1087,24 @@ class WalletServiceGrpcTest {
         slow.get();
 
         assertEquals(Coin.asBtcFromValue(5000), walletService.getBalance().get());
+    }
+
+    @Test
+    void aLateUtxoAnswerDoesNotOverwriteANewerOne() throws Exception {
+        openWallet();
+        daemon.holdUtxosReply = true;
+        CompletableFuture<?> slow = walletService.requestUtxos();
+        awaitHeldUtxosReply();
+        daemon.holdUtxosReply = false;
+        daemon.firstUtxoLocked = false;
+        walletService.requestUtxos().get();
+        assertFalse(lockedOf(walletService, "tx1"));
+
+        daemon.heldUtxosReply.onNext(daemon.utxosResponse(true));
+        daemon.heldUtxosReply.onCompleted();
+        slow.get();
+
+        assertFalse(lockedOf(walletService, "tx1"));
     }
 
     @Test
@@ -803,6 +1135,11 @@ class WalletServiceGrpcTest {
         }
     }
 
+    private boolean isSeedBackupRecordStored() {
+        return new WalletStoreService(new PersistenceService(tempDirPath)).readPersisted()
+                .map(WalletStore::isSeedBackupVerified).orElse(false);
+    }
+
     private boolean isWalletRecordStored() {
         return new WalletStoreService(new PersistenceService(tempDirPath)).readPersisted()
                 .map(WalletStore::isWalletExists).orElse(false);
@@ -830,6 +1167,26 @@ class WalletServiceGrpcTest {
         assertNotNull(daemon.heldBalanceReply, "no balance request was held");
     }
 
+    private static boolean lockedOf(WalletService service, String txId) {
+        return service.getUtxos().stream().filter(utxo -> utxo.getTxId().equals(txId)).findFirst().orElseThrow().isLocked();
+    }
+
+    private void awaitHeldWalletReadyReply() throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (daemon.heldWalletReadyReply == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertNotNull(daemon.heldWalletReadyReply, "no IsWalletReady request was held");
+    }
+
+    private void awaitHeldUtxosReply() throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (daemon.heldUtxosReply == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertNotNull(daemon.heldUtxosReply, "no UTXO request was held");
+    }
+
     private void awaitBalance() throws InterruptedException {
         long deadline = System.currentTimeMillis() + 5_000;
         while (walletService.getBalance().get() == null && System.currentTimeMillis() < deadline) {
@@ -843,6 +1200,20 @@ class WalletServiceGrpcTest {
             Thread.sleep(20);
         }
         assertEquals(Coin.asBtcFromValue(expected), service.getBalance().get());
+    }
+
+    // A poll which started before the open's balance answer can still see a change and refresh. The poll asks
+    // IsWalletReady after each balance answer, so after two of them every earlier poll has compared its breakdown.
+    private void awaitSettledPoll() throws InterruptedException {
+        requests.clear();
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (requests.stream().filter(IsWalletReadyRequest.class::isInstance).count() < 2
+                && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertTrue(requests.stream().filter(IsWalletReadyRequest.class::isInstance).count() >= 2,
+                "The poll did not run twice");
+        requests.clear();
     }
 
     private void awaitRequest(Class<?> requestType) throws InterruptedException {
@@ -870,6 +1241,10 @@ class WalletServiceGrpcTest {
     private class RecordingWallet extends WalletGrpc.WalletImplBase {
         private volatile boolean walletOpen = true;
         private volatile boolean ready = true;
+        // An older daemon reports only whether the wallet is ready
+        private volatile boolean reportsWalletDirectory;
+        private volatile boolean walletOnDisk = true;
+        private volatile boolean walletDirectoryReadable = true;
         private volatile long balance = 2000;
         private volatile long untrustedPending = 7;
         private volatile Status failure;
@@ -877,6 +1252,14 @@ class WalletServiceGrpcTest {
         private volatile String transactionId = "tx1";
         private volatile boolean holdBalanceReply;
         private volatile StreamObserver<GetBalanceResponse> heldBalanceReply;
+        private volatile boolean holdUtxosReply;
+        private volatile String broadcastFailedTxId;
+        private volatile Status sendFailure;
+        private volatile Status rebroadcastFailure;
+        private volatile StreamObserver<ListUtxosResponse> heldUtxosReply;
+        private volatile boolean firstUtxoLocked = true;
+        private volatile boolean holdWalletReadyReply;
+        private volatile StreamObserver<IsWalletReadyResponse> heldWalletReadyReply;
 
         @Override
         public void openOrCreateWallet(OpenOrCreateWalletRequest request, StreamObserver<OpenOrCreateWalletResponse> responseObserver) {
@@ -884,6 +1267,10 @@ class WalletServiceGrpcTest {
             if (failure != null) {
                 responseObserver.onError(failure.asRuntimeException());
                 return;
+            }
+            if (reportsWalletDirectory && !walletOnDisk) {
+                walletOnDisk = true;
+                walletOpen = true;
             }
             if (!walletOpen) {
                 if (!request.getPassword().equals("Wallet-Pa55!")) {
@@ -898,7 +1285,22 @@ class WalletServiceGrpcTest {
         @Override
         public void isWalletReady(IsWalletReadyRequest request, StreamObserver<IsWalletReadyResponse> responseObserver) {
             requests.add(request);
-            reply(responseObserver, IsWalletReadyResponse.newBuilder().setReady(walletOpen && ready).build());
+            if (holdWalletReadyReply) {
+                heldWalletReadyReply = responseObserver;
+                return;
+            }
+            if (failure != null) {
+                responseObserver.onError(failure.asRuntimeException());
+                return;
+            }
+            IsWalletReadyResponse.Builder response = IsWalletReadyResponse.newBuilder().setReady(walletOpen && ready);
+            if (reportsWalletDirectory) {
+                response.setOpen(walletOpen);
+                if (walletDirectoryReadable) {
+                    response.setExists(walletOnDisk);
+                }
+            }
+            reply(responseObserver, response.build());
         }
 
         @Override
@@ -926,6 +1328,7 @@ class WalletServiceGrpcTest {
                     .setTrustedPending(500)
                     .setUntrustedPending(untrustedPending)
                     .setImmature(3)
+                    .setLocked(40)
                     .build());
         }
 
@@ -935,7 +1338,36 @@ class WalletServiceGrpcTest {
             if (!canServe(responseObserver)) {
                 return;
             }
+            if (sendFailure != null) {
+                responseObserver.onError(sendFailure.asRuntimeException());
+                return;
+            }
+            if (broadcastFailedTxId != null) {
+                // The daemon records the transaction before the broadcast and names it in this trailer
+                io.grpc.Metadata trailers = new io.grpc.Metadata();
+                trailers.put(io.grpc.Metadata.Key.of("x-broadcast-failed-txid", io.grpc.Metadata.ASCII_STRING_MARSHALLER),
+                        broadcastFailedTxId);
+                responseObserver.onError(Status.INTERNAL.withDescription("broadcast failed").asRuntimeException(trailers));
+                return;
+            }
             reply(responseObserver, SendToAddressResponse.newBuilder().setTxId("sent_tx_id").build());
+        }
+
+        @Override
+        public void rebroadcastTransaction(RebroadcastTransactionRequest request,
+                                           StreamObserver<RebroadcastTransactionResponse> responseObserver) {
+            requests.add(request);
+            if (rebroadcastFailure != null) {
+                responseObserver.onError(rebroadcastFailure.asRuntimeException());
+                return;
+            }
+            if (!canServe(responseObserver)) {
+                return;
+            }
+            reply(responseObserver, RebroadcastTransactionResponse.newBuilder()
+                    .addBroadcastTxIds("parent_tx")
+                    .addBroadcastTxIds(request.getTxId())
+                    .build());
         }
 
         @Override
@@ -984,14 +1416,23 @@ class WalletServiceGrpcTest {
 
         @Override
         public void listUtxos(ListUtxosRequest request, StreamObserver<ListUtxosResponse> responseObserver) {
+            requests.add(request);
+            if (holdUtxosReply) {
+                heldUtxosReply = responseObserver;
+                return;
+            }
             if (!canServe(responseObserver)) {
                 return;
             }
-            reply(responseObserver, ListUtxosResponse.newBuilder()
-                    .addUtxos(Utxo.newBuilder().setTxId("tx1").setAmount(1L)
+            reply(responseObserver, utxosResponse(firstUtxoLocked));
+        }
+
+        private ListUtxosResponse utxosResponse(boolean firstLocked) {
+            return ListUtxosResponse.newBuilder()
+                    .addUtxos(Utxo.newBuilder().setTxId("tx1").setAmount(1L).setIsLocked(firstLocked)
                             .setAddress(PubAddressInfo.newBuilder().setAddress("bcrt1qowned")))
                     .addUtxos(Utxo.newBuilder().setTxId("tx2").setAmount(2L))
-                    .build());
+                    .build();
         }
 
         private boolean canServe(StreamObserver<?> responseObserver) {

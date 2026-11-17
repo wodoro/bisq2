@@ -25,7 +25,8 @@ import lombok.Getter;
 
 import java.util.concurrent.CompletableFuture;
 
-// Records whether this install created or opened a wallet on the daemon; the daemon itself cannot tell.
+// Records whether this install created or opened a wallet on the daemon, and whether the user verified a backup of
+// its seed words.
 class WalletStoreService implements PersistenceClient<WalletStore> {
     @Getter
     private final WalletStore persistableStore = new WalletStore();
@@ -45,6 +46,16 @@ class WalletStoreService implements PersistenceClient<WalletStore> {
         if (persistableStore.setWalletExists() || unsaved) {
             persistWalletRecord();
         }
+    }
+
+    void setSeedBackupVerified() {
+        if (persistableStore.setSeedBackupVerified() || unsaved) {
+            persistWalletRecord();
+        }
+    }
+
+    boolean isSeedBackupVerified() {
+        return persistableStore.isSeedBackupVerified();
     }
 
     // Nothing else writes this store, so a failed write is repeated at the next open and at shutdown

@@ -22,7 +22,7 @@ import bisq.common.proto.ProtobufUtils;
 import bisq.common.proto.UnresolvableProtobufException;
 import lombok.Getter;
 
-//TODO same as TradeRole
+// The role which the app sends to the MuSig daemon. The daemon's enum in rpc.proto has no type prefix.
 @Getter
 public enum Role implements ProtoEnum {
     BUYER_AS_TAKER(true, true),
@@ -40,11 +40,12 @@ public enum Role implements ProtoEnum {
 
     @Override
     public bisq.trade.protobuf.Role toProtoEnum() {
-        return bisq.trade.protobuf.Role.valueOf(getProtobufEnumPrefix() + name());
+        return bisq.trade.protobuf.Role.valueOf(name());
     }
 
+    // No fallback: the role selects the keys and the transactions the daemon signs, so an unknown value must fail
     public static Role fromProto(bisq.trade.protobuf.Role proto) throws UnresolvableProtobufException {
-        return ProtobufUtils.enumFromProto(Role.class, proto.name(), BUYER_AS_TAKER);
+        return ProtobufUtils.enumFromProto(Role.class, proto.name());
     }
 
     public boolean isMaker() {

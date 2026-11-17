@@ -18,15 +18,47 @@
 package bisq.desktop.main.content.wallet;
 
 import bisq.i18n.Res;
+import bisq.wallet.WalletException;
+
+import java.util.Optional;
 
 public class WalletSendErrors {
     private WalletSendErrors() {
+    }
+
+    // Set when the daemon recorded the transaction of the send but could not broadcast it
+    public static Optional<String> findUnbroadcastTxId(Throwable throwable) {
+        return WalletOpenErrors.findWalletException(throwable).flatMap(WalletException::getUnbroadcastTxId);
+    }
+
+    // A send whose outcome the app does not know may have been signed and broadcast before the call failed, for
+    // example when the connection dropped after the request reached the daemon. The user is asked to check first.
+    public static String toSendFailureMessage(Throwable throwable) {
+        String message = toMessage(throwable);
+        return isOutcomeUnknown(throwable)
+                ? Res.get("wallet.send.error.outcomeUnknown", message)
+                : message;
+    }
+
+    // Only a refusal which the app can identify means that no payment was made. A daemon error with a description is
+    // not one: the daemon reports a refused send such as insufficient funds as INTERNAL with a description, and grpc-java
+    // reports some broken connections the same way, after the request may have reached the daemon.
+    static boolean isOutcomeUnknown(Throwable throwable) {
+        return WalletOpenErrors.findWalletException(throwable)
+                .map(walletException -> switch (walletException.getReason()) {
+                    case WRONG_PASSWORD, INVALID_REQUEST, WALLET_NOT_OPEN, UNSUPPORTED_CALL, CLIENT_NOT_READY,
+                         WALLET_MISSING, WALLET_DIRECTORY_UNCHECKED, BROADCAST_FAILED -> false;
+                    case DAEMON_UNAVAILABLE, CALL_TIMED_OUT, DAEMON_ERROR -> true;
+                })
+                .orElse(true);
     }
 
     public static String toMessage(Throwable throwable) {
         return WalletOpenErrors.findWalletException(throwable)
                 .map(walletException -> switch (walletException.getReason()) {
                     case WRONG_PASSWORD -> Res.get("wallet.send.error.wrongPassword");
+                    case BROADCAST_FAILED -> Res.get("wallet.send.error.broadcastFailed",
+                            walletException.getUnbroadcastTxId().orElse(""));
                     case WALLET_NOT_OPEN -> Res.get("wallet.send.error.walletNotOpen");
                     case DAEMON_UNAVAILABLE, CLIENT_NOT_READY -> Res.get("wallet.protectWallet.error.daemonUnavailable");
                     case CALL_TIMED_OUT -> Res.get("wallet.protectWallet.error.timedOut");

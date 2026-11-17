@@ -29,6 +29,7 @@ import bisq.common.timer.Scheduler;
 import bisq.persistence.PersistenceService;
 import bisq.wallet.protobuf.GetBalanceResponse;
 import bisq.wallet.protobuf.GetSeedWordsResponse;
+import bisq.wallet.protobuf.IsWalletReadyResponse;
 import bisq.wallet.protobuf.PubAddressInfo;
 import bisq.wallet.protobuf.SendToAddressRequest;
 import bisq.wallet.protobuf.SendToAddressResponse;
@@ -68,15 +69,24 @@ public class WalletService implements Service {
     protected final ObservableSet<Transaction> transactions = new ObservableSet<>();
     protected final ObservableSet<String> walletAddresses = new ObservableSet<>();
     protected final ObservableSet<AddressBalance> addressBalances = new ObservableSet<>();
+    protected final ObservableSet<Utxo> utxos = new ObservableSet<>();
     protected final Config config;
     private final WalletStoreService walletStoreService;
     private final Observable<State> state = new Observable<>(State.NOT_SET_UP);
+    protected final Observable<Boolean> seedBackupVerified = new Observable<>(false);
+    private final Observable<Boolean> walletDatabaseRemoved = new Observable<>(false);
     private final Duration refreshInterval;
     private final AtomicInteger balanceSequence = new AtomicInteger();
     private final AtomicInteger transactionsSequence = new AtomicInteger();
+    private final AtomicInteger utxosSequence = new AtomicInteger();
+    private final AtomicInteger walletReportSequence = new AtomicInteger();
     private int stateGeneration;
     private int appliedBalanceSequence;
     private int appliedTransactionsSequence;
+    private int appliedUtxosSequence;
+    // The list behind `utxos`, for readers which must not see the set while it is cleared and filled again
+    private List<Utxo> appliedUtxos = List.of();
+    private int appliedWalletReportSequence;
     @Nullable
     private volatile Scheduler refreshScheduler;
     @Nullable
@@ -86,7 +96,8 @@ public class WalletService implements Service {
         NOT_SET_UP,
         LOCKED,
         OPEN,
-        UNAVAILABLE
+        UNAVAILABLE,
+        MISSING
     }
 
     @Getter
@@ -147,6 +158,8 @@ public class WalletService implements Service {
 
     @Override
     public CompletableFuture<Boolean> initialize() {
+        // The persisted stores are read before the services initialize
+        seedBackupVerified.set(walletStoreService.isSeedBackupVerified());
         if (!config.enabled) {
             log.info("WalletService was disabled");
             return CompletableFuture.completedFuture(false);
@@ -184,8 +197,27 @@ public class WalletService implements Service {
         return state;
     }
 
-    // The daemon sees new blocks on its own poll, so the balance is polled here, and the transactions follow a
-    // changed breakdown (an incoming payment is untrusted pending first, which leaves the spendable balance alone).
+    // Until the user verified a backup of the seed words, the wallet reminds them to do it
+    public ReadOnlyObservable<Boolean> getSeedBackupVerified() {
+        return seedBackupVerified;
+    }
+
+    // The daemon reports an open wallet whose database was removed from its wallet directory. The open wallet keeps
+    // working until the daemon stops; then it is gone from the daemon, so the user is warned while the state stays OPEN.
+    // Showing MISSING instead would hide the wallet screens while they may be the last way to the seed words.
+    // The value is meaningful only while the state is OPEN. A failed IsWalletReady call keeps the last value.
+    public ReadOnlyObservable<Boolean> getWalletDatabaseRemoved() {
+        return walletDatabaseRemoved;
+    }
+
+    public void markSeedBackupVerified() {
+        walletStoreService.setSeedBackupVerified();
+        seedBackupVerified.set(true);
+    }
+
+    // The daemon sees new blocks on its own poll, so the balance is polled here, and the transactions and UTXOs follow a
+    // changed breakdown (an incoming payment is untrusted pending first, which leaves the spendable balance alone; a
+    // reservation for a trade changes the locked part).
     // A failing call re-probes the state, which is how a restarted daemon shows up as LOCKED; while the daemon is
     // unreachable the tick probes, so it comes back without a user action. One poll in flight at a time.
     private void refreshWhileOpen() {
@@ -194,7 +226,7 @@ public class WalletService implements Service {
             return;
         }
         State current = state.get();
-        if (current == State.UNAVAILABLE) {
+        if (current == State.UNAVAILABLE || current == State.MISSING) {
             pollInFlight = refreshState();
             return;
         }
@@ -203,48 +235,108 @@ public class WalletService implements Service {
         }
         Scheduler scheduler = refreshScheduler;
         BalanceBreakdown previousBreakdown = balanceBreakdown.get();
-        pollInFlight = fetchBalance().whenComplete((newBalance, throwable) -> {
+        pollInFlight = fetchBalance().handle((newBalance, throwable) -> {
             // An answer which arrives after the poll was stopped triggers no further call.
             if (refreshScheduler != scheduler) {
-                return;
+                return CompletableFuture.<Void>completedFuture(null);
             }
             if (throwable != null) {
                 if (findState(throwable).isPresent()) {
                     refreshState();
                 }
-            } else if (!Objects.equals(balanceBreakdown.get(), previousBreakdown)) {
+                return CompletableFuture.<Void>completedFuture(null);
+            }
+            if (!Objects.equals(balanceBreakdown.get(), previousBreakdown)) {
                 requestTransactions();
+                requestUtxos();
             }
-        });
+            // IsWalletReady takes no wallet lock, so it does not wait for a sync. A failure which means that the
+            // daemon state changed re-probes the state.
+            return tracked(fetchWalletReport()).handle((response, reportFailure) -> (Void) null);
+        }).thenCompose(next -> next);
     }
 
-    // The daemon cannot say whether a wallet exists, so the persisted flag decides between NOT_SET_UP and the daemon
-    // states. GetBalance needs an open wallet and has no side effect, which makes it the probe; IsWalletReady is also
-    // false while an open wallet syncs, so it cannot tell LOCKED from OPEN.
+    // The daemon reports whether its wallet directory holds a wallet and whether it is open. Together with the
+    // persisted record this tells a new install, a wallet to unlock and a wallet that disappeared from the daemon.
+    // The `ready` flag is not used: it stays false while an open wallet syncs.
     public CompletableFuture<Void> refreshState() {
-        if (!walletStoreService.isWalletExists()) {
-            applyState(State.NOT_SET_UP);
-            return CompletableFuture.completedFuture(null);
-        }
+        boolean recorded = walletStoreService.isWalletExists();
         int generation = nextProbeGeneration();
-        return fetchBalance().handle((balance, throwable) -> {
-            if (throwable == null) {
-                applyProbeResult(generation, State.OPEN);
-            } else {
-                // An error the probe cannot classify keeps the state, except that an install with a wallet must not
-                // be shown the setup page
-                findState(throwable)
-                        .or(() -> state.get() == State.NOT_SET_UP ? Optional.of(State.UNAVAILABLE) : Optional.empty())
-                        .ifPresent(probed -> applyProbeResult(generation, probed));
-            }
-            return null;
+        return fetchWalletReport()
+                .thenCompose(response -> reportedState(recorded, response)
+                        .map(CompletableFuture::completedFuture)
+                        .orElseGet(() -> probeWithoutWalletDirectoryReport(recorded)))
+                .handle((probed, throwable) -> {
+                    if (throwable == null) {
+                        applyProbeResult(generation, probed);
+                    } else if (!recorded) {
+                        // Without a record and without an answer nothing says that a wallet exists
+                        applyProbeResult(generation, State.NOT_SET_UP);
+                    } else {
+                        // An error the probe cannot classify keeps the state, except that an install with a wallet
+                        // must not be shown the setup page
+                        findState(throwable)
+                                .or(() -> state.get() == State.NOT_SET_UP ? Optional.of(State.UNAVAILABLE) : Optional.empty())
+                                .ifPresent(classified -> applyProbeResult(generation, classified));
+                    }
+                    return null;
+                });
+    }
+
+    // Empty for an older daemon which does not report the wallet directory. If the directory cannot be checked, a
+    // closed wallet with a record is LOCKED as with an older daemon.
+    static Optional<State> reportedState(boolean recorded, IsWalletReadyResponse response) {
+        if (!response.hasOpen()) {
+            return Optional.empty();
+        }
+        if (response.getOpen()) {
+            return Optional.of(State.OPEN);
+        }
+        boolean exists = response.hasExists() ? response.getExists() : recorded;
+        if (exists) {
+            return Optional.of(State.LOCKED);
+        }
+        return Optional.of(recorded ? State.MISSING : State.NOT_SET_UP);
+    }
+
+    // The poll and the state probe both ask, so an answer older than the last applied one is dropped
+    private CompletableFuture<IsWalletReadyResponse> fetchWalletReport() {
+        int sequence = walletReportSequence.incrementAndGet();
+        return client.isWalletReady().thenApply(response -> {
+            applyWalletDatabaseReport(sequence, response);
+            return response;
         });
     }
 
-    // Creates the wallet at the first call and opens it afterwards. Success is the only place the flag is set,
-    // so an install never asks the daemon to open a wallet it did not create.
+    private synchronized void applyWalletDatabaseReport(int sequence, IsWalletReadyResponse response) {
+        if (sequence > appliedWalletReportSequence) {
+            appliedWalletReportSequence = sequence;
+            walletDatabaseRemoved.set(isWalletDatabaseRemoved(response));
+        }
+    }
+
+    static boolean isWalletDatabaseRemoved(IsWalletReadyResponse response) {
+        return response.hasOpen() && response.getOpen() && response.hasExists() && !response.getExists();
+    }
+
+    // GetBalance needs an open wallet and has no side effect, which makes it the probe for an older daemon. Such a
+    // daemon cannot say whether a wallet exists, so the persisted record decides about NOT_SET_UP.
+    private CompletableFuture<State> probeWithoutWalletDirectoryReport(boolean recorded) {
+        if (!recorded) {
+            return CompletableFuture.completedFuture(State.NOT_SET_UP);
+        }
+        return fetchBalance().thenApply(balance -> State.OPEN);
+    }
+
+    // Creates the wallet at the first call and opens it afterwards. Success is the only place the record is set.
+    // With a record, the daemon must still hold the wallet: OpenOrCreateWallet on an empty wallet directory would
+    // create a new wallet, and the user would take it for the wallet holding their funds.
     public CompletableFuture<Void> openOrCreateWallet(String password) {
-        return client.openOrCreateWallet(password)
+        CompletableFuture<Void> recordedWalletCheck = walletStoreService.isWalletExists()
+                ? client.isWalletReady().thenAccept(WalletService::requireWalletOnDaemon)
+                : CompletableFuture.completedFuture(null);
+        return recordedWalletCheck
+                .thenCompose(nothing -> client.openOrCreateWallet(password))
                 .whenComplete((response, throwable) -> {
                     if (throwable == null) {
                         walletStoreService.setWalletExists();
@@ -256,6 +348,22 @@ public class WalletService implements Service {
                     }
                 })
                 .thenApply(response -> null);
+    }
+
+    // Only an explicit exists=true lets a recorded wallet be opened: if the daemon cannot check its wallet directory,
+    // the open could create a new wallet as well. An older daemon reports neither field; then the open goes ahead as
+    // before.
+    private static void requireWalletOnDaemon(IsWalletReadyResponse response) {
+        if (reportedState(true, response).orElse(State.LOCKED) == State.MISSING) {
+            String message = "The wallet daemon has no wallet in its wallet directory, but this install created one";
+            log.warn(message);
+            throw new WalletException(WalletException.Reason.WALLET_MISSING, message, Optional.empty(), null);
+        }
+        if (response.hasOpen() && !response.getOpen() && !response.hasExists()) {
+            String message = "The wallet daemon cannot check whether its wallet directory holds the wallet";
+            log.warn(message);
+            throw new WalletException(WalletException.Reason.WALLET_DIRECTORY_UNCHECKED, message, Optional.empty(), null);
+        }
     }
 
     public CompletableFuture<List<String>> getSeedWords(String password) {
@@ -312,23 +420,45 @@ public class WalletService implements Service {
                 }));
     }
 
-    public CompletableFuture<ReadOnlyObservableSet<AddressBalance>> requestAddressBalances() {
-        return listUtxos().thenApply(utxos -> {
-            var items = utxos.stream()
-                    .collect(Collectors.groupingBy(Utxo::getAddress))
-                    .entrySet().stream()
-                    .map(e -> {
-                        String address = e.getKey();
-                        var list = e.getValue();
-                        long total = list.stream().mapToLong(Utxo::getAmount).sum();
-                        int numUsage = list.size();
-                        int numConfirmations = list.stream().mapToInt(Utxo::getNumConfirmations).min().orElse(0);
-                        return new AddressBalance(address, total, numUsage, numConfirmations);
-                    })
-                    .toList();
-            addressBalances.setAll(items);
-            return addressBalances;
+    // The poll, the transaction screen and the coin management ask for the UTXOs, so an answer older than the last
+    // applied one is dropped, as for the balance. A late answer could otherwise show a reservation as released.
+    public CompletableFuture<ReadOnlyObservableSet<Utxo>> requestUtxos() {
+        int sequence = utxosSequence.incrementAndGet();
+        return listUtxos().thenApply(latest -> {
+            applyUtxos(sequence, latest);
+            return utxos;
         });
+    }
+
+    private synchronized void applyUtxos(int sequence, List<Utxo> latest) {
+        if (sequence > appliedUtxosSequence) {
+            appliedUtxosSequence = sequence;
+            appliedUtxos = List.copyOf(latest);
+            utxos.setAll(appliedUtxos);
+        }
+    }
+
+    // Also refreshes the UTXOs which getUtxos publishes, and groups the newest ones which the service holds
+    public CompletableFuture<ReadOnlyObservableSet<AddressBalance>> requestAddressBalances() {
+        return requestUtxos().thenApply(current -> applyAddressBalances());
+    }
+
+    // Under the lock of applyUtxos, so the grouping sees one complete UTXO list and the newest grouping is set last
+    private synchronized ReadOnlyObservableSet<AddressBalance> applyAddressBalances() {
+        var items = appliedUtxos.stream()
+                .collect(Collectors.groupingBy(Utxo::getAddress))
+                .entrySet().stream()
+                .map(e -> {
+                    String address = e.getKey();
+                    var list = e.getValue();
+                    long total = list.stream().mapToLong(Utxo::getAmount).sum();
+                    int numUsage = list.size();
+                    int numConfirmations = list.stream().mapToInt(Utxo::getNumConfirmations).min().orElse(0);
+                    return new AddressBalance(address, total, numUsage, numConfirmations);
+                })
+                .toList();
+        addressBalances.setAll(items);
+        return addressBalances;
     }
 
     // The daemon hands out a fresh unused address per call, but cycles through them once 50 are unused, so an
@@ -361,6 +491,20 @@ public class WalletService implements Service {
         return tracked(client.sendToAddress(request.build())
                 .thenApply(SendToAddressResponse::getTxId)
                 .whenComplete((txId, throwable) -> {
+                    // Balance and transactions change after a sent payment, and after a failed broadcast, which leaves
+                    // the transaction recorded with its inputs spent. After any other failure the payment may still have
+                    // been sent, and the user is asked to check the transaction list, so it must be current as well.
+                    requestBalance();
+                    requestTransactions();
+                }));
+    }
+
+    // For a send whose broadcast failed: the daemon broadcasts the recorded transaction and its unconfirmed parents
+    // again. Returns the ids the node accepted, the requested one last.
+    public CompletableFuture<List<String>> rebroadcastTransaction(String txId) {
+        return tracked(client.rebroadcastTransaction(txId)
+                .thenApply(response -> List.copyOf(response.getBroadcastTxIdsList()))
+                .whenComplete((broadcastTxIds, throwable) -> {
                     if (throwable == null) {
                         requestBalance();
                         requestTransactions();
@@ -394,7 +538,8 @@ public class WalletService implements Service {
                     response.getConfirmed(),
                     response.getTrustedPending(),
                     response.getUntrustedPending(),
-                    response.getImmature()));
+                    response.getImmature(),
+                    response.getLocked()));
             return newBalance;
         }
         return Optional.ofNullable(balance.get()).orElse(newBalance);
@@ -432,6 +577,10 @@ public class WalletService implements Service {
         return transactions;
     }
 
+    public ReadOnlyObservableSet<Utxo> getUtxos() {
+        return utxos;
+    }
+
     public ReadOnlyObservableSet<AddressBalance> getAddressBalances() {
         return addressBalances;
     }
@@ -459,6 +608,7 @@ public class WalletService implements Service {
         if (cause instanceof WalletException walletException) {
             return switch (walletException.getReason()) {
                 case WALLET_NOT_OPEN -> Optional.of(State.LOCKED);
+                case WALLET_MISSING -> Optional.of(State.MISSING);
                 case DAEMON_UNAVAILABLE, UNSUPPORTED_CALL, CLIENT_NOT_READY -> Optional.of(State.UNAVAILABLE);
                 // A timeout says nothing about the wallet, the daemon may hold its lock for a sync
                 default -> Optional.empty();

@@ -53,6 +53,9 @@ public class WalletTxsView extends View<VBox, WalletTxsModel, WalletTxsControlle
         allTxToggleButton = new ToggleButton(Res.get("wallet.txs.subheader.allTx"));
         reservedFundsToggleButton = new ToggleButton(Res.get("wallet.txs.subheader.reservedFunds"));
         lockedFundsToggleButton = new ToggleButton(Res.get("wallet.txs.subheader.lockedFunds"));
+        // See WalletTxsController.toAvailableFilter
+        lockedFundsToggleButton.setVisible(false);
+        lockedFundsToggleButton.setManaged(false);
         toggleGroup = new ToggleGroup();
         toggleGroup.getToggles().addAll(allTxToggleButton, reservedFundsToggleButton, lockedFundsToggleButton);
         HBox toggleButtonHBox = new HBox(3, allTxToggleButton, reservedFundsToggleButton, lockedFundsToggleButton);
@@ -120,13 +123,7 @@ public class WalletTxsView extends View<VBox, WalletTxsModel, WalletTxsControlle
         richTableView.getColumns().add(dateColumn);
         richTableView.getSortOrder().add(dateColumn);
 
-        richTableView.getColumns().add(new BisqTableColumn.Builder<WalletTxListItem>()
-                .title(Res.get("wallet.txs.trade"))
-                .minWidth(60)
-                .left()
-                .valueSupplier(WalletTxListItem::getTrade)
-                .isSortable(true)
-                .build());
+        // No trade column while transactions are not linked to trades: it would be empty in every row
 
         richTableView.getColumns().add(new BisqTableColumn.Builder<WalletTxListItem>()
                 .title(Res.get("wallet.txs.type"))
@@ -167,6 +164,16 @@ public class WalletTxsView extends View<VBox, WalletTxsModel, WalletTxsControlle
                 .comparator(Comparator.comparing(WalletTxListItem::getNumConfirmations))
                 .sortType(TableColumn.SortType.DESCENDING)
                 .right()
+                .build());
+
+        richTableView.getColumns().add(new BisqTableColumn.Builder<WalletTxListItem>()
+                .value(Res.get("wallet.send.rebroadcast.button"))
+                .defaultCellFactory(BisqTableColumn.DefaultCellFactory.BUTTON)
+                .actionHandler(controller::onRebroadcast)
+                .isVisibleFunction(WalletTxListItem::isRebroadcastable)
+                .includeForCsv(false)
+                .isSortable(false)
+                .fixWidth(150)
                 .build());
     }
 

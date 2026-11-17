@@ -38,6 +38,7 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
@@ -74,6 +75,10 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
     private final ChangeListener<Number> latestTxsTableViewHeightListener;
     private final ChangeListener<Boolean> overviewMenuHoverListener;
     private final ListChangeListener<WalletTxListItem> sortedWalletTxListItemsListener;
+    private final HBox seedBackupReminderBox;
+    private final Hyperlink seedBackupReminderLink;
+    private final HBox walletDatabaseRemovedBox;
+    private final Hyperlink walletDatabaseRemovedLink;
     private Subscription selectedMarketPin, isCurrencyConverterMenuShowingPin, shouldShowLatestTxsFromModelPin,
             isOverviewMenuShowingPin;
 
@@ -122,6 +127,10 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
         Triple<HBox, Label, Label> lockedFundsTriple = createSummaryRow(Res.get("wallet.dashboard.lockedFunds"), "lock-icon-grey");
         HBox lockedFundsHBox = lockedFundsTriple.getFirst();
         lockedFundsAmountLabel = lockedFundsTriple.getThird();
+        // Funds locked in trades sit in the 2-of-2 deposit outputs, which the wallet daemon does not report. The row
+        // stays hidden until the trades are linked to the wallet, rather than showing a zero which looks like a fact.
+        lockedFundsHBox.setVisible(false);
+        lockedFundsHBox.setManaged(false);
 
         double buttonsWidth = 220;
         send = new Button(Res.get("wallet.dashboard.sendBtc"));
@@ -196,7 +205,25 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
         contentBox.getChildren().addAll(headerHBox, getHLine(), overviewVBox);
         contentBox.getStyleClass().add("dashboard-bg");
         contentBox.setPadding(new Insets(50, 0, 0, 0));
-        root.getChildren().addAll(contentBox);
+        Label seedBackupReminderLabel = new Label(Res.get("wallet.dashboard.seedBackupReminder"));
+        seedBackupReminderLabel.getStyleClass().add("bisq-text-3");
+        seedBackupReminderLabel.setWrapText(true);
+        seedBackupReminderLink = new Hyperlink(Res.get("wallet.dashboard.seedBackupReminder.link"));
+        seedBackupReminderBox = new HBox(10, seedBackupReminderLabel, seedBackupReminderLink);
+        seedBackupReminderBox.setAlignment(Pos.CENTER_LEFT);
+        seedBackupReminderBox.getStyleClass().add("bisq-common-bg");
+        seedBackupReminderBox.setPadding(new Insets(10, 20, 10, 20));
+
+        Label walletDatabaseRemovedLabel = new Label(Res.get("wallet.dashboard.walletDatabaseRemoved"));
+        walletDatabaseRemovedLabel.getStyleClass().add("bisq-text-yellow");
+        walletDatabaseRemovedLabel.setWrapText(true);
+        walletDatabaseRemovedLink = new Hyperlink(Res.get("wallet.dashboard.walletDatabaseRemoved.link"));
+        walletDatabaseRemovedBox = new HBox(10, walletDatabaseRemovedLabel, walletDatabaseRemovedLink);
+        walletDatabaseRemovedBox.setAlignment(Pos.CENTER_LEFT);
+        walletDatabaseRemovedBox.getStyleClass().add("bisq-common-bg");
+        walletDatabaseRemovedBox.setPadding(new Insets(10, 20, 10, 20));
+
+        root.getChildren().addAll(walletDatabaseRemovedBox, seedBackupReminderBox, contentBox);
         root.setPadding(new Insets(0, 40, 20, 40));
         root.getStyleClass().add("wallet-dashboard");
         root.setMinWidth(1080);
@@ -217,6 +244,12 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
         availableBalanceAmountLabel.textProperty().bind(model.getFormattedAvailableBalanceProperty());
         reservedFundsAmountLabel.textProperty().bind(model.getFormattedReservedFundsProperty());
         lockedFundsAmountLabel.textProperty().bind(model.getFormattedLockedFundsProperty());
+        seedBackupReminderBox.visibleProperty().bind(model.getSeedBackupVerified().not());
+        seedBackupReminderBox.managedProperty().bind(model.getSeedBackupVerified().not());
+        seedBackupReminderLink.setOnAction(e -> controller.onBackUpSeedWords());
+        walletDatabaseRemovedBox.visibleProperty().bind(model.getWalletDatabaseRemoved());
+        walletDatabaseRemovedBox.managedProperty().bind(model.getWalletDatabaseRemoved());
+        walletDatabaseRemovedLink.setOnAction(e -> controller.onBackUpSeedWords());
 
         selectedMarketPin = EasyBind.subscribe(model.getSelectedMarketItem(), selectedMarket -> UIThread.run(this::updateSelectedMarket));
         isCurrencyConverterMenuShowingPin = EasyBind.subscribe(currencyConverterDropdownListMenu.getIsMenuShowing(), isMenuShowing -> UIThread.run(this::updateTableViewSelectionToMarketItem));
@@ -250,6 +283,12 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
         availableBalanceAmountLabel.textProperty().unbind();
         reservedFundsAmountLabel.textProperty().unbind();
         lockedFundsAmountLabel.textProperty().unbind();
+        seedBackupReminderBox.visibleProperty().unbind();
+        seedBackupReminderBox.managedProperty().unbind();
+        seedBackupReminderLink.setOnAction(null);
+        walletDatabaseRemovedBox.visibleProperty().unbind();
+        walletDatabaseRemovedBox.managedProperty().unbind();
+        walletDatabaseRemovedLink.setOnAction(null);
 
         selectedMarketPin.unsubscribe();
         isCurrencyConverterMenuShowingPin.unsubscribe();

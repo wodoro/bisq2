@@ -27,14 +27,18 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PACKAGE)
 public final class WalletStore implements PersistableStore<WalletStore> {
     private boolean walletExists;
+    private boolean seedBackupVerified;
 
-    private WalletStore(boolean walletExists) {
+    private WalletStore(boolean walletExists, boolean seedBackupVerified) {
         this.walletExists = walletExists;
+        this.seedBackupVerified = seedBackupVerified;
     }
 
     @Override
     public synchronized bisq.wallet.protobuf.WalletStore.Builder getBuilder(boolean serializeForHash) {
-        return bisq.wallet.protobuf.WalletStore.newBuilder().setWalletExists(walletExists);
+        return bisq.wallet.protobuf.WalletStore.newBuilder()
+                .setWalletExists(walletExists)
+                .setSeedBackupVerified(seedBackupVerified);
     }
 
     @Override
@@ -43,7 +47,7 @@ public final class WalletStore implements PersistableStore<WalletStore> {
     }
 
     public static WalletStore fromProto(bisq.wallet.protobuf.WalletStore proto) {
-        return new WalletStore(proto.getWalletExists());
+        return new WalletStore(proto.getWalletExists(), proto.getSeedBackupVerified());
     }
 
     @Override
@@ -59,16 +63,27 @@ public final class WalletStore implements PersistableStore<WalletStore> {
 
     @Override
     public synchronized WalletStore getClone() {
-        return new WalletStore(walletExists);
+        return new WalletStore(walletExists, seedBackupVerified);
     }
 
     @Override
     public synchronized void applyPersisted(WalletStore persisted) {
         walletExists = persisted.isWalletExists();
+        seedBackupVerified = persisted.isSeedBackupVerified();
     }
 
     synchronized boolean isWalletExists() {
         return walletExists;
+    }
+
+    synchronized boolean isSeedBackupVerified() {
+        return seedBackupVerified;
+    }
+
+    synchronized boolean setSeedBackupVerified() {
+        boolean changed = !seedBackupVerified;
+        seedBackupVerified = true;
+        return changed;
     }
 
     synchronized boolean setWalletExists() {

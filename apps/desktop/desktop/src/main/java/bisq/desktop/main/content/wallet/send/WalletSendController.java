@@ -85,6 +85,19 @@ public class WalletSendController implements Controller {
         ClipboardUtil.copyToClipboard(model.getSentTxId().get());
     }
 
+    void onRebroadcast(String txId) {
+        walletService.rebroadcastTransaction(txId)
+                .whenComplete((broadcastTxIds, throwable) -> UIThread.run(() -> {
+                    if (throwable == null) {
+                        show(new Popup().feedback(Res.get("wallet.send.rebroadcast.success", txId)));
+                    } else {
+                        // The transaction stays recorded, so the user can try again
+                        showRebroadcastOffer(Res.get("wallet.send.rebroadcast.failed", txId,
+                                WalletSendErrors.toMessage(throwable)), txId);
+                    }
+                }));
+    }
+
     void onClose() {
         OverlayController.hide();
     }
@@ -92,16 +105,33 @@ public class WalletSendController implements Controller {
     // The user may have left the screen while the daemon worked; the result must still reach them.
     private void handleSendResult(String txId, Throwable throwable) {
         model.getSendInProgress().set(false);
-        if (throwable != null) {
-            show(new Popup().warning(WalletSendErrors.toMessage(throwable)));
+        Optional<String> unbroadcastTxId = throwable == null
+                ? Optional.empty()
+                : WalletSendErrors.findUnbroadcastTxId(throwable);
+        if (unbroadcastTxId.isPresent()) {
+            // The wallet recorded the payment. Sending the form again would pay a second time if it still confirms.
+            clearForm();
+            showRebroadcastOffer(WalletSendErrors.toMessage(throwable), unbroadcastTxId.get());
+        } else if (throwable != null) {
+            show(new Popup().warning(WalletSendErrors.toSendFailureMessage(throwable)));
         } else if (activated) {
-            model.getAddress().set("");
-            model.getAmount().set("");
-            model.getPassword().set("");
+            clearForm();
             model.getSentTxId().set(txId);
         } else {
             show(new Popup().feedback(Res.get("wallet.send.sent.popup", txId)));
         }
+    }
+
+    private void clearForm() {
+        model.getAddress().set("");
+        model.getAmount().set("");
+        model.getPassword().set("");
+    }
+
+    private void showRebroadcastOffer(String message, String txId) {
+        show(new Popup().warning(message)
+                .actionButtonText(Res.get("wallet.send.rebroadcast.button"))
+                .onAction(() -> onRebroadcast(txId)));
     }
 
     private void show(Popup popup) {

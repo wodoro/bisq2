@@ -54,6 +54,30 @@ class SetupWalletWizardVerifyModelTest {
     }
 
     @Test
+    void aResetForgetsTheQuizWords() {
+        SetupWalletWizardVerifyModel model = new SetupWalletWizardVerifyModel();
+        model.setupQuestions(IntStream.range(0, 12).mapToObj(i -> "word" + i).toList());
+
+        model.reset();
+
+        assertTrue(model.getQuestionPositions().isEmpty());
+        assertTrue(model.getAnswerChoices().isEmpty());
+        assertTrue(model.getCorrectAnswerIndices().isEmpty());
+        assertFalse(model.getQuestionsReady().get());
+    }
+
+    // The wallet settings keep the verify step, so a second backup starts with the quiz, not with the success screen
+    @Test
+    void aResetStartsTheQuizAgainAfterASuccess() {
+        SetupWalletWizardVerifyModel model = new SetupWalletWizardVerifyModel();
+        model.getCurrentScreenState().set(SetupWalletWizardVerifyModel.ScreenState.SUCCESS);
+
+        model.reset();
+
+        assertEquals(SetupWalletWizardVerifyModel.ScreenState.QUIZ, model.getCurrentScreenState().get());
+    }
+
+    @Test
     void aLongerPhraseIsQuizzedBeyondItsFirstTwelveWords() {
         List<String> words = IntStream.range(0, 24).mapToObj(i -> "word" + i).toList();
         SetupWalletWizardVerifyModel model = new SetupWalletWizardVerifyModel();

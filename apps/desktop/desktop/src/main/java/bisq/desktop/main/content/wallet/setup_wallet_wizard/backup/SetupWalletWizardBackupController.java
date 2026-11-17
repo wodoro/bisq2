@@ -21,10 +21,11 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.components.overlay.Popup;
+import bisq.desktop.main.content.wallet.WalletSeedWordsErrors;
 import bisq.desktop.main.content.wallet.setup_wallet_wizard.SeedState;
 import bisq.desktop.main.content.wallet.setup_wallet_wizard.SeedWords;
-import bisq.i18n.Res;
 import bisq.wallet.WalletService;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.scene.layout.Region;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -61,9 +62,11 @@ public class SetupWalletWizardBackupController implements Controller {
         loadSeedWordsAsync(walletService);
     }
 
+    // The words are loaded again at each activation, so they do not stay in memory after the step was left
     @Override
     public void onDeactivate() {
         activated = false;
+        model.getSeedWords().clear();
     }
 
     public void onRetrySeed() {
@@ -76,6 +79,10 @@ public class SetupWalletWizardBackupController implements Controller {
                 .thenAccept(seedWords -> {
                     SeedWords.requireValidCount(seedWords);
                     UIThread.run(() -> {
+                        // A late answer after the step was left must not bring the words back
+                        if (!activated) {
+                            return;
+                        }
                         model.getSeedWords().setAll(seedWords);
                         model.getSeedState().set(SeedState.SUCCESS);
                     });
@@ -89,7 +96,7 @@ public class SetupWalletWizardBackupController implements Controller {
                         if (!activated) {
                             return;
                         }
-                        new Popup().error(Res.get("wallet.backupSeeds.error.failedToLoad"))
+                        new Popup().warning(WalletSeedWordsErrors.toLoadFailureMessage(cause))
                                 .owner(getPopupOwner())
                                 .onAction(onBackHandler)
                                 .onClose(onBackHandler)
@@ -98,6 +105,11 @@ public class SetupWalletWizardBackupController implements Controller {
 
                     return null;
                 });
+    }
+
+    @VisibleForTesting
+    SetupWalletWizardBackupModel getModel() {
+        return model;
     }
 
     private Region getPopupOwner() {

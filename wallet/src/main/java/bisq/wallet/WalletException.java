@@ -25,6 +25,11 @@ import java.util.Optional;
 public class WalletException extends RuntimeException {
     public enum Reason {
         WALLET_NOT_OPEN,
+        WALLET_MISSING,
+        // The daemon cannot check whether its wallet directory holds the wallet which this install recorded
+        WALLET_DIRECTORY_UNCHECKED,
+        // The daemon built, signed and recorded the transaction, but could not broadcast it
+        BROADCAST_FAILED,
         WRONG_PASSWORD,
         INVALID_REQUEST,
         DAEMON_UNAVAILABLE,
@@ -36,10 +41,20 @@ public class WalletException extends RuntimeException {
 
     private final Reason reason;
     private final Optional<String> detail;
+    private final Optional<String> unbroadcastTxId;
 
     public WalletException(Reason reason, String message, Optional<String> detail, Throwable cause) {
+        this(reason, message, detail, cause, Optional.empty());
+    }
+
+    public WalletException(Reason reason,
+                           String message,
+                           Optional<String> detail,
+                           Throwable cause,
+                           Optional<String> unbroadcastTxId) {
         super(message, cause);
         this.reason = reason;
         this.detail = detail;
+        this.unbroadcastTxId = unbroadcastTxId;
     }
 }

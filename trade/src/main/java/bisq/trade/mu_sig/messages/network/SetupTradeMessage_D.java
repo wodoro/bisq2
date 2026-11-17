@@ -18,8 +18,10 @@
 package bisq.trade.mu_sig.messages.network;
 
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.common.validation.NetworkDataValidation;
 import bisq.network.identity.NetworkId;
 import bisq.network.p2p.services.data.storage.MetaData;
+import bisq.trade.mu_sig.messages.grpc.DepositPsbt;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
 import com.google.protobuf.ByteString;
 import lombok.Getter;
@@ -52,9 +54,11 @@ public final class SetupTradeMessage_D extends MuSigTradeMessage {
         verify();
     }
 
+    // The peer's deposit PSBT is forwarded to the daemon, so it is bounded where it enters
     @Override
     public void verify() {
         super.verify();
+        NetworkDataValidation.validateByteArray(depositPsbt, 1, DepositPsbt.MAX_LENGTH);
     }
 
     @Override
