@@ -17,7 +17,7 @@
 
 package bisq.desktop.main.content.authorized_role.mediator;
 
-import bisq.common.application.DevMode;
+import bisq.common.mu_sig.MuSigActivation;
 import bisq.desktop.common.Styles;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.view.Controller;
@@ -47,7 +47,7 @@ public class MediatorTabView extends TabView<MediatorTabModel, MediatorTabContro
                 NavigationTarget.BISQ_EASY_MEDIATOR,
                 styles);
 
-        if (DevMode.isDevMode()) {
+        if (MuSigActivation.disputeAgentServicesEnabled()) {
             addTab(Res.get("navigation.muSig"),
                     NavigationTarget.MU_SIG_MEDIATOR,
                     styles);

@@ -28,13 +28,14 @@ import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.chat.priv.LeavePrivateChatManager;
-import bisq.common.application.DevMode;
 import bisq.common.application.LifecycleService;
 import bisq.common.market.Market;
 import bisq.common.monetary.Monetary;
+import bisq.common.mu_sig.MuSigActivation;
 import bisq.common.observable.Observable;
 import bisq.common.observable.Pin;
 import bisq.common.observable.collection.ReadOnlyObservableSet;
+import bisq.common.threading.ExecutorFactory;
 import bisq.common.util.CompletableFutureUtils;
 import bisq.contract.ContractService;
 import bisq.identity.Identity;
@@ -56,6 +57,7 @@ import bisq.security.SecurityService;
 import bisq.settings.SettingsService;
 import bisq.support.SupportService;
 import bisq.support.arbitration.mu_sig.NoMuSigArbitratorAvailableException;
+import bisq.support.dispute.mu_sig.MuSigDisputeAgentRequirement;
 import bisq.support.mediation.mu_sig.NoMuSigMediatorAvailableException;
 import bisq.trade.TradeService;
 import bisq.trade.mu_sig.MuSigTrade;
@@ -80,6 +82,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
 
 import static bisq.common.util.CompletableFutureUtils.logOnFailure;
 import static com.google.common.base.Preconditions.checkArgument;
@@ -106,6 +109,8 @@ public class MuSigService extends LifecycleService {
     private final MuSigOfferService muSigOfferService;
     private final BannedUserService bannedUserService;
 
+    // MuSig runs on this node: it is available, or it winds down while open trades finish. The UI shows MuSig while
+    // this is true, so that open trades can be completed.
     @Getter
     private final Observable<Boolean> muSigActivated = new Observable<>(false);
     @Getter
@@ -115,7 +120,13 @@ public class MuSigService extends LifecycleService {
     private final MuSigTraderArbitrationService muSigTraderArbitrationService;
     private final MuSigOpenTradeChannelService muSigOpenTradeChannelService;
     private final UserProfileService userProfileService;
-    private Pin muSigActivatedPin;
+    private Pin muSigActivatedPin, tradeByIdPin;
+    private final ExecutorService activationGateExecutor = ExecutorFactory.newSingleThreadExecutor("MuSigActivationGate");
+    private final MuSigActivationGate activationGate;
+    private volatile boolean activatedInDevMode;
+    // The last availability that was logged; read and written only by the gate, under its lock.
+    private boolean availabilityLogged;
+    private Optional<MuSigActivation.Blocker> loggedBlocker = Optional.empty();
 
     public MuSigService(PersistenceService persistenceService,
                         SecurityService securityService,
@@ -155,6 +166,7 @@ public class MuSigService extends LifecycleService {
         muSigTraderMediationService = muSigTradeService.getMuSigTraderMediationService();
         muSigTraderArbitrationService = muSigTradeService.getMuSigTraderArbitrationService();
         muSigOpenTradeChannelService = chatService.getMuSigOpenTradeChannelService();
+        activationGate = new MuSigActivationGate(new ActivationGatePort(), activationGateExecutor);
     }
 
 
@@ -165,28 +177,27 @@ public class MuSigService extends LifecycleService {
     public CompletableFuture<Boolean> initialize() {
         log.info("initialize");
         muSigActivatedPin = settingsService.getMuSigActivated().addObserver(activated -> {
-            muSigActivated.set(DevMode.isDevMode() && activated);
-            if (muSigActivated.get()) {
-                activate();
-            } else {
-                if (getState() == State.ACTIVATED || getState() == State.ACTIVATING_FAILED) {
-                    deactivate();
-                }
-            }
+            activatedInDevMode = Boolean.TRUE.equals(activated);
+            activationGate.requestEvaluation();
         });
+        // While MuSig winds down, closing the last open trade stops it.
+        tradeByIdPin = muSigTradeService.getTradeById().addObserver(activationGate.evaluationOnTradeRemoval());
         return CompletableFuture.completedFuture(true);
     }
 
 
     public CompletableFuture<Boolean> shutdown() {
         log.info("shutdown");
+        if (tradeByIdPin != null) {
+            tradeByIdPin.unbind();
+            tradeByIdPin = null;
+        }
         if (muSigActivatedPin != null) {
-            if (getState() == State.ACTIVATED || getState() == State.ACTIVATING_FAILED) {
-                deactivate();
-            }
+            activationGate.shutdown();
             muSigActivatedPin.unbind();
             muSigActivatedPin = null;
         }
+        ExecutorFactory.shutdownAndAwaitTermination(activationGateExecutor);
         return CompletableFuture.completedFuture(true);
     }
 
@@ -245,7 +256,7 @@ public class MuSigService extends LifecycleService {
         validateUserProfile(muSigOffer.getMakersUserProfileId());
         // The create review calls this on the JavaFX thread; the checks read only local data.
         muSigTradeService.verifyOfferCanBePublished(muSigOffer);
-        return muSigOfferService.publishAndAddOffer(muSigOffer);
+        return muSigOfferService.publishAndAddOffer(muSigOffer, muSigTradeService::isNewTradesAllowed);
     }
 
     public CompletableFuture<BroadcastResult> removeOffer(MuSigOffer muSigOffer) throws UserProfileBannedException, RateLimitExceededException {
@@ -256,7 +267,9 @@ public class MuSigService extends LifecycleService {
 
     public void republishMyOffers() {
         checkArgument(isActivated());
-        muSigOfferService.republishMyOffers();
+        if (muSigTradeService.isNewTradesAllowed()) {
+            muSigOfferService.republishMyOffers();
+        }
     }
 
 
@@ -293,17 +306,14 @@ public class MuSigService extends LifecycleService {
         Optional<UserProfile> mediator = muSigTraderMediationService.selectMediator(makersUserProfileId,
                 takerIdentity.getId(),
                 muSigOffer.getId());
-        if (!DevMode.isDevMode() && mediator.isEmpty()) {
-            throw new NoMuSigMediatorAvailableException();
-        }
+        boolean devShortcutsAllowed = devShortcutsAllowed();
+        MuSigDisputeAgentRequirement.requireMediator(mediator, devShortcutsAllowed);
 
         Optional<UserProfile> arbitrator = muSigTraderArbitrationService.selectArbitrator(makersUserProfileId,
                 takerIdentity.getId(),
                 muSigOffer.getId(),
                 mediator.map(UserProfile::getId));
-        if (!DevMode.isDevMode() && arbitrator.isEmpty()) {
-            throw new NoMuSigArbitratorAvailableException();
-        }
+        MuSigDisputeAgentRequirement.requireArbitrator(arbitrator, devShortcutsAllowed);
 
         log.info("Selected mediator for trade {}: {}", muSigOffer.getShortId(), mediator.map(UserProfile::getUserName).orElse("N/A"));
         log.info("Market price for trade {}: {}", muSigOffer.getShortId(), marketPrice);
@@ -374,6 +384,94 @@ public class MuSigService extends LifecycleService {
     /* --------------------------------------------------------------------- */
 
     // TODO: sort and store custom markets
+
+
+    /* --------------------------------------------------------------------- */
+    // Activation
+    /* --------------------------------------------------------------------- */
+
+    /**
+     * Trades without dispute agents, test network addresses and the deposit confirmation skip are allowed only in dev
+     * mode with a daemon on a test network (ADR-0008 D5).
+     */
+    public boolean devShortcutsAllowed() {
+        return muSigTradeService.devShortcutsAllowed();
+    }
+
+    private void withdrawMyOffersFromNetwork() {
+        muSigOfferService.withdrawMyOffersFromNetwork()
+                .whenComplete((results, throwable) -> {
+                    if (throwable != null) {
+                        log.warn("Removing own MuSig offers from the network failed", throwable);
+                    }
+                });
+    }
+
+    private boolean isMuSigAvailable(boolean activatedInDevMode) {
+        // TODO Store the user's consent per phase with its risk notice (ADR-0008 D5). Until then the release branch
+        //  of the gate has no consent and stays closed.
+        MuSigActivation.Inputs inputs = MuSigActivation.currentInputs(
+                muSigTradeService.getMuSigDaemonInfoProvider().findDaemonInfo(),
+                MuSigProtocol.VERSION,
+                activatedInDevMode,
+                Optional.empty());
+        Optional<MuSigActivation.Blocker> blocker = MuSigActivation.findBlocker(inputs);
+        // The gate evaluates on every closed trade, so only a change is logged.
+        if (!availabilityLogged || !blocker.equals(loggedBlocker)) {
+            availabilityLogged = true;
+            loggedBlocker = blocker;
+            blocker.ifPresentOrElse(reason -> log.info("MuSig is not available: {}", reason),
+                    () -> log.info("MuSig is available"));
+        }
+        return blocker.isEmpty();
+    }
+
+    private final class ActivationGatePort implements MuSigActivationGate.Port {
+        @Override
+        public State getState() {
+            return MuSigService.this.getState();
+        }
+
+        @Override
+        public boolean isMuSigAvailable() {
+            return MuSigService.this.isMuSigAvailable(activatedInDevMode);
+        }
+
+        @Override
+        public int getNumOpenTrades() {
+            return muSigTradeService.getTrades().size();
+        }
+
+        @Override
+        public void setNewTradesAllowed(boolean newTradesAllowed) {
+            muSigTradeService.setNewTradesAllowed(newTradesAllowed);
+        }
+
+        @Override
+        public void setMuSigRuns(boolean muSigRuns) {
+            muSigActivated.set(muSigRuns);
+        }
+
+        @Override
+        public void withdrawMyOffersFromNetwork() {
+            MuSigService.this.withdrawMyOffersFromNetwork();
+        }
+
+        @Override
+        public void restoreMyOffersToNetwork() {
+            muSigOfferService.restoreMyOffersToNetwork();
+        }
+
+        @Override
+        public CompletableFuture<Boolean> activate() {
+            return MuSigService.this.activate();
+        }
+
+        @Override
+        public CompletableFuture<Boolean> deactivate() {
+            return MuSigService.this.deactivate();
+        }
+    }
 
 
     /* --------------------------------------------------------------------- */

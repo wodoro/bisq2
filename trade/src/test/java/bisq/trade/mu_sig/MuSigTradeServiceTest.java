@@ -29,6 +29,7 @@ import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigDisputeAgentType;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
+import bisq.common.application.DevMode;
 import bisq.common.market.Market;
 import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.ClearnetAddress;
@@ -623,12 +624,31 @@ class MuSigTradeServiceTest {
             fixture.service.getExecutor().submit(() -> {}).get(5, SECONDS);
             assertThat(fixture.rpc.signing).isNotDone();
 
-            fixture.service.skipWaitForConfirmation(fixture.trade);
+            skipWaitForConfirmationWithDevShortcuts(fixture.service, fixture.trade);
             fixture.service.acceptMediationResult(fixture.trade);
             completeSigning(fixture.rpc.signing.get(5, SECONDS));
 
             fixture.finishProcessing();
             assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+        }
+    }
+
+    // Outside the dev shortcuts the button is hidden, and the service refuses the skip before it queues the event.
+    @Test
+    void depositConfirmationSkipIsRefusedWithoutDevShortcuts() throws Exception {
+        boolean wasDevMode = DevMode.isDevMode();
+        DevMode.setDevMode(false);
+        try (MediationFixture fixture = new MediationFixture(true,
+                MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX)) {
+            assertThat(fixture.service.devShortcutsAllowed()).isFalse();
+            assertThatThrownBy(() -> fixture.service.skipWaitForConfirmation(fixture.trade))
+                    .isInstanceOf(IllegalStateException.class);
+
+            fixture.finishProcessing();
+            assertThat(fixture.trade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+        } finally {
+            DevMode.setDevMode(wasDevMode);
         }
     }
 
@@ -812,6 +832,17 @@ class MuSigTradeServiceTest {
             Thread.sleep(10);
         }
         throw new AssertionError("Expected " + count + " tasks waiting for the monitor");
+    }
+
+    // The skip is a dev shortcut: dev mode with the regtest daemon that dev mode assumes (ADR-0008 D5).
+    private static void skipWaitForConfirmationWithDevShortcuts(MuSigTradeService service, MuSigTrade trade) {
+        boolean wasDevMode = DevMode.isDevMode();
+        DevMode.setDevMode(true);
+        try {
+            service.skipWaitForConfirmation(trade);
+        } finally {
+            DevMode.setDevMode(wasDevMode);
+        }
     }
 
     private static final class MediationFixture implements AutoCloseable {

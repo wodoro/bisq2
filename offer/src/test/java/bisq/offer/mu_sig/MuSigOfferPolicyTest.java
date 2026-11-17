@@ -17,9 +17,9 @@
 
 package bisq.offer.mu_sig;
 
-import bisq.offer.mu_sig.MuSigReleasePhase;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
+import bisq.common.mu_sig.MuSigReleasePhase;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.offer.options.CollateralOption;
 import org.junit.jupiter.api.Test;

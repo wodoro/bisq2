@@ -23,7 +23,6 @@ import bisq.bonded_roles.release.AppType;
 import bisq.burningman.BurningmanService;
 import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
 import bisq.chat.ChatService;
-import bisq.common.application.DevMode;
 import bisq.common.application.Service;
 import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.contract.ContractService;
@@ -100,16 +99,14 @@ public class TradeService implements Service, ServiceProvider {
         this.accountService = accountService;
         this.burningmanService = burningmanService;
 
-        // The node has no Bitcoin network setting yet: dev mode is the local regtest setup, everything
-        // else mainnet. Only a dev mode node can use the regtest receiver fixture; mainnet and testnet
-        // have none.
-        // TODO Take the network from the daemon and drop this mapping (ADR-0008 D5, WP-16). MuSigReleasePhase
-        //  reads the same flag to select the DEV phase; change both together.
-        BitcoinNetwork bitcoinNetwork = DevMode.isDevMode() ? BitcoinNetwork.REGTEST : BitcoinNetwork.MAINNET;
-        muSigBurningmanSnapshotService = new MuSigBurningmanSnapshotService(burningmanService, bitcoinNetwork);
-
         bisqEasyTradeService = new BisqEasyTradeService(this, appType);
         muSigTradeService = new MuSigTradeService(MuSigTradeService.Config.from(config.getMuSigConfig()), this, appType);
+
+        // The trade network is the network the daemon reports; an unknown daemon gives mainnet, which has no
+        // receiver fixture. Only a regtest daemon can use the regtest fixture.
+        // TODO Read the network again when the daemon reports another one (ADR-0009 D5 GetInfo).
+        BitcoinNetwork bitcoinNetwork = muSigTradeService.getMuSigDaemonInfoProvider().getTradeNetwork();
+        muSigBurningmanSnapshotService = new MuSigBurningmanSnapshotService(burningmanService, bitcoinNetwork);
     }
 
 

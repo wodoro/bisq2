@@ -20,6 +20,7 @@ package bisq.offer.mu_sig;
 import bisq.account.payment_method.PaymentRail;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.monetary.Fiat;
+import bisq.common.mu_sig.MuSigReleasePhase;
 
 /**
  * The one source of the MuSig trade amount limits (ADR-0008 D1). The create flow, the take flow

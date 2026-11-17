@@ -103,4 +103,8 @@ message MuSigContract {
   // parse lenient; a contract without the reference must not reach the contract hash.
   sint32 burningmanSnapshotHeight = 9;
   bytes burningmanSnapshotHash = 10;
+  // The trade protocol version of the trade (ADR-0008 D5). The offer's own version is excluded from the hash, so this
+  // field binds the version into the signed contract. MuSigContract.verify() requires a valid version equal to the
+  // offer's; an empty value, which an older contract parses to, is refused.
+  string tradeProtocolVersion = 11;
 }

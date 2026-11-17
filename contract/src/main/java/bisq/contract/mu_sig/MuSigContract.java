@@ -23,6 +23,7 @@ import bisq.account.protocol_type.TradeProtocolType;
 import bisq.common.market.Market;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.util.StringUtils;
+import bisq.common.validation.NetworkDataValidation;
 import bisq.contract.Party;
 import bisq.contract.Role;
 import bisq.contract.TwoPartyContract;
@@ -62,6 +63,8 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
     // receiver and the Redirect receivers from (ADR-0007 D5).
     private final int burningmanSnapshotHeight;
     private final byte[] burningmanSnapshotHash;
+    // The trade protocol version both traders sign. Offer.tradeProtocolVersion is excluded from the hash.
+    private final String tradeProtocolVersion;
 
     public MuSigContract(long takeOfferDate,
                          MuSigOffer offer,
@@ -88,6 +91,7 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
                 marketPrice,
                 burningmanSnapshotHeight,
                 burningmanSnapshotHash,
+                offer.getTradeProtocolVersion(),
                 getBaseSidePaymentMethodSpec(offer, paymentMethodSpec),
                 getQuoteSidePaymentMethodSpec(offer, paymentMethodSpec));
     }
@@ -104,6 +108,7 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
                           long marketPrice,
                           int burningmanSnapshotHeight,
                           byte[] burningmanSnapshotHash,
+                          String tradeProtocolVersion,
                           PaymentMethodSpec<?> baseSidePaymentMethodSpec,
                           PaymentMethodSpec<?> quoteSidePaymentMethodSpec) {
         this(takeOfferDate,
@@ -120,7 +125,8 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
                 priceSpec,
                 marketPrice,
                 burningmanSnapshotHeight,
-                burningmanSnapshotHash);
+                burningmanSnapshotHash,
+                tradeProtocolVersion);
     }
 
     private MuSigContract(long takeOfferDate,
@@ -137,7 +143,8 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
                          PriceSpec priceSpec,
                          long marketPrice,
                          int burningmanSnapshotHeight,
-                         byte[] burningmanSnapshotHash) {
+                         byte[] burningmanSnapshotHash,
+                         String tradeProtocolVersion) {
         super(takeOfferDate, offer, protocolType, maker, taker);
         this.baseSideAmount = baseSideAmount;
         this.quoteSideAmount = quoteSideAmount;
@@ -149,6 +156,7 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
         this.marketPrice = marketPrice;
         this.burningmanSnapshotHeight = burningmanSnapshotHeight;
         this.burningmanSnapshotHash = burningmanSnapshotHash.clone();
+        this.tradeProtocolVersion = tradeProtocolVersion;
 
         verify();
     }
@@ -159,6 +167,9 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
         checkArgument(burningmanSnapshotHeight > 0, "burningmanSnapshotHeight must be positive");
         checkArgument(burningmanSnapshotHash.length == BURNINGMAN_SNAPSHOT_HASH_LENGTH,
                 "burningmanSnapshotHash must have " + BURNINGMAN_SNAPSHOT_HASH_LENGTH + " bytes");
+        NetworkDataValidation.validateVersion(tradeProtocolVersion);
+        checkArgument(tradeProtocolVersion.equals(offer.getTradeProtocolVersion()),
+                "tradeProtocolVersion must equal the offer's trade protocol version");
     }
 
     public byte[] getBurningmanSnapshotHash() {
@@ -189,7 +200,8 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
                 .setPriceSpec(priceSpec.toProto(serializeForHash))
                 .setMarketPrice(marketPrice)
                 .setBurningmanSnapshotHeight(burningmanSnapshotHeight)
-                .setBurningmanSnapshotHash(ByteString.copyFrom(burningmanSnapshotHash));
+                .setBurningmanSnapshotHash(ByteString.copyFrom(burningmanSnapshotHash))
+                .setTradeProtocolVersion(tradeProtocolVersion);
         mediator.ifPresent(mediator -> builder.setMediator(mediator.toProto(serializeForHash)));
         arbitrator.ifPresent(arbitrator -> builder.setArbitrator(arbitrator.toProto(serializeForHash)));
         return builder;
@@ -230,7 +242,8 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
                     PriceSpec.fromProto(muSigContractProto.getPriceSpec()),
                     muSigContractProto.getMarketPrice(),
                     muSigContractProto.getBurningmanSnapshotHeight(),
-                    muSigContractProto.getBurningmanSnapshotHash().toByteArray());
+                    muSigContractProto.getBurningmanSnapshotHash().toByteArray(),
+                    muSigContractProto.getTradeProtocolVersion());
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }

@@ -20,16 +20,20 @@ package bisq.offer.mu_sig;
 import bisq.common.application.Service;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.timer.Scheduler;
+import bisq.common.util.CompletableFutureUtils;
 import bisq.identity.IdentityService;
 import bisq.network.NetworkService;
 import bisq.network.p2p.services.data.BroadcastResult;
 import bisq.persistence.PersistenceService;
+import com.google.common.annotations.VisibleForTesting;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 @Slf4j
 @Getter
@@ -41,8 +45,13 @@ public class MuSigOfferService implements Service {
     public MuSigOfferService(PersistenceService persistenceService,
                              NetworkService networkService,
                              IdentityService identityService) {
-        this.muSigOfferbookService = new MuSigOfferbookService(networkService, identityService);
-        this.myMuSigOffersService = new MyMuSigOffersService(persistenceService);
+        this(new MuSigOfferbookService(networkService, identityService), new MyMuSigOffersService(persistenceService));
+    }
+
+    @VisibleForTesting
+    MuSigOfferService(MuSigOfferbookService muSigOfferbookService, MyMuSigOffersService myMuSigOffersService) {
+        this.muSigOfferbookService = muSigOfferbookService;
+        this.myMuSigOffersService = myMuSigOffersService;
     }
 
 
@@ -53,16 +62,7 @@ public class MuSigOfferService implements Service {
     public CompletableFuture<Boolean> initialize() {
         return muSigOfferbookService.initialize()
                 .thenCompose(e -> myMuSigOffersService.initialize())
-                .whenComplete((result, throwable) -> {
-                    republishMyOffers();
-                    stopRepublishMyOffersScheduler();
-                    republishMyOffersScheduler = Scheduler.run(this::republishMyOffers)
-                            .host(this)
-                            .runnableName("republishMyOffers")
-                            .periodically(1, 60, TimeUnit.MINUTES);
-                });
-
-
+                .whenComplete((result, throwable) -> restoreMyOffersToNetwork());
     }
 
     public CompletableFuture<Boolean> shutdown() {
@@ -85,6 +85,25 @@ public class MuSigOfferService implements Service {
     public CompletableFuture<BroadcastResult> publishAndAddOffer(MuSigOffer offer) {
         myMuSigOffersService.addOffer(offer);
         return muSigOfferbookService.publishToNetwork(offer);
+    }
+
+    /**
+     * Publishes a new own offer and checks newTradesAllowed again once the publish is done. MuSig may have started to
+     * wind down after the caller's check, and its withdraw of the activated offers may have run before this publish.
+     * In that case the offer is removed from the network again but stays activated, as the withdrawn offers do
+     * (ADR-0008 D6). If the wind-down starts after this check, its withdraw finds the offer among the activated ones.
+     */
+    public CompletableFuture<BroadcastResult> publishAndAddOffer(MuSigOffer offer, BooleanSupplier newTradesAllowed) {
+        return publishAndAddOffer(offer).whenComplete((result, throwable) -> {
+            if (!newTradesAllowed.getAsBoolean()) {
+                muSigOfferbookService.removeFromNetwork(offer).whenComplete((removeResult, removeThrowable) -> {
+                    if (removeThrowable != null) {
+                        log.warn("Removing a MuSig offer published during a wind-down failed. offerId={}",
+                                offer.getId(), removeThrowable);
+                    }
+                });
+            }
+        });
     }
 
     // Publish offer to network after it had been deactivated
@@ -116,6 +135,26 @@ public class MuSigOfferService implements Service {
 
     public void republishMyOffers() {
         myMuSigOffersService.getActivatedOffers().forEach(this::publishAndAddOffer);
+    }
+
+    /**
+     * Takes the activated own offers off the network and stops republishing them, but keeps them activated, so that
+     * {@link #restoreMyOffersToNetwork()} or the next initialize publishes them again. Used when MuSig winds down
+     * (ADR-0008 D6).
+     */
+    public CompletableFuture<List<BroadcastResult>> withdrawMyOffersFromNetwork() {
+        stopRepublishMyOffersScheduler();
+        return CompletableFutureUtils.allOf(myMuSigOffersService.getActivatedOffers().stream()
+                .map(muSigOfferbookService::removeFromNetwork));
+    }
+
+    public void restoreMyOffersToNetwork() {
+        republishMyOffers();
+        stopRepublishMyOffersScheduler();
+        republishMyOffersScheduler = Scheduler.run(this::republishMyOffers)
+                .host(this)
+                .runnableName("republishMyOffers")
+                .periodically(1, 60, TimeUnit.MINUTES);
     }
 
     public MuSigOffer cloneOffer(MuSigOffer offer) {

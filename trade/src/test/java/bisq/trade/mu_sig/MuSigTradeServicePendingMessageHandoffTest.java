@@ -47,6 +47,7 @@ import bisq.identity.IdentityService;
 import bisq.network.NetworkService;
 import bisq.network.SendMessageResult;
 import bisq.network.identity.NetworkId;
+import bisq.network.p2p.message.EnvelopePayloadMessage;
 import bisq.offer.Direction;
 import bisq.offer.OfferService;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
@@ -68,6 +69,7 @@ import bisq.settings.SettingsService;
 import bisq.trade.ServiceProvider;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
@@ -88,6 +90,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
@@ -111,7 +114,9 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
@@ -211,6 +216,8 @@ class MuSigTradeServicePendingMessageHandoffTest {
                 serviceProvider, AppType.DESKTOP));
         when(serviceProvider.getMuSigTradeService()).thenReturn(service);
         service.getPersistableStore().addTrade(trade);
+        // MuSigService allows new trades while MuSig is available; the service starts without them.
+        service.setNewTradesAllowed(true);
     }
 
     @AfterEach
@@ -525,6 +532,190 @@ class MuSigTradeServicePendingMessageHandoffTest {
 
         assertThatThrownBy(() -> service.verifyOfferCanBePublished(onePercentOffer))
                 .isInstanceOf(MuSigOfferPolicyException.class);
+    }
+
+    // INV-0008-14 (taker part): the taker refuses an offer of another trade protocol version before any trade exists.
+    @Test
+    void takerRefusesAnOfferOfAnotherProtocolVersion() throws Exception {
+        service.initialize().get(5, SECONDS);
+        MuSigBurningmanSnapshotService regtestSnapshotService = MuSigTestTrades.regtestSnapshotService();
+        when(serviceProvider.getMuSigBurningmanSnapshotService()).thenReturn(regtestSnapshotService);
+        MuSigOffer offer = new MuSigOffer("other-version-offer", myNetworkId, Direction.SELL, MARKET,
+                new BaseSideFixedAmountSpec(100_000), new MarketPriceSpec(), List.of(PAYMENT_METHOD),
+                List.of(new CollateralOption(0.25, 0.25)), "1.0.0");
+        int numTrades = service.getTrades().size();
+
+        assertThatThrownBy(() -> service.takerCreatesProtocol(identity,
+                offer,
+                Coin.asBtcFromValue(100_000),
+                Fiat.fromValue(3_500_000, "EUR"),
+                PaymentMethodSpecUtil.createPaymentMethodSpec(PAYMENT_METHOD, MARKET.getQuoteCurrencyCode()),
+                mock(AccountPayload.class),
+                Optional.empty(),
+                Optional.empty(),
+                new MarketPriceSpec(),
+                0))
+                .isInstanceOfSatisfying(MuSigTakeOfferRefusedException.class, e -> assertThat(e.getReason())
+                        .isEqualTo(MuSigTakeOfferRefusedException.Reason.PROTOCOL_VERSION_NOT_SUPPORTED));
+        assertThat(service.getTrades()).hasSize(numTrades);
+    }
+
+    /* --------------------------------------------------------------------- */
+    // Wind-down (ADR-0008 D6, INV-0008-13 trade part)
+    /* --------------------------------------------------------------------- */
+
+    @Test
+    void newTradesAreRefusedUntilMuSigServiceAllowsThem() throws Exception {
+        // The shared service is initialized for the tear down only
+        service.initialize().get(5, SECONDS);
+        MuSigTradeService freshService = new MuSigTradeService(new MuSigTradeService.Config("127.0.0.1", server.getPort()),
+                serviceProvider, AppType.DESKTOP);
+        assertThat(freshService.isNewTradesAllowed()).isFalse();
+        MuSigOffer offer = createOffer("fresh-service-offer", List.of(new CollateralOption(0.25, 0.25)));
+        assertThatThrownBy(() -> freshService.verifyOfferCanBePublished(offer))
+                .isInstanceOf(MuSigNewTradesNotAllowedException.class);
+    }
+
+    @Test
+    void windDownRefusesANewTakeAndAnOfferPublicationWithoutCreatingATrade() throws Exception {
+        service.initialize().get(5, SECONDS);
+        MuSigBurningmanSnapshotService regtestSnapshotService = MuSigTestTrades.regtestSnapshotService();
+        when(serviceProvider.getMuSigBurningmanSnapshotService()).thenReturn(regtestSnapshotService);
+        MuSigOffer offer = createOffer("wind-down-offer", List.of(new CollateralOption(0.25, 0.25)));
+        int numTrades = service.getTrades().size();
+        service.setNewTradesAllowed(false);
+
+        assertThatThrownBy(() -> service.verifyOfferCanBePublished(offer))
+                .isInstanceOf(MuSigNewTradesNotAllowedException.class);
+        assertThatThrownBy(() -> service.takerCreatesProtocol(identity,
+                offer,
+                Coin.asBtcFromValue(100_000),
+                Fiat.fromValue(3_500_000, "EUR"),
+                PaymentMethodSpecUtil.createPaymentMethodSpec(PAYMENT_METHOD, MARKET.getQuoteCurrencyCode()),
+                mock(AccountPayload.class),
+                Optional.empty(),
+                Optional.empty(),
+                new MarketPriceSpec(),
+                0))
+                .isInstanceOf(MuSigNewTradesNotAllowedException.class);
+        assertThat(service.getTrades()).hasSize(numTrades);
+
+        service.setNewTradesAllowed(true);
+        assertThatCode(() -> service.verifyOfferCanBePublished(offer)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void windDownRefusesATakeOfferRequestBeforeAnyValidationOrClaim() throws Exception {
+        service.initialize().get(5, SECONDS);
+        MuSigOffer offer = createOffer("wind-down-take-request", List.of(new CollateralOption(0.25, 0.25)));
+        MuSigTrade requestedTrade = createSellerAsMakerTrade(offer, System.currentTimeMillis());
+        String tradeId = requestedTrade.getId();
+        SetupTradeMessage_A request = mock(SetupTradeMessage_A.class);
+        when(request.getTradeId()).thenReturn(tradeId);
+        when(request.getSender()).thenReturn(peerNetworkId);
+        when(request.getReceiver()).thenReturn(myNetworkId);
+        when(request.getContract()).thenReturn(requestedTrade.getContract());
+        int numTrades = service.getTrades().size();
+        service.setNewTradesAllowed(false);
+
+        try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
+                     mockStatic(MuSigTakeOfferRequestValidator.class)) {
+            service.onMessage(request);
+            awaitIdleExecutor();
+            validator.verify(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(any()), never());
+            validator.verify(() -> MuSigTakeOfferRequestValidator.validateOffer(any(), any()), never());
+        }
+        assertThat(service.findProtocol(tradeId)).isEmpty();
+        assertThat(service.getTrades()).hasSize(numTrades);
+    }
+
+    // A resend of the take request, or its replay at startup, finds the trade of the request. The maker drops it before
+    // the wind-down check: an error report would reach the open trade on the taker's node.
+    @Test
+    void windDownDropsARepeatedTakeOfferRequestOfAnExistingTradeWithoutAnErrorReport() throws Exception {
+        service.initialize().get(5, SECONDS);
+        SetupTradeMessage_A request = mock(SetupTradeMessage_A.class);
+        when(request.getTradeId()).thenReturn(trade.getId());
+        when(request.getSender()).thenReturn(peerNetworkId);
+        when(request.getReceiver()).thenReturn(myNetworkId);
+        when(request.getContract()).thenReturn(trade.getContract());
+        when(identityService.findAnyIdentityByNetworkId(any())).thenReturn(Optional.of(identity));
+        service.setNewTradesAllowed(false);
+
+        try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
+                     mockStatic(MuSigTakeOfferRequestValidator.class)) {
+            service.onMessage(request);
+            awaitIdleExecutor();
+            validator.verify(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(any()), never());
+        }
+        verify(serviceProvider.getNetworkService(), never())
+                .confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.INIT);
+        assertThat(service.getTrades()).containsExactly(trade);
+    }
+
+    // The gate closes new trades while the maker validates a take request. The maker checks the flag again when it
+    // registers the trade, so the gate, which counts the open trades after it closed new trades, misses no trade.
+    @Test
+    void newTradesClosedDuringTheValidationOfATakeOfferRequestRefuseItsTrade() throws Exception {
+        service.initialize().get(5, SECONDS);
+        MuSigOffer offer = createOffer("closed-during-validation", List.of(new CollateralOption(0.25, 0.25)));
+        MuSigTrade requestedTrade = createSellerAsMakerTrade(offer, System.currentTimeMillis());
+        String tradeId = requestedTrade.getId();
+        SetupTradeMessage_A request = mock(SetupTradeMessage_A.class);
+        when(request.getTradeId()).thenReturn(tradeId);
+        when(request.getSender()).thenReturn(peerNetworkId);
+        when(request.getReceiver()).thenReturn(myNetworkId);
+        when(request.getContract()).thenReturn(requestedTrade.getContract());
+        when(serviceProvider.getOfferService()).thenReturn(mock(OfferService.class, RETURNS_DEEP_STUBS));
+        when(identityService.findAnyIdentityByNetworkId(any())).thenReturn(Optional.of(identity));
+        int numTrades = service.getTrades().size();
+
+        try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
+                     mockStatic(MuSigTakeOfferRequestValidator.class)) {
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateOffer(any(), any())).thenAnswer(invocation -> {
+                service.setNewTradesAllowed(false);
+                return offer;
+            });
+            service.onMessage(request);
+            awaitIdleExecutor();
+            // The check at the start passed
+            validator.verify(() -> MuSigTakeOfferRequestValidator.validateOffer(any(), any()));
+        }
+        ArgumentCaptor<EnvelopePayloadMessage> sent = ArgumentCaptor.forClass(EnvelopePayloadMessage.class);
+        verify(serviceProvider.getNetworkService(), atLeastOnce()).confidentialSend(sent.capture(), eq(peerNetworkId), any());
+        assertThat(sent.getAllValues())
+                .filteredOn(MuSigReportErrorMessage.class::isInstance)
+                .map(message -> ((MuSigReportErrorMessage) message).getErrorMessage())
+                .anySatisfy(errorMessage -> assertThat(errorMessage).contains("accepts no new trades"));
+        assertThat(service.findProtocol(tradeId)).isEmpty();
+        assertThat(service.getTrades()).hasSize(numTrades);
+    }
+
+    @Test
+    void windDownKeepsHandlingTheMessagesOfOpenTrades() throws Exception {
+        service.initialize().get(5, SECONDS);
+        service.setNewTradesAllowed(false);
+
+        service.onMessage(reportErrorMessage());
+
+        assertErrorReportReachesTheProtocol();
+    }
+
+    // A user action of an open trade reaches its protocol while new trades are closed. The full table over all events
+    // and messages belongs to INV-0008-12.
+    @Test
+    void windDownStillPassesAUserEventOfAnOpenTradeToItsProtocol() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        MuSigProtocol protocol = spy(service.findProtocol(trade.getId()).orElseThrow());
+        service.getTradeProtocolById().put(trade.getId(), protocol);
+        service.setNewTradesAllowed(false);
+
+        service.paymentReceiptConfirmed(trade);
+        awaitIdleExecutor();
+
+        verify(protocol).handle(any(PaymentReceiptConfirmedEvent.class));
     }
 
     // The executor of the service has one thread and a queue, so it runs the tasks one after the other, in the order of

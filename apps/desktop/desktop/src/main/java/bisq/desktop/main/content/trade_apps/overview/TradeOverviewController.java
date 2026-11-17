@@ -26,7 +26,6 @@ import bisq.desktop.common.observable.FxBindings;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.Navigation;
 import bisq.desktop.main.content.trade_apps.more.MoreProtocolsController;
-import bisq.mu_sig.MuSigService;
 import bisq.settings.SettingsService;
 import lombok.Getter;
 
@@ -38,12 +37,10 @@ public class TradeOverviewController implements Controller {
     @Getter
     private final TradeOverviewModel model;
     private final SettingsService settingsService;
-    private final MuSigService muSigService;
     private Pin isMuSigActivatedPin;
 
     public TradeOverviewController(ServiceProvider serviceProvider) {
         settingsService = serviceProvider.getSettingsService();
-        muSigService = serviceProvider.getMuSigService();
 
         this.model = new TradeOverviewModel(getMainProtocols(), getMoreProtocols());
         this.view = new TradeOverviewView(model, this);
@@ -51,8 +48,10 @@ public class TradeOverviewController implements Controller {
 
     @Override
     public void onActivate() {
+        // The button follows the user's switch, not whether MuSig runs: during a wind-down MuSig keeps running while
+        // the switch is off, and the user must be able to switch it on again.
         isMuSigActivatedPin = FxBindings.bind(model.getIsMuSigActivated())
-                .to(muSigService.getMuSigActivated());
+                .to(settingsService.getMuSigActivated());
     }
 
     @Override

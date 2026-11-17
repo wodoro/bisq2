@@ -25,6 +25,8 @@ import javafx.beans.property.StringProperty;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.function.BooleanSupplier;
+
 @Slf4j
 @Getter
 public class WalletSendModel implements Model {
@@ -35,9 +37,10 @@ public class WalletSendModel implements Model {
     private final BooleanProperty sendInProgress = new SimpleBooleanProperty();
     // Set once the daemon accepted the transaction; the view then shows the result instead of the form.
     private final StringProperty sentTxId = new SimpleStringProperty();
-    private final WalletSendAddressValidator addressValidator = new WalletSendAddressValidator();
+    private final WalletSendAddressValidator addressValidator;
     private final WalletSendAmountValidator amountValidator = new WalletSendAmountValidator();
 
-    public WalletSendModel() {
+    public WalletSendModel(BooleanSupplier testNetworkAddressesAllowed) {
+        addressValidator = new WalletSendAddressValidator(testNetworkAddressesAllowed);
     }
 }

@@ -26,9 +26,9 @@ import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeMessage;
 import bisq.chat.priv.LeavePrivateChatManager;
-import bisq.common.application.DevMode;
 import bisq.common.application.Service;
 import bisq.common.encoding.Hex;
+import bisq.common.mu_sig.MuSigActivation;
 import bisq.common.observable.collection.ObservableSet;
 import bisq.common.util.StringUtils;
 import bisq.contract.ContractService;
@@ -111,10 +111,11 @@ public class MuSigMediatorService extends RateLimitedPersistenceClient<MuSigMedi
 
     @Override
     public CompletableFuture<Boolean> initialize() {
-        // MuSig and its dispute views run only in developer mode (MuSigService). A node which holds the identity of a
-        // mediator would otherwise accept and persist cases which any peer can create, as the checks of a request are
-        // not complete yet (see docs/specifications/support/mu-sig-dispute-agents.md).
-        if (!DevMode.isDevMode()) {
+        // The services run only where MuSig may run (MuSigActivation): in dev mode, or in a BETA or GA release after its
+        // activation date. A node which holds the identity of a mediator would otherwise accept and persist cases which
+        // any peer can create, as the checks of a request are not complete yet
+        // (see docs/specifications/support/mu-sig-dispute-agents.md).
+        if (!MuSigActivation.disputeAgentServicesEnabled()) {
             return CompletableFuture.completedFuture(true);
         }
         StartupReplay.forEach(networkService.getConfidentialMessageServices().stream()

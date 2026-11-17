@@ -19,6 +19,7 @@ package bisq.offer.mu_sig;
 
 import bisq.common.asset.CryptoAssetRepository;
 import bisq.common.market.Market;
+import bisq.common.mu_sig.MuSigReleasePhase;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.options.OfferOptionUtil;
 

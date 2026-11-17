@@ -56,6 +56,7 @@ import bisq.support.arbitration.mu_sig.NoMuSigArbitratorAvailableException;
 import bisq.support.mediation.mu_sig.NoMuSigMediatorAvailableException;
 import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.trade.TradeRestrictedException;
+import bisq.trade.mu_sig.MuSigNewTradesNotAllowedException;
 import bisq.trade.mu_sig.MuSigTakeOfferRefusedException;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
@@ -399,11 +400,15 @@ public class MuSigTakeOfferReviewController implements Controller {
             UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.taker.noMediatorAvailable.warning")).show());
         } catch (NoMuSigArbitratorAvailableException e) {
             UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.taker.noArbitratorAvailable.warning")).show());
+        } catch (MuSigNewTradesNotAllowedException e) {
+            // Thrown before any trade or observer of this attempt exists.
+            UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.taker.newTradesNotAllowed.warning")).show());
         } catch (MuSigTakeOfferRefusedException e) {
             // Thrown before any trade or observer of this attempt exists.
             String key = switch (e.getReason()) {
                 case NO_BURNINGMAN_SNAPSHOT -> "muSig.offer.taker.noBurningmanSnapshot.warning";
                 case TRADE_AMOUNTS_NOT_SUPPORTED -> "muSig.offer.taker.tradeAmountsNotSupported.warning";
+                case PROTOCOL_VERSION_NOT_SUPPORTED -> "muSig.offer.taker.protocolVersionNotSupported.warning";
             };
             UIThread.run(() -> new Popup().warning(Res.get(key)).show());
         } catch (RuntimeException e) {

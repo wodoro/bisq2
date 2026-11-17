@@ -114,6 +114,10 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
                         : Res.get("muSig.trade.state.phase1b.info.crypto", model.getNonBtcCurrencyCode()));
             }
 
+            // The button emits the deposit confirmation itself, also after the explorer lookup found the DepositTx
+            // confirmed, so it is a dev shortcut in both cases (ADR-0008 D5).
+            model.getConfirmationSkipAllowed().set(muSigService.devShortcutsAllowed());
+
             if (model.getConfirmationState().get() == null) {
                 model.getConfirmationState().set(Model.ConfirmationState.REQUEST_STARTED);
                 requestTx();
@@ -227,6 +231,7 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         private final StringProperty confirmationInfo = new SimpleStringProperty();
         private final StringProperty buttonText = new SimpleStringProperty();
         private final BooleanProperty isConfirmed = new SimpleBooleanProperty();
+        private final BooleanProperty confirmationSkipAllowed = new SimpleBooleanProperty();
         private final ObjectProperty<ConfirmationState> confirmationState = new SimpleObjectProperty<>();
 
         private Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
@@ -272,6 +277,8 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
 
             button.defaultButtonProperty().bind(model.getIsConfirmed());
             button.textProperty().bind(model.getButtonText());
+            button.visibleProperty().bind(model.getConfirmationSkipAllowed());
+            button.managedProperty().bind(model.getConfirmationSkipAllowed());
             txId.helpProperty().bind(model.getConfirmationInfo());
 
             confirmationStatePin = EasyBind.subscribe(model.getConfirmationState(), confirmationState -> {
@@ -307,6 +314,8 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
 
             button.defaultButtonProperty().unbind();
             button.textProperty().unbind();
+            button.visibleProperty().unbind();
+            button.managedProperty().unbind();
             txId.helpProperty().unbind();
             confirmationStatePin.unsubscribe();
 

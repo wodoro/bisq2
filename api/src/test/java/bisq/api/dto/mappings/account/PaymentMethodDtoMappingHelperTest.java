@@ -21,7 +21,7 @@ import bisq.account.payment_method.BitcoinPaymentRail;
 import bisq.account.payment_method.crypto.CryptoPaymentRail;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.monetary.Fiat;
-import bisq.offer.mu_sig.MuSigReleasePhase;
+import bisq.common.mu_sig.MuSigReleasePhase;
 import bisq.presentation.formatters.AmountFormatter;
 import org.junit.jupiter.api.Test;
 

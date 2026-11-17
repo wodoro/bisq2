@@ -5,14 +5,17 @@ requests which a MuSig mediator receives, and the arbitration requests which a M
 
 ## Rules
 
-1. A node processes MuSig mediation and arbitration requests only in developer mode. Outside developer mode, the services
-   of the MuSig mediator and the MuSig arbitrator neither listen for these requests nor process the requests which the
-   node received before the services started.
+1. A node processes MuSig mediation and arbitration requests only in developer mode, or in a BETA or GA release after
+   the MuSig activation date (`docs/specifications/trade/mu-sig/activation.md`, rule 8). Otherwise, the services of the
+   MuSig mediator and the MuSig arbitrator neither listen for these requests nor process the requests which the node
+   received before the services started. The shipped build sets no activation date, so outside developer mode the
+   services do not run.
 2. The rule applies to every node, also to a node which holds the identity of an authorized mediator or arbitrator.
+3. The rule does not depend on a daemon: a dispute agent node runs no trading daemon.
 
 ## Reasons
 
-- MuSig trading runs only in developer mode, so no honest trader outside developer mode sends such a request.
+- MuSig trading runs only where the activation policy allows it, so no honest trader elsewhere sends such a request.
 - The checks of these requests are not complete. An arbitrator verifies the mediation result with the key of the
   mediator which the contract of the requester names. It does not check that this mediator is an authorized bonded
   mediator, and the other trader does not confirm the contract. Any peer can therefore create a contract with its own
@@ -25,6 +28,7 @@ requests which a MuSig mediator receives, and the arbitration requests which a M
   result of a mediator which the requester names, without a check of its role, and without a confirmation of the
   contract by the other trader.
   - Why it is not removed now: MuSig is not active outside developer mode, so the gap affects no user of a release.
+    The checks are a release criterion to enter BETA (`activation.md`, decision record PM-01, criterion 3).
   - What removes it: the arbitrator requires that the mediator of the contract is an authorized bonded mediator, other
     than the traders and the arbitrator, and the other trader confirms the hash of the contract.
   - Who decides: the developers, before MuSig leaves developer mode.

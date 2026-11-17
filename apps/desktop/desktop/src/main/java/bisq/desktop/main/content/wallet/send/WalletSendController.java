@@ -17,7 +17,6 @@
 
 package bisq.desktop.main.content.wallet.send;
 
-import bisq.common.application.DevMode;
 import bisq.common.monetary.Coin;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.threading.UIThread;
@@ -27,6 +26,7 @@ import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.main.content.wallet.WalletSendErrors;
 import bisq.desktop.overlay.OverlayController;
 import bisq.i18n.Res;
+import bisq.mu_sig.MuSigService;
 import bisq.wallet.WalletService;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -40,11 +40,15 @@ public class WalletSendController implements Controller {
     @Getter
     private final WalletSendModel model;
     private final WalletService walletService;
+    private final MuSigService muSigService;
     private boolean activated;
 
     public WalletSendController(ServiceProvider serviceProvider) {
         walletService = serviceProvider.getWalletService().orElseThrow();
-        model = new WalletSendModel();
+        // TODO Take the network of the addresses from the wallet service once it reports it; the MuSig dev shortcuts
+        //  stand in for it while the only wallet is the musigd trade wallet.
+        muSigService = serviceProvider.getMuSigService();
+        model = new WalletSendModel(muSigService::devShortcutsAllowed);
         view = new WalletSendView(model, this);
     }
 
@@ -75,7 +79,7 @@ public class WalletSendController implements Controller {
             return;
         }
         Coin amount = WalletSendAmountValidator.parse(model.getAmount().get()).orElseThrow();
-        String address = WalletSendAddressValidator.canonical(model.getAddress().get(), DevMode.isDevMode()).orElseThrow();
+        String address = WalletSendAddressValidator.canonical(model.getAddress().get(), muSigService.devShortcutsAllowed()).orElseThrow();
         model.getSendInProgress().set(true);
         walletService.sendToAddress(Optional.ofNullable(model.getPassword().get()), address, amount.getValue())
                 .whenComplete((txId, throwable) -> UIThread.run(() -> handleSendResult(txId, throwable)));

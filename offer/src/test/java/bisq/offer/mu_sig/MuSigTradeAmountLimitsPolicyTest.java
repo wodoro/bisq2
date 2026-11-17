@@ -19,8 +19,8 @@ package bisq.offer.mu_sig;
 
 import bisq.account.payment_method.BitcoinPaymentRail;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
-import bisq.offer.mu_sig.MuSigReleasePhase;
 import bisq.common.monetary.Fiat;
+import bisq.common.mu_sig.MuSigReleasePhase;
 import bisq.offer.mu_sig.use_case.create_offer.amount.limits.AbsoluteAmountLimitsProvider;
 import bisq.offer.mu_sig.use_case.create_offer.amount.limits.PaymentMethodBasedAmountLimitsProvider;
 import org.junit.jupiter.api.Test;

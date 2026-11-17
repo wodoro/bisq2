@@ -85,7 +85,8 @@ into the same RedirectTx receivers and trade fee receiver, and when no MuSig tra
     (`MuSigProtocol.verifyPeersVersion`) before they read them further or call musigd. This covers messages that
     parse: a contract of version 1.0.0 has no snapshot reference, fails `MuSigContract.verify()` while it is read and
     never reaches the version check. Stored trades and dispute cases of that version are not loaded; their trade ids
-    are logged.
+    are logged. The contract pins the version as signed data (`MuSigContract` field 11, see `activation.md` rules 16
+    to 19).
 
 ## Assumptions and residuals
 

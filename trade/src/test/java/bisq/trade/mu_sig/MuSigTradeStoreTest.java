@@ -52,4 +52,29 @@ class MuSigTradeStoreTest {
 
         assertThat(store.getTradeById()).containsOnlyKeys(readable.getId());
     }
+
+    // A trade stored by a dev build before MuSigContract field 11 has no pinned version. It is skipped on its own, as
+    // MuSigProtocol.VERSION was not bumped for the field.
+    @Test
+    void tradeWithoutAPinnedProtocolVersionIsSkippedAndTheOthersLoad() throws UnresolvableProtobufException {
+        MuSigTrade readable = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, true);
+        MuSigTrade older = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.BUY, true);
+        Trade olderProto = older.toProto(false);
+        Contract olderContract = olderProto.getContract();
+        TwoPartyContract twoPartyContract = olderContract.getTwoPartyContract();
+        Trade withoutVersion = olderProto.toBuilder()
+                .setContract(olderContract.toBuilder()
+                        .setTwoPartyContract(twoPartyContract.toBuilder()
+                                .setMuSigContract(twoPartyContract.getMuSigContract().toBuilder()
+                                        .clearTradeProtocolVersion())))
+                .build();
+        bisq.trade.protobuf.MuSigTradeStore proto = bisq.trade.protobuf.MuSigTradeStore.newBuilder()
+                .putTradeById(readable.getId(), readable.toProto(false))
+                .putTradeById(older.getId(), withoutVersion)
+                .build();
+
+        MuSigTradeStore store = MuSigTradeStore.fromProto(proto);
+
+        assertThat(store.getTradeById()).containsOnlyKeys(readable.getId());
+    }
 }

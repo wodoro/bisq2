@@ -57,6 +57,7 @@ import bisq.offer.price.spec.PriceSpec;
 import bisq.presentation.formatters.AmountFormatter;
 import bisq.presentation.formatters.PercentageFormatter;
 import bisq.presentation.formatters.PriceFormatter;
+import bisq.trade.mu_sig.MuSigNewTradesNotAllowedException;
 import bisq.trade.mu_sig.NoUsableBurningmanSnapshotException;
 import bisq.user.banned.RateLimitExceededException;
 import bisq.user.banned.UserProfileBannedException;
@@ -221,6 +222,8 @@ public class MuSigCreateOfferReviewController implements Controller {
             UIThread.run(() -> new Popup().warning(Res.get(key)).show());
         } catch (NoUsableBurningmanSnapshotException e) {
             UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.create.noBurningmanSnapshot.warning")).show());
+        } catch (MuSigNewTradesNotAllowedException e) {
+            UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.create.newTradesNotAllowed.warning")).show());
         }
     }
 

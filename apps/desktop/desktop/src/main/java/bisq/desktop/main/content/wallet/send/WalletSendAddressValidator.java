@@ -17,7 +17,6 @@
 
 package bisq.desktop.main.content.wallet.send;
 
-import bisq.common.application.DevMode;
 import bisq.common.util.StringUtils;
 import bisq.common.validation.BitcoinAddressValidation;
 import bisq.desktop.components.controls.validator.ValidatorBase;
@@ -27,25 +26,29 @@ import javafx.scene.control.TextInputControl;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
-// The app does not know on which network the daemon's wallet runs, so test network addresses pass only in dev mode.
+// Test network addresses pass only with the MuSig dev shortcuts: dev mode with a daemon on a test network (ADR-0008 D5).
 public class WalletSendAddressValidator extends ValidatorBase {
     private static final Pattern TEST_NETWORK_BECH32_PATTERN = Pattern.compile("^(?i)(tb1|bcrt1)[0-9a-z]{6,87}$");
     private static final Pattern TEST_NETWORK_BASE58_PATTERN = Pattern.compile("^[mn2][a-km-zA-HJ-NP-Z1-9]{25,34}$");
 
-    public WalletSendAddressValidator() {
+    private final BooleanSupplier testNetworkAddressesAllowed;
+
+    public WalletSendAddressValidator(BooleanSupplier testNetworkAddressesAllowed) {
         super(Res.get("validation.invalidBitcoinAddress"));
+        this.testNetworkAddressesAllowed = testNetworkAddressesAllowed;
     }
 
     @Override
     protected void eval() {
         TextInputControl textField = (TextInputControl) srcControl.get();
-        hasErrors.set(canonical(textField.getText(), DevMode.isDevMode()).isEmpty());
+        hasErrors.set(canonical(textField.getText(), testNetworkAddressesAllowed.getAsBoolean()).isEmpty());
     }
 
     // The address as the daemon gets it: surrounding whitespace and a bitcoin: URI prefix removed, bech32 in lower case.
-    static Optional<String> canonical(String address, boolean devMode) {
+    static Optional<String> canonical(String address, boolean testNetworkAddressesAllowed) {
         if (StringUtils.isEmpty(address) || hasRequiredUriParameter(address)) {
             return Optional.empty();
         }
@@ -53,10 +56,10 @@ public class WalletSendAddressValidator extends ValidatorBase {
         if (BitcoinAddressValidation.isValid(canonical)) {
             return Optional.of(canonical);
         }
-        if (devMode && TEST_NETWORK_BECH32_PATTERN.matcher(canonical).matches()) {
+        if (testNetworkAddressesAllowed && TEST_NETWORK_BECH32_PATTERN.matcher(canonical).matches()) {
             return Optional.of(canonical.toLowerCase(Locale.ROOT));
         }
-        if (devMode && TEST_NETWORK_BASE58_PATTERN.matcher(canonical).matches()) {
+        if (testNetworkAddressesAllowed && TEST_NETWORK_BASE58_PATTERN.matcher(canonical).matches()) {
             return Optional.of(canonical);
         }
         return Optional.empty();

@@ -24,6 +24,7 @@ import bisq.desktop.common.Transitions;
 import bisq.desktop.components.overlay.Overlay;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.i18n.Res;
+import bisq.mu_sig.MuSigService;
 import bisq.settings.SettingsService;
 import bisq.wallet.WalletException;
 import bisq.wallet.WalletService;
@@ -62,8 +63,11 @@ import static org.mockito.Mockito.when;
 class WalletSendControllerTest {
     private static final String ADDRESS = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
     private static final String TX_ID = "69111c8de670d7a12b8c4db85c67485889b30335cdd3fd7f18924104e88e9fc3";
+    private static final String TEST_NETWORK_ADDRESS = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
 
+    private boolean wasDevMode;
     private WalletService walletService;
+    private MuSigService muSigService;
     private CompletableFuture<String> sendResult;
     private WalletSendController controller;
     private Stage stage;
@@ -71,6 +75,7 @@ class WalletSendControllerTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        wasDevMode = DevMode.isDevMode();
         DevMode.setDevMode(false);
         SettingsService settingsService = mock(SettingsService.class);
         when(settingsService.getUseAnimations()).thenReturn(new Observable<>(false));
@@ -82,6 +87,9 @@ class WalletSendControllerTest {
         when(walletService.sendToAddress(any(), any(), anyLong())).thenReturn(sendResult);
         ServiceProvider serviceProvider = mock(ServiceProvider.class);
         when(serviceProvider.getWalletService()).thenReturn(Optional.of(walletService));
+        // Without the dev shortcuts, as outside dev mode: test network addresses are refused.
+        muSigService = mock(MuSigService.class);
+        when(serviceProvider.getMuSigService()).thenReturn(muSigService);
 
         WaitForAsyncUtils.asyncFx(() -> {
             controller = new WalletSendController(serviceProvider);
@@ -107,6 +115,30 @@ class WalletSendControllerTest {
         Overlay.primaryStageOwner = null;
         Overlay.settingsService = null;
         Transitions.setSettingsService(null);
+        DevMode.setDevMode(wasDevMode);
+    }
+
+    // INV-0008-11: test network addresses follow the MuSig dev shortcuts, not dev mode. Dev mode with a daemon that is
+    // not known to run on a test network refuses them.
+    @Test
+    void aTestNetworkAddressIsRefusedInDevModeWithoutTheDevShortcuts() {
+        DevMode.setDevMode(true);
+        when(muSigService.devShortcutsAllowed()).thenReturn(false);
+        fillForm(TEST_NETWORK_ADDRESS, "0.5", "Wallet-Pa55!");
+
+        onFx(() -> controller.onSend());
+
+        verify(walletService, never()).sendToAddress(any(), any(), anyLong());
+    }
+
+    @Test
+    void aTestNetworkAddressIsSentWithTheDevShortcuts() {
+        when(muSigService.devShortcutsAllowed()).thenReturn(true);
+        fillForm(TEST_NETWORK_ADDRESS, "0.5", "Wallet-Pa55!");
+
+        onFx(() -> controller.onSend());
+
+        verify(walletService).sendToAddress(eq(Optional.of("Wallet-Pa55!")), eq(TEST_NETWORK_ADDRESS), eq(50_000_000L));
     }
 
     @Test

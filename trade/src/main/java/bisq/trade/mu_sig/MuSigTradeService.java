@@ -31,6 +31,7 @@ import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.application.ApplicationVersion;
 import bisq.common.application.Service;
 import bisq.common.monetary.Monetary;
+import bisq.common.mu_sig.MuSigActivation;
 import bisq.common.observable.Pin;
 import bisq.common.observable.map.ObservableHashMap;
 import bisq.common.platform.Version;
@@ -75,6 +76,7 @@ import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultRejectedEvent;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
 import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
+import bisq.trade.mu_sig.grpc.MuSigDaemonInfoProvider;
 import bisq.trade.mu_sig.grpc.MusigGrpcClient;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.trade.mu_sig.messages.grpc.TxConfirmationStatus;
@@ -116,6 +118,7 @@ import java.util.concurrent.TimeUnit;
 
 import static bisq.offer.options.OfferOptionUtil.createSaltedAccountPayloadHash;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
 
 @Slf4j
 @Getter
@@ -158,11 +161,15 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     private final Persistence<MuSigTradeStore> persistence;
     @Getter
     private final MusigGrpcClient musigGrpcClient;
+    private final MuSigDaemonInfoProvider muSigDaemonInfoProvider = new MuSigDaemonInfoProvider();
     private final AppType appType;
 
     // We don't persist the protocol, only the model.
     private final Map<String, MuSigProtocol> tradeProtocolById = new ConcurrentHashMap<>();
 
+    // Set by MuSigService from the activation gate. False also while MuSig winds down: open trades run on, but no new
+    // offer, take or take request is accepted (ADR-0008 D6). Starts false, so a node never takes before the gate allowed it.
+    private volatile boolean newTradesAllowed;
     // Written from the alert-set observer thread, read from trade calls on other threads
     private volatile boolean haltTrading;
     private volatile Optional<String> minRequiredVersionForTrading = Optional.empty();
@@ -179,7 +186,10 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     // those operations can call blocking RPCs.
     private final Object pendingMessagesLock = new Object();
     // Serializes maker-side trade creation so two concurrent take requests for the same trade id
-    // cannot race a second trade or protocol into the registries.
+    // cannot race a second trade or protocol into the registries. It also makes a change of newTradesAllowed and the
+    // registration of a new trade (maker and taker) one step each: a trade registered after the flag was cleared would
+    // not be counted by the activation gate, which counts the open trades after it cleared the flag. The gate waits for
+    // this lock while it holds its own, so no daemon call or other blocking call may run inside it.
     private final Object tradeCreationLock = new Object();
 
     private ExecutorService executor;
@@ -377,12 +387,25 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                     StringUtils.sanitizeForLog(message.getTradeId()));
             return;
         }
+        // A request of a trade that exists is a resend or a replay at startup. It is dropped before the check of
+        // newTradesAllowed and before the validation, so that the peer's open trade never receives an error report.
+        if (isExistingTrade(message.getTradeId())) {
+            log.warn("Dropping a duplicate MuSig take offer request for an existing trade. tradeId={}",
+                    StringUtils.sanitizeForLog(message.getTradeId()));
+            return;
+        }
         try {
             MuSigOffer claimedOffer;
             BurningmanSnapshot burningmanSnapshot;
             try {
                 // The request is validated before any trade is created or persisted; a rejected
                 // request must not leave a failed trade, a protocol entry or a contact-list entry.
+                if (!newTradesAllowed) {
+                    // The own offers are already off the network; a peer may still hold a copy.
+                    throw new TradeProtocolException(
+                            "The maker has rejected the take offer request because the maker accepts no new trades.",
+                            TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+                }
                 MuSigTakeOfferRequestValidator.validateProtocolVersion(message);
                 MuSigTakeOfferRequestValidator.validateIdentity(serviceProvider.getContractService(), message);
                 MuSigTakeOfferRequestValidator.validateTakerProfileKnown(userProfileService, message);
@@ -391,7 +414,8 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                         settingsService,
                         muSigTraderMediationService,
                         muSigTraderArbitrationService,
-                        message);
+                        message,
+                        muSigDaemonInfoProvider.findDaemonInfo());
                 // Before the offer is claimed, so that a retry with another snapshot can still take it.
                 burningmanSnapshot = MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(
                         serviceProvider.getMuSigBurningmanSnapshotService(), message.getContract());
@@ -567,9 +591,24 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         handleMuSigTradeEvent(trade, new MuSigTakeOfferEvent());
     }
 
-    // TODO just temp for dev
+    /**
+     * Treats the DepositTx as confirmed without a confirmation from the chain. A dev shortcut (ADR-0008 D5): without it
+     * a trader could move to the payment step while the peer can still double-spend the deposit inputs.
+     *
+     * @throws IllegalStateException if the dev shortcuts are not allowed
+     */
+    // TODO Remove with the chain observation of ADR-0005, which confirms the DepositTx from the daemon.
     public void skipWaitForConfirmation(MuSigTrade trade) {
+        checkState(devShortcutsAllowed(), "Skipping the deposit confirmation needs the MuSig dev shortcuts");
         handleMuSigTradeEvent(trade, new DepositTxConfirmedEvent());
+    }
+
+    /**
+     * Trades without dispute agents, test network addresses and the deposit confirmation skip are allowed only in dev
+     * mode with a daemon on a test network (ADR-0008 D5).
+     */
+    public boolean devShortcutsAllowed() {
+        return MuSigActivation.devShortcutsAllowed(muSigDaemonInfoProvider.findDaemonInfo());
     }
 
     public void paymentInitiated(MuSigTrade trade) {
@@ -692,10 +731,12 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
      * snapshot must exist, because without one nobody could take the offer. The lookup reads only
      * stored oracle data and makes no network call, so it may run on the caller's thread.
      *
+     * @throws MuSigNewTradesNotAllowedException  if MuSig winds down or is not available
      * @throws MuSigOfferPolicyException          if the release phase does not allow the offer
      * @throws NoUsableBurningmanSnapshotException if no usable snapshot exists
      */
     public void verifyOfferCanBePublished(MuSigOffer muSigOffer) {
+        verifyNewTradesAllowed();
         MuSigOfferPolicy.validate(muSigOffer);
         if (serviceProvider.getMuSigBurningmanSnapshotService().findNewestUsableSnapshot().isEmpty()) {
             throw new NoUsableBurningmanSnapshotException("No usable burningman snapshot is available");
@@ -714,6 +755,11 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                                               long marketPrice) {
         verifyTradingNotOnHalt();
         verifyMinVersionForTrading();
+        verifyNewTradesAllowed();
+        if (!MuSigProtocol.VERSION.equals(muSigOffer.getTradeProtocolVersion())) {
+            throw new MuSigTakeOfferRefusedException(MuSigTakeOfferRefusedException.Reason.PROTOCOL_VERSION_NOT_SUPPORTED,
+                    "The offer uses another MuSig trade protocol version");
+        }
 
         // The taker names its newest usable snapshot; the maker accepts it if it is one of its own two
         // newest (ADR-0007 D5). Without one there is no receiver to pay, so no trade starts.
@@ -752,8 +798,12 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
 
         muSigTrade.getMyself().setAccountPayload(takersAccountPayload);
 
-        checkArgument(findOpenTrade(muSigTrade.getId()).isEmpty(), "A trade with that ID exists already");
-        persistableStore.addTrade(muSigTrade);
+        synchronized (tradeCreationLock) {
+            // The gate may have closed new trades since the check at the start (ADR-0008 D6).
+            verifyNewTradesAllowed();
+            checkArgument(findOpenTrade(muSigTrade.getId()).isEmpty(), "A trade with that ID exists already");
+            persistableStore.addTrade(muSigTrade);
+        }
         persist();
 
         maybeAddPeerToContactList(makerNetworkId.getId(), takerNetworkId.getId());
@@ -838,6 +888,10 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         return persistableStore.findOpenTrade(tradeId);
     }
 
+    private boolean isExistingTrade(String tradeId) {
+        return findProtocol(tradeId).isPresent() || findOpenTrade(tradeId).isPresent();
+    }
+
     public boolean wasOfferAlreadyTaken(MuSigOffer muSigOffer, NetworkId takerNetworkId) {
         return getTrades().stream().anyMatch(trade ->
                 trade.getOffer().getId().equals(muSigOffer.getId()) &&
@@ -895,12 +949,19 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         // validated message trade id.
         synchronized (tradeCreationLock) {
             // Serialize creation and drop a duplicate cleanly instead of racing or throwing. The
-            // check runs before the identity/account lookups so a late removal also drops cleanly.
+            // check runs before the identity/account lookups so a late removal also drops cleanly,
+            // and before the check of newTradesAllowed, so that a duplicate is never reported to the peer.
             // Resuming a persisted INIT trade on a resend is a follow-up.
-            if (findProtocol(tradeId).isPresent() || findOpenTrade(tradeId).isPresent()) {
+            if (isExistingTrade(tradeId)) {
                 log.warn("Dropping a duplicate MuSig take offer request for an existing trade. tradeId={}",
                         StringUtils.sanitizeForLog(tradeId));
                 return Optional.empty();
+            }
+            // The gate may have closed new trades while the request was validated (ADR-0008 D6).
+            if (!newTradesAllowed) {
+                throw new TradeProtocolException(
+                        "The maker has rejected the take offer request because the maker accepts no new trades.",
+                        TradeProtocolFailure.OFFER_NOT_AVAILABLE);
             }
             boolean isBuyer = claimedOffer.getDirection().isBuy();
             // The maker's own identity/account can be gone while the offer is still active; reject
@@ -1041,6 +1102,22 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     private static boolean isMediationSettlementMessage(MuSigTradeMessage message) {
         return message instanceof MuSigMediationResultRejectionMessage ||
                 message instanceof MuSigCustomPayoutPsbtMessage;
+    }
+
+    /**
+     * Waits for a trade registration in progress, so that after this returns with false every new trade is either in
+     * the store or refused.
+     */
+    public void setNewTradesAllowed(boolean newTradesAllowed) {
+        synchronized (tradeCreationLock) {
+            this.newTradesAllowed = newTradesAllowed;
+        }
+    }
+
+    private void verifyNewTradesAllowed() {
+        if (!newTradesAllowed) {
+            throw new MuSigNewTradesNotAllowedException();
+        }
     }
 
     private void verifyTradingNotOnHalt() {

@@ -23,10 +23,13 @@ import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
 import bisq.common.application.DevMode;
+import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.common.market.Market;
 import bisq.common.monetary.Coin;
 import bisq.common.monetary.Fiat;
 import bisq.common.monetary.PriceQuote;
+import bisq.common.mu_sig.MuSigDaemonInfo;
+import bisq.common.mu_sig.MuSigReleasePhase;
 import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
@@ -40,7 +43,6 @@ import bisq.offer.Direction;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.amount.spec.BaseSideRangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
-import bisq.offer.mu_sig.MuSigReleasePhase;
 import bisq.offer.mu_sig.MyMuSigOffersService;
 import bisq.offer.price.spec.FixPriceSpec;
 import bisq.security.keys.KeyGeneration;
@@ -143,6 +145,23 @@ class MuSigTakeOfferRequestValidatorTest {
                                     ((TradeProtocolException) e).getTradeProtocolFailure())
                             .isEqualTo(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH));
         }
+    }
+
+    // INV-0008-14 (maker part): the signed contract version must be this node's version, whatever the unsigned
+    // message version says.
+    @Test
+    void takeRequestWhoseContractPinsAnotherVersionIsRejected() throws GeneralSecurityException, UnresolvableProtobufException {
+        MuSigContract contract = contractOfVersion("3.0.0");
+        String tradeId = TradeId.create(contract.getOffer().getId(), contract.getTaker().getNetworkId().getId(),
+                contract.getTakeOfferDate());
+        SetupTradeMessage_A message = createMessage(contract, TAKER_NETWORK_ID, OFFER_MAKER_NETWORK_ID,
+                sign(contract, TAKER_KEY_PAIR), tradeId, MuSigProtocol.VERSION);
+
+        assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(message))
+                .isInstanceOf(TradeProtocolException.class)
+                .satisfies(e -> org.assertj.core.api.Assertions.assertThat(
+                                ((TradeProtocolException) e).getTradeProtocolFailure())
+                        .isEqualTo(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH));
     }
 
     // INV-0007-03 (validator part): the maker keeps its own copy of an accepted snapshot and refuses
@@ -319,11 +338,11 @@ class MuSigTakeOfferRequestValidatorTest {
         assertOfferRejected(myOffers, message);
     }
 
+    // INV-0008-14 (maker part): the offer's tradeProtocolVersion is excluded from equals and from the hash
+    // (@ExcludeForHash), but the contract pins it (field 11). The maker compares the pinned version with its own offer.
     @Test
-    void embeddedOfferDifferingOnlyInTradeProtocolVersionIsAccepted()
+    void embeddedOfferDifferingOnlyInTradeProtocolVersionIsRejected()
             throws GeneralSecurityException, UnresolvableProtobufException {
-        // tradeProtocolVersion is excluded from both equals and the hash (@ExcludeForHash), so a
-        // peer whose copy carries a different version must still pass the hash-relevant comparison.
         MuSigOffer makersOffer = createOffer(new BaseSideFixedAmountSpec(2_000_000L));
         bisq.offer.protobuf.Offer otherVersionProto = makersOffer.toProto(false).toBuilder()
                 .setTradeProtocolVersion("9.9.9")
@@ -335,8 +354,8 @@ class MuSigTakeOfferRequestValidatorTest {
         MyMuSigOffersService myOffers = org.mockito.Mockito.mock(MyMuSigOffersService.class);
         org.mockito.Mockito.when(myOffers.claimActivatedOffer("test-id")).thenReturn(Optional.of(makersOffer));
 
-        assertThatCode(() -> MuSigTakeOfferRequestValidator.validateOffer(myOffers, message))
-                .doesNotThrowAnyException();
+        assertThat(contract.getTradeProtocolVersion()).isEqualTo("9.9.9");
+        assertOfferRejected(myOffers, message);
     }
 
     @Test
@@ -361,7 +380,7 @@ class MuSigTakeOfferRequestValidatorTest {
         MuSigOffer offer = createOffer(new BaseSideFixedAmountSpec(2_000_000L));
         MuSigContract valid = createContract(offer, 2_000_000L, 10_000_000L, offer.getPriceSpec(),
                 Optional.empty(), Optional.empty());
-        bisq.contract.protobuf.Contract proto = valid.toProto(true);
+        bisq.contract.protobuf.Contract proto = valid.toProto(false);
         bisq.contract.protobuf.Contract mutated = proto.toBuilder()
                 .setTwoPartyContract(proto.getTwoPartyContract().toBuilder()
                         .setTaker(proto.getTwoPartyContract().getTaker().toBuilder()
@@ -369,13 +388,7 @@ class MuSigTakeOfferRequestValidatorTest {
                 .build();
         MuSigContract contract = MuSigContract.fromProto(mutated);
 
-        boolean wasDevMode = DevMode.isDevMode();
-        DevMode.setDevMode(true);
-        try {
-            assertEconomicsRejected(contract, TradeProtocolFailure.OFFER_NOT_AVAILABLE);
-        } finally {
-            DevMode.setDevMode(wasDevMode);
-        }
+        assertEconomicsRejected(contract, TradeProtocolFailure.OFFER_NOT_AVAILABLE, MuSigReleasePhase.DEV, true);
     }
 
     /* ------------------------------------------------------------------ */
@@ -996,7 +1009,7 @@ class MuSigTakeOfferRequestValidatorTest {
     }
 
     @Test
-    void missingDisputeAgentsAreRejectedOutsideDevMode() {
+    void missingDisputeAgentsAreRejectedWithoutDevShortcuts() {
         MuSigOffer offer = createOffer(new BaseSideFixedAmountSpec(2_000_000L));
         MuSigContract contract = createContract(offer, 2_000_000L, 10_000_000L, offer.getPriceSpec(),
                 Optional.empty(), Optional.empty());
@@ -1015,6 +1028,62 @@ class MuSigTakeOfferRequestValidatorTest {
         // The selections agree with the contract, but a production trade without dispute
         // agents would leave mediation and arbitration without a recipient.
         assertEconomicsRejected(contract, TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+    }
+
+    @Test
+    void missingDisputeAgentsAreAcceptedWithDevShortcuts() {
+        assertEconomicsAccepted(contractWithoutDisputeAgents(), MuSigReleasePhase.DEV, true);
+    }
+
+    // INV-0008-11 (maker part): dev mode with a mainnet or unknown daemon gives no dev shortcuts. The regtest case
+    // passes with the same contract, so the refusals come from the dispute agent rule.
+    @Test
+    void devModeWithAMainnetDaemonRejectsAContractWithoutDisputeAgents() {
+        MuSigContract contract = contractWithoutDisputeAgents();
+        boolean wasDevMode = DevMode.isDevMode();
+        DevMode.setDevMode(true);
+        try {
+            assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
+                    settingsService, mediationService, arbitrationService, economicsMessage(contract),
+                    daemon(BitcoinNetwork.MAINNET)))
+                    .isInstanceOf(TradeProtocolException.class)
+                    .satisfies(e -> assertThat(((TradeProtocolException) e).getTradeProtocolFailure())
+                            .isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE));
+            assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
+                    settingsService, mediationService, arbitrationService, economicsMessage(contract),
+                    Optional.empty()))
+                    .isInstanceOf(TradeProtocolException.class)
+                    .satisfies(e -> assertThat(((TradeProtocolException) e).getTradeProtocolFailure())
+                            .isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE));
+            assertThatCode(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
+                    settingsService, mediationService, arbitrationService, economicsMessage(contract),
+                    daemon(BitcoinNetwork.REGTEST)))
+                    .doesNotThrowAnyException();
+        } finally {
+            DevMode.setDevMode(wasDevMode);
+        }
+    }
+
+    private MuSigContract contractWithoutDisputeAgents() {
+        MuSigOffer offer = createOffer(new BaseSideFixedAmountSpec(2_000_000L));
+        MuSigContract contract = createContract(offer, 2_000_000L, 10_000_000L, offer.getPriceSpec(),
+                Optional.empty(), Optional.empty());
+        org.mockito.Mockito.when(mediationService.selectMediator(
+                        org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(Optional.empty());
+        org.mockito.Mockito.when(arbitrationService.selectArbitrator(
+                        org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.any()))
+                .thenReturn(Optional.empty());
+        return contract;
+    }
+
+    private static Optional<MuSigDaemonInfo> daemon(BitcoinNetwork network) {
+        return Optional.of(new MuSigDaemonInfo(network, java.util.Set.of(MuSigProtocol.VERSION)));
     }
 
     private MuSigContract fiatContract(long baseSideAmount, long quoteSideAmount) {
@@ -1074,8 +1143,13 @@ class MuSigTakeOfferRequestValidatorTest {
     }
 
     private void assertEconomicsAccepted(MuSigContract contract, MuSigReleasePhase phase) {
+        assertEconomicsAccepted(contract, phase, false);
+    }
+
+    private void assertEconomicsAccepted(MuSigContract contract, MuSigReleasePhase phase, boolean devShortcutsAllowed) {
         assertThatCode(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
-                settingsService, mediationService, arbitrationService, economicsMessage(contract), phase))
+                settingsService, mediationService, arbitrationService, economicsMessage(contract), phase,
+                devShortcutsAllowed))
                 .doesNotThrowAnyException();
     }
 
@@ -1086,8 +1160,16 @@ class MuSigTakeOfferRequestValidatorTest {
     private void assertEconomicsRejected(MuSigContract contract,
                                          TradeProtocolFailure expectedFailure,
                                          MuSigReleasePhase phase) {
+        assertEconomicsRejected(contract, expectedFailure, phase, false);
+    }
+
+    private void assertEconomicsRejected(MuSigContract contract,
+                                         TradeProtocolFailure expectedFailure,
+                                         MuSigReleasePhase phase,
+                                         boolean devShortcutsAllowed) {
         assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
-                settingsService, mediationService, arbitrationService, economicsMessage(contract), phase))
+                settingsService, mediationService, arbitrationService, economicsMessage(contract), phase,
+                devShortcutsAllowed))
                 .isInstanceOf(TradeProtocolException.class)
                 .satisfies(e -> org.assertj.core.api.Assertions.assertThat(
                                 ((TradeProtocolException) e).getTradeProtocolFailure())
@@ -1189,6 +1271,16 @@ class MuSigTakeOfferRequestValidatorTest {
                 new byte[32]);
     }
 
+    private static MuSigContract contractOfVersion(String version) throws UnresolvableProtobufException {
+        bisq.contract.protobuf.Contract proto = createContract().toProto(false);
+        return MuSigContract.fromProto(proto.toBuilder()
+                .setOffer(proto.getOffer().toBuilder().setTradeProtocolVersion(version))
+                .setTwoPartyContract(proto.getTwoPartyContract().toBuilder()
+                        .setMuSigContract(proto.getTwoPartyContract().getMuSigContract().toBuilder()
+                                .setTradeProtocolVersion(version)))
+                .build());
+    }
+
     private static MuSigOffer createOffer(bisq.offer.amount.spec.AmountSpec amountSpec) {
         return createOffer(amountSpec, PriceQuote.fromFiatPrice(50_000, "USD"));
     }
@@ -1206,7 +1298,7 @@ class MuSigTakeOfferRequestValidatorTest {
                 new FixPriceSpec(price),
                 List.of(nonBtcPaymentMethodSpec.getPaymentMethod()),
                 List.of(new bisq.offer.options.CollateralOption(0.25, 0.25)),
-                "1.0.0");
+                MuSigProtocol.VERSION);
     }
 
     private static NetworkId createNetworkId(String keyIdSuffix, int port, KeyPair keyPair) {

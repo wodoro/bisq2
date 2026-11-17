@@ -15,7 +15,7 @@
  * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
  */
 
-package bisq.offer.mu_sig;
+package bisq.common.mu_sig;
 
 import bisq.common.application.DevMode;
 import org.junit.jupiter.api.Test;

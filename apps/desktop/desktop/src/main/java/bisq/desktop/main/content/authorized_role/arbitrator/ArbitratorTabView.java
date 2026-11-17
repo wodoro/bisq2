@@ -17,7 +17,7 @@
 
 package bisq.desktop.main.content.authorized_role.arbitrator;
 
-import bisq.common.application.DevMode;
+import bisq.common.mu_sig.MuSigActivation;
 import bisq.desktop.common.Styles;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.view.Controller;
@@ -44,7 +44,7 @@ public class ArbitratorTabView extends TabView<ArbitratorTabModel, ArbitratorTab
 
         Styles styles = new Styles("bisq-text-grey-9", "bisq-text-white", "bisq-text-green", "bisq-text-grey-9");
 
-        if (DevMode.isDevMode()) {
+        if (MuSigActivation.disputeAgentServicesEnabled()) {
             addTab(Res.get("navigation.muSig"),
                     NavigationTarget.MU_SIG_ARBITRATOR,
                     styles);

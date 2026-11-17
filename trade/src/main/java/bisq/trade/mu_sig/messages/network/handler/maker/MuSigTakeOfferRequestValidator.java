@@ -23,13 +23,15 @@ import bisq.bonded_roles.market_price.MarketPrice;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.burningman.mu_sig.BurningmanSnapshot;
 import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
-import bisq.common.application.DevMode;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
 import bisq.common.monetary.Coin;
 import bisq.common.monetary.Fiat;
 import bisq.common.monetary.Monetary;
 import bisq.common.monetary.PriceQuote;
+import bisq.common.mu_sig.MuSigActivation;
+import bisq.common.mu_sig.MuSigDaemonInfo;
+import bisq.common.mu_sig.MuSigReleasePhase;
 import bisq.common.util.StringUtils;
 import bisq.contract.ContractService;
 import bisq.contract.ContractSignatureData;
@@ -40,7 +42,6 @@ import bisq.network.identity.NetworkId;
 import bisq.offer.amount.spec.AmountSpecUtil;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigOfferPolicy;
-import bisq.offer.mu_sig.MuSigReleasePhase;
 import bisq.offer.mu_sig.MuSigTradeAmountLimitsPolicy;
 import bisq.offer.mu_sig.MyMuSigOffersService;
 import bisq.offer.price.PriceUtil;
@@ -90,9 +91,14 @@ public final class MuSigTakeOfferRequestValidator {
      * take request of another version is refused before any trade or musigd call (INV-0007-09).
      */
     public static void validateProtocolVersion(SetupTradeMessage_A message) {
-        if (!MuSigProtocol.VERSION.equals(message.getProtocolVersion())) {
-            log.warn("Rejecting the MuSig take offer request before trade creation: protocol version {} is not {}",
-                    StringUtils.sanitizeForLog(message.getProtocolVersion()), MuSigProtocol.VERSION);
+        // The message version is not signed; the contract version is (ADR-0008 D5). Both must be this version.
+        String contractVersion = message.getContract().getTradeProtocolVersion();
+        if (!MuSigProtocol.VERSION.equals(message.getProtocolVersion()) || !MuSigProtocol.VERSION.equals(contractVersion)) {
+            log.warn("Rejecting the MuSig take offer request before trade creation: protocol version {} or contract " +
+                            "version {} is not {}",
+                    StringUtils.sanitizeForLog(message.getProtocolVersion()),
+                    StringUtils.sanitizeForLog(contractVersion),
+                    MuSigProtocol.VERSION);
             throw new TradeProtocolException(
                     "The maker has rejected the take offer request because it uses another MuSig protocol version.",
                     TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH);
@@ -187,6 +193,11 @@ public final class MuSigTakeOfferRequestValidator {
             throw reject("The embedded offer differs from the maker's own offer in a hash-relevant field. offerId="
                     + StringUtils.sanitizeForLog(embeddedOffer.getId()));
         }
+        // Offer.equals and the hash form exclude the version; the contract pins it, so compare it with the own offer.
+        if (!myOffer.get().getTradeProtocolVersion().equals(message.getContract().getTradeProtocolVersion())) {
+            throw reject("The contract's trade protocol version differs from the maker's own offer. offerId="
+                    + StringUtils.sanitizeForLog(embeddedOffer.getId()));
+        }
         // Contract.verify only checks the date, so pin the taker-authored discriminators.
         MuSigContract contract = message.getContract();
         if (contract.getProtocolType() != TradeProtocolType.MU_SIG) {
@@ -203,9 +214,10 @@ public final class MuSigTakeOfferRequestValidator {
                                          SettingsService settingsService,
                                          MuSigTraderMediationService mediationService,
                                          MuSigTraderArbitrationService arbitrationService,
-                                         SetupTradeMessage_A message) {
+                                         SetupTradeMessage_A message,
+                                         Optional<MuSigDaemonInfo> daemonInfo) {
         validateEconomics(marketPriceService, settingsService, mediationService, arbitrationService, message,
-                MuSigReleasePhase.current());
+                MuSigReleasePhase.current(), MuSigActivation.devShortcutsAllowed(daemonInfo));
     }
 
     static void validateEconomics(MarketPriceService marketPriceService,
@@ -213,7 +225,8 @@ public final class MuSigTakeOfferRequestValidator {
                                   MuSigTraderMediationService mediationService,
                                   MuSigTraderArbitrationService arbitrationService,
                                   SetupTradeMessage_A message,
-                                  MuSigReleasePhase phase) {
+                                  MuSigReleasePhase phase,
+                                  boolean devShortcutsAllowed) {
         MuSigContract contract = message.getContract();
         MuSigOffer offer = contract.getOffer();
         Market market = offer.getMarket();
@@ -248,7 +261,7 @@ public final class MuSigTakeOfferRequestValidator {
         validatePriceTolerance(marketPriceService, settingsService, offer, specIsBaseSide, baseSideAmount, quoteSideAmount);
         validateUsdLimits(marketPriceService, contract, market, baseSideAmount, quoteSideAmount, phase);
         validateDepositParams(contract);
-        validateDisputeAgents(mediationService, arbitrationService, contract, offer);
+        validateDisputeAgents(mediationService, arbitrationService, contract, offer, devShortcutsAllowed);
     }
 
     // Returns whether the spec pins the base side, so the tolerance check knows which side is derived.
@@ -448,9 +461,10 @@ public final class MuSigTakeOfferRequestValidator {
     private static void validateDisputeAgents(MuSigTraderMediationService mediationService,
                                               MuSigTraderArbitrationService arbitrationService,
                                               MuSigContract contract,
-                                              MuSigOffer offer) {
-        if (!DevMode.isDevMode() && (contract.getMediator().isEmpty() || contract.getArbitrator().isEmpty())) {
-            // The taker's own creation path rejects missing dispute agents outside dev mode;
+                                              MuSigOffer offer,
+                                              boolean devShortcutsAllowed) {
+        if (!devShortcutsAllowed && (contract.getMediator().isEmpty() || contract.getArbitrator().isEmpty())) {
+            // The taker's own creation path rejects missing dispute agents without the dev shortcuts;
             // the maker enforces the same invariant, else a crafted contract could create a
             // trade whose mediation and arbitration requests have no recipient.
             throw reject("The contract names no mediator or no arbitrator");

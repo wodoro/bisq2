@@ -15,14 +15,14 @@
  * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
  */
 
-package bisq.offer.mu_sig;
+package bisq.common.mu_sig;
 
 import bisq.common.application.DevMode;
 
 /**
  * The release phase of the MuSig trade protocol (ADR-0008 D5). The phase a release ships with is a
  * constant in code, so only a release changes it. It selects the trade limits, the allowed markets
- * and the allowed deposit fractions. Activation (whether MuSig runs at all) is decided elsewhere.
+ * and the allowed deposit fractions. Whether MuSig runs at all is decided by {@link MuSigActivation}.
  */
 public enum MuSigReleasePhase {
     /**
@@ -40,9 +40,9 @@ public enum MuSigReleasePhase {
      * DEV in dev mode, otherwise the release phase. A build that activates MuSig outside dev mode
      * therefore runs with the BETA limits unless a release changes RELEASE (fail closed). Dev mode
      * is set at startup, after this class is loaded, so callers read the phase at each use.
-     * TradeService maps the same flag to the regtest network. Both readers must move together when
-     * WP-16 replaces dev mode by the activation phase and the network the daemon reports; a mainnet
-     * daemon must never run with the DEV phase.
+     * MuSigActivation makes MuSig unavailable in dev mode when the daemon reports mainnet or is
+     * unknown, so the DEV limits reach no mainnet trade once musigd reports its network. Until then
+     * dev mode assumes a regtest daemon (MuSigDaemonInfo.untilReported).
      */
     public static MuSigReleasePhase current() {
         return DevMode.isDevMode() ? DEV : RELEASE;
