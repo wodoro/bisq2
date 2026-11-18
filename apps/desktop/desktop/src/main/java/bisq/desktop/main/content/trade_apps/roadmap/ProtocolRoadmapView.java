@@ -53,7 +53,7 @@ public class ProtocolRoadmapView extends View<VBox, ProtocolRoadmapModel, Protoc
         Label releaseHeadline = new Label(Res.get("tradeApps.release"));
         releaseHeadline.getStyleClass().addAll("font-size-16", "font-light");
 
-        Label release = new Label(Res.get("tradeApps." + name + ".release"));
+        Label release = new Label(model.getRelease());
         release.setWrapText(true);
         release.getStyleClass().addAll("font-size-12", "font-light");
 

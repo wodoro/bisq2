@@ -146,4 +146,9 @@ public class MuSigPaymentMethodChipButton extends StackPane {
     public void setToggleGroup(ToggleGroup value) {
         chipButton.setToggleGroup(value);
     }
+
+    // The inner chip handles the mouse, not this wrapper
+    Node chipAction() {
+        return chipButton;
+    }
 }

@@ -104,6 +104,14 @@ the open activation decision (PM-01) for the maintainers.
     are not checked against the pinned version, and the daemon does not receive it (`InitTrade` of ADR-0009 D3). Both
     are needed once a node supports more than one version (ADR-0008 D5, INV-0008-14).
 
+## Trade protocols page
+
+22. The MuSig card on the trade protocols page says "Coming soon" only while MuSig does not run on the node (available
+    or winding down). It names a release date only from `MuSigActivation.ACTIVATION_DATE`, and none while the date is
+    not set. The MuSig protocol page names no quarter. Its release text comes from the same date: without one it says
+    that no release has enabled MuSig trading yet, with one it names that date. The page text uses its own i18n keys,
+    so a locale without a translation of them shows the English text, never an older estimate.
+
 ## Daemon info until musigd reports it
 
 The node asks musigd `GetInfo` (ADR-0009 D5) every 10 seconds, independent of the MuSig trade service, and evaluates

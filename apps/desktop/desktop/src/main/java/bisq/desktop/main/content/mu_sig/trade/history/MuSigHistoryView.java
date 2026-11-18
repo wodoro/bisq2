@@ -18,6 +18,7 @@
 package bisq.desktop.main.content.mu_sig.trade.history;
 
 import bisq.desktop.common.view.View;
+import bisq.i18n.Res;
 import javafx.geometry.Insets;
 import javafx.scene.control.Label;
 import javafx.scene.layout.VBox;
@@ -29,8 +30,15 @@ public class MuSigHistoryView extends View<VBox, MuSigHistoryModel, MuSigHistory
     public MuSigHistoryView(MuSigHistoryModel model, MuSigHistoryController controller) {
         super(new VBox(), model, controller);
 
+        // The trade history is not implemented yet; the tab showed the class name of this view
+        Label headline = new Label(Res.get("muSig.trade.history.headline"));
+        headline.getStyleClass().add("bisq-easy-container-headline");
+        Label notAvailable = new Label(Res.get("muSig.trade.history.notAvailable"));
+        notAvailable.setWrapText(true);
+        notAvailable.getStyleClass().addAll("normal-text", "text-fill-grey-dimmed");
+
         VBox contentBox = new VBox(20);
-        contentBox.getChildren().addAll(new Label(this.getClass().getSimpleName()));
+        contentBox.getChildren().addAll(headline, notAvailable);
         contentBox.getStyleClass().add("bisq-common-bg");
         root.getChildren().add(contentBox);
         root.setPadding(new Insets(0, 40, 500, 40));

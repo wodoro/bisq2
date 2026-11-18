@@ -362,7 +362,7 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
         latestTxsTableView.getColumns().add(new BisqTableColumn.Builder<WalletTxListItem>()
                 .title(Res.get("wallet.txs.date"))
                 .left()
-                .minWidth(100)
+                .minWidth(140)
                 .valueSupplier(WalletTxListItem::getDateTimeString)
                 .build());
 
@@ -382,20 +382,20 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
 
         latestTxsTableView.getColumns().add(new BisqTableColumn.Builder<WalletTxListItem>()
                 .title(Res.get("wallet.txs.txId"))
-                .minWidth(280)
+                .minWidth(200)
                 .left()
                 .valueSupplier(WalletTxListItem::getTxId)
                 .build());
 
         latestTxsTableView.getColumns().add(new BisqTableColumn.Builder<WalletTxListItem>()
                 .title(Res.get("wallet.txs.amount"))
-                .minWidth(70)
+                .minWidth(120)
                 .valueSupplier(WalletTxListItem::getAmountAsString)
                 .build());
 
         latestTxsTableView.getColumns().add(new BisqTableColumn.Builder<WalletTxListItem>()
                 .title(Res.get("wallet.txs.confirmations"))
-                .minWidth(70)
+                .minWidth(120)
                 .valueSupplier(WalletTxListItem::getNumConfirmationsAsString)
                 .right()
                 .build());
@@ -418,14 +418,14 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
 
         fundsTableView.getColumns().add(new BisqTableColumn.Builder<WalletAddressBalanceListItem>()
                 .title(Res.get("wallet.funds.confirmations"))
-                .minWidth(70)
+                .minWidth(120)
                 .valueSupplier(WalletAddressBalanceListItem::getNumConfirmationsAsString)
                 .right()
                 .build());
 
         fundsTableView.getColumns().add(new BisqTableColumn.Builder<WalletAddressBalanceListItem>()
                 .title(Res.get("wallet.funds.amount"))
-                .minWidth(70)
+                .minWidth(120)
                 .valueSupplier(WalletAddressBalanceListItem::getAmountAsString)
                 .build());
     }

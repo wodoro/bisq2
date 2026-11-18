@@ -72,6 +72,14 @@ Keep selector metadata in the harness app, not in production view constructors.
 
 Do not add public view getters, annotations, `DesktopAutomationMetadata` calls in production source, or selectors for decorative/recycled/text-only nodes.
 
+### Binder order, state nodes and popups
+
+- `DesktopAutomationViewObserver` binds a view with the first registered binder whose view type matches, once per attach. Register specific binders before generic ones. `TabViewAutomationBinder` (scope `<view-kebab>-tabs`, one id per tab from its `NavigationTarget`) matches every `TabView` and is registered last; a `TabView` with its own binder (for example `WalletAutomationBinder`) calls it for its tabs. `DesktopAutomationViewObserverRegistrationTest` checks the order.
+- Nodes that a view builds later, for example per state inside a subscription, get `Optional<Node>` accessors. The binder binds what exists at attach; a scenario navigates away and back after the state changed.
+- Popups and overlays that are not Views (for example `RestoreWalletPopup`) get a `DesktopAutomationWindowBinder`, registered in `DesktopAutomationWindowObserver`, which runs for every newly shown window. i18n is not on the harness compile classpath, so such a binder matches the window by its structure. Guard that structure with a test in the desktop module, which is in the gate (see `RestoreWalletPopupLayoutTest`).
+- A binder in another package reaches a package-private accessor through a small public class of the harness module in the accessor's package (for example `MuSigPaymentMethodChipButtonAutomation`). This is the only public helper allowed, and only in the harness module.
+- A screenshot or a key press without selector goes to the window shown last. Tooltips, context menus and combo box lists (`PopupWindow`) are never chosen while another window shows.
+
 ## Local Interaction Loop
 
 Use the harness after UI changes:

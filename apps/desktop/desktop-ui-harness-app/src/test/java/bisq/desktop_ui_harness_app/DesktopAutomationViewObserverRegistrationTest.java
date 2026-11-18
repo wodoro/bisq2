@@ -1,0 +1,124 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package bisq.desktop_ui_harness_app;
+
+import bisq.desktop.common.view.TabViewAutomationBinder;
+import bisq.desktop.common.view.ViewTestSupport;
+import bisq.desktop.main.content.chat.message_container.ChatMessageContainerAutomationBinder;
+import bisq.desktop.main.content.mu_sig.MuSigController;
+import bisq.desktop.main.content.mu_sig.MuSigModel;
+import bisq.desktop.main.content.mu_sig.MuSigView;
+import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.MuSigCreateOfferAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.price.MuSigCreateOfferPriceAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.direction_and_market.MuSigCreateOfferDirectionAndMarketAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.payment.MuSigCreateOfferPaymentAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.listing.MuSigOfferbookAutomationBinder;
+import bisq.desktop.main.content.trade_apps.overview.TradeOverviewAutomationBinder;
+import bisq.desktop.main.content.user.accounts.fiat_accounts.FiatPaymentAccountsAutomationBinder;
+import bisq.desktop.main.content.user.accounts.fiat_accounts.create.CreatePaymentAccountAutomationBinder;
+import bisq.desktop.main.content.user.accounts.fiat_accounts.create.data.form.ZelleFormAutomationBinder;
+import bisq.desktop.main.content.user.accounts.fiat_accounts.create.payment_method.PaymentMethodSelectionAutomationBinder;
+import bisq.desktop.main.content.user.accounts.fiat_accounts.create.summary.PaymentSummaryAutomationBinder;
+import bisq.desktop.main.content.wallet.RestoreWalletPopupAutomationBinder;
+import bisq.desktop.main.content.wallet.WalletAutomationBinder;
+import bisq.desktop.main.content.wallet.WalletController;
+import bisq.desktop.main.content.wallet.WalletModel;
+import bisq.desktop.main.content.wallet.WalletView;
+import bisq.desktop.main.content.wallet.setup_wallet_wizard.SetupWalletWizardAutomationBinder;
+import bisq.desktop.main.content.wallet.setup_wallet_wizard.protect.SetupWalletWizardProtectAutomationBinder;
+import bisq.desktop.main.content.wallet.setup_wallet_wizard.verify.SetupWalletWizardVerifyAutomationBinder;
+import bisq.desktop.main.left.LeftNavAutomationBinder;
+import bisq.desktop.overlay.onboarding.create_profile.CreateProfileAutomationBinder;
+import bisq.desktop.overlay.onboarding.welcome.WelcomeAutomationBinder;
+import bisq.desktop.overlay.tac.TacAutomationBinder;
+import bisq.desktop.overlay.tac.legal_terms.TacLegalTermsAutomationBinder;
+import bisq.desktop.overlay.tac.risk_ack.TacRiskAckAutomationBinder;
+import bisq.desktop.splash.SplashAutomationBinder;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class DesktopAutomationViewObserverRegistrationTest extends DesktopAutomationBinderTestSupport {
+    @Test
+    void theDefaultObserverBindsTheTabsOfATabViewWithoutABinderOfItsOwn() {
+        MuSigModel model = new MuSigModel();
+        MuSigView view = new MuSigView(model, ViewTestSupport.mockTabController(MuSigController.class, model));
+
+        new DesktopAutomationViewObserver().onViewAttached(view);
+
+        assertId(model.getTabButtons().get(0), "mu-sig-dashboard");
+    }
+
+    @Test
+    void aTabViewWithItsOwnBinderIsBoundByThatBinderBeforeTheGenericOne() {
+        WalletModel model = new WalletModel();
+        WalletView view = new WalletView(model, ViewTestSupport.mockTabController(WalletController.class, model));
+
+        new DesktopAutomationViewObserver().onViewAttached(view);
+
+        assertScope(view.getRoot(), "wallet");
+        assertId(model.getTabButtons().get(0), "wallet-dashboard");
+    }
+
+    // Each binder test calls its binder directly, so only this test notices a binder dropped from the list, for
+    // example in a merge
+    @Test
+    void everyViewBinderIsRegisteredOnceWithTheGenericTabBinderLast() {
+        List<Class<?>> registered = DesktopAutomationViewObserver.defaultBinders().stream()
+                .<Class<?>>map(Object::getClass)
+                .toList();
+
+        assertThat(registered)
+                .doesNotHaveDuplicates()
+                .containsExactlyInAnyOrder(
+                        ChatMessageContainerAutomationBinder.class,
+                        CreatePaymentAccountAutomationBinder.class,
+                        CreateProfileAutomationBinder.class,
+                        FiatPaymentAccountsAutomationBinder.class,
+                        LeftNavAutomationBinder.class,
+                        MuSigCreateOfferAutomationBinder.class,
+                        MuSigCreateOfferDirectionAndMarketAutomationBinder.class,
+                        MuSigCreateOfferPaymentAutomationBinder.class,
+                        MuSigCreateOfferPriceAutomationBinder.class,
+                        MuSigOfferbookAutomationBinder.class,
+                        PaymentMethodSelectionAutomationBinder.class,
+                        PaymentSummaryAutomationBinder.class,
+                        SetupWalletWizardAutomationBinder.class,
+                        SetupWalletWizardProtectAutomationBinder.class,
+                        SetupWalletWizardVerifyAutomationBinder.class,
+                        SplashAutomationBinder.class,
+                        TabViewAutomationBinder.class,
+                        TacAutomationBinder.class,
+                        TacLegalTermsAutomationBinder.class,
+                        TacRiskAckAutomationBinder.class,
+                        TradeOverviewAutomationBinder.class,
+                        WalletAutomationBinder.class,
+                        WelcomeAutomationBinder.class,
+                        ZelleFormAutomationBinder.class);
+        assertThat(registered.get(registered.size() - 1)).isEqualTo(TabViewAutomationBinder.class);
+    }
+
+    @Test
+    void theRestorePopupBinderIsOfferedEveryNewWindow() {
+        assertThat(DesktopAutomationWindowObserver.defaultBinders())
+                .singleElement()
+                .isInstanceOf(RestoreWalletPopupAutomationBinder.class);
+    }
+}

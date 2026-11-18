@@ -24,6 +24,7 @@ import bisq.common.market.Market;
 import bisq.common.monetary.Coin;
 import bisq.common.monetary.Monetary;
 import bisq.common.monetary.PriceQuote;
+import bisq.desktop.main.content.mu_sig.MuSigTradeFeeDisplay;
 import bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsRecords.Amount;
 import bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsRecords.FixAtMarketPriceDetails;
 import bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsRecords.FixPriceDetails;
@@ -44,6 +45,7 @@ import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.amount.spec.FixedAmountSpec;
 import bisq.offer.amount.spec.RangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigTradeFee;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.PriceUtil;
@@ -54,6 +56,7 @@ import bisq.offer.price.spec.PriceSpec;
 import bisq.presentation.formatters.AmountFormatter;
 import bisq.presentation.formatters.PercentageFormatter;
 import bisq.presentation.formatters.PriceFormatter;
+import com.google.common.annotations.VisibleForTesting;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Optional;
@@ -112,6 +115,50 @@ class MuSigOfferDetailsHelper {
                     .map(FixedAmount::new);
             default -> throw new IllegalStateException("Unexpected amounts type: " + offerAmounts);
         };
+    }
+
+    //
+    // Trade fee
+    //
+
+    // The viewer made an own offer and pays the maker fee; any other offer the viewer would take and pay the taker
+    // fee. The text names the role next to the value.
+    static String formatTradeFeeLine(MuSigOffer offer, Optional<OfferAmounts> offerAmounts, boolean isMyOffer) {
+        return formatTradeFeeLine(offer, offerAmounts, isMyOffer, MuSigTradeFee.SCHEDULE);
+    }
+
+    @VisibleForTesting
+    static String formatTradeFeeLine(MuSigOffer offer, Optional<OfferAmounts> offerAmounts, boolean isMyOffer,
+                                     MuSigTradeFee.Schedule schedule) {
+        String tradeFee = formatTradeFee(offer, offerAmounts, isMyOffer, schedule);
+        return Res.get(isMyOffer ? "muSig.offer.details.tradeFee.maker" : "muSig.offer.details.tradeFee.taker",
+                tradeFee);
+    }
+
+    // The trade fee of the viewer's role, from the rule the DepositTx pays. N/A for a market without a
+    // Bitcoin leg or for amounts the fee rule refuses.
+    static String formatTradeFee(MuSigOffer offer, Optional<OfferAmounts> offerAmounts, boolean isMaker,
+                                 MuSigTradeFee.Schedule schedule) {
+        return offerAmounts
+                .flatMap(amounts -> findBtcSideAmount(offer.getMarket(), amounts))
+                .map(amount -> switch (amount) {
+                    case FixedAmount a ->
+                            MuSigTradeFeeDisplay.formatFee(offer, a.amount().getValue(), isMaker, schedule);
+                    case RangeAmount a -> MuSigTradeFeeDisplay.formatFeeRange(offer,
+                            a.minAmount().getValue(), a.maxAmount().getValue(), isMaker, schedule);
+                    default -> throw new IllegalStateException("Unexpected amount type: " + amount);
+                })
+                .orElseGet(() -> Res.get("data.na"));
+    }
+
+    static Optional<Amount> findBtcSideAmount(Market market, OfferAmounts offerAmounts) {
+        Amount btcSide = market.isBaseCurrencyBitcoin() ? offerAmounts.baseSide() : offerAmounts.quoteSide();
+        String code = switch (btcSide) {
+            case FixedAmount a -> a.amount().getCode();
+            case RangeAmount a -> a.maxAmount().getCode();
+            default -> throw new IllegalStateException("Unexpected amount type: " + btcSide);
+        };
+        return Asset.isBtc(code) ? Optional.of(btcSide) : Optional.empty();
     }
 
     // From bisq.offer.amount.OfferAmountFormatter#formatDepositAmountAsBTC(Monetary)

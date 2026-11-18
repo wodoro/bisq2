@@ -31,6 +31,8 @@ public class TradeOverviewModel implements Model {
     private final ObservableList<ProtocolListItem> mainProtocols;
     private final ObservableList<ProtocolListItem> moreProtocols;
     private final BooleanProperty isMuSigActivated= new SimpleBooleanProperty();
+    // MuSig runs on this node (available, or winding down while open trades finish)
+    private final BooleanProperty muSigRuns = new SimpleBooleanProperty();
 
     public TradeOverviewModel(List<ProtocolListItem> mainProtocols, List<ProtocolListItem> moreProtocols) {
         this.mainProtocols = FXCollections.observableArrayList(mainProtocols);

@@ -20,16 +20,20 @@ package bisq.desktop.main.content.trade_apps.overview;
 import bisq.account.protocol_type.TradeProtocolType;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.common.data.Pair;
+import bisq.common.mu_sig.MuSigActivation;
 import bisq.common.observable.Pin;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.observable.FxBindings;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.Navigation;
 import bisq.desktop.main.content.trade_apps.more.MoreProtocolsController;
+import bisq.mu_sig.MuSigService;
+import bisq.presentation.formatters.DateFormatter;
 import bisq.settings.SettingsService;
 import lombok.Getter;
 
 import java.util.List;
+import java.util.Optional;
 
 public class TradeOverviewController implements Controller {
     @Getter
@@ -37,10 +41,12 @@ public class TradeOverviewController implements Controller {
     @Getter
     private final TradeOverviewModel model;
     private final SettingsService settingsService;
-    private Pin isMuSigActivatedPin;
+    private final MuSigService muSigService;
+    private Pin isMuSigActivatedPin, muSigRunsPin;
 
     public TradeOverviewController(ServiceProvider serviceProvider) {
         settingsService = serviceProvider.getSettingsService();
+        muSigService = serviceProvider.getMuSigService();
 
         this.model = new TradeOverviewModel(getMainProtocols(), getMoreProtocols());
         this.view = new TradeOverviewView(model, this);
@@ -52,11 +58,14 @@ public class TradeOverviewController implements Controller {
         // the switch is off, and the user must be able to switch it on again.
         isMuSigActivatedPin = FxBindings.bind(model.getIsMuSigActivated())
                 .to(settingsService.getMuSigActivated());
+        muSigRunsPin = FxBindings.bind(model.getMuSigRuns())
+                .to(muSigService.getMuSigActivated());
     }
 
     @Override
     public void onDeactivate() {
         isMuSigActivatedPin.unbind();
+        muSigRunsPin.unbind();
     }
 
     void onSelect(ProtocolListItem protocolListItem) {
@@ -87,7 +96,7 @@ public class TradeOverviewController implements Controller {
                 NavigationTarget.MU_SIG_PROTOCOL,
                 TradeProtocolType.MU_SIG,
                 new Pair<>(10000L, 700000L),
-                "Q1/26"
+                muSigReleaseDate(MuSigActivation.ACTIVATION_DATE)
         );
         ProtocolListItem submarine = new ProtocolListItem(TradeAppsAttributes.Type.SUBMARINE,
                 NavigationTarget.SUBMARINE,
@@ -105,6 +114,11 @@ public class TradeOverviewController implements Controller {
                 muSig,
                 submarine,
                 liquidFiat);
+    }
+
+    // The release names the activation date, the only date that switches MuSig on; without one the card names none
+    static String muSigReleaseDate(Optional<Long> activationDate) {
+        return activationDate.map(DateFormatter::formatDate).orElse("");
     }
 
     private List<ProtocolListItem> getMoreProtocols() {

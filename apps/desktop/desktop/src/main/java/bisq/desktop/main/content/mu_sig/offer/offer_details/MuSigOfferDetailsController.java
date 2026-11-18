@@ -27,6 +27,7 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.view.InitWithDataController;
 import bisq.desktop.overlay.OverlayController;
 import bisq.i18n.Res;
+import bisq.identity.IdentityService;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.PriceUtil;
@@ -46,6 +47,7 @@ import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDet
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.formatDepositAmountAsBTC;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.formatFixedOfferAmounts;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.formatRangeOfferAmounts;
+import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.formatTradeFeeLine;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.getOfferAmounts;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.getPriceDetails;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsRecords.Amount;
@@ -80,9 +82,11 @@ public class MuSigOfferDetailsController implements InitWithDataController<MuSig
     private final MuSigOfferDetailsView view;
     private final MuSigOfferDetailsModel model;
     private final MarketPriceService marketPriceService;
+    private final IdentityService identityService;
 
     public MuSigOfferDetailsController(ServiceProvider serviceProvider) {
         marketPriceService = serviceProvider.getBondedRolesService().getMarketPriceService();
+        identityService = serviceProvider.getIdentityService();
         model = new MuSigOfferDetailsModel();
         view = new MuSigOfferDetailsView(model, this);
     }
@@ -183,8 +187,9 @@ public class MuSigOfferDetailsController implements InitWithDataController<MuSig
             }
         }
 
-        // TODO: dummy value for now until we have real fee calculation implemented
-        model.setFee(Res.get("muSig.offer.details.fee"));
+        // Same test as MuSigOfferListItem: an offer of one of the viewer's identities is the viewer's own offer
+        boolean isMyOffer = identityService.findActiveIdentity(muSigOffer.getMakerNetworkId()).isPresent();
+        model.setFee(formatTradeFeeLine(muSigOffer, offerAmounts, isMyOffer));
 
         model.setId(muSigOffer.getId());
         model.setDate(DateFormatter.formatDateTime(muSigOffer.getDate()));

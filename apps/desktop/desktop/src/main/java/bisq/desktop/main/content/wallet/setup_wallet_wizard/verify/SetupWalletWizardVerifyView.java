@@ -26,6 +26,7 @@ import bisq.i18n.Res;
 import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.layout.HBox;
@@ -37,6 +38,7 @@ import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
 import java.util.Arrays;
+import java.util.List;
 
 @Slf4j
 public class SetupWalletWizardVerifyView extends View<StackPane, SetupWalletWizardVerifyModel, SetupWalletWizardVerifyController> {
@@ -202,5 +204,17 @@ public class SetupWalletWizardVerifyView extends View<StackPane, SetupWalletWiza
             controller.onGoToNextQuestion();
             Transitions.slideInRight(content, 450, () -> {});
         }, false);
+    }
+
+    List<Node> answerActions() {
+        return List.of(answerButtons);
+    }
+
+    Node wrongWordGoBackAction() {
+        return wrongWordGoBackButton;
+    }
+
+    Node successNextAction() {
+        return createWalletSuccessButton;
     }
 }

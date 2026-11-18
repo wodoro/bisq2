@@ -27,6 +27,7 @@ import bisq.desktop.main.content.settings.SettingsViewUtils;
 import bisq.i18n.Res;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.layout.HBox;
@@ -204,5 +205,13 @@ public class FiatPaymentAccountsView extends View<VBox, FiatPaymentAccountsModel
         deletedButton.setOnAction(null);
         importBisq1AccountDataButton.setOnAction(null);
         saveUserDefinedFiatAccountButton.setOnAction(null);
+    }
+
+    Node createFirstAccountAction() {
+        return createButtonNoAccounts;
+    }
+
+    Node createAnotherAccountAction() {
+        return createButtonWithAccounts;
     }
 }

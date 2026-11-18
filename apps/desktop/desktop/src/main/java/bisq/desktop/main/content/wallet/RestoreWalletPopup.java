@@ -44,6 +44,7 @@ public final class RestoreWalletPopup {
     private final MaterialPasswordField confirmPasswordField;
     private final Label errorLabel;
     private final Label progressLabel;
+    private final VBox content;
     private final RestorePopup popup;
     private final RestoreWalletFlow flow;
 
@@ -63,7 +64,8 @@ public final class RestoreWalletPopup {
         progressLabel.setWrapText(true);
         progressLabel.setVisible(false);
         progressLabel.setManaged(false);
-        VBox content = new VBox(10, infoLabel, seedWordsArea, passwordField, confirmPasswordField, progressLabel,
+        // The UI harness recognizes this form by its direct children: one text area and two password fields
+        content = new VBox(10, infoLabel, seedWordsArea, passwordField, confirmPasswordField, progressLabel,
                 errorLabel);
         content.setMaxWidth(600);
         // An error is about the input the user saw; editing it makes the text stale
@@ -106,6 +108,8 @@ public final class RestoreWalletPopup {
                         new Popup().information(text).show();
                     }
                 });
+        // The UI harness binds "restore" to the default button of this window (the action button) and "cancel" to
+        // the other button in the same row (the close button); a third button in that row needs a binder change
         popup.headline(Res.get("wallet.restore.headline"))
                 .content(content)
                 .actionButtonText(Res.get("wallet.restore.button"))
@@ -122,6 +126,10 @@ public final class RestoreWalletPopup {
         flow.onOpened();
         popup.show();
         seedWordsArea.requestFocus();
+    }
+
+    VBox content() {
+        return content;
     }
 
     // Only the text input of a password field: ENTER on its reveal button keeps the button's action
@@ -149,8 +157,14 @@ public final class RestoreWalletPopup {
         progressLabel.setVisible(locked);
         progressLabel.setManaged(locked);
         if (!locked) {
-            // After an error the user corrects the input; the disabled field lost the focus
+            // After an error the user corrects the input; the disabled field lost the focus. The re-enabled area
+            // selects all words when it gets the focus, so the next key would replace them. On the next frame the
+            // caret goes to the end, which drops the selection.
             seedWordsArea.requestFocus();
+            UIThread.runOnNextRenderFrame(() -> {
+                TextInputControl input = seedWordsArea.getTextInputControl();
+                input.positionCaret(input.getLength());
+            });
         }
     }
 

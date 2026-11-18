@@ -25,6 +25,7 @@ import bisq.desktop.common.view.Model;
 import bisq.desktop.common.view.TransitionedView;
 import bisq.desktop.common.view.View;
 import bisq.settings.SettingsService;
+import javafx.animation.Animation;
 import javafx.animation.FadeTransition;
 import javafx.animation.Interpolator;
 import javafx.animation.KeyFrame;
@@ -92,6 +93,7 @@ public class Transitions {
     private static SettingsService settingsService;
     private static final Map<String, Timeline> removeEffectTimeLineByNodeId = new HashMap<>();
     private static final Map<String, ChangeListener<Effect>> effectChangeListenerByNodeId = new HashMap<>();
+    private static final Object SLIDE_OUT_KEY = new Object();
 
     public static FadeTransition fadeIn(Node node) {
         return fadeIn(node, ManagedDuration.getDefaultDurationMillis());
@@ -414,31 +416,45 @@ public class Transitions {
     }
 
     public static void transitRightOut(Region nodeIn, Region nodeOut) {
+        stopSlideOut(nodeIn);
         nodeIn.setOpacity(0);
         UIScheduler.run(() -> slideInLeft(nodeIn, () -> {
         })).after(ManagedDuration.getQuoterOfDefaultDurationMillis());
-        slideOutRight(nodeOut, () -> {
-            Parent parent = nodeOut.getParent();
-            if (parent != null) {
-                if (parent instanceof Pane pane) {
-                    pane.getChildren().remove(nodeOut);
-                }
-            }
-        });
+        slideOutAndRemove(nodeOut, true);
     }
 
     public static void transitLeftOut(Region nodeIn, Region nodeOut) {
+        stopSlideOut(nodeIn);
         nodeIn.setOpacity(0);
         UIScheduler.run(() -> slideInRight(nodeIn, () -> {
         })).after(ManagedDuration.getQuoterOfDefaultDurationMillis());
-        slideOutLeft(nodeOut, () -> {
-            Parent parent = nodeOut.getParent();
-            if (parent != null) {
-                if (parent instanceof Pane pane) {
-                    pane.getChildren().remove(nodeOut);
-                }
-            }
-        });
+        slideOutAndRemove(nodeOut, false);
+    }
+
+    // A node can come back while it still slides out, for example a wizard step after Back and a quick Next. The
+    // stale slide-out would remove it from its parent when it ends, which leaves the step blank.
+    private static void stopSlideOut(Region node) {
+        if (node.getProperties().remove(SLIDE_OUT_KEY) instanceof Animation slideOut) {
+            slideOut.stop();
+        }
+    }
+
+    private static void slideOutAndRemove(Region node, boolean toTheRight) {
+        Runnable onFinished = () -> {
+            node.getProperties().remove(SLIDE_OUT_KEY);
+            removeFromParent(node);
+        };
+        Timeline slideOut = toTheRight ? slideOutRight(node, onFinished) : slideOutLeft(node, onFinished);
+        // Without animations the slide-out has ended already and there is nothing to stop
+        if (slideOut.getStatus() == Animation.Status.RUNNING) {
+            node.getProperties().put(SLIDE_OUT_KEY, slideOut);
+        }
+    }
+
+    private static void removeFromParent(Region node) {
+        if (node.getParent() instanceof Pane pane) {
+            pane.getChildren().remove(node);
+        }
     }
 
     public static void transitInNewTab(Region nodeIn) {

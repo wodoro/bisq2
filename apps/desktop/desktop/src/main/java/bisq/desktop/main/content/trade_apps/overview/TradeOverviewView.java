@@ -45,6 +45,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
 @Slf4j
 public class TradeOverviewView extends View<VBox, TradeOverviewModel, TradeOverviewController> {
     private static final int VERTICAL_MARGIN = 30;
@@ -52,6 +56,7 @@ public class TradeOverviewView extends View<VBox, TradeOverviewModel, TradeOverv
     private static final int HORIZONTAL_GAP = 25;
     private Subscription isMuSigActivatedPin;
     private Button muSigButton;
+    private final List<Node> muSigUpcomingNodes = new ArrayList<>();
 
     public TradeOverviewView(TradeOverviewModel model, TradeOverviewController controller) {
         super(new VBox(), model, controller);
@@ -126,6 +131,11 @@ public class TradeOverviewView extends View<VBox, TradeOverviewModel, TradeOverv
     @Override
     protected void onViewAttached() {
         maybeSetupActivationButton();
+        // "Coming soon" and the planned release describe a protocol which does not run yet
+        muSigUpcomingNodes.forEach(node -> {
+            node.visibleProperty().bind(model.getMuSigRuns().not());
+            node.managedProperty().bind(node.visibleProperty());
+        });
     }
 
     @Override
@@ -134,6 +144,10 @@ public class TradeOverviewView extends View<VBox, TradeOverviewModel, TradeOverv
             isMuSigActivatedPin.unsubscribe();
             isMuSigActivatedPin = null;
         }
+        muSigUpcomingNodes.forEach(node -> {
+            node.visibleProperty().unbind();
+            node.managedProperty().unbind();
+        });
     }
 
     private void getProtocolBox(GridPane gridPane,
@@ -162,6 +176,9 @@ public class TradeOverviewView extends View<VBox, TradeOverviewModel, TradeOverv
             GridPane.setHalignment(label, HPos.RIGHT);
             GridPane.setMargin(label, new Insets(11, VERTICAL_MARGIN, 0, 0));
             gridPane.add(label, columnIndex + 2, rowIndex);
+            if (protocolListItem.getTradeAppsAttributesType() == TradeAppsAttributes.Type.MU_SIG) {
+                muSigUpcomingNodes.add(label);
+            }
         }
 
         TextFlow subTitleLabel = GridPaneUtil.getInfoLabel(protocolListItem.getBasicInfo(),
@@ -185,6 +202,9 @@ public class TradeOverviewView extends View<VBox, TradeOverviewModel, TradeOverv
                     protocolListItem.getReleaseDate());
             GridPane.setMargin(release, new Insets(-4, VERTICAL_MARGIN, 0, 6));
             gridPane.add(release, columnIndex + 1, rowIndex);
+            if (protocolListItem.getTradeAppsAttributesType() == TradeAppsAttributes.Type.MU_SIG) {
+                muSigUpcomingNodes.add(release);
+            }
         }
 
         VBox security = getParameterPane(Res.get("tradeApps.security"),
@@ -222,7 +242,6 @@ public class TradeOverviewView extends View<VBox, TradeOverviewModel, TradeOverv
 
         if (protocolListItem.getTradeAppsAttributesType() == TradeAppsAttributes.Type.MU_SIG) {
             muSigButton = button;
-            maybeSetupActivationButton();
         }
 
         GridPane.setMargin(button, new Insets(7, VERTICAL_MARGIN, HORIZONTAL_GAP, VERTICAL_MARGIN));
@@ -269,20 +288,32 @@ public class TradeOverviewView extends View<VBox, TradeOverviewModel, TradeOverv
         return hBox;
     }
 
+    // Subscribed only while attached: a second subscription would style the button twice per change
     private void maybeSetupActivationButton() {
-        if (DevMode.isDevMode()) {
+        if (DevMode.isDevMode() && muSigButton != null) {
             isMuSigActivatedPin = EasyBind.subscribe(model.getIsMuSigActivated(), isMuSigActivated -> {
                 if (isMuSigActivated) {
                     muSigButton.setOnAction(e -> controller.onDeactivateMuSig());
                     muSigButton.setText(Res.get("tradeApps.deactivate"));
                     muSigButton.setDefaultButton(false);
-                    muSigButton.getStyleClass().add("outlined-button");
+                    if (!muSigButton.getStyleClass().contains("outlined-button")) {
+                        muSigButton.getStyleClass().add("outlined-button");
+                    }
                 } else {
                     muSigButton.setOnAction(e -> controller.onActivateMuSig());
                     muSigButton.setText(Res.get("tradeApps.activate"));
                     muSigButton.setDefaultButton(true);
+                    muSigButton.getStyleClass().remove("outlined-button");
                 }
             });
         }
+    }
+
+    List<Node> muSigUpcomingNodes() {
+        return List.copyOf(muSigUpcomingNodes);
+    }
+
+    Optional<Node> muSigAction() {
+        return Optional.ofNullable(muSigButton);
     }
 }

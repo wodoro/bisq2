@@ -28,6 +28,7 @@ import bisq.i18n.Res;
 import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
@@ -185,5 +186,10 @@ public abstract class FormView<M extends FormModel, C extends FormController<?, 
 
     protected int getFeedbackTextWidth() {
         return getFeedbackWidth() - 200;
+    }
+
+    // Closes the background information overlay which every form shows first
+    Node overlayCloseAction() {
+        return overlayCloseButton;
     }
 }

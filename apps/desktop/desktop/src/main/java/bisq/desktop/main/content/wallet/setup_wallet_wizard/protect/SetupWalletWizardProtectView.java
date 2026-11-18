@@ -25,8 +25,10 @@ import bisq.desktop.components.controls.MaterialTextField;
 import bisq.i18n.Res;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.TextInputControl;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.text.TextAlignment;
@@ -122,5 +124,21 @@ public class SetupWalletWizardProtectView extends View<StackPane, SetupWalletWiz
         MaterialPasswordField field = new MaterialPasswordField(description, prompt);
         field.setMaxWidth(380);
         return field;
+    }
+
+    TextInputControl passwordInput() {
+        return passwordField.getTextInputControl();
+    }
+
+    TextInputControl confirmPasswordInput() {
+        return confirmPasswordField.getTextInputControl();
+    }
+
+    Node confirmSkipAction() {
+        return skipProtectStepOverlayBackButton;
+    }
+
+    Node cancelSkipAction() {
+        return skipProtectStepOverlayNextButton;
     }
 }

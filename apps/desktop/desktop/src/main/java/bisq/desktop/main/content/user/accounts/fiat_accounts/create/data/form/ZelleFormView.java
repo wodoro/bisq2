@@ -21,6 +21,7 @@ import bisq.common.util.StringUtils;
 import bisq.desktop.components.containers.Spacer;
 import bisq.desktop.components.controls.MaterialTextField;
 import bisq.i18n.Res;
+import javafx.scene.control.TextInputControl;
 import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
@@ -83,5 +84,13 @@ public class ZelleFormView extends FormView<ZelleFormModel, ZelleFormController>
         emailOrMobileNr.textProperty().unbindBidirectional(model.getEmailOrMobileNr());
 
         runValidationPin.unsubscribe();
+    }
+
+    TextInputControl holderNameInput() {
+        return holderName.getTextInputControl();
+    }
+
+    TextInputControl emailOrMobileNrInput() {
+        return emailOrMobileNr.getTextInputControl();
     }
 }

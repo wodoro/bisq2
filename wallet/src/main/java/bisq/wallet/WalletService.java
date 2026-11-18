@@ -17,6 +17,7 @@
 
 package bisq.wallet;
 
+import bisq.common.application.DevMode;
 import bisq.common.application.Service;
 import bisq.common.monetary.Coin;
 import bisq.common.observable.Observable;
@@ -126,13 +127,24 @@ public class WalletService implements Service {
         }
 
         public static Config from(com.typesafe.config.Config config) {
+            return from(config, DevMode.isDevMode());
+        }
+
+        // The mock shows a funded wallet and transactions that never happened. Outside dev mode it is ignored, so
+        // a start option cannot turn a release into a tool for fake proof of funds.
+        @VisibleForTesting
+        static Config from(com.typesafe.config.Config config, boolean devMode) {
             if (config.hasPath("host") || config.hasPath("port")) {
                 log.warn("The config keys wallet.host and wallet.port are ignored. bisq2 finds musigd through the "
                         + "cookie in <app data dir>/musigd/data");
             }
+            boolean mockRequested = config.hasPath("mock") && config.getBoolean("mock");
+            if (mockRequested && !devMode) {
+                log.warn("The config key wallet.mock is ignored outside dev mode");
+            }
             return new Config(
                     config.getBoolean("enabled"),
-                    config.hasPath("mock") && config.getBoolean("mock")
+                    mockRequested && devMode
             );
         }
     }

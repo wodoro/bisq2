@@ -26,8 +26,10 @@ run before a trade starts.
    (see [burningman-receivers.md](burningman-receivers.md)).
 8. The schedule and the mapping are part of the trade protocol. A change requires a new `MuSigProtocol.VERSION`.
 9. The UI shows the fee of rule 1 with the role of the viewer: the create review the maker's fee (for a range offer the
-   fees of the smallest and the largest amount), the take review the taker's fee, and the trade details the trader's own
-   fee. An amount without a valid fee shows N/A.
+   fees of the smallest and the largest amount), the take review the taker's fee, the offer details the maker's fee for
+   an own offer and the taker's fee for any other offer (from the Bitcoin side of the offer, a range for a range offer),
+   and the trade details the trader's own fee. An amount without a valid fee, or an offer without a Bitcoin side, shows
+   N/A.
 
 ## Assumptions and residuals
 

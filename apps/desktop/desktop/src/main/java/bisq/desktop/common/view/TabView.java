@@ -25,6 +25,7 @@ import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.components.containers.Spacer;
 import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
+import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
@@ -36,6 +37,7 @@ import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
 import javax.annotation.Nullable;
+import java.util.List;
 
 
 @Slf4j
@@ -269,5 +271,16 @@ public abstract class TabView<M extends TabModel, C extends TabController<M>> ex
 
     protected double getSelectionMarkerX(TabButton selectedTabButton) {
         return selectedTabButton.getBoundsInParent().getMinX() + tabs.getBoundsInParent().getMinX();
+    }
+
+    Node tabBarScope() {
+        return tabs;
+    }
+
+    List<TabButton> tabActions() {
+        return tabs.getChildren().stream()
+                .filter(TabButton.class::isInstance)
+                .map(TabButton.class::cast)
+                .toList();
     }
 }

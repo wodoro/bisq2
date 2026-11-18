@@ -34,11 +34,14 @@ import javafx.scene.Parent;
 import javafx.scene.control.Button;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
+import javafx.scene.control.TextInputControl;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
+
+import java.util.Optional;
 
 @Slf4j
 public class WalletView extends ContentTabView<WalletModel, WalletController> {
@@ -103,6 +106,31 @@ public class WalletView extends ContentTabView<WalletModel, WalletController> {
     protected boolean useFitToHeight(View<? extends Parent, ? extends Model, ? extends Controller> childView) {
         return childView instanceof WalletTxsView
                 || childView instanceof WalletDashboardView;
+    }
+
+    // The state pages build their controls when the state is shown, so these are empty before
+    Optional<Node> setupWalletAction() {
+        return Optional.ofNullable(setupWalletButton);
+    }
+
+    Optional<Node> restoreWalletAction() {
+        return Optional.ofNullable(restoreWalletLink);
+    }
+
+    Optional<TextInputControl> unlockPasswordInput() {
+        return Optional.ofNullable(unlockPasswordField).map(MaterialPasswordField::getTextInputControl);
+    }
+
+    Optional<Node> unlockAction() {
+        return Optional.ofNullable(unlockButton);
+    }
+
+    Optional<Node> retryAction() {
+        return Optional.ofNullable(retryButton);
+    }
+
+    Optional<Node> restoreMissingWalletAction() {
+        return Optional.ofNullable(restoreMissingWalletButton);
     }
 
     private void setContentToTabs() {

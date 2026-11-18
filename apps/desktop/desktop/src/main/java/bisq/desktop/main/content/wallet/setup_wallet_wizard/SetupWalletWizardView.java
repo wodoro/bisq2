@@ -32,6 +32,7 @@ import bisq.i18n.Res;
 import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.control.Button;
 import javafx.scene.control.Hyperlink;
@@ -254,5 +255,26 @@ public class SetupWalletWizardView extends NavigationView<VBox, SetupWalletWizar
         progressBox.getChildren().add(verifySeeds);
 
         return progressBox;
+    }
+
+    Node nextAction() {
+        return nextButton;
+    }
+
+    Node backAction() {
+        return backButton;
+    }
+
+    // The first step shows closeButton, the later steps show the close button of the progress header
+    Node closeAction() {
+        return closeButton;
+    }
+
+    Node headerCloseAction() {
+        return progressBarHeaderCloseButton;
+    }
+
+    Node skipThisStepAction() {
+        return skipThisStepHyperLink;
     }
 }

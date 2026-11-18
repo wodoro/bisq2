@@ -18,9 +18,14 @@
 package bisq.desktop.main.content.trade_apps.roadmap;
 
 import bisq.account.protocol_type.TradeProtocolType;
+import bisq.common.mu_sig.MuSigActivation;
 import bisq.desktop.common.Browser;
 import bisq.desktop.common.view.Controller;
+import bisq.i18n.Res;
+import bisq.presentation.formatters.DateFormatter;
 import lombok.Getter;
+
+import java.util.Optional;
 
 public class ProtocolRoadmapController implements Controller {
     @Getter
@@ -28,8 +33,20 @@ public class ProtocolRoadmapController implements Controller {
     private final ProtocolRoadmapModel model;
 
     public ProtocolRoadmapController(TradeProtocolType tradeProtocolType, String url) {
-        model = new ProtocolRoadmapModel(tradeProtocolType, url);
+        model = new ProtocolRoadmapModel(tradeProtocolType, url,
+                releaseText(tradeProtocolType, MuSigActivation.ACTIVATION_DATE));
         view = new ProtocolRoadmapView(model, this);
+    }
+
+    // MuSig is switched on by the activation date of a release, the same date the MuSig card names, so its page
+    // never states an estimate that the code does not hold
+    static String releaseText(TradeProtocolType tradeProtocolType, Optional<Long> muSigActivationDate) {
+        if (tradeProtocolType != TradeProtocolType.MU_SIG) {
+            return Res.get("tradeApps." + tradeProtocolType.name() + ".release");
+        }
+        return muSigActivationDate
+                .map(date -> Res.get("tradeApps.MU_SIG.release.activationDate", DateFormatter.formatDate(date)))
+                .orElseGet(() -> Res.get("tradeApps.MU_SIG.release.notActivated"));
     }
 
     @Override

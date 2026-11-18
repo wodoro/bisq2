@@ -31,8 +31,10 @@ import de.jensd.fx.fontawesome.AwesomeIcon;
 import javafx.geometry.HPos;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.TextInputControl;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -233,5 +235,13 @@ public class PaymentSummaryView extends View<StackPane, PaymentSummaryModel, Pay
         subtitleLabel.setMaxWidth(subtitleLabel.getMinWidth());
         subtitleLabel.setWrapText(true);
         subtitleLabel.getStyleClass().add("bisq-text-21");
+    }
+
+    TextInputControl accountNameInput() {
+        return accountNameField.getTextInputControl();
+    }
+
+    Node accountNameAction() {
+        return accountNameButton;
     }
 }

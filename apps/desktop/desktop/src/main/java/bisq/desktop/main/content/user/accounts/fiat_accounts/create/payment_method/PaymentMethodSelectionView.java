@@ -39,6 +39,7 @@ import javafx.scene.Node;
 import javafx.scene.control.Label;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
+import javafx.scene.control.TextInputControl;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
@@ -270,5 +271,13 @@ public class PaymentMethodSelectionView extends View<VBox, PaymentMethodSelectio
                 return FiatPaymentMethodChargebackRisk.LOW;
             }
         }
+    }
+
+    TextInputControl searchInput() {
+        return searchBox.getSearchField();
+    }
+
+    Node paymentMethodTable() {
+        return tableView;
     }
 }

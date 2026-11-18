@@ -34,6 +34,7 @@ import javafx.collections.ObservableList;
 import javafx.collections.ObservableMap;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.image.ImageView;
@@ -48,10 +49,12 @@ import org.fxmisc.easybind.Subscription;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 @Slf4j
 public class MuSigCreateOfferPaymentView extends View<StackPane, MuSigCreateOfferPaymentModel, MuSigCreateOfferPaymentController> {
@@ -303,5 +306,33 @@ public class MuSigCreateOfferPaymentView extends View<StackPane, MuSigCreateOffe
                             .ifPresent(button -> button.setAccountName(selectedAccount.getAccountName())));
             UIThread.runOnNextRenderFrame(() -> accountSelection.getSelectionModel().clearSelection());
         }
+    }
+
+    Map<String, MuSigPaymentMethodChipButton> paymentMethodActions() {
+        return paymentMethodChipButtons.stream()
+                .collect(Collectors.toMap(button -> button.getPaymentMethod().getPaymentRailName(),
+                        button -> button,
+                        (first, second) -> first,
+                        LinkedHashMap::new));
+    }
+
+    Node noAccountOverlayCloseAction() {
+        return noAccountOverlayCloseButton;
+    }
+
+    Node createAccountAction() {
+        return createAccountButton;
+    }
+
+    Node multipleAccountsOverlayCloseAction() {
+        return multipleAccountsOverlayCloseButton;
+    }
+
+    Node accountSelection() {
+        return accountSelection;
+    }
+
+    Node noPaymentMethodSelectedOverlayCloseAction() {
+        return noPaymentMethodSelectedOverlayCloseButton;
     }
 }

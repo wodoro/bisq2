@@ -37,6 +37,7 @@ import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.text.Text;
+import javafx.stage.PopupWindow;
 import javafx.stage.Stage;
 import javafx.stage.Window;
 
@@ -726,9 +727,17 @@ public final class DesktopAutomationServer {
     }
 
     private List<Scene> collectShowingScenes() {
-        List<Scene> overlays = new ArrayList<>();
-        Scene primaryScene = stage.getScene();
-        for (Window window : Window.getWindows()) {
+        return topmostSceneFirst(Window.getWindows(), stage.getScene());
+    }
+
+    // Window.getWindows() lists the showing windows in the order they were shown, so the last one is on top: a popup
+    // opened from an overlay comes after the overlay. The screenshot and a key press without selector use the first
+    // scene of the result. Tooltips, context menus and combo box lists (PopupWindow) come after the other windows, so
+    // they never replace the screen in a screenshot, but stay in the node index. The primary scene comes last.
+    static List<Scene> topmostSceneFirst(List<? extends Window> windowsInShowOrder, @Nullable Scene primaryScene) {
+        List<Scene> windowScenes = new ArrayList<>(windowsInShowOrder.size() + 1);
+        List<Scene> popupWindowScenes = new ArrayList<>();
+        for (Window window : windowsInShowOrder) {
             if (!window.isShowing()) {
                 continue;
             }
@@ -736,14 +745,17 @@ public final class DesktopAutomationServer {
             if (scene == null || scene == primaryScene) {
                 continue;
             }
-            overlays.add(scene);
+            if (window instanceof PopupWindow) {
+                popupWindowScenes.add(0, scene);
+            } else {
+                windowScenes.add(0, scene);
+            }
         }
-        List<Scene> result = new ArrayList<>(overlays.size() + 1);
-        result.addAll(overlays);
+        windowScenes.addAll(popupWindowScenes);
         if (primaryScene != null) {
-            result.add(primaryScene);
+            windowScenes.add(primaryScene);
         }
-        return result;
+        return windowScenes;
     }
 
     private String serializeNodesPayload(DesktopAutomationSceneIndex sceneIndex) {

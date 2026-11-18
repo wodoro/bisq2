@@ -17,13 +17,25 @@
 
 package bisq.desktop_ui_harness_app;
 
+import bisq.desktop.common.view.TabViewAutomationBinder;
 import bisq.desktop.common.view.View;
 import bisq.desktop.common.view.ViewLifecycleObserver;
 import bisq.desktop.main.content.chat.message_container.ChatMessageContainerAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.MuSigCreateOfferAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.price.MuSigCreateOfferPriceAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.direction_and_market.MuSigCreateOfferDirectionAndMarketAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.payment.MuSigCreateOfferPaymentAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.listing.MuSigOfferbookAutomationBinder;
+import bisq.desktop.main.content.trade_apps.overview.TradeOverviewAutomationBinder;
+import bisq.desktop.main.content.user.accounts.fiat_accounts.FiatPaymentAccountsAutomationBinder;
+import bisq.desktop.main.content.user.accounts.fiat_accounts.create.CreatePaymentAccountAutomationBinder;
+import bisq.desktop.main.content.user.accounts.fiat_accounts.create.data.form.ZelleFormAutomationBinder;
+import bisq.desktop.main.content.user.accounts.fiat_accounts.create.payment_method.PaymentMethodSelectionAutomationBinder;
+import bisq.desktop.main.content.user.accounts.fiat_accounts.create.summary.PaymentSummaryAutomationBinder;
+import bisq.desktop.main.content.wallet.WalletAutomationBinder;
+import bisq.desktop.main.content.wallet.setup_wallet_wizard.SetupWalletWizardAutomationBinder;
+import bisq.desktop.main.content.wallet.setup_wallet_wizard.protect.SetupWalletWizardProtectAutomationBinder;
+import bisq.desktop.main.content.wallet.setup_wallet_wizard.verify.SetupWalletWizardVerifyAutomationBinder;
 import bisq.desktop.main.left.LeftNavAutomationBinder;
 import bisq.desktop.overlay.onboarding.create_profile.CreateProfileAutomationBinder;
 import bisq.desktop.overlay.onboarding.welcome.WelcomeAutomationBinder;
@@ -38,7 +50,12 @@ final class DesktopAutomationViewObserver implements ViewLifecycleObserver {
     private final List<DesktopAutomationViewBinder<?>> binders;
 
     DesktopAutomationViewObserver() {
-        this(List.of(
+        this(defaultBinders());
+    }
+
+    // A binder missing here binds nothing, and its selectors only fail in a scenario run
+    static List<DesktopAutomationViewBinder<?>> defaultBinders() {
+        return List.of(
                 new ChatMessageContainerAutomationBinder(),
                 new LeftNavAutomationBinder(),
                 new MuSigOfferbookAutomationBinder(),
@@ -50,8 +67,21 @@ final class DesktopAutomationViewObserver implements ViewLifecycleObserver {
                 new TacRiskAckAutomationBinder(),
                 new TacLegalTermsAutomationBinder(),
                 new WelcomeAutomationBinder(),
-                new CreateProfileAutomationBinder()
-        ));
+                new CreateProfileAutomationBinder(),
+                new WalletAutomationBinder(),
+                new SetupWalletWizardAutomationBinder(),
+                new SetupWalletWizardProtectAutomationBinder(),
+                new SetupWalletWizardVerifyAutomationBinder(),
+                new MuSigCreateOfferPaymentAutomationBinder(),
+                new FiatPaymentAccountsAutomationBinder(),
+                new CreatePaymentAccountAutomationBinder(),
+                new PaymentMethodSelectionAutomationBinder(),
+                new ZelleFormAutomationBinder(),
+                new PaymentSummaryAutomationBinder(),
+                new TradeOverviewAutomationBinder(),
+                // Generic binders last: only the first matching binder binds a view
+                new TabViewAutomationBinder()
+        );
     }
 
     DesktopAutomationViewObserver(List<DesktopAutomationViewBinder<?>> binders) {

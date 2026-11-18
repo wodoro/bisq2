@@ -21,6 +21,7 @@ import bisq.common.platform.PlatformUtils;
 import bisq.desktop.common.view.ViewLifecycleObservers;
 import bisq.desktop_automation.DesktopAutomationServer;
 import bisq.desktop_app.DesktopApp;
+import javafx.application.Platform;
 import javafx.stage.Stage;
 import lombok.extern.slf4j.Slf4j;
 
@@ -31,6 +32,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class DesktopUiHarnessApp {
     private final AtomicReference<DesktopAutomationServer> desktopAutomationServer = new AtomicReference<>();
     private final AtomicReference<AutoCloseable> automationViewObserverRegistration = new AtomicReference<>();
+    private final DesktopAutomationWindowObserver automationWindowObserver = new DesktopAutomationWindowObserver();
     private final CountDownLatch shutdownLatch = new CountDownLatch(1);
 
     public static void main(String[] args) {
@@ -51,6 +53,8 @@ public class DesktopUiHarnessApp {
         DesktopApp.main(args);
 
         Stage stage = new DesktopUiHarnessStageLocator(config.stageTimeoutMs(), config.fxTimeoutMs()).awaitStage();
+        // Popups are no views; they are bound when their window shows
+        Platform.runLater(automationWindowObserver::start);
         desktopAutomationServer.set(DesktopAutomationServer.start(stage, config.toAutomationConfig()));
         log.info("Desktop UI harness attached on {}:{}", config.bindHost(), config.bindPort());
         keepRunning();
@@ -67,6 +71,7 @@ public class DesktopUiHarnessApp {
         if (server != null) {
             server.stop();
         }
+        Platform.runLater(automationWindowObserver::stop);
         AutoCloseable registration = automationViewObserverRegistration.getAndSet(null);
         if (registration != null) {
             try {

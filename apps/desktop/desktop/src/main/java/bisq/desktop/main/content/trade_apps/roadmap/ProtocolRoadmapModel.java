@@ -29,10 +29,12 @@ public class ProtocolRoadmapModel implements Model {
     private final TradeProtocolType tradeProtocolType;
     private final String iconId;
     private final String url;
+    private final String release;
 
-    public ProtocolRoadmapModel(TradeProtocolType tradeProtocolType, String url) {
+    public ProtocolRoadmapModel(TradeProtocolType tradeProtocolType, String url, String release) {
         this.tradeProtocolType = tradeProtocolType;
         this.url = url;
+        this.release = release;
         this.iconId = "protocol-" + StringUtils.snakeCaseToKebapCase(
                 tradeProtocolType.name().toLowerCase(Locale.ROOT), Locale.ROOT);
     }

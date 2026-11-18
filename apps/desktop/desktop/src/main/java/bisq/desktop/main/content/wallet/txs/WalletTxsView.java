@@ -20,12 +20,14 @@ package bisq.desktop.main.content.wallet.txs;
 import bisq.desktop.common.view.View;
 import bisq.desktop.components.containers.Spacer;
 import bisq.desktop.components.table.BisqTableColumn;
+import bisq.desktop.components.table.BisqTableView;
 import bisq.desktop.components.table.RichTableView;
 import bisq.desktop.main.content.wallet.WalletTxListItem;
 import bisq.i18n.Res;
 import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
 import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableColumnBase;
 import javafx.scene.control.Toggle;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToggleGroup;
@@ -71,6 +73,11 @@ public class WalletTxsView extends View<VBox, WalletTxsModel, WalletTxsControlle
 
         root.getChildren().add(richTableView);
         root.setPadding(new Insets(0, SIDE_PADDING, 0, SIDE_PADDING));
+        // The table cuts off the columns which do not fit and shows no horizontal scroll bar, so below about 1227 px
+        // window width "Broadcast again" could not be reached. With this minimum width the scroll pane of the wallet
+        // tabs scrolls horizontally instead, as on the dashboard. The allowance keeps the last column whole while the
+        // table shows its vertical scroll bar.
+        root.setMinWidth(2 * SIDE_PADDING + minTableWidth() + BisqTableView.TABLE_V_SCROLLBAR_WIDTH);
 
         toggleChangeListener = (observable, oldValue, newValue) -> {
             if (newValue == null) {
@@ -112,10 +119,13 @@ public class WalletTxsView extends View<VBox, WalletTxsModel, WalletTxsControlle
     private void configTableView() {
         richTableView.getColumns().add(richTableView.getTableView().getSelectionMarkerColumn());
 
+        // The minimum widths set the minimum width of the view (see the constructor); a wider column makes the
+        // window width from which the transactions scroll horizontally larger.
+
         BisqTableColumn<WalletTxListItem> dateColumn = new BisqTableColumn.Builder<WalletTxListItem>()
                 .title(Res.get("wallet.txs.date"))
                 .left()
-                .minWidth(100)
+                .minWidth(140)
                 .comparator(Comparator.comparing(WalletTxListItem::getDate))
                 .valueSupplier(WalletTxListItem::getDateTimeString)
                 .sortType(TableColumn.SortType.DESCENDING)
@@ -135,7 +145,7 @@ public class WalletTxsView extends View<VBox, WalletTxsModel, WalletTxsControlle
 
         richTableView.getColumns().add(new BisqTableColumn.Builder<WalletTxListItem>()
                 .title(Res.get("wallet.txs.address"))
-                .minWidth(180)
+                .minWidth(150)
                 .left()
                 .valueSupplier(WalletTxListItem::getDestinationAddress)
                 .isSortable(true)
@@ -143,7 +153,7 @@ public class WalletTxsView extends View<VBox, WalletTxsModel, WalletTxsControlle
 
         richTableView.getColumns().add(new BisqTableColumn.Builder<WalletTxListItem>()
                 .title(Res.get("wallet.txs.txId"))
-                .minWidth(200)
+                .minWidth(150)
                 .left()
                 .valueSupplier(WalletTxListItem::getTxId)
                 .isSortable(true)
@@ -173,8 +183,14 @@ public class WalletTxsView extends View<VBox, WalletTxsModel, WalletTxsControlle
                 .isVisibleFunction(WalletTxListItem::isRebroadcastable)
                 .includeForCsv(false)
                 .isSortable(false)
-                .fixWidth(150)
+                .fixWidth(190)
                 .build());
+    }
+
+    double minTableWidth() {
+        return richTableView.getColumns().stream()
+                .mapToDouble(TableColumnBase::getMinWidth)
+                .sum();
     }
 
     private void updateSelectedFilter(TxsFilter filter) {

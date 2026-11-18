@@ -1,8 +1,12 @@
 # MuSig create-offer price step scenario
-# Walks onboarding, opens the create-offer wizard and exercises the price concern:
-# percentage input, fixed/percentage mode switch, back/next re-entry.
-# Prereq: MuSig activated in the harness profile and baked dev market prices
-# (refresh dev_market_price.json before building, see CLAUDE.md).
+# Walks onboarding, creates a Zelle payment account (the payment step needs an account for the selected method),
+# opens the create-offer wizard and exercises the price concern: percentage input, fixed/percentage mode switch,
+# back/next re-entry.
+# Prereq: a fresh harness data directory, dev mode so that MuSig runs
+# (JAVA_OPTS="-Dapplication.devMode=true" scripts/desktop-ui-harness.bash start), and market prices younger than
+# 12 hours. In dev mode the prices come from bonded-roles/src/main/resources/dev_market_price.json; entries older than
+# 12 hours are dropped and the price step then has no market price. Update its timestamps locally before building and
+# do not commit that change.
 
 health
 validate
@@ -22,25 +26,61 @@ type create-profile/nickname PriceScenarioUser
 click create-profile/create
 wait-node left-nav/mu-sig 60000 true
 sleep 2000
+# A Zelle account, so that the payment step can continue
+click left-nav/user
+wait-node user-tabs/fiat-payment-accounts 30000 true
+click user-tabs/fiat-payment-accounts
+wait-node fiat-payment-accounts/create-account 30000 true
+click fiat-payment-accounts/create-account
+wait-node payment-method-selection/search 30000 true
+type payment-method-selection/search Zelle
+sleep 1000
+press-key HOME payment-method-selection/table
+sleep 500
+click create-payment-account/next
+wait-node zelle-form/overlay-close 30000 true
+click zelle-form/overlay-close
+sleep 1000
+type zelle-form/holder-name "Alice Tester"
+type zelle-form/email-or-mobile alice@example.com
+click create-payment-account/next
+sleep 1500
+click create-payment-account/create
+wait-node payment-summary/account-name 30000 true
+type payment-summary/account-name "Zelle Alice"
+click payment-summary/account-name-confirm
+sleep 2000
 click left-nav/mu-sig
 wait-node mu-sig-offerbook/create-offer 30000 true
 click mu-sig-offerbook/create-offer
 wait-node mu-sig-create-offer-direction-market/buy 30000 true
-click mu-sig-create-offer-direction-market/buy
+sleep 1500
 screenshot create-offer-direction-market
+# Choosing the direction moves on to the payment step
+click mu-sig-create-offer-direction-market/buy
+wait-node mu-sig-create-offer-payment/method-zelle 30000 true
+# The only account is selected already; a click would deselect it
+sleep 1000
+screenshot create-offer-payment-zelle
 click mu-sig-create-offer/next
 wait-node mu-sig-create-offer-price/percentage-input 30000 true
+sleep 1500
 screenshot create-offer-amount-price-initial
 type mu-sig-create-offer-price/percentage-input 5
 press-key ENTER mu-sig-create-offer-price/percentage-input
+sleep 1500
 screenshot create-offer-price-percentage-5
 click mu-sig-create-offer-price/fixed-mode
+sleep 1500
 screenshot create-offer-price-fixed-mode
 click mu-sig-create-offer-price/percentage-mode
+sleep 1500
 screenshot create-offer-price-back-to-percentage
 click mu-sig-create-offer/back
-wait-node mu-sig-create-offer-direction-market/buy 30000 true
+wait-node mu-sig-create-offer-payment/method-zelle 30000 true
+# Next right after Back: the price step comes back while it still slides out
 click mu-sig-create-offer/next
 wait-node mu-sig-create-offer-price/percentage-input 30000 true
+sleep 1500
 screenshot create-offer-price-reentry
 validate

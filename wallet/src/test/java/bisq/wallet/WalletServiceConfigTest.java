@@ -49,9 +49,20 @@ class WalletServiceConfigTest {
     }
 
     @Test
-    void mockCanBeSwitchedOn() {
-        WalletService.Config config = WalletService.Config.from(ConfigFactory.parseString("enabled=true, mock=true"));
+    void mockCanBeSwitchedOnInDevMode() {
+        WalletService.Config config = WalletService.Config.from(ConfigFactory.parseString("enabled=true, mock=true"),
+                true);
 
         assertTrue(config.isMock());
+    }
+
+    // A user told to start a release with the mock would see a funded wallet and transactions that never happened
+    @Test
+    void mockIsIgnoredOutsideDevMode() {
+        WalletService.Config config = WalletService.Config.from(ConfigFactory.parseString("enabled=true, mock=true"),
+                false);
+
+        assertTrue(config.isEnabled());
+        assertFalse(config.isMock());
     }
 }

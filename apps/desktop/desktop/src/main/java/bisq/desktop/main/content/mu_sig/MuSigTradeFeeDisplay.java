@@ -36,7 +36,13 @@ public final class MuSigTradeFeeDisplay {
     }
 
     public static String formatFee(MuSigOffer offer, long btcSideAmount, boolean isMaker) {
-        return findFee(offer, btcSideAmount, isMaker, MuSigTradeFee.SCHEDULE)
+        return formatFee(offer, btcSideAmount, isMaker, MuSigTradeFee.SCHEDULE);
+    }
+
+    // The overloads with a schedule let the tests of callers reach non-zero fees before the schedule is ratified.
+    public static String formatFee(MuSigOffer offer, long btcSideAmount, boolean isMaker,
+                                   MuSigTradeFee.Schedule schedule) {
+        return findFee(offer, btcSideAmount, isMaker, schedule)
                 .map(MuSigTradeFeeDisplay::formatSats)
                 .orElseGet(() -> Res.get("data.na"));
     }
@@ -49,9 +55,8 @@ public final class MuSigTradeFeeDisplay {
         return formatFeeRange(offer, minBtcSideAmount, maxBtcSideAmount, isMaker, MuSigTradeFee.SCHEDULE);
     }
 
-    @VisibleForTesting
-    static String formatFeeRange(MuSigOffer offer, long minBtcSideAmount, long maxBtcSideAmount, boolean isMaker,
-                                 MuSigTradeFee.Schedule schedule) {
+    public static String formatFeeRange(MuSigOffer offer, long minBtcSideAmount, long maxBtcSideAmount,
+                                        boolean isMaker, MuSigTradeFee.Schedule schedule) {
         Optional<Long> minFee = findFee(offer, minBtcSideAmount, isMaker, schedule);
         Optional<Long> maxFee = findFee(offer, maxBtcSideAmount, isMaker, schedule);
         if (minFee.isEmpty() || maxFee.isEmpty()) {
