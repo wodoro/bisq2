@@ -99,6 +99,7 @@ public abstract class Fsm<M extends FsmModel> {
                     }
 
                     model.eventQueue.remove(event);
+                    onEventApplied(event);
                     if (selectedTransition.isInternal()) {
                         log.info("Internal transition completed at state {}", currentState);
                     } else {
@@ -126,6 +127,26 @@ public abstract class Fsm<M extends FsmModel> {
                     addToEventQueue(event, currentState, transitionMapEntriesForEvent);
                 }
             } catch (Exception exception) {
+                FailedEventHandling handling = event instanceof FsmErrorEvent
+                        ? FailedEventHandling.FAIL
+                        : decideFailedEvent(event, exception);
+                if (handling == FailedEventHandling.KEEP) {
+                    // The state stays and the event waits in the queue for a later handleQueuedEvents. A handler
+                    // changes the model only after all its checks and calls passed, except for data which its owner
+                    // writes ahead on purpose, such as the write-ahead marker of a MuSig trade.
+                    log.warn("Handling {} failed. We keep the state and the event for a retry.", describe(event),
+                            exception);
+                    model.eventQueue.add(event);
+                    return;
+                }
+                if (handling == FailedEventHandling.DROP) {
+                    // A dropped event can come from a peer, so the warning names the exception type only
+                    log.warn("Handling {} failed with {}. We keep the state and drop the event.", describe(event),
+                            exception.getClass().getSimpleName());
+                    log.debug("Handling {} failed", describe(event), exception);
+                    model.eventQueue.remove(event);
+                    return;
+                }
                 log.error("Error at handling {}.", describe(event), exception);
                 FsmException fsmException = new FsmException(exception, event);
                 // In case of an exception we fire the FsmErrorEvent to trigger an error state.
@@ -161,6 +182,23 @@ public abstract class Fsm<M extends FsmModel> {
     }
 
     protected abstract void persist();
+
+    /**
+     * Decides what a failed event does. FAIL is the error transition. KEEP and DROP keep the current state, fire no
+     * {@link FsmErrorEvent} and throw no exception: KEEP puts the event into the event queue, and the owner applies it
+     * later with {@link #handleQueuedEvents()}; DROP discards it, also from the queue. The default is FAIL for every
+     * failure. Not called for a failed FsmErrorEvent. Called under the monitor of the Fsm; it must not block.
+     */
+    protected FailedEventHandling decideFailedEvent(Event event, Exception exception) {
+        return FailedEventHandling.FAIL;
+    }
+
+    /**
+     * Called under the monitor of the Fsm after the handler of a transition completed and before the new state and the
+     * queued events are applied.
+     */
+    protected void onEventApplied(Event event) {
+    }
 
     /**
      * Adds an event which has no transition from the current state to the event queue, so that a later state can apply

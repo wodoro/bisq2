@@ -27,12 +27,9 @@ import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
-import bisq.wallet.musigd.MusigdErrors;
+import bisq.trade.mu_sig.protocol.MuSigStepFailurePolicy;
 import com.google.common.base.Throwables;
-import io.grpc.StatusRuntimeException;
 import lombok.extern.slf4j.Slf4j;
-
-import java.util.Optional;
 
 import static bisq.common.util.StringUtils.createUid;
 import static bisq.common.util.StringUtils.truncate;
@@ -53,24 +50,26 @@ public final class MuSigFsmErrorEventHandler extends MuSigTradeEventHandlerAsMes
     @Override
     public void process(FsmErrorEvent event) {
         FsmException fsmException = event.getFsmException();
-        if (fsmException.getCause() instanceof TradeProtocolException bisqEasyProtocolException) {
-            tradeProtocolFailure = bisqEasyProtocolException.getTradeProtocolFailure();
-        } else {
-            tradeProtocolFailure = TradeProtocolFailure.UNKNOWN;
-        }
+        tradeProtocolFailure = toTradeProtocolFailure(fsmException);
         errorMessage = toErrorMessage(fsmException);
         peerErrorMessage = toPeerErrorMessage(fsmException);
         errorStackTrace = ExceptionUtil.getSafeStackTraceAsString(fsmException);
     }
 
-    // The handler does not know which call failed
-    private static final String UNKNOWN_RPC = "A musigd call";
+    // A refused step wraps the TradeProtocolException of its check (MuSigStepRefusedException)
+    static TradeProtocolFailure toTradeProtocolFailure(Throwable throwable) {
+        return Throwables.getCausalChain(throwable).stream()
+                .filter(TradeProtocolException.class::isInstance)
+                .map(cause -> ((TradeProtocolException) cause).getTradeProtocolFailure())
+                .findFirst()
+                .orElse(TradeProtocolFailure.UNKNOWN);
+    }
 
-    // A failed musigd call is described by its reason and outcome (ADR-0009 D3). The trade fails whatever the outcome:
-    // retrying a NOT_APPLIED_RETRYABLE step and reconciling a MAYBE_APPLIED one are the FSM rules of WP-12.
+    // A failed musigd call is described by its reason and outcome (ADR-0009 D3). The trade reaches this handler only
+    // for a failure which MuSigStepFailurePolicy fails; the policy keeps a retryable or doubtful step instead.
     // Without a detail the outcome is decided as for a call that changes state, the case that assumes more effect.
     static String toErrorMessage(Throwable throwable) {
-        return findMusigdException(throwable)
+        return MuSigStepFailurePolicy.findMusigdException(throwable)
                 .map(MusigdException::getMessage)
                 .orElseGet(() -> ExceptionUtil.getRootCauseMessage(throwable));
     }
@@ -78,7 +77,7 @@ public final class MuSigFsmErrorEventHandler extends MuSigTradeEventHandlerAsMes
     // What the peer gets: reason and outcome of a daemon error, never the daemon's description, which can name local
     // wallet or host state that a peer could provoke and read
     static String toPeerErrorMessage(Throwable throwable) {
-        return findMusigdException(throwable)
+        return MuSigStepFailurePolicy.findMusigdException(throwable)
                 .map(MusigdException::getSummary)
                 .orElseGet(() -> toPeerTextOfLocalFailure(throwable));
     }
@@ -95,14 +94,6 @@ public final class MuSigFsmErrorEventHandler extends MuSigTradeEventHandlerAsMes
         return protocolCheck
                 ? ExceptionUtil.getRootCauseMessage(throwable)
                 : "Local failure: " + rootCause.getClass().getSimpleName();
-    }
-
-    private static Optional<MusigdException> findMusigdException(Throwable throwable) {
-        return Throwables.getCausalChain(throwable).stream()
-                .filter(StatusRuntimeException.class::isInstance)
-                .findFirst()
-                .map(statusException -> MusigdErrors.toMusigdException(UNKNOWN_RPC,
-                        (StatusRuntimeException) statusException, true));
     }
 
     @Override

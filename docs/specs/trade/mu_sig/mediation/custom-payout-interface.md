@@ -305,9 +305,10 @@ attempt. The current Java flow does not reconcile that ambiguity.
 
 The current integration still has these production gaps:
 
-* automatic DepositTx confirmation observation must be enabled or replaced; the current development code returns before
-  subscribing and relies on the development skip action to enter `DEPOSIT_TX_CONFIRMED`
-* restart and ambiguous-RPC-outcome behavior remains undefined
+* restart and ambiguous-RPC-outcome behavior of the custom payout acceptance remains undefined
+
+The DepositTx confirmation is observed through musigd's `SubscribeTradeChainStatus` stream
+(`docs/specifications/trade/mu-sig/deposit-confirmation.md`); the development skip action is gone.
 
 ## Joint contract still to confirm
 

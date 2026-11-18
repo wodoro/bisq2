@@ -32,6 +32,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.function.BooleanSupplier;
 
 // The cookie a test daemon on the given port would write, so that MuSigTradeService reaches the test server, and the
 // GetInfo answer which the client checks before its first other call
@@ -42,6 +43,11 @@ public final class TestMusigdCookie {
     }
 
     public static DaemonGrpc.DaemonImplBase daemon() {
+        return daemon(() -> true);
+    }
+
+    // tradesAllowed is read at each GetInfo call
+    public static DaemonGrpc.DaemonImplBase daemon(BooleanSupplier tradesAllowed) {
         return new DaemonGrpc.DaemonImplBase() {
             @Override
             public void getInfo(GetInfoRequest request, StreamObserver<GetInfoResponse> observer) {
@@ -50,7 +56,8 @@ public final class TestMusigdCookie {
                         .setNetwork(Network.NETWORK_REGTEST)
                         .addSupportedProtocolVersions(MuSigProtocol.VERSION)
                         .setInstanceId(ByteString.copyFrom(INSTANCE_ID))
-                        .setReadiness(Readiness.newBuilder().setTradeWalletConfigured(true).setTradesAllowed(true))
+                        .setReadiness(Readiness.newBuilder().setTradeWalletConfigured(true)
+                                .setTradesAllowed(tradesAllowed.getAsBoolean()))
                         .build());
                 observer.onCompleted();
             }

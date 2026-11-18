@@ -35,8 +35,6 @@ public final class SellersCloseTradeTimeoutEventHandler extends MuSigTradeEventH
     @Override
     public void process(SellersCloseTradeTimeoutEvent event) {
         try {
-            tradeService.stopCloseTradeTimeout(trade);
-
             // ClosureType.UNCOOPERATIVE
             // *** SELLER FORCE-CLOSES TRADE ***
             CloseTradeRequest closeTradeRequest = CloseTradeRequest.newBuilder()

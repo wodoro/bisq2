@@ -31,8 +31,10 @@ import lombok.NoArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @NoArgsConstructor(access = AccessLevel.PACKAGE)
@@ -40,20 +42,30 @@ import java.util.stream.Collectors;
 final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
     @Getter(AccessLevel.PACKAGE)
     private final ObservableHashMap<String, MuSigTrade> tradeById = new ObservableHashMap<>();
+    // The ID of every trade which was added, also after the trade was closed and removed (BT-09). Guarded by this.
+    private final Set<String> tradeIds = new HashSet<>();
 
-    private MuSigTradeStore(Map<String, MuSigTrade> tradeById) {
+    private MuSigTradeStore(Map<String, MuSigTrade> tradeById, Set<String> tradeIds) {
         this.tradeById.putAll(tradeById);
+        this.tradeIds.addAll(tradeIds);
+        // A store of a build without the field knows its open trades only
+        this.tradeIds.addAll(tradeById.keySet());
     }
 
     @Override
     public MuSigTradeStore getClone() {
-        return new MuSigTradeStore(Map.copyOf(tradeById));
+        return new MuSigTradeStore(Map.copyOf(tradeById), copyOfTradeIds());
     }
 
     @Override
     public void applyPersisted(MuSigTradeStore persisted) {
         tradeById.clear();
         tradeById.putAll(persisted.getTradeById());
+        Set<String> persistedTradeIds = persisted.copyOfTradeIds();
+        synchronized (this) {
+            tradeIds.clear();
+            tradeIds.addAll(persistedTradeIds);
+        }
     }
 
     @Override
@@ -61,7 +73,9 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
         return bisq.trade.protobuf.MuSigTradeStore.newBuilder()
                 .putAllTradeById(tradeById.entrySet().stream()
                         .collect(Collectors.toMap(Map.Entry::getKey,
-                                e -> e.getValue().toProto(serializeForHash))));
+                                e -> e.getValue().toProto(serializeForHash))))
+                // Sorted, so that the same store gives the same bytes
+                .addAllTradeIds(copyOfTradeIds().stream().sorted().toList());
     }
 
     @Override
@@ -79,7 +93,10 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
                             tradeId -> log.warn("Stored MuSig trade {} cannot be read and is not loaded",
                                     StringUtils.sanitizeForLog(tradeId)))
                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
-            return new MuSigTradeStore(tradeById);
+            // The ID of a skipped trade stays known as well
+            Set<String> tradeIds = new HashSet<>(proto.getTradeIdsList());
+            tradeIds.addAll(proto.getTradeByIdMap().keySet());
+            return new MuSigTradeStore(tradeById, tradeIds);
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }
@@ -98,9 +115,21 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
 
     void addTrade(MuSigTrade trade) {
         String tradeId = trade.getId();
+        synchronized (this) {
+            tradeIds.add(tradeId);
+        }
         if (!tradeById.containsKey(tradeId)) {
             tradeById.put(tradeId, trade);
         }
+    }
+
+    // Also true for a trade which was closed and removed since; findOpenTrade finds only an open trade
+    synchronized boolean wasTradeIdUsed(String tradeId) {
+        return tradeIds.contains(tradeId);
+    }
+
+    private synchronized Set<String> copyOfTradeIds() {
+        return Set.copyOf(tradeIds);
     }
 
     void removeTrade(String tradeId) {

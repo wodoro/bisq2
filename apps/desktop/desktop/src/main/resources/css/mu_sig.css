@@ -272,3 +272,22 @@
 .amount-slider-limits .code-secondary {
     -fx-font-size: 0.63em;
 }
+
+
+/*******************************************************************************
+ * Trade alert                                                                 *
+ ******************************************************************************/
+
+/* Not the mediation banner: an alert is a problem of the trade, not a state of the dispute */
+.mu-sig-trade-alert-headline {
+    -fx-fill: -bisq-white;
+    -fx-text-fill: -bisq-white;
+    -fx-font-size: 1.15em;
+    -fx-font-family: "IBM Plex Sans";
+}
+
+.mu-sig-trade-alert-bg {
+    -fx-background-color: -bisq2-red-dim-50;
+    -fx-background-radius: 8;
+    -fx-border-color: transparent;
+}

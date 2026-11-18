@@ -76,6 +76,9 @@ public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageH
                     .setPeersPartialSignatures(peersPartialSignaturesMessage.toProto(true))
                     .build();
 
+            // The write-ahead marker is on disk before the daemon can sign (ADR-0009 R1, INV-0009-31). A retry of this
+            // step sends GetPartialSignatures again, which musigd answers from the stored response.
+            tradeService.persistDepositSigningMarker(trade);
             myDepositPsbt = DepositPsbt.fromProto(blockingStub.signDepositTx(depositTxSignatureRequest));
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
@@ -88,6 +91,7 @@ public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageH
         MuSigTradeParty peer = trade.getPeer();
 
         mySelf.setMyPartialSignaturesMessage(myPartialSignaturesMessage);
+        trade.setDepositTxIdOfContractualTxIds(myPartialSignaturesMessage.getContractualTxIds());
         mySelf.setMyDepositPsbt(myDepositPsbt);
 
         peer.setPeersNonceShares(peersNonceShares);

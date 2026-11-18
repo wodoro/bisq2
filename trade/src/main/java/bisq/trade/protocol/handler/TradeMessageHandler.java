@@ -34,10 +34,18 @@ public abstract class TradeMessageHandler<T extends Trade<?, ?, ?>, M extends Tr
     }
 
     public void handle(M message) {
-        verifyInternal(message);
-        verify(message);
+        verifyMessage(message);
         process(message);
         commit();
+    }
+
+    /**
+     * The checks of the message, which run before the handler changes anything. A subclass can override it to tell a
+     * refused message from a failure of the processing.
+     */
+    protected void verifyMessage(M message) {
+        verifyInternal(message);
+        verify(message);
     }
 
     protected abstract void verify(M message);

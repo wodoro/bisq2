@@ -17,6 +17,7 @@
 
 package bisq.trade.mu_sig.protocol;
 
+import bisq.account.accounts.fiat.NationalBankAccountPayload;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
@@ -26,6 +27,8 @@ import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.fsm.Event;
 import bisq.common.market.Market;
+import bisq.common.mu_sig.MusigdOutcome;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
@@ -54,10 +57,14 @@ import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
+import bisq.trade.mu_sig.MuSigDaemonProblem;
+import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestPsbts;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
+import bisq.trade.mu_sig.MuSigTradePersistenceException;
+import bisq.trade.mu_sig.MusigdTestFailures;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
@@ -65,6 +72,7 @@ import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultRejectedEvent;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
+import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
 import bisq.trade.mu_sig.messages.grpc.CloseTradeResponse;
 import bisq.trade.mu_sig.messages.grpc.CustomCloseTradeResponse;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
@@ -72,26 +80,36 @@ import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
+import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
+import bisq.trade.mu_sig.messages.network.SetupTradeMessage_D;
+import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.SwapTxSignature;
 import bisq.trade.protobuf.CloseTradeRequest;
 import bisq.trade.protobuf.CustomCloseTradeRequest;
 import bisq.trade.protobuf.CustomPayoutPsbtRequest;
+import bisq.trade.protobuf.DepositTxSignatureRequest;
 import bisq.trade.protobuf.MusigGrpc;
 import bisq.trade.protobuf.PartialSignaturesRequest;
+import bisq.trade.protobuf.PublishDepositTxRequest;
 import bisq.trade.protobuf.SwapTxSignatureRequest;
+import bisq.trade.protobuf.TxConfirmationStatus;
 import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
 import com.google.protobuf.ByteString;
+import io.grpc.Status;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
 import java.security.KeyPair;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -114,12 +132,15 @@ import static bisq.trade.mu_sig.protocol.MuSigTradeState.MAKER_RECEIVED_ACCOUNT_
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_RECEIVED_ACCOUNT_PAYLOAD;
+import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX;
+import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -409,8 +430,9 @@ class MuSigProtocolTest {
         verify(blockingStub, times(1)).signCustomPayoutTx(any(CustomPayoutPsbtRequest.class));
     }
 
+    // Past the commit point a refused step changes nothing and does not end the trade (step-failures.md rule 6)
     @Test
-    void givenStoredLocalPsbt_whenMediationResultAccepted_thenDoesNotCallRpcOrReplacePsbt()
+    void givenStoredLocalPsbt_whenMediationResultAccepted_thenDropsItWithoutRpcOrReplacingThePsbt()
             throws UnresolvableProtobufException {
         MuSigTrade trade = copyTradeWithState(createTrade(), BUYER_INITIATED_PAYMENT);
         setCustomPayoutMediationResult(trade);
@@ -424,7 +446,10 @@ class MuSigProtocolTest {
 
         protocol.handle(new MediationResultAcceptedEvent());
 
-        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.getTradeState()).isEqualTo(BUYER_INITIATED_PAYMENT);
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
         assertThat(trade.getMyself().getCustomPayoutData())
                 .flatMap(MuSigCustomPayoutPartyData::getMyCustomPayoutPsbt)
                 .contains(customPayoutPsbt);
@@ -432,8 +457,9 @@ class MuSigProtocolTest {
         verify(networkService, never()).confidentialSend(any(MuSigCustomPayoutPsbtMessage.class), any(), any());
     }
 
+    // Past the commit point a refused step changes nothing and does not end the trade (step-failures.md rule 6)
     @Test
-    void givenLocalRejection_whenMediationResultAccepted_thenDoesNotCallRpcOrStorePsbt()
+    void givenLocalRejection_whenMediationResultAccepted_thenDropsItWithoutRpcOrStoringAPsbt()
             throws UnresolvableProtobufException {
         MuSigTrade trade = copyTradeWithState(createTrade(), BUYER_INITIATED_PAYMENT);
         setCustomPayoutMediationResult(trade);
@@ -442,7 +468,10 @@ class MuSigProtocolTest {
 
         protocol.handle(new MediationResultAcceptedEvent());
 
-        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.getTradeState()).isEqualTo(BUYER_INITIATED_PAYMENT);
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
         assertThat(trade.getMyself().isMediationResultRejected()).isTrue();
         assertThat(trade.getMyself().getCustomPayoutData()).isEmpty();
         verify(blockingStub, never()).signCustomPayoutTx(any(CustomPayoutPsbtRequest.class));
@@ -579,8 +608,9 @@ class MuSigProtocolTest {
         verify(tradeService).stopCloseTradeTimeout(trade);
     }
 
+    // Past the commit point a refused step changes nothing and does not end the trade (step-failures.md rule 6)
     @Test
-    void givenStoredCustomCloseResponse_whenFinalizingCustomPayout_thenDoesNotCallRpcOrReplaceResponse()
+    void givenStoredCustomCloseResponse_whenFinalizingCustomPayout_thenDropsItWithoutRpcOrReplacingTheResponse()
             throws UnresolvableProtobufException {
         MuSigTrade trade = copyTradeWithState(createTrade(), CUSTOM_PAYOUT_SIGNED);
         setCustomPayoutMediationResult(trade);
@@ -598,7 +628,10 @@ class MuSigProtocolTest {
 
         protocol.handle(new CustomPayoutFinalizationEvent());
 
-        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.getTradeState()).isEqualTo(CUSTOM_PAYOUT_SIGNED);
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
         assertThat(trade.getMyself().getCustomPayoutData())
                 .flatMap(MuSigCustomPayoutPartyData::getMyCustomCloseTradeResponse)
                 .contains(response);
@@ -606,8 +639,9 @@ class MuSigProtocolTest {
         verify(tradeService, never()).stopCloseTradeTimeout(trade);
     }
 
+    // Past the commit point a refused step changes nothing and does not end the trade (step-failures.md rule 6)
     @Test
-    void givenMismatchingTransactionIds_whenFinalizingCustomPayout_thenDoesNotCallRpc()
+    void givenMismatchingTransactionIds_whenFinalizingCustomPayout_thenDropsItWithoutRpc()
             throws UnresolvableProtobufException {
         MuSigTrade trade = copyTradeWithState(createTrade(), CUSTOM_PAYOUT_SIGNED);
         setCustomPayoutMediationResult(trade);
@@ -623,7 +657,10 @@ class MuSigProtocolTest {
 
         protocol.handle(new CustomPayoutFinalizationEvent());
 
-        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.getTradeState()).isEqualTo(CUSTOM_PAYOUT_SIGNED);
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
         assertThat(trade.getMyself().getCustomPayoutData())
                 .flatMap(MuSigCustomPayoutPartyData::getMyCustomCloseTradeResponse)
                 .isEmpty();
@@ -631,8 +668,9 @@ class MuSigProtocolTest {
         verify(tradeService, never()).stopCloseTradeTimeout(trade);
     }
 
+    // Past the commit point a refused peer message is dropped: the trade keeps its state and reports nothing
     @Test
-    void givenCustomPayoutSigned_whenPaymentReceivedMessageHasUnexpectedSender_thenFailsTrade()
+    void givenCustomPayoutSigned_whenPaymentReceivedMessageHasUnexpectedSender_thenDropsIt()
             throws UnresolvableProtobufException {
         MuSigTrade trade = copyTradeWithState(createTrade(true, false), CUSTOM_PAYOUT_SIGNED);
         MuSigProtocol buyerProtocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
@@ -646,13 +684,16 @@ class MuSigProtocolTest {
 
         buyerProtocol.handle(message);
 
-        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.getTradeState()).isEqualTo(CUSTOM_PAYOUT_SIGNED);
         assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
         verify(blockingStub, never()).closeTrade(any(CloseTradeRequest.class));
     }
 
+    // Past the commit point a refused peer message is dropped: the trade keeps its state and reports nothing
     @Test
-    void givenCustomPayoutSigned_whenPaymentReceivedMessageHasUnexpectedTradeId_thenFailsTrade()
+    void givenCustomPayoutSigned_whenPaymentReceivedMessageHasUnexpectedTradeId_thenDropsIt()
             throws UnresolvableProtobufException {
         MuSigTrade trade = copyTradeWithState(createTrade(true, false), CUSTOM_PAYOUT_SIGNED);
         MuSigProtocol buyerProtocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
@@ -666,13 +707,16 @@ class MuSigProtocolTest {
 
         buyerProtocol.handle(message);
 
-        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.getTradeState()).isEqualTo(CUSTOM_PAYOUT_SIGNED);
         assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
         verify(blockingStub, never()).closeTrade(any(CloseTradeRequest.class));
     }
 
+    // Past the commit point a refused peer message is dropped: the trade keeps its state and reports nothing
     @Test
-    void givenPeerCustomPayoutPsbtWithUnexpectedSender_whenHandled_thenFailsTrade()
+    void givenPeerCustomPayoutPsbtWithUnexpectedSender_whenHandled_thenDropsIt()
             throws UnresolvableProtobufException {
         MuSigTrade trade = copyTradeWithState(createTrade(), BUYER_INITIATED_PAYMENT);
         MuSigMediationResult mediationResult = setCustomPayoutMediationResult(trade);
@@ -693,13 +737,16 @@ class MuSigProtocolTest {
 
         buyerProtocol.handle(message);
 
-        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.getTradeState()).isEqualTo(BUYER_INITIATED_PAYMENT);
         assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
         assertThat(trade.getPeer().getCustomPayoutData()).isEmpty();
     }
 
+    // Past the commit point a refused peer message is dropped: the trade keeps its state and reports nothing
     @Test
-    void givenPeerCustomPayoutPsbtWithUnexpectedTradeId_whenHandled_thenFailsTrade()
+    void givenPeerCustomPayoutPsbtWithUnexpectedTradeId_whenHandled_thenDropsIt()
             throws UnresolvableProtobufException {
         MuSigTrade trade = copyTradeWithState(createTrade(), BUYER_INITIATED_PAYMENT);
         MuSigMediationResult mediationResult = setCustomPayoutMediationResult(trade);
@@ -716,8 +763,10 @@ class MuSigProtocolTest {
 
         buyerProtocol.handle(message);
 
-        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.getTradeState()).isEqualTo(BUYER_INITIATED_PAYMENT);
         assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
         assertThat(trade.getPeer().getCustomPayoutData()).isEmpty();
     }
 
@@ -1012,6 +1061,7 @@ class MuSigProtocolTest {
     void theCommitPointIsTheFirstStateAfterSigningTheDepositTx() {
         assertThat(Stream.of(MuSigTradeState.values()).filter(MuSigTradeState::isPastCommitPoint))
                 .containsExactly(MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX,
+                        TAKER_SIGNED_DEPOSIT_TX,
                         TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
                         MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX,
                         TAKER_RECEIVED_ACCOUNT_PAYLOAD,
@@ -1020,6 +1070,389 @@ class MuSigProtocolTest {
                         SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
                         SELLER_CONFIRMED_PAYMENT_RECEIPT,
                         CUSTOM_PAYOUT_SIGNED);
+    }
+
+    // ADR-0009 R2 and R3: a retryable failure past the commit point keeps state and message, reports nothing to the
+    // peer, and the retry outside of Fsm.handle completes the step
+    @Test
+    void givenRetryableDaemonErrorPastTheCommitPoint_whenStepFails_thenTradeKeepsStateAndRetries()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(), BUYER_INITIATED_PAYMENT);
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+        PaymentReceivedMessage_F message = createPaymentReceivedMessage(trade);
+        when(blockingStub.closeTrade(any(CloseTradeRequest.class))).thenThrow(MusigdTestFailures.retryable());
+
+        protocol.handle(message);
+
+        assertThat(trade.getTradeState()).isEqualTo(BUYER_INITIATED_PAYMENT);
+        assertThat(trade.getEventQueue()).containsExactly(message);
+        MuSigDaemonProblem problem = trade.findDaemonProblem().orElseThrow();
+        assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+        assertThat(problem.getStep()).isEqualTo("PaymentReceivedMessage_F");
+        assertThat(problem.getReason()).isEqualTo(MusigdReason.STORE_LOCKED);
+        verify(tradeService).onStepKept(trade, problem);
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+
+        CloseTradeResponse closeTradeResponse = new CloseTradeResponse(Optional.of(MuSigTestKeys.scalar(9)),
+                Optional.empty(), Optional.empty());
+        doReturn(closeTradeResponse.toProto(false)).when(blockingStub).closeTrade(any(CloseTradeRequest.class));
+        protocol.continueTrade();
+
+        assertThat(trade.getTradeState()).isEqualTo(BUYER_CLOSED_TRADE);
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(blockingStub, times(2)).closeTrade(any(CloseTradeRequest.class));
+    }
+
+    // ADR-0009 R3: a step whose outcome is in doubt is reconciled before it runs again
+    @Test
+    void givenMaybeAppliedDaemonErrorPastTheCommitPoint_whenStepFails_thenTradeReconciles()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(), BUYER_INITIATED_PAYMENT);
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+        PaymentReceivedMessage_F message = createPaymentReceivedMessage(trade);
+        when(blockingStub.closeTrade(any(CloseTradeRequest.class))).thenThrow(Status.DEADLINE_EXCEEDED.asRuntimeException());
+
+        protocol.handle(message);
+
+        assertThat(trade.getTradeState()).isEqualTo(BUYER_INITIATED_PAYMENT);
+        assertThat(trade.getEventQueue()).containsExactly(message);
+        assertThat(trade.findDaemonProblem().orElseThrow().getDecision())
+                .isEqualTo(MuSigStepDecision.RECONCILE);
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+    }
+
+    // ADR-0009 R2: a permanent refusal past the commit point raises the alert, and the trade is not ended or reported
+    @Test
+    void givenPermanentDaemonErrorPastTheCommitPoint_whenStepFails_thenTradeRaisesTheAlertAndGoesOn()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(), BUYER_INITIATED_PAYMENT);
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+        PaymentReceivedMessage_F message = createPaymentReceivedMessage(trade);
+        when(blockingStub.closeTrade(any(CloseTradeRequest.class))).thenThrow(MusigdTestFailures.permanent());
+
+        protocol.handle(message);
+
+        assertThat(trade.getTradeState()).isEqualTo(BUYER_INITIATED_PAYMENT);
+        assertThat(trade.getEventQueue()).containsExactly(message);
+        assertThat(trade.findDaemonProblem().orElseThrow().getDecision())
+                .isEqualTo(MuSigStepDecision.ALERT);
+        assertThat(trade.getErrorMessage()).isNull();
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+    }
+
+    // ADR-0009 R1: before the commit point a permanent refusal fails the trade and the peer is told
+    @Test
+    void givenPermanentDaemonErrorBeforeTheMarker_whenStepFails_thenTradeFails() throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        // The marker is not written in this case, as if the step failed before it
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenThrow(MusigdTestFailures.permanent());
+
+        protocol.handle(createSetupTradeMessageD(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(networkService).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+    }
+
+    // ADR-0009 R1: from the marker on the trade counts as committed, so a permanent refusal is reconciled
+    @Test
+    void givenPermanentDaemonErrorAfterTheMarker_whenSigningFails_thenTradeReconcilesAndDoesNotFail()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenThrow(MusigdTestFailures.permanent());
+
+        protocol.handle(createSetupTradeMessageD(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+        assertThat(trade.isCommitted()).isTrue();
+        assertThat(trade.findDaemonProblem().orElseThrow().getDecision())
+                .isEqualTo(MuSigStepDecision.RECONCILE);
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+    }
+
+    // ADR-0009 Open point 13: a local failure after the daemon may have signed (here an unreadable SignDepositTx
+    // response) keeps the trade and raises the alert instead of failing it and reporting to the peer
+    @Test
+    void givenUnreadableSigningResponseAfterTheMarker_whenTheStepFails_thenTradeRaisesTheAlertAndDoesNotFail()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class)))
+                .thenReturn(bisq.trade.protobuf.DepositPsbt.getDefaultInstance());
+        SetupTradeMessage_D message = createSetupTradeMessageD(trade);
+
+        protocol.handle(message);
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+        assertThat(trade.getEventQueue()).containsExactly(message);
+        MuSigDaemonProblem problem = trade.findDaemonProblem().orElseThrow();
+        assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.ALERT);
+        assertThat(problem.getOutcome()).isEqualTo(MusigdOutcome.MAYBE_APPLIED);
+        assertThat(trade.getErrorMessage()).isNull();
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+    }
+
+    // A refused peer message past the commit point is dropped, and a valid message of the peer still completes the step
+    @Test
+    void givenRefusedPeerMessagePastTheCommitPoint_whenAValidOneFollows_thenTheTradeGoesOn()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(), BUYER_INITIATED_PAYMENT);
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+        PaymentReceivedMessage_F refused = createPaymentReceivedMessage(trade, "refused-payment-received-message",
+                trade.getMyself().getNetworkId(), trade.getMyself().getNetworkId(), trade.getProtocolVersion());
+        CloseTradeResponse closeTradeResponse = new CloseTradeResponse(Optional.of(MuSigTestKeys.scalar(9)),
+                Optional.empty(), Optional.empty());
+        doReturn(closeTradeResponse.toProto(false)).when(blockingStub).closeTrade(any(CloseTradeRequest.class));
+
+        protocol.handle(refused);
+
+        assertThat(trade.getTradeState()).isEqualTo(BUYER_INITIATED_PAYMENT);
+        assertThat(trade.getEventQueue()).isEmpty();
+        verify(blockingStub, never()).closeTrade(any(CloseTradeRequest.class));
+
+        protocol.handle(createPaymentReceivedMessage(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(BUYER_CLOSED_TRADE);
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+    }
+
+    // INV-0009-31: the marker is on disk before SignDepositTx; a failed write leaves the daemon uncalled. The trade
+    // stays before the commit point, so a setup older than SETUP_TTL fails
+    @Test
+    void givenFailingWriteOfTheMarkerOfAnExpiredSetup_whenMessageDArrives_thenTheDaemonIsNotCalledAndTheTradeFails()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD(STALE_TAKE_OFFER_DATE);
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        SetupTradeMessage_D message = createSetupTradeMessageD(trade);
+        // The service fails to write the marker and takes it back (MuSigTradeServiceTest)
+        doAnswer(invocation -> {
+            throw new MuSigTradePersistenceException("write failed", new IOException("disk full"));
+        }).when(tradeService).persistDepositSigningMarker(trade);
+
+        protocol.handle(message);
+
+        verify(blockingStub, never()).signDepositTx(any(DepositTxSignatureRequest.class));
+        assertThat(trade.isCommitted()).isFalse();
+        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+    }
+
+    // INV-0009-31: in a fresh setup a failed write of the marker keeps the step, and the next attempt writes the
+    // marker and signs once (expert-test-engineer-r2-1)
+    @Test
+    void givenFailingWriteOfTheMarkerOfAFreshSetup_whenMessageDArrives_thenTheStepIsKeptAndRunsAgain()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD(System.currentTimeMillis());
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        stubDepositSigningAndPublishing();
+        SetupTradeMessage_D message = createSetupTradeMessageD(trade);
+        // The service takes a marker whose first write failed back (MuSigTradeServiceTest), so none is set here
+        doAnswer(invocation -> {
+            throw new MuSigTradePersistenceException("write failed", new IOException("disk full"));
+        }).doAnswer(invocation -> {
+            trade.markDepositSigningStarted(1);
+            return null;
+        }).when(tradeService).persistDepositSigningMarker(trade);
+
+        protocol.handle(message);
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+        assertThat(trade.isCommitted()).isFalse();
+        assertThat(trade.getEventQueue()).containsExactly(message);
+        assertThat(trade.findDaemonProblem().orElseThrow().getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+        verify(blockingStub, never()).signDepositTx(any(DepositTxSignatureRequest.class));
+
+        protocol.continueTrade();
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        assertThat(trade.isCommitted()).isTrue();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(tradeService, times(2)).persistDepositSigningMarker(trade);
+        verify(blockingStub, times(1)).signDepositTx(any(DepositTxSignatureRequest.class));
+    }
+
+    // ADR-0009 R3: musigd replays a retried request only if it is identical, so a kept SignDepositTx step sends the
+    // same request again (expert-test-engineer-r2-2)
+    @Test
+    void givenRetryableSigningFailure_whenTheStepRunsAgain_thenItSendsTheSameSignatureRequest()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubDepositSigningAndPublishing();
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class)))
+                .thenThrow(MusigdTestFailures.retryable())
+                .thenReturn(bisq.trade.protobuf.DepositPsbt.newBuilder()
+                        .setDepositPsbt(ByteString.copyFrom(MuSigTestPsbts.psbt()))
+                        .build());
+
+        protocol.handle(createSetupTradeMessageD(trade));
+        assertThat(trade.findDaemonProblem().orElseThrow().getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+        protocol.continueTrade();
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        ArgumentCaptor<DepositTxSignatureRequest> requests = ArgumentCaptor.forClass(DepositTxSignatureRequest.class);
+        verify(blockingStub, times(2)).signDepositTx(requests.capture());
+        assertThat(requests.getAllValues().get(1).toByteArray()).isEqualTo(requests.getAllValues().get(0).toByteArray());
+    }
+
+    // ADR-0009 R1: the taker signs on message D and publishes in a step of its own
+    @Test
+    void givenMessageD_whenTheTakerSigns_thenItPublishesInTheNextStepAndSendsTheDepositTx()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubDepositSigningAndPublishing();
+
+        protocol.handle(createSetupTradeMessageD(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        verify(tradeService).persistDepositSigningMarker(trade);
+        verify(blockingStub).signDepositTx(any(DepositTxSignatureRequest.class));
+        verify(blockingStub).publishDepositTx(any(PublishDepositTxRequest.class));
+        verify(networkService).confidentialSend(any(SendAccountPayloadAndDepositTxMessage.class), any(), any());
+    }
+
+    // INV-0009-32: an error of PublishDepositTx reaches the handler, and the publish alone runs again
+    @Test
+    void givenPublishInDoubt_whenThePublishFails_thenOnlyThePublishRunsAgain() throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubDepositSigningAndPublishing();
+        Iterator<TxConfirmationStatus> failingStream = new Iterator<>() {
+            @Override
+            public boolean hasNext() {
+                throw MusigdTestFailures.maybeApplied();
+            }
+
+            @Override
+            public TxConfirmationStatus next() {
+                throw new NoSuchElementException();
+            }
+        };
+        when(blockingStub.publishDepositTx(any(PublishDepositTxRequest.class))).thenReturn(failingStream);
+
+        protocol.handle(createSetupTradeMessageD(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_SIGNED_DEPOSIT_TX);
+        assertThat(trade.getEventQueue()).singleElement().isInstanceOf(PublishDepositTxEvent.class);
+        assertThat(trade.findDaemonProblem().orElseThrow().getStep()).isEqualTo("PublishDepositTxEvent");
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+
+        doReturn(List.of(TxConfirmationStatus.getDefaultInstance()).iterator())
+                .when(blockingStub).publishDepositTx(any(PublishDepositTxRequest.class));
+        protocol.continueTrade();
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(blockingStub, times(1)).signDepositTx(any(DepositTxSignatureRequest.class));
+        // musigd replays only an identical request (ADR-0009 R3)
+        ArgumentCaptor<PublishDepositTxRequest> requests = ArgumentCaptor.forClass(PublishDepositTxRequest.class);
+        verify(blockingStub, times(2)).publishDepositTx(requests.capture());
+        assertThat(requests.getAllValues().get(1).toByteArray()).isEqualTo(requests.getAllValues().get(0).toByteArray());
+        verify(networkService).confidentialSend(any(SendAccountPayloadAndDepositTxMessage.class), any(), any());
+    }
+
+    // A restored trade in TAKER_SIGNED_DEPOSIT_TX has no stored PublishDepositTxEvent; continueTrade fires it
+    @Test
+    void givenRestoredSignedTakerTrade_whenTheTradeContinues_thenItPublishes() throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubDepositSigningAndPublishing();
+        when(blockingStub.publishDepositTx(any(PublishDepositTxRequest.class)))
+                .thenThrow(MusigdTestFailures.retryable());
+        protocol.handle(createSetupTradeMessageD(trade));
+        MuSigTrade restored = MuSigTrade.fromProto(trade.toProto(false));
+        restored.setProtocolVersion(MuSigProtocol.VERSION);
+        MuSigProtocol restoredProtocol = new MuSigSellerAsTakerProtocol(serviceProvider, restored);
+        doReturn(List.of(TxConfirmationStatus.getDefaultInstance()).iterator())
+                .when(blockingStub).publishDepositTx(any(PublishDepositTxRequest.class));
+
+        assertThat(restored.getTradeState()).isEqualTo(TAKER_SIGNED_DEPOSIT_TX);
+        assertThat(restored.isCommitted()).isTrue();
+        assertThat(restored.findDaemonProblem()).isPresent();
+        restoredProtocol.continueTrade();
+
+        assertThat(restored.getTradeState()).isEqualTo(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+    }
+
+    // ADR-0009 R1 and R4: after the marker a peer's error report does not end the trade, also before the commit state
+    @Test
+    void givenMarkerWritten_whenThePeerReportsAnError_thenTheTradeGoesOn() throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        trade.markDepositSigningStarted(1);
+
+        protocol.handle(createReportErrorMessage(trade, "report-1", "peer error"));
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+        assertThat(trade.getPeersErrorMessage()).isEqualTo("peer error");
+        assertThat(trade.getEventQueue()).isEmpty();
+    }
+
+    @Test
+    void givenKeptStep_whenTheReconciliationFailsTheTrade_thenTheTradeFails() throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+
+        protocol.failAfterReconciliation("musigd reported trade status ABORTED");
+
+        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.getErrorMessage()).contains("ABORTED");
+    }
+
+    private void writeMarkerOnPersist(MuSigTrade trade) {
+        doAnswer(invocation -> {
+            trade.markDepositSigningStarted(1);
+            return null;
+        }).when(tradeService).persistDepositSigningMarker(trade);
+    }
+
+    private void stubDepositSigningAndPublishing() {
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class)))
+                .thenReturn(bisq.trade.protobuf.DepositPsbt.newBuilder()
+                        .setDepositPsbt(ByteString.copyFrom(MuSigTestPsbts.psbt()))
+                        .build());
+        when(blockingStub.publishDepositTx(any(PublishDepositTxRequest.class)))
+                .thenReturn(List.of(TxConfirmationStatus.getDefaultInstance()).iterator());
+    }
+
+    private static MuSigTrade createTakerTradeWaitingForMessageD() throws UnresolvableProtobufException {
+        return createTakerTradeWaitingForMessageD(STALE_TAKE_OFFER_DATE);
+    }
+
+    private static MuSigTrade createTakerTradeWaitingForMessageD(long takeOfferDate)
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(false, true, takeOfferDate),
+                TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+        trade.getTaker().setAccountPayload(new NationalBankAccountPayload("taker-account", "DE", "EUR",
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), "DE901",
+                Optional.empty(), Optional.empty()));
+        return trade;
+    }
+
+    // The maker as buyer sends the seller (taker) its signatures with the Swap Tx signature redacted
+    private static SetupTradeMessage_D createSetupTradeMessageD(MuSigTrade trade) throws UnresolvableProtobufException {
+        ByteString scalar = ByteString.copyFrom(MuSigTestKeys.scalar(1));
+        PartialSignatures partialSignatures = PartialSignatures.fromProto(bisq.trade.protobuf.PartialSignatures.newBuilder()
+                .setPeersWarningTxBuyerInputPartialSignature(scalar)
+                .setPeersWarningTxSellerInputPartialSignature(scalar)
+                .setPeersRedirectTxInputPartialSignature(scalar)
+                .setPeersClaimTxInputPartialSignature(scalar)
+                .build());
+        return new SetupTradeMessage_D("message-d",
+                trade.getId(),
+                MuSigProtocol.VERSION,
+                trade.getPeer().getNetworkId(),
+                trade.getMyself().getNetworkId(),
+                partialSignatures,
+                MuSigTestPsbts.psbt());
     }
 
     private static Stream<PeerErrorReportCase> peerErrorReportCases() {
@@ -1275,11 +1708,18 @@ class MuSigProtocolTest {
         return mediationResult;
     }
 
+    // Older than SETUP_TTL, so a setup of these trades has expired unless a test gives a date of its own
+    private static final long STALE_TAKE_OFFER_DATE = 1_700_000_000_000L;
+
     private static MuSigTrade createTrade() {
         return createTrade(true, false);
     }
 
     private static MuSigTrade createTrade(boolean isBuyer, boolean isTaker) {
+        return createTrade(isBuyer, isTaker, STALE_TAKE_OFFER_DATE);
+    }
+
+    private static MuSigTrade createTrade(boolean isBuyer, boolean isTaker, long takeOfferDate) {
         KeyPair makerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
         NetworkId makerNetworkId = createNetworkId(makerKeyPair, 9997, "maker-key");
         KeyPair takerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
@@ -1301,7 +1741,7 @@ class MuSigProtocolTest {
         PaymentMethodSpec<?> paymentMethodSpec =
                 PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod, market.getQuoteCurrencyCode());
         MuSigContract contract = new MuSigContract(
-                1_700_000_000_000L,
+                takeOfferDate,
                 offer,
                 takerNetworkId,
                 100_000,

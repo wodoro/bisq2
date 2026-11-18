@@ -104,6 +104,7 @@ public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageH
 
         mySelf.setMyNonceSharesMessage(myNonceSharesMessage);
         mySelf.setMyPartialSignaturesMessage(myPartialSignaturesMessage);
+        trade.setDepositTxIdOfContractualTxIds(myPartialSignaturesMessage.getContractualTxIds());
 
         peer.getContractSignatureData().set(peersContractSignatureData);
         peer.setPeersPubKeyShares(peersPubKeyShares);

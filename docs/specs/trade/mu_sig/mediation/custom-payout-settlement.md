@@ -80,10 +80,9 @@ dispute state but does not permit replacing either value.
 ### DepositTx confirmation prerequisite
 
 Custom payout signing requires the normal transition for the DepositTx to
-`MuSigTradeState.DEPOSIT_TX_CONFIRMED`. The implemented confirmation-status callback would create that event when it
-reports more than zero confirmations, but `observeDepositTxConfirmationStatus` currently returns before subscribing.
-The development skip action is therefore the current way to enter this state. Later eligible normal states inherit the
-state transition; custom payout data does not duplicate a separate confirmation flag.
+`MuSigTradeState.DEPOSIT_TX_CONFIRMED`. The daemon's chain status stream fires that event at the first confirmation
+(`docs/specifications/trade/mu-sig/deposit-confirmation.md`); there is no development skip. Later eligible normal
+states inherit the state transition; custom payout data does not duplicate a separate confirmation flag.
 
 The desktop enables `Accept` using lightweight checks on UI-owned state, including the deposit-confirmed signing window.
 An enabled button does not guarantee acceptance: the service performs full signing validation after the click and before

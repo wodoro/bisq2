@@ -21,6 +21,7 @@ import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.common.mu_sig.MuSigDaemonInfo;
 import bisq.musigd.protobuf.GetInfoResponse;
 
+import java.util.HexFormat;
 import java.util.Optional;
 import java.util.Set;
 
@@ -43,7 +44,9 @@ public final class MusigdDaemonInfos {
             case NETWORK_UNSPECIFIED, UNRECOGNIZED -> Optional.empty();
         };
         boolean readyForTrades = info.getReadiness().getTradeWalletConfigured() && info.getReadiness().getTradesAllowed();
+        // MusigdChannel checks it against the 16 bytes of the cookie
+        String instanceId = HexFormat.of().formatHex(info.getInstanceId().toByteArray());
         return network.map(value -> new MuSigDaemonInfo(value, Set.copyOf(info.getSupportedProtocolVersionsList()),
-                readyForTrades));
+                readyForTrades, instanceId));
     }
 }

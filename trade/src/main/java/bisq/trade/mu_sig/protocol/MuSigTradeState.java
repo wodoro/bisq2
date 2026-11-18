@@ -22,6 +22,8 @@ import lombok.Getter;
 import lombok.ToString;
 
 import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.Set;
 
 @ToString
 @Getter
@@ -39,6 +41,8 @@ public enum MuSigTradeState implements State {
     // Deposit tx published
     // From here on the DepositTx is signed (see isPastCommitPoint)
     MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX(false, true),
+    // The taker signed the DepositTx and publishes it in the next step (PublishDepositTxEvent)
+    TAKER_SIGNED_DEPOSIT_TX(false, true),
     TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX(false, true),
     MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX(false, true),
     TAKER_RECEIVED_ACCOUNT_PAYLOAD(false, true),
@@ -68,6 +72,41 @@ public enum MuSigTradeState implements State {
     FAILED(true),
     FAILED_AT_PEER(true);
 
+    // Explicit sets instead of the order of the constants, so a new state needs a decision (MuSigTradeStateTest)
+    // The taker's states after the maker's message B, and the shared states which follow them
+    private static final Set<MuSigTradeState> TAKE_OFFER_ANSWERED = EnumSet.of(
+            TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES,
+            TAKER_SIGNED_DEPOSIT_TX,
+            TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
+            TAKER_RECEIVED_ACCOUNT_PAYLOAD,
+            DEPOSIT_TX_CONFIRMED,
+            BUYER_INITIATED_PAYMENT,
+            SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
+            SELLER_CONFIRMED_PAYMENT_RECEIPT,
+            CUSTOM_PAYOUT_SIGNED);
+    private static final Set<MuSigTradeState> AFTER_DEPOSIT_CONFIRMATION = EnumSet.of(
+            DEPOSIT_TX_CONFIRMED,
+            BUYER_INITIATED_PAYMENT,
+            SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
+            SELLER_CONFIRMED_PAYMENT_RECEIPT,
+            CUSTOM_PAYOUT_SIGNED);
+
+    /**
+     * For a taker's trade: whether the maker answered the take offer request. The taker leaves TAKER_INITIALIZED_TRADE
+     * only with the maker's message B, so a later state which is not final shows that the request was delivered and
+     * accepted (BT-27). A failure is final.
+     */
+    public boolean isTakeOfferAnsweredByMaker() {
+        return TAKE_OFFER_ANSWERED.contains(this);
+    }
+
+    /**
+     * Whether an open trade reached DEPOSIT_TX_CONFIRMED or a later state. A final state is not.
+     */
+    public boolean isAfterDepositConfirmation() {
+        return AFTER_DEPOSIT_CONFIRMATION.contains(this);
+    }
+
     private final boolean isFinalState;
     private final boolean pastCommitPoint;
     private final int ordinal;
@@ -90,7 +129,8 @@ public enum MuSigTradeState implements State {
      * Whether the trader has signed the DepositTx in its daemon (SignDepositTx): the maker does it on message C, the
      * taker on message D, and both reach a state at or after MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX.
      * From then on the peer can publish the DepositTx, so the trade must not end on a peer's error report
-     * (ADR-0009 D3 R4). ADR-0009 R1 moves the point to a write-ahead marker before the call (WP-12).
+     * (ADR-0009 D3 R4). The trade counts as committed already from the write-ahead marker before the call
+     * (ADR-0009 R1, see MuSigTrade.isCommitted), which the state cannot show.
      * <p>
      * Each state declares it explicitly, so that adding or moving a state cannot move the commit point by its position.
      */

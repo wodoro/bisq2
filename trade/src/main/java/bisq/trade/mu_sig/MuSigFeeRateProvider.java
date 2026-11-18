@@ -17,6 +17,8 @@
 
 package bisq.trade.mu_sig;
 
+import com.google.common.annotations.VisibleForTesting;
+
 import static com.google.common.base.Preconditions.checkArgument;
 
 // TODO Add fee estimation input to determine fee rate
@@ -27,7 +29,8 @@ public class MuSigFeeRateProvider {
 
     // Do not call this from a fee estimator before the prepared fee rate is agreed between the peers
     // (ADR-0003): a rate that differs between maker and taker fails the setup after keys exist.
-    public static void setOptimalSatPerVByte(long optimalSatPerVByte) {
+    @VisibleForTesting
+    static void setOptimalSatPerVByte(long optimalSatPerVByte) {
         checkArgument(optimalSatPerVByte >= 1);
         checkArgument(optimalSatPerVByte <= 1000); // Just some sanity check. Maybe we let user set max fee rate in settings.
         MuSigFeeRateProvider.optimalSatPerVByte = optimalSatPerVByte;

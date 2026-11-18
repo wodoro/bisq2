@@ -78,6 +78,12 @@ initialization:
   open and failed attempts both count; a trade the user has closed is removed from the
   trade store and deliberately no longer triggers the confirmation
 
+The MuSig trade store keeps the id of every trade it had, also after the trade was closed
+and removed (`MuSigTradeStore.tradeIds`, field 2). A take offer request whose trade id was
+used is a resend or a late copy: the maker drops it before any other check and sends no
+error report. The taker does not create a trade with a used id. The "already taken"
+confirmation above still counts only the persisted trades.
+
 The offer's amounts are deliberately not validated against the absolute limits at
 initialization. The absolute limits are USD-defined and converted at the current market
 price, so an honestly created offer can drift outside them through price movement alone.
@@ -417,16 +423,33 @@ rail cap; seller side enforcement is GA work (ADR-0008 D4). The tier is converte
 the last known rate of the market; before any rate of the market is known no tier is
 set (fail soft, `AmountLimitsProvidersFailSoftTest`).
 
-##### Reserved: wallet affordability check
+##### Wallet affordability check
 
-Once the real wallet is available, affordability is deliberately not an amount-limits
-provider: the amount step never bounds the taker by the spendable balance, so a user
-without funds can walk through the whole flow. The check runs at the very end instead:
-at confirmation the use case verifies that the spendable balance covers the funds the
-taker's side must commit to the deposit transaction (their security deposit, their
-share of the fees, and, when the taker is the Bitcoin seller, the trade amount); if it
-does not, confirmation is blocked with a popup linking to wallet funding. Not
-implemented while the wallet backend is mocked.
+Affordability is deliberately not an amount-limits provider: the amount step never
+bounds the taker by the spendable balance, so a user without funds can walk through the
+whole flow. The check runs at the very end instead, at confirmation, before the trade is
+created (BT-26):
+
+1. `MuSigTakerFunding.requiredSats` computes the funds which the taker commits to the
+   deposit transaction: the taker's security deposit, the taker's trade fee and, when the
+   taker is the Bitcoin seller, the trade amount. The mining fee of the deposit
+   transaction is not included, as its size depends on the coins which musigd selects;
+   musigd refuses a deposit which the wallet cannot pay.
+2. The wallet must be open and must have reported its balance. Otherwise confirmation is
+   blocked with a popup which asks the user to open the wallet.
+3. The spendable balance (`BalanceBreakdown.spendable`) must be at least the required
+   funds. Otherwise confirmation is blocked with a popup which names both amounts and
+   links to the wallet receive screen. While the wallet still syncs
+   (`WalletService.getWalletSyncing`, see `wallet-state.md` rule 8), the popup says instead
+   that the balance may not be complete yet and asks the user to wait for the sync.
+4. Without a wallet service (wallet disabled) the check is skipped, and musigd refuses an
+   unfunded deposit.
+5. An amount whose funds cannot be computed (not positive, or an overflow) is refused with
+   the amount limits popup. `MuSigTakerFunding.check` decides rules 2, 3 and 5; the review
+   controller only maps its refusal to a popup.
+
+Residual: the check uses the balance which the wallet reported last. A sync which an
+older daemon does not report (it sends no `open` field) shows the funds popup of rule 3.
 
 ---
 
@@ -454,6 +477,20 @@ handling: send timeout, success state, error and peer-error reporting, and the e
 rejection flows (banned or rate-limited profiles, no mediator, no arbitrator). Their
 concrete UX is controller behavior and not specified here, but every synchronous or
 asynchronous failure must leave the flow in a state where the taker can retry or close.
+
+Two rules of the outcome are specified (BT-27):
+
+* The take counts as sent from the moment the confirmation passed its checks, before the
+  trade is created, so that a second confirmation cannot create a second trade. A
+  failure before the protocol started makes the take confirmable again.
+* The success state means that the maker answered: the taker's trade left
+  `TAKER_INITIALIZED_TRADE` for a state which is not final
+  (`MuSigTradeState.isTakeOfferAnsweredByMaker`), which happens only with the maker's
+  message B. Without an answer within 150 s the review warns that the maker may be
+  offline and leaves the take; a request which went to the mailbox can still get its
+  answer later, and the trade then continues in the open trades. The 150 s are the
+  bound of `ConfidentialMessageService` for a direct send (connection timeout 120 s)
+  before it stores the message in the mailbox.
 
 ---
 

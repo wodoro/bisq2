@@ -54,8 +54,6 @@ public final class PaymentReceivedMessage_F_Handler extends MuSigTradeMessageHan
         try {
             peersSwapTxSignature = message.getSwapTxSignature();
 
-            tradeService.stopCloseTradeTimeout(trade);
-
             // ClosureType.COOPERATIVE
             // *** BUYER CLOSES TRADE ***
             CloseTradeRequest closeTradeRequest = CloseTradeRequest.newBuilder()

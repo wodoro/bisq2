@@ -55,6 +55,7 @@ import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
+import bisq.trade.mu_sig.handler.MuSigStepRefusedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -144,10 +145,12 @@ class MuSigCustomPayoutPsbtMessageHandlerTest {
                 unexpectedNetworkId, fixture.myself().getNetworkId(), MuSigProtocol.VERSION);
 
         assertThatThrownBy(() -> handle(fixture, wrongTradeMessage))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(MuSigStepRefusedException.class)
+                .hasCauseInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("TradeId");
         assertThatThrownBy(() -> handle(fixture, wrongSenderMessage))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(MuSigStepRefusedException.class)
+                .hasCauseInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("sender");
 
         assertThat(fixture.peer().getCustomPayoutData()).isEmpty();

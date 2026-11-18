@@ -32,10 +32,13 @@ import bisq.common.application.ApplicationVersion;
 import bisq.common.application.Service;
 import bisq.common.monetary.Monetary;
 import bisq.common.mu_sig.MuSigActivation;
+import bisq.common.mu_sig.MuSigDaemonInfo;
+import bisq.common.mu_sig.MusigdException;
+import bisq.common.mu_sig.MusigdOutcome;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.common.observable.Pin;
 import bisq.common.observable.map.ObservableHashMap;
 import bisq.common.platform.Version;
-import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.threading.ExecutorFactory;
 import bisq.common.util.StringUtils;
 import bisq.common.timer.Scheduler;
@@ -70,16 +73,18 @@ import bisq.common.observable.collection.CollectionObserver;
 import bisq.common.observable.map.HashMapObserver;
 import bisq.trade.mu_sig.events.MuSigTradeEvent;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
+import bisq.trade.mu_sig.events.buyer.BuyersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultRejectedEvent;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
+import bisq.trade.mu_sig.events.seller.SellersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
 import bisq.trade.mu_sig.grpc.MuSigDaemonInfoProvider;
 import bisq.trade.mu_sig.grpc.MusigGrpcClient;
+import bisq.trade.mu_sig.grpc.TradeChainStatusSubscription;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
-import bisq.trade.mu_sig.messages.grpc.TxConfirmationStatus;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
@@ -89,11 +94,12 @@ import bisq.trade.mu_sig.messages.network.handler.maker.MuSigTakeOfferRequestVal
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsTakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
-import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import bisq.trade.mu_sig.protocol.MuSigSellerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigSellerAsTakerProtocol;
+import bisq.trade.mu_sig.protocol.MuSigStepFailurePolicy;
+import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.trade.protobuf.GetTradeStatusRequest;
 import bisq.trade.protobuf.MusigGrpc;
-import bisq.trade.protobuf.SubscribeTxConfirmationStatusRequest;
 import bisq.trade.protocol.handler.TradeMessageHandler;
 import bisq.trade.protocol.messages.PendingTradeMessages;
 import bisq.user.UserService;
@@ -103,24 +109,32 @@ import bisq.user.contact_list.ContactReason;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
 import bisq.wallet.musigd.MusigdCookie;
-import io.grpc.stub.StreamObserver;
+import bisq.wallet.musigd.MusigdErrors;
+import com.google.common.annotations.VisibleForTesting;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static bisq.offer.options.OfferOptionUtil.createSaltedAccountPayloadHash;
 import static com.google.common.base.Preconditions.checkArgument;
-import static com.google.common.base.Preconditions.checkState;
 
 @Slf4j
 @Getter
@@ -186,8 +200,29 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     private Pin tradeByIdPin, muSigOpenTradeChannelPin;
     private Scheduler numDaysAfterRedactingTradeDataScheduler;
     private final PendingTradeMessages<MuSigTradeMessage> pendingTradeMessages = new PendingTradeMessages<>();
+    // The time a trader waits for the cooperative closure before it closes alone. Not derived: a day leaves the peer
+    // time across time zones; to be reviewed with the timelocks of ADR-0001
+    static final Duration CLOSE_TRADE_TIMEOUT = Duration.ofHours(24);
+    // Not derived: one cheap GetTradeStatus per hour, against a closure which can take days
+    static final Duration CLOSE_TRADE_RECHECK = Duration.ofHours(1);
     private final Map<String, Scheduler> closeTradeTimeoutSchedulerByTradeId = new ConcurrentHashMap<>();
-    private final Map<String, CompletableFuture<Void>> observeDepositTxConfirmationStatusFutureByTradeId = new ConcurrentHashMap<>();
+    // The retry of a kept step per trade (ADR-0009 R3)
+    private final Map<String, Scheduler> stepRetrySchedulerByTradeId = new ConcurrentHashMap<>();
+    private final Map<String, TradeChainStatusSubscription> depositObservationByTradeId = new ConcurrentHashMap<>();
+    // Not derived from a fee model: 12 blocks at the 10 min target. The taker publishes right after it signed, so a
+    // DepositTx without a confirmation after that time was not published or pays a fee rate below the market. Until
+    // the deposit timeout of ADR-0005 D7 exists, the user is only told (deposit-confirmation.md rule 12)
+    static final Duration DEPOSIT_CONFIRMATION_OVERDUE_AFTER = Duration.ofHours(2);
+    private final Map<String, Scheduler> depositConfirmationOverdueSchedulerByTradeId = new ConcurrentHashMap<>();
+    // The instance ID of the daemon for which the open trades were resumed, null while no daemon is ready
+    // The instance ID that the last resume saw; the provider holds only the newest report, so a change needs this copy
+    private final AtomicReference<String> readyDaemonInstanceId = new AtomicReference<>();
+    // A memory bound against a peer who makes the executor reject its messages, not derived from a load figure
+    static final int MAX_RESUBMISSIONS = 1000;
+    private final AtomicInteger waitingResubmissions = new AtomicInteger();
+    private volatile boolean isShutDown;
+    private Pin daemonInfoPin;
+    private final Map<String, Pin> tradeStatePinByTradeId = new ConcurrentHashMap<>();
     // Coordinates early-message buffering with protocol registration: the decision "no protocol, so the
     // message is pending" and the registration of a protocol are one step, for trade, dispute and
     // settlement messages. Never acquire a protocol monitor or process messages while holding this lock;
@@ -201,6 +236,10 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     private final Object tradeCreationLock = new Object();
 
     private ExecutorService executor;
+
+    // A completed write of the trade store before a call that needs it on disk (ADR-0009 D4). Not derived: far above a
+    // normal write, and short enough that a stuck disk fails the step instead of holding the monitor of the trade
+    private static final Duration COMPLETED_WRITE_TIMEOUT = Duration.ofSeconds(10);
 
     public MuSigTradeService(Config config, ServiceProvider serviceProvider, AppType appType) {
         this.serviceProvider = serviceProvider;
@@ -264,7 +303,12 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                     // docs/specifications/network/startup-replay.md).
                     authorizedAlertDataSetPin = alertService.getAuthorizedAlertDataSet().addObserver(this::updateTradeRestrictions);
 
-                    handleQueuedEventsOfStoredTrades();
+                    // The listener runs at once with the current report, so a ready daemon resumes the stored trades
+                    // now; otherwise they wait until musigd reports that it is ready for trades (BI-24)
+                    daemonInfoPin = muSigDaemonInfoProvider.addChangeListener(this::onDaemonInfoChanged);
+                    if (readyDaemonInstanceId.get() == null) {
+                        log.info("The open trades resume once musigd reports that it is ready for trades");
+                    }
 
                     StartupReplay.forEach(networkService.getConfidentialMessageServices().stream()
                                     .flatMap(service -> service.getProcessedEnvelopePayloadMessages().stream()),
@@ -293,10 +337,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
 
                     networkService.addConfidentialMessageListener(this);
 
-                    // At startup we observe all unconfirmed deposit txs
-                    getTrades().stream()
-                            .filter(MuSigTrade::isDepositTxCreatedButNotConfirmed)
-                            .forEach(this::observeDepositTxConfirmationStatus);
+                    // The state observer of each protocol starts the deposit observation of a committed trade
 
                     numDaysAfterRedactingTradeDataScheduler = Scheduler.run(this::maybeRedactDataOfCompletedTrades)
                             .host(this)
@@ -329,13 +370,22 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             numDaysAfterRedactingTradeDataScheduler = null;
         }
 
-        observeDepositTxConfirmationStatusFutureByTradeId.values().forEach(future -> future.cancel(true));
-        observeDepositTxConfirmationStatusFutureByTradeId.clear();
+        if (daemonInfoPin != null) {
+            daemonInfoPin.unbind();
+            daemonInfoPin = null;
+        }
+        depositObservationByTradeId.values().forEach(TradeChainStatusSubscription::stop);
+        depositObservationByTradeId.clear();
+        tradeStatePinByTradeId.values().forEach(Pin::unbind);
+        tradeStatePinByTradeId.clear();
 
         networkService.removeConfidentialMessageListener(this);
+        isShutDown = true;
 
         closeTradeTimeoutSchedulerByTradeId.values().forEach(Scheduler::stop);
         closeTradeTimeoutSchedulerByTradeId.clear();
+        stepRetrySchedulerByTradeId.values().forEach(Scheduler::stop);
+        stepRetrySchedulerByTradeId.clear();
 
         tradeProtocolById.clear();
         pendingTradeMessages.clear();
@@ -400,6 +450,13 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         // newTradesAllowed and before the validation, so that the peer's open trade never receives an error report.
         if (isExistingTrade(message.getTradeId())) {
             log.warn("Dropping a duplicate MuSig take offer request for an existing trade. tradeId={}",
+                    StringUtils.sanitizeForLog(message.getTradeId()));
+            return;
+        }
+        // BT-08: a trade whose take offer request could not be handled now would stay in INIT. Nothing is created,
+        // and the taker gets no report: its take times out, and it can take again.
+        if (!canRunTaskNow()) {
+            log.warn("Dropping a MuSig take offer request as the trade executor is busy or not running. tradeId={}",
                     StringUtils.sanitizeForLog(message.getTradeId()));
             return;
         }
@@ -541,27 +598,69 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         return isMessageOfTradePeer;
     }
 
-    // A stored trade keeps its queued trade messages, and the stored state can already have a transition for one of
-    // them, for example after a later version added the transition. Such a message would otherwise wait for a change of
-    // the state which only the message itself causes. The queued messages come from the trade peer, so the trade
-    // restrictions of the stored alerts apply as for a new message
-    // (see docs/specifications/trade/queued-trade-messages.md).
-    private void handleQueuedEventsOfStoredTrades() {
+    /**
+     * Compares every open trade with the daemon's trade status, runs its kept step once, fires the automatic step of
+     * a restored state (ADR-0009 R3) and opens the chain observation of a committed trade again. It runs at startup,
+     * when musigd becomes ready (BI-24) or restarted with a new instance ID, when the wallet opens, because a step
+     * which needs the open wallet waits for it, and when a trade restriction is lifted. Without a ready daemon it
+     * does nothing. While trading is restricted it only opens the chain observation, which reads chain facts.
+     * <p>
+     * A stored trade keeps its queued trade messages, and the stored state can already have a transition for one of
+     * them, for example after a later version added the transition. Such a message would otherwise wait for a change
+     * of the state which only the message itself causes. The queued messages come from the trade peer, so the trade
+     * restrictions of the stored alerts apply as for a new message (docs/specifications/trade/queued-trade-messages.md).
+     */
+    public void resumeTrades(String reason) {
+        if (executor == null) {
+            return;
+        }
+        if (!isDaemonReady()) {
+            log.info("We resume the open trades ({}) once musigd reports that it is ready for trades", reason);
+            return;
+        }
+        // The peer can publish the DepositTx of a committed trade also while trading is restricted
+        tradeProtocolById.values().stream()
+                .map(MuSigProtocol::getTrade)
+                .filter(trade -> !trade.getTradeState().isFinalState() && trade.isCommitted())
+                .forEach(this::startDepositObservation);
         try {
             verifyTradingNotOnHalt();
             verifyMinVersionForTrading();
         } catch (TradeRestrictedException e) {
-            log.warn("We do not apply the queued events of the stored trades as trading is currently not allowed: {}",
-                    e.getMessage());
+            log.warn("We do not resume the open trades ({}) as trading is currently not allowed: {}. They resume when "
+                    + "the restriction is lifted.", reason, e.getMessage());
             return;
         }
+        log.info("We resume the open trades ({})", reason);
         StartupReplay.forEach(tradeProtocolById.values().stream()
-                        .filter(protocol -> !protocol.getTrade().getEventQueue().isEmpty()),
-                protocol -> submitTradeTask(protocol.getTrade().getId(), protocol::handleQueuedEvents));
+                        .filter(protocol -> !protocol.getTrade().getTradeState().isFinalState()),
+                protocol -> submitTradeTaskOrResubmit(protocol.getTrade().getId(), () -> resumeTrade(protocol)));
+    }
+
+    // Runs on the thread of the GetInfo poll, and once at registration
+    private void onDaemonInfoChanged() {
+        Optional<String> readyInstanceId = muSigDaemonInfoProvider.findDaemonInfo()
+                .filter(MuSigDaemonInfo::isReadyForTrades)
+                .map(MuSigDaemonInfo::getInstanceId);
+        Optional<String> previous = Optional.ofNullable(readyDaemonInstanceId.getAndSet(readyInstanceId.orElse(null)));
+        if (isNewReadyDaemon(previous, readyInstanceId)) {
+            resumeTrades(previous.isEmpty() ? "musigd is ready for trades" : "musigd restarted");
+        }
+    }
+
+    // A restarted daemon reloaded its trades from its store and may have lost the watch of one (ADR-0009 D5)
+    @VisibleForTesting
+    static boolean isNewReadyDaemon(Optional<String> previousInstanceId, Optional<String> readyInstanceId) {
+        return readyInstanceId.isPresent() && !readyInstanceId.equals(previousInstanceId);
+    }
+
+    // GetInfo readiness: musigd is known and reports a trade wallet on a network where it allows trades
+    private boolean isDaemonReady() {
+        return muSigDaemonInfoProvider.findDaemonInfo().filter(MuSigDaemonInfo::isReadyForTrades).isPresent();
     }
 
     private void handleMuSigTradeMessage(MuSigTradeMessage message, MuSigProtocol protocol) {
-        submitTradeTask(message.getTradeId(), () -> {
+        submitTradeTaskOrResubmit(message.getTradeId(), () -> {
             if (isMediationSettlementMessage(message)) {
                 synchronized (protocol) {
                     processPendingDisputeAndSettlementMessages(protocol);
@@ -601,26 +700,23 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     }
 
     /**
-     * Treats the DepositTx as confirmed without a confirmation from the chain. A dev shortcut (ADR-0008 D5): without it
-     * a trader could move to the payment step while the peer can still double-spend the deposit inputs.
-     *
-     * @throws IllegalStateException if the dev shortcuts are not allowed
-     */
-    // TODO Remove with the chain observation of ADR-0005, which confirms the DepositTx from the daemon.
-    public void skipWaitForConfirmation(MuSigTrade trade) {
-        checkState(devShortcutsAllowed(), "Skipping the deposit confirmation needs the MuSig dev shortcuts");
-        handleMuSigTradeEvent(trade, new DepositTxConfirmedEvent());
-    }
-
-    /**
-     * Trades without dispute agents, test network addresses and the deposit confirmation skip are allowed only in dev
-     * mode with a daemon on a test network (ADR-0008 D5).
+     * Trades without dispute agents and test network addresses are allowed only in dev mode with a daemon on a test
+     * network (ADR-0008 D5).
      */
     public boolean devShortcutsAllowed() {
         return MuSigActivation.devShortcutsAllowed(muSigDaemonInfoProvider.findDaemonInfo());
     }
 
+    /**
+     * @throws MuSigDepositTxNotConfirmedException while the chain watch of this run does not show the DepositTx
+     *                                             confirmed, for example after a reorg or before the first snapshot
+     */
     public void paymentInitiated(MuSigTrade trade) {
+        Optional<MuSigDepositTxNotConfirmedException.Reason> blocker = trade.findDepositPaymentBlocker();
+        if (blocker.isPresent()) {
+            throw new MuSigDepositTxNotConfirmedException(blocker.get(), "The chain watch does not show the DepositTx "
+                    + "of trade " + trade.getId() + " confirmed (" + blocker.get() + "). The payment waits.");
+        }
         handleMuSigTradeEvent(trade, new PaymentInitiatedEvent());
     }
 
@@ -697,6 +793,10 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     }
 
     public void removeTrade(MuSigTrade trade) {
+        cancelStepRetry(trade.getId());
+        stopDepositObservation(trade.getId());
+        stopCloseTradeTimeout(trade);
+        Optional.ofNullable(tradeStatePinByTradeId.remove(trade.getId())).ifPresent(Pin::unbind);
         persistableStore.removeTrade(trade.getId());
         tradeProtocolById.remove(trade.getId());
         muSigMediationCustomPayoutService.clearTrade(trade.getId());
@@ -720,6 +820,66 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             log.error("Executor rejected task for trade {}", tradeId, e);
             throw e;
         }
+    }
+
+    /**
+     * For a task which nobody waits for: a peer message, a chain fact, a timer or a retry. A rejected task is
+     * submitted again later, after 1 s doubling to 60 s, also while the service is not initialized yet (BT-08). The
+     * network layer does not see an exception of a message listener, so a rejected message would otherwise be lost.
+     * At most MAX_RESUBMISSIONS tasks wait, so that a peer cannot fill the memory with messages; a task above the
+     * bound is dropped and logged. A user action uses submitTradeTask and gets the rejection.
+     */
+    private void submitTradeTaskOrResubmit(String tradeId, Runnable task) {
+        submitTradeTaskOrResubmit(tradeId, task, 1);
+    }
+
+    private void submitTradeTaskOrResubmit(String tradeId, Runnable task, int attempt) {
+        if (isShutDown) {
+            return;
+        }
+        if (executor != null) {
+            try {
+                submitTradeTask(tradeId, task);
+                return;
+            } catch (RejectedExecutionException ignored) {
+                // Logged by submitTradeTask
+            }
+        }
+        if (waitingResubmissions.incrementAndGet() > MAX_RESUBMISSIONS) {
+            waitingResubmissions.decrementAndGet();
+            log.error("We drop a task of trade {} as {} tasks wait for the executor already", tradeId,
+                    MAX_RESUBMISSIONS);
+            return;
+        }
+        Scheduler.run(() -> {
+                    waitingResubmissions.decrementAndGet();
+                    submitTradeTaskOrResubmit(tradeId, task, attempt + 1);
+                })
+                .host(this)
+                .runnableName("resubmitTradeTask")
+                .after(MuSigStepFailurePolicy.retryDelay(attempt).toMillis());
+    }
+
+    @VisibleForTesting
+    int getWaitingResubmissions() {
+        return waitingResubmissions.get();
+    }
+
+    // A take offer request creates and persists a trade, so it is refused before that if its task could not run now
+    private boolean canRunTaskNow() {
+        // Read once: shutDown sets the field to null
+        ExecutorService current = executor;
+        return current != null && canRunTaskNow(current);
+    }
+
+    // Only the executor's own queue counts: tasks of other trades which wait for a new submission must not make the
+    // maker drop every new taker (step-failures.md rule 19)
+    @VisibleForTesting
+    static boolean canRunTaskNow(ExecutorService executorService) {
+        if (executorService.isShutdown()) {
+            return false;
+        }
+        return !(executorService instanceof ThreadPoolExecutor pool) || pool.getQueue().remainingCapacity() > 0;
     }
 
     private void handleMuSigTradeEvent(MuSigTrade trade, MuSigTradeEvent event) {
@@ -810,7 +970,8 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         synchronized (tradeCreationLock) {
             // The gate may have closed new trades since the check at the start (ADR-0008 D6).
             verifyNewTradesAllowed();
-            checkArgument(findOpenTrade(muSigTrade.getId()).isEmpty(), "A trade with that ID exists already");
+            checkArgument(!persistableStore.wasTradeIdUsed(muSigTrade.getId()),
+                    "A trade with that ID exists or existed already");
             persistableStore.addTrade(muSigTrade);
         }
         persist();
@@ -820,72 +981,519 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         return createAndAddTradeProtocol(muSigTrade);
     }
 
-    public void observeDepositTxConfirmationStatus(MuSigTrade trade) {
-        // TODO Ignore the mocked confirmations and use the skip button for better control at development
-        if (true) {
+    /* --------------------------------------------------------------------- */
+    // Deposit observation (ADR-0005)
+    /* --------------------------------------------------------------------- */
+
+    // A trade watches the chain from the write-ahead marker on (MuSigTrade.isCommitted). Before its state is past the
+    // commit point the peer can publish only if a signature message left this node before a restart which lost the
+    // new state; the stream is read only, so it starts as early as the marker
+    private void onTradeStateChanged(MuSigTrade trade, MuSigTradeState state) {
+        if (state == null) {
             return;
         }
-
-        String tradeId = trade.getId();
-        if (observeDepositTxConfirmationStatusFutureByTradeId.containsKey(tradeId)) {
-            return;
-        }
-
-        try {
-            // todo we dont want to create a thread for each trade... but lets see how real impl. will look like
-            CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
-                SubscribeTxConfirmationStatusRequest request = SubscribeTxConfirmationStatusRequest.newBuilder()
-                        .setTradeId(tradeId)
-                        .build();
-                getMusigAsyncStub().subscribeTxConfirmationStatus(request, new StreamObserver<>() {
-                    @Override
-                    public void onNext(bisq.trade.protobuf.TxConfirmationStatus proto) {
-                        try {
-                            TxConfirmationStatus status = TxConfirmationStatus.fromProto(proto);
-                            if (status.getNumConfirmations() > 0) {
-                                if (trade.isDepositTxCreatedButNotConfirmed()) {
-                                    handleMuSigTradeEvent(trade, new DepositTxConfirmedEvent());
-                                }
-                            }
-                        } catch (UnresolvableProtobufException e) {
-                            throw new MuSigProtocolException(e);
-                        }
-                    }
-
-                    @Override
-                    public void onError(Throwable throwable) {
-                    }
-
-                    @Override
-                    public void onCompleted() {
-                    }
-                });
-            }, executor);
-            observeDepositTxConfirmationStatusFutureByTradeId.put(tradeId, future);
-        } catch (RejectedExecutionException e) {
-            log.error("Executor rejected task at observeDepositTxConfirmationStatus", e);
-            observeDepositTxConfirmationStatusFutureByTradeId.put(tradeId, CompletableFuture.failedFuture(e));
+        if (state.isFinalState()) {
+            stopDepositObservation(trade.getId());
+            stopCloseTradeTimeout(trade);
+        } else if (trade.isCommitted()) {
+            startDepositObservation(trade);
+            armCloseTradeTimeoutOfStoredTrade(trade);
         }
     }
 
+    @VisibleForTesting
+    void startDepositObservation(MuSigTrade trade) {
+        String tradeId = trade.getId();
+        // A daemon which is not ready has no chain status; resumeTrades opens the stream when it is ready
+        if (executor == null || !tradeProtocolById.containsKey(tradeId) || !isDaemonReady()) {
+            return;
+        }
+        TradeChainStatusSubscription subscription = depositObservationByTradeId.computeIfAbsent(tradeId, id -> {
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(!isBeforeDepositConfirmation(trade));
+            return new TradeChainStatusSubscription(id, this::getMusigAsyncStub,
+                    new TradeChainStatusSubscription.Listener() {
+                        @Override
+                        public void onDepositTxStatus(MuSigDepositTxStatus status) {
+                            MuSigTradeService.this.onDepositTxStatus(trade, tracker, status);
+                        }
+
+                        @Override
+                        public void onUnavailable(MusigdException error, boolean willRetry) {
+                            trade.setDepositTxObservationAvailable(willRetry);
+                        }
+                    },
+                    (delay, task) -> {
+                        Scheduler scheduler = Scheduler.run(task).host(this).runnableName("depositObservation")
+                                .after(delay.toMillis());
+                        return scheduler::stop;
+                    });
+        });
+        trade.setDepositTxObservationAvailable(true);
+        subscription.start();
+        armDepositConfirmationOverdue(trade);
+    }
+
+    private void stopDepositObservation(String tradeId) {
+        Optional.ofNullable(depositObservationByTradeId.remove(tradeId)).ifPresent(TradeChainStatusSubscription::stop);
+        Optional.ofNullable(depositConfirmationOverdueSchedulerByTradeId.remove(tradeId)).ifPresent(Scheduler::stop);
+    }
+
+    // The marker date is stored, so a restart keeps the deadline. A trade without a marker (signed by an older build)
+    // gets no deadline
+    private void armDepositConfirmationOverdue(MuSigTrade trade) {
+        Optional<Long> signingStartedDate = trade.getDepositSigningStartedDate();
+        String tradeId = trade.getId();
+        MuSigDepositTxStatus status = trade.depositTxStatusObservable().get();
+        boolean decided = Boolean.TRUE.equals(trade.depositTxConfirmationOverdueObservable().get())
+                || (status != null && status.isConfirmed());
+        if (signingStartedDate.isEmpty() || !isBeforeDepositConfirmation(trade) || decided
+                || depositConfirmationOverdueSchedulerByTradeId.containsKey(tradeId)) {
+            return;
+        }
+        long delay = depositConfirmationOverdueDelay(signingStartedDate.get(), System.currentTimeMillis());
+        AtomicReference<Scheduler> self = new AtomicReference<>();
+        Scheduler scheduler = Scheduler.run(() -> {
+                    if (depositConfirmationOverdueSchedulerByTradeId.remove(tradeId, self.get())) {
+                        onDepositConfirmationOverdue(trade);
+                    }
+                })
+                .host(this)
+                .runnableName("depositConfirmationOverdue")
+                .after(delay);
+        self.set(scheduler);
+        Optional.ofNullable(depositConfirmationOverdueSchedulerByTradeId.put(tradeId, scheduler))
+                .ifPresent(Scheduler::stop);
+    }
+
+    @VisibleForTesting
+    static long depositConfirmationOverdueDelay(long signingStartedDate, long now) {
+        return Math.max(0, signingStartedDate + DEPOSIT_CONFIRMATION_OVERDUE_AFTER.toMillis() - now);
+    }
+
+    @VisibleForTesting
+    boolean hasDepositConfirmationOverdueCheck(String tradeId) {
+        return depositConfirmationOverdueSchedulerByTradeId.containsKey(tradeId);
+    }
+
+    // Runs on the timer thread: it only sets the observable data of the trade
+    private void onDepositConfirmationOverdue(MuSigTrade trade) {
+        MuSigDepositTxStatus status = trade.depositTxStatusObservable().get();
+        if (!isBeforeDepositConfirmation(trade) || (status != null && status.isConfirmed())) {
+            return;
+        }
+        log.warn("The DepositTx {} of trade {} has no confirmation {} h after the deposit signing started. It may not "
+                        + "be published, or its fee rate is below the market.", trade.getDepositTxId(), trade.getId(),
+                DEPOSIT_CONFIRMATION_OVERDUE_AFTER.toHours());
+        trade.setDepositTxConfirmationOverdue(true);
+    }
+
+    // Runs on a gRPC thread: it only updates the trade's observable data and hands the event to a trade task
+    @VisibleForTesting
+    void onDepositTxStatus(MuSigTrade trade, MuSigDepositTxTracker tracker, MuSigDepositTxStatus status) {
+        String tradeId = trade.getId();
+        Optional<String> tradesTxId = Optional.ofNullable(trade.getDepositTxId()).filter(MuSigDepositTxStatus::isTxId);
+        Optional<MuSigDepositTxStatus> previous = tracker.getLast();
+        MuSigDepositTxTracker.Change change = tracker.apply(tradesTxId, status);
+        switch (change) {
+            case OTHER_TX -> {
+                log.error("musigd reports the DepositTx {} for trade {}, which has the DepositTx {}. We ignore it.",
+                        status.txId(), tradeId, tradesTxId.orElse(""));
+                return;
+            }
+            case REORGED_BACK -> log.warn("The DepositTx {} of trade {} lost its confirmations (reorg). The trade " +
+                    "keeps its state.", status.txId(), tradeId);
+            case CONFIRMED -> log.info("The DepositTx {} of trade {} is confirmed.", status.txId(), tradeId);
+            default -> {
+            }
+        }
+        if (tradesTxId.isEmpty()) {
+            trade.setDepositTxId(status.txId());
+            // Learned again from the next snapshot, so a lost write costs nothing; it shows the txid after a restart
+            persist();
+        }
+        boolean alertsChanged = previous.map(last -> last.depositConflicted() != status.depositConflicted()
+                        || !last.alerts().equals(status.alerts()))
+                .orElse(status.hasChainAlert());
+        if (alertsChanged) {
+            log.warn("musigd reports for trade {}: deposit conflicted {}, alerts {}", tradeId,
+                    status.depositConflicted(), status.alerts());
+        }
+        trade.setDepositTxStatus(status);
+        trade.setDepositTxObservationAvailable(true);
+        if (status.isConfirmed()) {
+            Optional.ofNullable(depositConfirmationOverdueSchedulerByTradeId.remove(tradeId)).ifPresent(Scheduler::stop);
+            trade.setDepositTxConfirmationOverdue(false);
+        }
+        // A confirmed tx which spends an input of the DepositTx contradicts its confirmation (a stale count during a
+        // reorg or a daemon fault), and the state never goes back (INV-0005-28), so the trade waits for a clean one
+        if (status.isConfirmed() && status.depositConflicted() && isBeforeDepositConfirmation(trade)) {
+            log.warn("The DepositTx {} of trade {} has {} confirmation(s), but musigd reports a conflicted deposit. "
+                    + "The trade waits for a snapshot without the conflict.", status.txId(), tradeId,
+                    status.confirmations());
+        }
+        // Every confirmed snapshot fires it until the trade moved on, so a dropped task does not lose the confirmation
+        // (INV-0005-22); the Fsm keeps at most one queued event of the type and none after it applied one
+        if (status.isConfirmed() && !status.depositConflicted() && isBeforeDepositConfirmation(trade)) {
+            // A chain fact, not a user action: the trade restrictions do not hold it back. The Fsm queues the event
+            // while the trade still waits for the account data of the peer.
+            findProtocol(tradeId).ifPresent(protocol -> submitTradeTaskOrResubmit(tradeId,
+                    () -> protocol.handle(new DepositTxConfirmedEvent())));
+        }
+    }
+
+    private static boolean isBeforeDepositConfirmation(MuSigTrade trade) {
+        MuSigTradeState state = trade.getTradeState();
+        return !state.isFinalState() && !state.isAfterDepositConfirmation();
+    }
+
+    /* --------------------------------------------------------------------- */
+    // Close trade timeouts (BT-22)
+    /* --------------------------------------------------------------------- */
+
+    /**
+     * Starts the close timeout of the trade: 24 h after the start the seller force-closes, and the buyer checks
+     * whether musigd closed the trade from the seller's SwapTx. The start date is stored with the trade, so a restart
+     * keeps the deadline. The event names the role; the timeout fires the event of the trade's role.
+     */
     public void startCloseTradeTimeout(MuSigTrade trade, MuSigTradeEvent event) {
-        stopCloseTradeTimeout(trade);
-        closeTradeTimeoutSchedulerByTradeId.computeIfAbsent(trade.getId(), key ->
-                Scheduler.run(() ->
-                                handleMuSigTradeEvent(trade, event))
-                        .after(24, TimeUnit.HOURS));
+        checkArgument(trade.isBuyer() ? event instanceof BuyersCloseTradeTimeoutEvent
+                : event instanceof SellersCloseTradeTimeoutEvent, "The close timeout event does not match the role");
+        trade.markCloseTradeTimeoutStarted(System.currentTimeMillis());
+        armCloseTradeTimeout(trade);
     }
 
     public void stopCloseTradeTimeout(MuSigTrade trade) {
+        Optional.ofNullable(closeTradeTimeoutSchedulerByTradeId.remove(trade.getId())).ifPresent(Scheduler::stop);
+    }
+
+    @VisibleForTesting
+    boolean hasCloseTradeTimeout(String tradeId) {
+        return closeTradeTimeoutSchedulerByTradeId.containsKey(tradeId);
+    }
+
+    private static boolean isWaitingForClosure(MuSigTrade trade) {
+        MuSigTradeState state = trade.getTradeState();
+        return trade.isBuyer() ? state == MuSigTradeState.BUYER_INITIATED_PAYMENT
+                : state == MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT;
+    }
+
+    // A stored trade which waits for the closure gets its timeout again after a restart
+    private void armCloseTradeTimeoutOfStoredTrade(MuSigTrade trade) {
+        if (isWaitingForClosure(trade) && trade.getCloseTradeTimeoutStartDate().isPresent()
+                && !hasCloseTradeTimeout(trade.getId())) {
+            armCloseTradeTimeout(trade);
+        }
+    }
+
+    private void armCloseTradeTimeout(MuSigTrade trade) {
+        long start = trade.getCloseTradeTimeoutStartDate().orElseGet(System::currentTimeMillis);
+        long remaining = Math.max(0, start + CLOSE_TRADE_TIMEOUT.toMillis() - System.currentTimeMillis());
+        scheduleCloseTradeTimeout(trade, Duration.ofMillis(remaining));
+    }
+
+    private void scheduleCloseTradeTimeout(MuSigTrade trade, Duration delay) {
         String tradeId = trade.getId();
-        if (closeTradeTimeoutSchedulerByTradeId.containsKey(tradeId)) {
-            closeTradeTimeoutSchedulerByTradeId.get(tradeId).stop();
+        AtomicReference<Scheduler> self = new AtomicReference<>();
+        Scheduler scheduler = Scheduler.run(() -> {
+                    if (closeTradeTimeoutSchedulerByTradeId.remove(tradeId, self.get()) && executor != null) {
+                        submitTradeTaskOrResubmit(tradeId, () -> onCloseTradeTimeout(trade));
+                    }
+                })
+                .host(this)
+                .runnableName("closeTradeTimeout")
+                .after(delay.toMillis());
+        self.set(scheduler);
+        Optional.ofNullable(closeTradeTimeoutSchedulerByTradeId.put(tradeId, scheduler)).ifPresent(Scheduler::stop);
+    }
+
+    /**
+     * The seller force-closes with its SwapTx. The buyer cannot close alone: musigd's chain watch closes the buyer's
+     * trade from the seller's SwapTx on the chain (ADR-0005 D1), so the buyer asks musigd and moves to the forced
+     * closure only once musigd reports it. Until then, and while the daemon or trading is not available, the check
+     * runs again after CLOSE_TRADE_RECHECK.
+     */
+    @VisibleForTesting
+    void onCloseTradeTimeout(MuSigTrade trade) {
+        String tradeId = trade.getId();
+        if (!isWaitingForClosure(trade)) {
+            return;
+        }
+        Optional<MuSigProtocol> protocol = findProtocol(tradeId);
+        if (protocol.isEmpty()) {
+            return;
+        }
+        try {
+            verifyTradingNotOnHalt();
+            verifyMinVersionForTrading();
+            if (trade.isBuyer()) {
+                Optional<MuSigDaemonTradeStatus> status = requestDaemonTradeStatus(tradeId);
+                boolean closedFromSwapTx = status.filter(MuSigDaemonTradeStatus::isForceClosed).isPresent();
+                status.filter(value -> value.isClosed() && !value.isForceClosed()).ifPresent(value ->
+                        log.warn("musigd closed trade {} as {}, which the buyer's close timeout does not handle. The "
+                                + "trade keeps its state.", tradeId, value.state()));
+                trade.setCloseTradeDelayed(!closedFromSwapTx);
+                if (!closedFromSwapTx) {
+                    log.warn("The close timeout of trade {} passed, but musigd has not closed the trade from the " +
+                            "seller's SwapTx yet. We check again in {} min.", tradeId, CLOSE_TRADE_RECHECK.toMinutes());
+                    scheduleCloseTradeTimeout(trade, CLOSE_TRADE_RECHECK);
+                    return;
+                }
+                protocol.get().handle(new BuyersCloseTradeTimeoutEvent());
+            } else {
+                protocol.get().handle(new SellersCloseTradeTimeoutEvent());
+            }
+        } catch (TradeRestrictedException | MusigdException e) {
+            log.warn("The close timeout of trade {} cannot be handled now: {}. We check again in {} min.", tradeId,
+                    e.getMessage(), CLOSE_TRADE_RECHECK.toMinutes());
+            scheduleCloseTradeTimeout(trade, CLOSE_TRADE_RECHECK);
+        } catch (RuntimeException e) {
+            // The timer of this run is gone, so without a new one the check would stop until the next start
+            log.error("The close timeout of trade {} failed. We check again in {} min.", tradeId,
+                    CLOSE_TRADE_RECHECK.toMinutes(), e);
+            scheduleCloseTradeTimeout(trade, CLOSE_TRADE_RECHECK);
         }
     }
 
     /* --------------------------------------------------------------------- */
     // Misc
     /* --------------------------------------------------------------------- */
+
+    /* --------------------------------------------------------------------- */
+    // Kept steps (ADR-0009 R1 to R3)
+    /* --------------------------------------------------------------------- */
+
+    /**
+     * Writes the write-ahead marker of ADR-0009 R1 and waits until the store is on disk. A handler calls it right before
+     * SignDepositTx, so from then on the trade counts as committed, also after a restart.
+     *
+     * @throws MuSigTradePersistenceException if the write failed; the handler then does not call the daemon
+     */
+    public void persistDepositSigningMarker(MuSigTrade trade) {
+        boolean newMarker = trade.markDepositSigningStarted(System.currentTimeMillis());
+        try {
+            persistNow();
+        } catch (MuSigTradePersistenceException e) {
+            // Nothing signed yet, so after a failed write the trade stays before the commit point and SETUP_TTL can
+            // still end it. A write which only timed out may still reach the disk, so its marker stays: memory and disk
+            // then agree that the trade may be committed, and the retry writes it again. A marker of an earlier
+            // attempt was written and stays, as the daemon may have signed then
+            if (newMarker && !e.isWriteInDoubt()) {
+                trade.clearDepositSigningMarker();
+            }
+            throw e;
+        }
+        // From the marker on the daemon may sign, and a kept signing step changes no state (deposit-confirmation.md
+        // rule 4)
+        startDepositObservation(trade);
+    }
+
+    // A completed write, unlike persist(), which drops a call within its rate limit (ADR-0009 D4 "bisq2 durability").
+    // TODO(BI-22) The marker write runs under the monitor of the trade; see MuSigProtocol.handle
+    @VisibleForTesting
+    void persistNow() {
+        try {
+            persistence.persistAsync(persistableStore.getClone())
+                    .get(COMPLETED_WRITE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new MuSigTradePersistenceException("Waiting for the write of the trade store was interrupted", e, true);
+        } catch (TimeoutException e) {
+            throw new MuSigTradePersistenceException("Writing the trade store timed out", e, true);
+        } catch (ExecutionException | RuntimeException e) {
+            throw new MuSigTradePersistenceException("Writing the trade store failed", e);
+        }
+    }
+
+    /**
+     * Called by the protocol of the trade under its monitor after it kept a failed step, so it only schedules the retry.
+     * An alert waits for a new daemon instance or the next start (ADR-0009 R2).
+     */
+    public void onStepKept(MuSigTrade trade, MuSigDaemonProblem problem) {
+        String tradeId = trade.getId();
+        if (problem.getDecision() == MuSigStepDecision.ALERT) {
+            cancelStepRetry(tradeId);
+            log.error("The step {} of trade {} cannot complete past the commit point (reason {}, outcome {}). " +
+                            "The trade keeps its state and asks the trader to report it to the mediator.",
+                    problem.getStep(), tradeId, problem.getReason(), problem.getOutcome());
+            return;
+        }
+        Duration delay = MuSigStepFailurePolicy.retryDelay(problem.getAttempts());
+        log.warn("The step {} of trade {} failed (reason {}, outcome {}, attempt {}). We keep the state and {} in {} s.",
+                problem.getStep(), tradeId, problem.getReason(), problem.getOutcome(), problem.getAttempts(),
+                problem.getDecision() == MuSigStepDecision.RECONCILE ? "reconcile" : "retry",
+                delay.toSeconds());
+        scheduleStepRetry(tradeId, delay);
+    }
+
+    private void scheduleStepRetry(String tradeId, Duration delay) {
+        AtomicReference<Scheduler> self = new AtomicReference<>();
+        Scheduler scheduler = Scheduler.run(() -> {
+                    stepRetrySchedulerByTradeId.remove(tradeId, self.get());
+                    if (executor != null) {
+                        findProtocol(tradeId).ifPresent(protocol -> submitTradeTaskOrResubmit(tradeId,
+                                () -> runKeptStep(protocol)));
+                    }
+                })
+                .host(this)
+                .runnableName("retryKeptStep")
+                .after(delay.toMillis());
+        self.set(scheduler);
+        Optional.ofNullable(stepRetrySchedulerByTradeId.put(tradeId, scheduler)).ifPresent(Scheduler::stop);
+    }
+
+    @VisibleForTesting
+    boolean hasStepRetry(String tradeId) {
+        return stepRetrySchedulerByTradeId.containsKey(tradeId);
+    }
+
+    private void cancelStepRetry(String tradeId) {
+        Optional.ofNullable(stepRetrySchedulerByTradeId.remove(tradeId)).ifPresent(Scheduler::stop);
+    }
+
+    // The resume of a trade without a kept step compares it with the daemon's status first (step-failures.md rule 13)
+    private void resumeTrade(MuSigProtocol protocol) {
+        if (protocol.getTrade().findDaemonProblem().isEmpty() && isDaemonReady()
+                && !checkDaemonTradeStatus(protocol)) {
+            return;
+        }
+        runKeptStep(protocol);
+    }
+
+    // Returns whether the trade goes on. Called outside of the monitor of the trade
+    private boolean checkDaemonTradeStatus(MuSigProtocol protocol) {
+        MuSigTrade trade = protocol.getTrade();
+        String tradeId = trade.getId();
+        Optional<MuSigDaemonTradeStatus> status;
+        try {
+            status = requestDaemonTradeStatus(tradeId);
+        } catch (RuntimeException e) {
+            log.warn("GetTradeStatus for trade {} failed at its resume. We go on without it: {}", tradeId,
+                    e.getClass().getSimpleName());
+            return true;
+        }
+        synchronized (protocol) {
+            if (trade.getTradeState().isFinalState() || trade.findDaemonProblem().isPresent()) {
+                return true;
+            }
+            String statusText = status.map(MuSigDaemonTradeStatus::toString).orElse("TRADE_NOT_FOUND");
+            MuSigStepDecision decision = MuSigStepFailurePolicy.decideOnResume(trade.getCommitPosition(), status);
+            trade.setDaemonStatusAlert(decision == MuSigStepDecision.ALERT);
+            switch (decision) {
+                case FAIL -> {
+                    log.info("musigd ended the setup of trade {} ({}), which we end too", tradeId, statusText);
+                    protocol.failAfterReconciliation("musigd reported trade status " + statusText + " at the resume");
+                    return false;
+                }
+                case ALERT -> {
+                    log.error("musigd reports trade {} as {}. The trade keeps its state. A mediator can help with "
+                            + "the funds of the trade.", tradeId, statusText);
+                    return true;
+                }
+                default -> {
+                    return true;
+                }
+            }
+        }
+    }
+
+    /**
+     * Runs a kept step again, outside of the monitor of the trade (ADR-0009 R3). A step whose outcome is in doubt is
+     * reconciled with the daemon's trade status first, which can also end the setup or raise the alert.
+     */
+    @VisibleForTesting
+    void runKeptStep(MuSigProtocol protocol) {
+        MuSigTrade trade = protocol.getTrade();
+        String tradeId = trade.getId();
+        try {
+            verifyTradingNotOnHalt();
+            verifyMinVersionForTrading();
+        } catch (TradeRestrictedException e) {
+            log.warn("We do not run the kept step of trade {} as trading is currently not allowed: {}", tradeId,
+                    e.getMessage());
+            trade.findDaemonProblem().ifPresent(problem -> scheduleStepRetry(tradeId,
+                    MuSigStepFailurePolicy.retryDelay(Integer.MAX_VALUE)));
+            return;
+        }
+        // A daemon which is unknown or not ready would fail the step again; the trade resumes when it is ready (BI-24)
+        if (!isDaemonReady()) {
+            log.info("We do not run the kept step of trade {} as musigd is not ready for trades", tradeId);
+            return;
+        }
+        Optional<MuSigDaemonProblem> problemToReconcile = trade.findDaemonProblem()
+                .filter(problem -> problem.getDecision() == MuSigStepDecision.RECONCILE);
+        if (problemToReconcile.isPresent() && !reconcileKeptStep(protocol, problemToReconcile.get())) {
+            return;
+        }
+        // The pending messages of the trade wait for the next message of the peer, as before (rule 1 of
+        // docs/specifications/trade/pending-trade-messages.md)
+        protocol.continueTrade();
+    }
+
+    // Returns whether the step is to run again
+    private boolean reconcileKeptStep(MuSigProtocol protocol, MuSigDaemonProblem problem) {
+        MuSigTrade trade = protocol.getTrade();
+        String tradeId = trade.getId();
+        Optional<MuSigDaemonTradeStatus> status;
+        try {
+            status = requestDaemonTradeStatus(tradeId);
+        } catch (RuntimeException e) {
+            log.warn("GetTradeStatus for trade {} failed. We reconcile the kept step later: {}", tradeId,
+                    e.getClass().getSimpleName());
+            scheduleStepRetry(tradeId, MuSigStepFailurePolicy.retryDelay(problem.getAttempts()));
+            return false;
+        }
+        synchronized (protocol) {
+            if (!trade.findDaemonProblem().filter(problem::equals).isPresent()) {
+                // The trade went on meanwhile, so the status belongs to an older step
+                return true;
+            }
+            MuSigStepDecision decision = MuSigStepFailurePolicy.decideAfterStatus(trade.getCommitPosition(),
+                    status,
+                    problem.getOutcome() == MusigdOutcome.NOT_APPLIED_PERMANENT);
+            log.info("Reconciled the kept step {} of trade {} with daemon status {}: {}", problem.getStep(), tradeId,
+                    status.map(MuSigDaemonTradeStatus::status).map(Enum::name).orElse("TRADE_NOT_FOUND"), decision);
+            switch (decision) {
+                case FAIL -> {
+                    protocol.failAfterReconciliation("musigd reported trade status " +
+                            status.map(MuSigDaemonTradeStatus::status).map(Enum::name).orElse("TRADE_NOT_FOUND") +
+                            " for the kept step " + problem.getStep());
+                    return false;
+                }
+                case ALERT -> {
+                    MuSigDaemonProblem alert = problem.withDecision(MuSigStepDecision.ALERT);
+                    trade.setDaemonProblem(alert);
+                    persist();
+                    onStepKept(trade, alert);
+                    return false;
+                }
+                default -> {
+                    return true;
+                }
+            }
+        }
+    }
+
+    /**
+     * The daemon's status of the trade (GetTradeStatus), called outside of the monitor of the trade.
+     *
+     * @return empty if the daemon does not know the trade; UNKNOWN for a daemon without GetTradeStatus
+     * @throws MusigdException if the daemon could not answer
+     */
+    public Optional<MuSigDaemonTradeStatus> requestDaemonTradeStatus(String tradeId) {
+        try {
+            return Optional.of(MuSigDaemonTradeStatus.fromProto(getMusigBlockingStub()
+                    .getTradeStatus(GetTradeStatusRequest.newBuilder().setTradeId(tradeId).build())));
+        } catch (StatusRuntimeException e) {
+            if (e.getStatus().getCode() == Status.Code.UNIMPLEMENTED) {
+                return Optional.of(MuSigDaemonTradeStatus.unknown());
+            }
+            MusigdException error = MusigdErrors.toMusigdException("GetTradeStatus", e, false);
+            if (error.getReason() == MusigdReason.TRADE_NOT_FOUND) {
+                return Optional.empty();
+            }
+            throw error;
+        }
+    }
 
     public Optional<MuSigProtocol> findProtocol(String id) {
         return Optional.ofNullable(tradeProtocolById.get(id));
@@ -897,8 +1505,14 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         return persistableStore.findOpenTrade(tradeId);
     }
 
+    // Also a closed trade: a late copy of its take offer request must not create a second trade with its ID
     private boolean isExistingTrade(String tradeId) {
-        return findProtocol(tradeId).isPresent() || findOpenTrade(tradeId).isPresent();
+        return findProtocol(tradeId).isPresent() || persistableStore.wasTradeIdUsed(tradeId);
+    }
+
+    @VisibleForTesting
+    boolean wasTradeIdUsed(String tradeId) {
+        return persistableStore.wasTradeIdUsed(tradeId);
     }
 
     public boolean wasOfferAlreadyTaken(MuSigOffer muSigOffer, NetworkId takerNetworkId) {
@@ -1032,14 +1646,32 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             tradeProtocolById.put(id, tradeProtocol);
         }
         processPendingDisputeAndSettlementMessages(id);
+        Optional.ofNullable(tradeStatePinByTradeId.put(id,
+                        trade.tradeStateObservable().addObserver(state -> onTradeStateChanged(trade, state))))
+                .ifPresent(Pin::unbind);
         return tradeProtocol;
     }
 
     private void updateTradeRestrictions() {
+        boolean wasRestricted = isTradeRestricted();
         haltTrading = AuthorizedAlertDataUtils.isTradingHalted(
                 alertService.getAuthorizedAlertDataSet().stream(), appType);
         minRequiredVersionForTrading = AuthorizedAlertDataUtils.findMinRequiredVersionForTrading(
                 alertService.getAuthorizedAlertDataSet().stream(), appType);
+        // A resume which the restriction held back has nothing else that runs it again
+        if (wasRestricted && !isTradeRestricted()) {
+            resumeTrades("the trade restriction was lifted");
+        }
+    }
+
+    private boolean isTradeRestricted() {
+        try {
+            verifyTradingNotOnHalt();
+            verifyMinVersionForTrading();
+            return false;
+        } catch (TradeRestrictedException e) {
+            return true;
+        }
     }
 
     private void handleDisputeMessage(String tradeId, EnvelopePayloadMessage message) {
@@ -1052,7 +1684,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             }
         }
         MuSigProtocol protocol = optionalProtocol.orElseThrow();
-        submitTradeTask(tradeId, () -> {
+        submitTradeTaskOrResubmit(tradeId, () -> {
             synchronized (protocol) {
                 processPendingDisputeAndSettlementMessages(protocol);
                 muSigTradeDisputeService.onDisputeMessage(message);
@@ -1062,7 +1694,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     }
 
     private void processPendingDisputeAndSettlementMessages(String tradeId) {
-        findProtocol(tradeId).ifPresent(protocol -> submitTradeTask(tradeId, () -> {
+        findProtocol(tradeId).ifPresent(protocol -> submitTradeTaskOrResubmit(tradeId, () -> {
             synchronized (protocol) {
                 processPendingDisputeAndSettlementMessages(protocol);
             }

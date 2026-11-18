@@ -20,51 +20,28 @@ package bisq.trade.mu_sig.events.buyer;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandler;
-import bisq.trade.mu_sig.messages.grpc.CloseTradeResponse;
-import lombok.extern.slf4j.Slf4j;
 
-@Slf4j
+/**
+ * The buyer did not get message F within the close timeout, and musigd reported that it closed the trade from the
+ * seller's SwapTx on the chain (ADR-0005 D1). The trade service checks this before it fires the event, so the handler
+ * has nothing to call: the daemon closed the trade already.
+ */
 public final class BuyersCloseTradeTimeoutEventHandler extends MuSigTradeEventHandler<MuSigTrade, BuyersCloseTradeTimeoutEvent> {
-    private CloseTradeResponse myCloseTradeResponse;
-
     public BuyersCloseTradeTimeoutEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {
         super(serviceProvider, model);
     }
 
     @Override
     public void process(BuyersCloseTradeTimeoutEvent event) {
-        tradeService.stopCloseTradeTimeout(trade);
-
-        // ClosureType.UNCOOPERATIVE
-        // Buyer never got Message F from seller -- picks up Swap Tx from bitcoin network instead.
-        // *** BUYER CLOSES TRADE ***
-        // TODO get swap tx from bitcoin network
-
-        log.info("Listening for swap tx from bitcoin network is not implemented yet.");
-
-        //  Take from simulated storage of swapTx in blockchain
-        /*  Path path = PlatformUtils.getUserDataDir().resolve("swapTx_" + trade.getId());
-        try {
-            byte[] swapTx = FileUtils.read(path.toString());
-            CloseTradeRequest closeTradeRequest = CloseTradeRequest.newBuilder()
-                    .setTradeId(trade.getId())
-                    .setSwapTx(ByteString.copyFrom(swapTx))
-                    .build();
-            myCloseTradeResponse = CloseTradeResponse.fromProto(blockingStub.closeTrade(closeTradeRequest));
-        } catch (IOException e) {
-            log.error("");
-            throw new MuSigProtocolException(e);
-        }*/
     }
 
     @Override
     protected void commit() {
-        trade.getMyself().setMyCloseTradeResponse(myCloseTradeResponse);
     }
 
     @Override
     protected void sendLogMessage() {
-        sendLogMessage("Buyer did not receive peers swapTxSignature and the timeout got triggered.\n" +
-                "Buyer found the sellers swap tx on the blockchain and used it to force-close the trade.");
+        sendLogMessage("Buyer did not receive the seller's SwapTx signature within the close timeout.\n" +
+                "musigd closed the trade from the seller's SwapTx on the blockchain.");
     }
 }

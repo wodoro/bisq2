@@ -19,15 +19,27 @@ package bisq.trade.mu_sig.grpc;
 
 import bisq.common.application.Service;
 import bisq.trade.protobuf.MusigGrpc;
+import bisq.wallet.musigd.MusigdCallDeadlines;
 import bisq.wallet.musigd.MusigdChannel;
+import com.google.common.annotations.VisibleForTesting;
+import io.grpc.Channel;
+import io.grpc.ClientInterceptors;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.nio.file.Path;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 @Slf4j
 public class MusigGrpcClient implements Service {
+    // The streams which deliver until their owner cancels them. Every other call gets the deadline of
+    // MusigdCallDeadlines; PublishDepositTx is read for its first message only, so the deadline bounds that wait.
+    @VisibleForTesting
+    static final Set<String> LONG_LIVED_STREAMS = Set.of(
+            MusigGrpc.getSubscribeTradeChainStatusMethod().getFullMethodName(),
+            MusigGrpc.getSubscribeTxConfirmationStatusMethod().getFullMethodName());
+
     private final Path cookieFile;
     private MusigdChannel channel;
     @Getter
@@ -49,8 +61,9 @@ public class MusigGrpcClient implements Service {
         channel = MusigdChannel.forCookieFile(cookieFile);
 
         try {
-            blockingStub = MusigGrpc.newBlockingStub(channel);
-            asyncStub = MusigGrpc.newStub(channel);
+            Channel tradeChannel = withCallDeadlines(channel);
+            blockingStub = MusigGrpc.newBlockingStub(tradeChannel);
+            asyncStub = MusigGrpc.newStub(tradeChannel);
         } catch (Exception e) {
             log.error("Initializing grpc client failed", e);
             dispose();
@@ -58,6 +71,12 @@ public class MusigGrpcClient implements Service {
         }
 
         return CompletableFuture.completedFuture(true);
+    }
+
+    @VisibleForTesting
+    static Channel withCallDeadlines(Channel channel) {
+        return ClientInterceptors.intercept(channel,
+                new MusigdCallDeadlines(MusigdCallDeadlines.DEFAULT_CALL_DEADLINE, LONG_LIVED_STREAMS));
     }
 
     public CompletableFuture<Boolean> shutdown() {

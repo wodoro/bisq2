@@ -53,8 +53,10 @@ import bisq.support.mediation.mu_sig.MuSigMediationRequest;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.MuSigTradeAlert;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.wallet.WalletService;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
@@ -80,9 +82,15 @@ public class MuSigTradeStateController implements Controller {
     private final Optional<ResendMessageService> resendMessageService;
     private Pin tradeStatePin, errorMessagePin, peersErrorMessagePin, disputeStatePin,
             requestMediationDeliveryStatusPin, requestArbitrationDeliveryStatusPin,
-            messageDeliveryStatusByMessageIdPin, myMediationResultRejectedPin, peerMediationResultRejectedPin;
+            messageDeliveryStatusByMessageIdPin, myMediationResultRejectedPin, peerMediationResultRejectedPin,
+            daemonProblemPin, daemonStatusAlertPin, depositTxStatusPin, closeTradeDelayedPin, walletSyncingPin,
+            depositTxConfirmationOverduePin;
     private Subscription channelPin;
     private long tradeSelectionVersion;
+    private final Optional<WalletService> walletService;
+    // Read and written on the UI thread
+    private Optional<MuSigTradeAlert> tradeAlert = Optional.empty();
+    private boolean walletSyncing;
 
     public MuSigTradeStateController(ServiceProvider serviceProvider) {
         this.serviceProvider = serviceProvider;
@@ -92,6 +100,7 @@ public class MuSigTradeStateController implements Controller {
         ChatService chatService = serviceProvider.getChatService();
         dontShowAgainService = serviceProvider.getDontShowAgainService();
         resendMessageService = serviceProvider.getNetworkService().getResendMessageService();
+        walletService = serviceProvider.getWalletService();
 
         muSigTradePhaseBox = new MuSigTradePhaseBox(serviceProvider);
         muSigTradeDataHeader = new MuSigTradeDataHeader(serviceProvider, Res.get("muSig.trade.pending.header.peer").toUpperCase());
@@ -107,6 +116,11 @@ public class MuSigTradeStateController implements Controller {
 
     @Override
     public void onActivate() {
+        walletService.ifPresent(wallet -> walletSyncingPin = wallet.getWalletSyncing().addObserver(syncing ->
+                UIThread.run(() -> {
+                    walletSyncing = Boolean.TRUE.equals(syncing);
+                    updateAlertBanner();
+                })));
         channelPin = EasyBind.subscribe(model.getChannel(), channel -> {
             muSigTradeDataHeader.setSelectedChannel(channel);
             muSigTradePhaseBox.setSelectedChannel(channel);
@@ -147,6 +161,18 @@ public class MuSigTradeStateController implements Controller {
 
             muSigTradePhaseBox.setMuSigTrade(trade);
 
+            // Each pin runs at once and on every change of an input of the alert
+            daemonProblemPin = trade.daemonProblemObservable().addObserver(problem ->
+                    updateTradeAlert(trade, selectionVersion));
+            daemonStatusAlertPin = trade.daemonStatusAlertObservable().addObserver(alert ->
+                    updateTradeAlert(trade, selectionVersion));
+            depositTxStatusPin = trade.depositTxStatusObservable().addObserver(status ->
+                    updateTradeAlert(trade, selectionVersion));
+            closeTradeDelayedPin = trade.closeTradeDelayedObservable().addObserver(delayed ->
+                    updateTradeAlert(trade, selectionVersion));
+            depositTxConfirmationOverduePin = trade.depositTxConfirmationOverdueObservable().addObserver(overdue ->
+                    updateTradeAlert(trade, selectionVersion));
+
             tradeStatePin = trade.tradeStateObservable().addObserver(state -> {
                 boolean myCustomPayoutSigned = trade.getMyself().getCustomPayoutData().isPresent();
                 UIThread.run(() -> {
@@ -154,6 +180,7 @@ public class MuSigTradeStateController implements Controller {
                         return;
                     }
                     model.getTradeState().set(state);
+                    applyTradeAlert(MuSigTradeAlert.find(trade));
                     if (myCustomPayoutSigned) {
                         model.getMyMediationResultDecisionMade().set(true);
                     }
@@ -244,6 +271,10 @@ public class MuSigTradeStateController implements Controller {
 
     @Override
     public void onDeactivate() {
+        if (walletSyncingPin != null) {
+            walletSyncingPin.unbind();
+            walletSyncingPin = null;
+        }
         channelPin.unsubscribe();
         removeChannelRelatedBindings();
         if (requestMediationDeliveryStatusPin != null) {
@@ -499,6 +530,7 @@ public class MuSigTradeStateController implements Controller {
                  MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES,
                  TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES,
                  MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX,
+                 TAKER_SIGNED_DEPOSIT_TX,
                  TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX -> {
                 model.getStateInfoVBox().set(new MuSigState1aSetupDepositTx(serviceProvider, trade, channel).getRoot());
             }
@@ -555,9 +587,61 @@ public class MuSigTradeStateController implements Controller {
         }
     }
 
+    // Called on the thread which changed the trade
+    private void updateTradeAlert(MuSigTrade trade, long selectionVersion) {
+        Optional<MuSigTradeAlert> alert = MuSigTradeAlert.find(trade);
+        UIThread.run(() -> {
+            if (isSelectedTrade(trade, selectionVersion)) {
+                applyTradeAlert(alert);
+            }
+        });
+    }
+
+    private void applyTradeAlert(Optional<MuSigTradeAlert> alert) {
+        tradeAlert = alert;
+        updateAlertBanner();
+    }
+
+    static String alertTextKey(MuSigTradeAlert alert) {
+        return "muSig.trade.pending.alert." + alert.name();
+    }
+
+    // A trade alert comes first; otherwise an open trade tells that the wallet still syncs (BI-24)
+    private void updateAlertBanner() {
+        MuSigTrade trade = model.getTrade().get();
+        boolean tradeOpen = trade != null && trade.getTradeState() != null && !trade.getTradeState().isFinalState();
+        Optional<String> text = tradeAlert.map(alert -> Res.get(alertTextKey(alert)))
+                .or(() -> tradeOpen && walletSyncing
+                        ? Optional.of(Res.get("muSig.trade.pending.walletSyncing"))
+                        : Optional.empty());
+        model.getShowTradeAlert().set(text.isPresent());
+        model.getTradeAlertText().set(text.orElse(null));
+    }
+
     private void removeChannelRelatedBindings() {
         // Ignore queued observer callbacks from a previous selection.
         tradeSelectionVersion++;
+        tradeAlert = Optional.empty();
+        if (daemonProblemPin != null) {
+            daemonProblemPin.unbind();
+            daemonProblemPin = null;
+        }
+        if (daemonStatusAlertPin != null) {
+            daemonStatusAlertPin.unbind();
+            daemonStatusAlertPin = null;
+        }
+        if (depositTxStatusPin != null) {
+            depositTxStatusPin.unbind();
+            depositTxStatusPin = null;
+        }
+        if (closeTradeDelayedPin != null) {
+            closeTradeDelayedPin.unbind();
+            closeTradeDelayedPin = null;
+        }
+        if (depositTxConfirmationOverduePin != null) {
+            depositTxConfirmationOverduePin.unbind();
+            depositTxConfirmationOverduePin = null;
+        }
         if (tradeStatePin != null) {
             tradeStatePin.unbind();
             tradeStatePin = null;

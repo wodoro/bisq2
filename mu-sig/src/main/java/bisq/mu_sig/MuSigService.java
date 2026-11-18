@@ -405,8 +405,15 @@ public class MuSigService extends LifecycleService {
     /* --------------------------------------------------------------------- */
 
     /**
-     * Trades without dispute agents, test network addresses and the deposit confirmation skip are allowed only in dev
-     * mode with a daemon on a test network (ADR-0008 D5).
+     * A trade step which needs the open wallet waits for it; the open wallet lets the open trades go on at once.
+     */
+    public void onWalletOpened() {
+        muSigTradeService.resumeTrades("wallet opened");
+    }
+
+    /**
+     * Trades without dispute agents and test network addresses are allowed only in dev mode with a daemon on a test
+     * network (ADR-0008 D5).
      */
     public boolean devShortcutsAllowed() {
         return muSigTradeService.devShortcutsAllowed();

@@ -17,10 +17,12 @@
 
 package bisq.desktop.main.content.mu_sig.trade.pending.trade_state;
 
+import bisq.i18n.Res;
 import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.MediationResultReason;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
+import bisq.trade.mu_sig.MuSigTradeAlert;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import org.junit.jupiter.api.Test;
 
@@ -31,6 +33,16 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MuSigTradeStateControllerTest {
+    // A new alert without its English text would show the key itself
+    @Test
+    void everyTradeAlertHasAText() {
+        Res.setAndApplyLanguageTag("en");
+
+        for (MuSigTradeAlert alert : MuSigTradeAlert.values()) {
+            assertThat(Res.has(MuSigTradeStateController.alertTextKey(alert))).as("Text of %s", alert).isTrue();
+        }
+    }
+
     @Test
     void acceptanceStartsUnavailable() {
         MuSigTradeStateModel model = new MuSigTradeStateModel();

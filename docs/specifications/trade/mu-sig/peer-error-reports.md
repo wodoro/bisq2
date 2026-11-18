@@ -8,17 +8,21 @@ A trader whose trade fails sends its peer a `MuSigReportErrorMessage` with an er
 
 ## Commit point
 
-1. A trade is past the commit point once the trader has signed the DepositTx in its daemon (`SignDepositTx`). The maker
-   does it on message C and the taker on message D. Both then reach a state at or after
-   `MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX`, and `MuSigTradeState.isPastCommitPoint()` holds for every
-   non-final state from there on. Each state declares the flag itself; the order of the enum does not decide it.
-2. From then on the peer holds a DepositTx it can publish, so the trader's funds may already be in the escrow.
+1. A trade is past the commit point once the trader may have signed the DepositTx in its daemon (`SignDepositTx`).
+   The maker does it on message C and the taker on message D. Right before the first `SignDepositTx` call the trader
+   writes the write-ahead marker (`MuSigTrade` field 5) to disk (ADR-0009 R1, see `step-failures.md`). From the marker
+   on `MuSigTrade.isCommitted()` holds. The states at or after
+   `MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX` declare the flag themselves
+   (`MuSigTradeState.isPastCommitPoint()`); the order of the enum does not decide it.
+2. From then on the peer may hold a DepositTx it can publish, so the trader's funds may already be in the escrow.
 
 ## Rules
 
 3. Before the commit point, a report ends the trade in `FAILED_AT_PEER`. No own deposit signature has left, so the
    trade can end without loss.
-4. Past the commit point, a report changes no state. The trader records the peer's error data
+4. Past the commit point, a report changes no state. This also holds for a trade with the marker whose state is still
+   before the commit point: the protocol applies such a report as `MuSigPeerErrorReportAfterMarkerEvent`, which stays
+   in the state. The trader records the peer's error data
    (`Trade.setPeersErrorData`), and every later event of the trade is processed as before. The first report is kept:
    a later report changes no data, writes no trade chat line and is logged at debug level only. Reason: the peer can
    send any number of reports past the commit point, while an honest peer whose trade failed sends one, so a later
@@ -41,9 +45,13 @@ A trader whose trade fails sends its peer a `MuSigReportErrorMessage` with an er
 
 ## Residual risks
 
-- **The commit point is a state, not the write-ahead marker of ADR-0009 R1.** A trader that called `SignDepositTx` but
-  stopped before it stored the next state is not yet past the point, so a report then still ends its trade. What removes
-  it: the write-ahead marker written before `SignDepositTx` (WP-12). Who decides: the developers of bisq-musig and bisq2.
 - **A report past the commit point is recorded but not yet shown as a peer problem in the open trade view.** ADR-0009
   R4 asks for that notice. What removes it: the notice in the open trade view (WP-12 readiness UX). Who decides: the
   bisq2 developers.
+- **The report is more detailed than ADR-0009 D3 asks.** D3 gives the peer one of two categories and no reason name
+  or stack trace. A FAIL still sends the reason and the outcome in the text (rule 7) and a stack trace of class names
+  and lines. Since a refused step from the marker on is dropped (`step-failures.md` rule 6), only a trade whose
+  DepositTx the daemon never signed sends a report: before the commit point, or with the marker when the daemon
+  ended the setup. Why it is not removed now: the message format is the one of earlier releases, and a
+  change belongs to the next protocol version. What removes it: the two categories of D3 in the next change of
+  `MuSigReportErrorMessage`. Who decides: the bisq2 developers.

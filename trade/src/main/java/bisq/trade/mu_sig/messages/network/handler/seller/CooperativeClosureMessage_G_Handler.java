@@ -48,8 +48,6 @@ public final class CooperativeClosureMessage_G_Handler extends MuSigTradeMessage
         try {
             peersOutputPrvKeyShare = message.getPeerOutputPrvKeyShare();
 
-            tradeService.stopCloseTradeTimeout(trade);
-
             // ClosureType.COOPERATIVE
             // *** SELLER CLOSES TRADE ***
             CloseTradeRequest closeTradeRequest = CloseTradeRequest.newBuilder()

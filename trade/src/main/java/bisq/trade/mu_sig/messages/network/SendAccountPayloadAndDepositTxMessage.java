@@ -39,9 +39,6 @@ public final class SendAccountPayloadAndDepositTxMessage extends MuSigTradeMessa
     private final ByteArray depositTx;
     private final AccountPayload<?> accountPayload;
 
-    // TODO We need the deposit tx from the backend
-    private final String depositTxId = "TODO";
-
     public SendAccountPayloadAndDepositTxMessage(String id,
                                                  String tradeId,
                                                  String protocolVersion,

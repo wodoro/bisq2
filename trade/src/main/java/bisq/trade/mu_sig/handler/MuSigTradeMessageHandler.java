@@ -48,6 +48,13 @@ public abstract class MuSigTradeMessageHandler<T extends MuSigTrade, M extends T
         sendLogMessage();
     }
 
+    // A refused message changed nothing, so past the commit point the trade drops it instead of failing
+    // (step-failures.md rule 6)
+    @Override
+    protected void verifyMessage(M message) {
+        MuSigStepRefusedException.wrap(() -> super.verifyMessage(message));
+    }
+
     protected abstract void sendLogMessage();
 
     protected Optional<CompletableFuture<SendMessageResult>> sendLogMessage(String encoded) {

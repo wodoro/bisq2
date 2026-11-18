@@ -21,6 +21,9 @@ import bisq.common.fsm.FsmException;
 import bisq.musigd.protobuf.ErrorDetail;
 import bisq.musigd.protobuf.Outcome;
 import bisq.musigd.protobuf.Reason;
+import bisq.trade.exceptions.TradeProtocolException;
+import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.handler.MuSigStepRefusedException;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedOutputStream;
 import io.grpc.Metadata;
@@ -129,5 +132,17 @@ class MuSigFsmErrorEventHandlerTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    // A refused step wraps the typed failure of its check, which the error report still names
+    @Test
+    void theTypedFailureOfARefusedStepIsKept() {
+        TradeProtocolException check = new TradeProtocolException(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH);
+        FsmException failure = new FsmException(new MuSigStepRefusedException(check), null);
+
+        assertThat(MuSigFsmErrorEventHandler.toTradeProtocolFailure(failure))
+                .isEqualTo(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH);
+        assertThat(MuSigFsmErrorEventHandler.toTradeProtocolFailure(new FsmException(new IllegalStateException(), null)))
+                .isEqualTo(TradeProtocolFailure.UNKNOWN);
     }
 }

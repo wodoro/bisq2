@@ -81,6 +81,7 @@ public class WalletService implements Service {
     private final Observable<State> state = new Observable<>(State.NOT_SET_UP);
     protected final Observable<Boolean> seedBackupVerified = new Observable<>(false);
     private final Observable<Boolean> walletDatabaseRemoved = new Observable<>(false);
+    private final Observable<Boolean> walletSyncing = new Observable<>(false);
     private final Duration refreshInterval;
     private final LongSupplier nanoClock;
     private final AtomicBoolean restoreRunning = new AtomicBoolean();
@@ -270,6 +271,13 @@ public class WalletService implements Service {
         return walletDatabaseRemoved;
     }
 
+    // The open wallet has not completed its first sync, for example the scan of the chain after a restore
+    // (IsWalletReady.ready). False for an older daemon which does not report whether the wallet is open, after a failed
+    // IsWalletReady call and while the state is not OPEN: the flag only shows a hint, so an unknown value hides it.
+    public ReadOnlyObservable<Boolean> getWalletSyncing() {
+        return walletSyncing;
+    }
+
     public void markSeedBackupVerified() {
         walletStoreService.setSeedBackupVerified();
         seedBackupVerified.set(true);
@@ -328,7 +336,7 @@ public class WalletService implements Service {
 
     // The daemon reports whether its wallet directory holds a wallet and whether it is open. Together with the
     // persisted record this tells a new install, a wallet to unlock and a wallet that disappeared from the daemon.
-    // The `ready` flag is not used: it stays false while an open wallet syncs.
+    // The `ready` flag does not decide the state: it stays false while an open wallet syncs (getWalletSyncing).
     public CompletableFuture<Void> refreshState() {
         boolean recorded = walletStoreService.isWalletExists();
         int generation = nextProbeGeneration();
@@ -372,17 +380,35 @@ public class WalletService implements Service {
     // The poll and the state probe both ask, so an answer older than the last applied one is dropped
     private CompletableFuture<IsWalletReadyResponse> fetchWalletReport() {
         int sequence = walletReportSequence.incrementAndGet();
-        return client.isWalletReady().thenApply(response -> {
-            applyWalletDatabaseReport(sequence, response);
-            return response;
-        });
+        return client.isWalletReady()
+                .whenComplete((response, failure) -> {
+                    if (failure != null) {
+                        applyFailedWalletReport(sequence);
+                    }
+                })
+                .thenApply(response -> {
+                    applyWalletDatabaseReport(sequence, response);
+                    return response;
+                });
+    }
+
+    private synchronized void applyFailedWalletReport(int sequence) {
+        if (sequence > appliedWalletReportSequence) {
+            appliedWalletReportSequence = sequence;
+            walletSyncing.set(false);
+        }
     }
 
     private synchronized void applyWalletDatabaseReport(int sequence, IsWalletReadyResponse response) {
         if (sequence > appliedWalletReportSequence) {
             appliedWalletReportSequence = sequence;
             walletDatabaseRemoved.set(isWalletDatabaseRemoved(response));
+            walletSyncing.set(isWalletSyncing(response));
         }
+    }
+
+    static boolean isWalletSyncing(IsWalletReadyResponse response) {
+        return response.hasOpen() && response.getOpen() && !response.getReady();
     }
 
     static boolean isWalletDatabaseRemoved(IsWalletReadyResponse response) {
@@ -765,7 +791,7 @@ public class WalletService implements Service {
     // A direct write and every new probe invalidate the probes still in flight, so only the newest answer counts.
     protected synchronized void applyState(State newState) {
         stateGeneration++;
-        state.set(newState);
+        setState(newState);
     }
 
     private synchronized int nextProbeGeneration() {
@@ -774,7 +800,14 @@ public class WalletService implements Service {
 
     private synchronized void applyProbeResult(int generation, State newState) {
         if (generation == stateGeneration) {
-            state.set(newState);
+            setState(newState);
         }
+    }
+
+    private void setState(State newState) {
+        if (newState != State.OPEN) {
+            walletSyncing.set(false);
+        }
+        state.set(newState);
     }
 }

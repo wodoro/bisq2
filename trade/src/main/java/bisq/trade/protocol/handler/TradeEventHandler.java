@@ -32,9 +32,17 @@ public abstract class TradeEventHandler<T extends Trade<?, ?, ?>, E extends Even
     }
 
     public void handle(E event) {
-        verifyIntegrity(event);
+        verifyEvent(event);
         process(event);
         commit();
+    }
+
+    /**
+     * The checks of the event, which run before the handler changes anything. A subclass can override it to tell a
+     * refused event from a failure of the processing.
+     */
+    protected void verifyEvent(E event) {
+        verifyIntegrity(event);
     }
 
     protected void verifyIntegrity(E event) {

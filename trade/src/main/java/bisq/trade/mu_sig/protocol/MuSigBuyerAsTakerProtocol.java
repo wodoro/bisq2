@@ -35,6 +35,8 @@ import bisq.trade.mu_sig.events.mediation.MediationResultRejectedEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultRejectedEventHandler;
 import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
 import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEventHandler;
+import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
+import bisq.trade.mu_sig.events.taker.PublishDepositTxEventHandler;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
@@ -61,6 +63,7 @@ import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_CREATED_NONCE_SHA
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_INITIALIZED_TRADE;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_RECEIVED_ACCOUNT_PAYLOAD;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX;
+import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX;
 
 
 public final class MuSigBuyerAsTakerProtocol extends MuSigProtocol {
@@ -97,6 +100,12 @@ public final class MuSigBuyerAsTakerProtocol extends MuSigProtocol {
                 .from(TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES)
                 .on(SetupTradeMessage_D.class)
                 .run(SetupTradeMessage_D_Handler.class)
+                .to(TAKER_SIGNED_DEPOSIT_TX)
+
+                .then()
+                .from(TAKER_SIGNED_DEPOSIT_TX)
+                .on(PublishDepositTxEvent.class)
+                .run(PublishDepositTxEventHandler.class)
                 .to(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX)
 
                 .then()

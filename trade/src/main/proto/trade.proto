@@ -279,13 +279,35 @@ message MuSigTrade {
   optional string depositTxId = 1;
   optional sint64 tradeCompletedDate = 2;
   MuSigTradeDispute tradeDispute = 3;
-  // 4 to 7 are allocated to later fields by the bisq-musig field registry (ADR-0009); do not use them
-  // for anything else. They are not declared reserved because those fields will use them.
+  // 4 and 7 are allocated to later fields by the bisq-musig field registry (ADR-0009): 4 ContractualTxIds,
+  // 7 the stored requests. Do not use them for anything else. They are not declared reserved because those
+  // fields will use them.
+  // The write-ahead marker of ADR-0009 R1: the date of the completed write before the first SignDepositTx call
+  optional sint64 depositSigningStartedDate = 5;
+  // The daemon problem of ADR-0009 R2: a failed step which the trade keeps
+  optional MuSigDaemonProblem daemonProblem = 6;
   optional burningman.MuSigBurningmanSnapshot burningmanSnapshot = 8;
+  // The start of the close timeout (BT-22), so that a restart keeps its deadline
+  optional sint64 closeTradeTimeoutStartDate = 9;
+}
+
+message MuSigDaemonProblem {
+  // The simple class name of the event whose handler failed
+  string step = 1;
+  // MusigdReason, MusigdOutcome and MuSigStepDecision by name
+  string reason = 2;
+  string outcome = 3;
+  string decision = 4;
+  sint32 attempts = 5;
+  sint64 firstDate = 6;
+  sint64 lastDate = 7;
+  optional string txId = 8;
 }
 
 message MuSigTradeStore {
   map<string, Trade> tradeById = 1;
+  // The ID of every trade which the node had, also of closed trades (BT-09)
+  repeated string tradeIds = 2;
 }
 
 // MuSig network messages

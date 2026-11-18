@@ -28,6 +28,7 @@ import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.trade.protobuf.MusigGrpc;
+import bisq.trade.mu_sig.handler.MuSigStepRefusedException;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
@@ -119,7 +120,8 @@ class MakerSetupMessageVersionTest {
         when(message.getPartialSignatures()).thenReturn(sellersSignatures(false));
 
         assertThatThrownBy(() -> handler.handle(message))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(MuSigStepRefusedException.class)
+                .hasCauseInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("swapTxOutputsHash");
 
         verifyNoInteractions(blockingStub);

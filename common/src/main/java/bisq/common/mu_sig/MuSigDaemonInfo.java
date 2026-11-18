@@ -45,11 +45,22 @@ public final class MuSigDaemonInfo {
     private final BitcoinNetwork network;
     private final Set<String> supportedProtocolVersions;
     private final boolean readyForTrades;
+    // New on every start of the daemon (GetInfo instanceId, hex); empty if not known. A new value means that the
+    // daemon restarted and reloaded its trades (ADR-0009 D5)
+    private final String instanceId;
 
     public MuSigDaemonInfo(BitcoinNetwork network, Set<String> supportedProtocolVersions, boolean readyForTrades) {
+        this(network, supportedProtocolVersions, readyForTrades, "");
+    }
+
+    public MuSigDaemonInfo(BitcoinNetwork network,
+                           Set<String> supportedProtocolVersions,
+                           boolean readyForTrades,
+                           String instanceId) {
         this.network = checkNotNull(network, "network must not be null");
         this.supportedProtocolVersions = Set.copyOf(supportedProtocolVersions);
         this.readyForTrades = readyForTrades;
+        this.instanceId = checkNotNull(instanceId, "instanceId must not be null");
     }
 
     /**

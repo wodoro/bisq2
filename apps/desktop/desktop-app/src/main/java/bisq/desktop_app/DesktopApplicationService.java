@@ -65,6 +65,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import javax.annotation.Nullable;
@@ -118,7 +119,7 @@ public class DesktopApplicationService extends JavaSeApplicationService {
     private final MuSigService muSigService;
     private final BurningmanService burningmanService;
     @Nullable
-    private Pin walletPollingPin;
+    private Pin walletPollingPin, walletStatePin;
     public DesktopApplicationService(String[] args, ShutDownHandler shutDownHandler) {
         super("desktop", args);
 
@@ -301,6 +302,16 @@ public class DesktopApplicationService extends JavaSeApplicationService {
                                         walletService.stopPolling();
                                     }
                                 });
+                                // MuSig trade steps which need the open wallet go on once it is open (BI-24)
+                                AtomicReference<WalletService.State> lastWalletState = new AtomicReference<>();
+                                walletStatePin = walletService.getState().addObserver(state -> {
+                                    if (state == WalletService.State.OPEN
+                                            && lastWalletState.getAndSet(state) != WalletService.State.OPEN) {
+                                        muSigService.onWalletOpened();
+                                    } else if (state != WalletService.State.OPEN) {
+                                        lastWalletState.set(state);
+                                    }
+                                });
                                 return initialized;
                             });
                         })
@@ -384,6 +395,10 @@ public class DesktopApplicationService extends JavaSeApplicationService {
                     if (walletPollingPin != null) {
                         walletPollingPin.unbind();
                         walletPollingPin = null;
+                    }
+                    if (walletStatePin != null) {
+                        walletStatePin.unbind();
+                        walletStatePin = null;
                     }
                     return walletService.map(service -> service.shutdown().exceptionally(this::logError))
                             .orElse(CompletableFuture.completedFuture(true));

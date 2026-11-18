@@ -20,6 +20,7 @@ package bisq.desktop.main.content.mu_sig.offer.draft.take_offer.review;
 import bisq.account.accounts.Account;
 import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.common.market.Market;
+import bisq.common.monetary.Coin;
 import bisq.common.monetary.Monetary;
 import bisq.common.monetary.PriceQuote;
 import bisq.network.identity.NetworkId;
@@ -41,6 +42,7 @@ import bisq.offer.Direction;
 import bisq.offer.amount.OfferAmountFormatter;
 import bisq.offer.amount.OfferAmountUtil;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigTakerFunding;
 import bisq.offer.mu_sig.use_case.take_offer.TakeOfferUseCase;
 import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.PriceUtil;
@@ -66,11 +68,14 @@ import bisq.user.banned.UserProfileBannedException;
 import bisq.user.identity.UserIdentity;
 import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfileIgnoredException;
+import bisq.wallet.WalletService;
+import bisq.wallet.vo.BalanceBreakdown;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import javax.annotation.Nullable;
+import java.time.Duration;
 import java.util.Optional;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 
@@ -91,9 +96,16 @@ public class MuSigTakeOfferReviewController implements Controller {
     private final MuSigReviewDataDisplay muSigReviewDataDisplay;
     private final MuSigService muSigService;
     private final DontShowAgainService dontShowAgainService;
+    private final Optional<WalletService> walletService;
     private Pin errorMessagePin, peersErrorMessagePin;
+    // ConfidentialMessageService tries the direct send for at most 150 s (connection timeout 120 s) before it stores
+    // the message in the mailbox. The review waits as long for the maker's answer; a request in the mailbox gets its
+    // answer later, and the trade then continues in the open trades.
+    private static final Duration TAKE_OFFER_TIMEOUT = Duration.ofSeconds(150);
+
     private UIScheduler timeoutScheduler;
-    private UIScheduler delayedSuccessScheduler;
+    @Nullable
+    private Pin tradeStatePin;
 
     public MuSigTakeOfferReviewController(ServiceProvider serviceProvider,
                                           TakeOfferUseCase takeOfferService,
@@ -105,6 +117,7 @@ public class MuSigTakeOfferReviewController implements Controller {
         muSigService = serviceProvider.getMuSigService();
         bannedUserService = serviceProvider.getUserService().getBannedUserService();
         dontShowAgainService = serviceProvider.getDontShowAgainService();
+        walletService = serviceProvider.getWalletService();
 
         this.takeOfferService = takeOfferService;
         priceInput = new MuSigPriceInput(takeOfferService);
@@ -244,7 +257,17 @@ public class MuSigTakeOfferReviewController implements Controller {
         Monetary takersBaseSideAmount = handoff.baseSideAmount();
         Monetary takersQuoteSideAmount = handoff.quoteSideAmount();
         long marketPrice = handoff.marketPrice();
+        Monetary btcSideAmount = muSigOffer.getMarket().isBaseCurrencyBitcoin()
+                ? takersBaseSideAmount
+                : takersQuoteSideAmount;
+        if (!isAffordable(muSigOffer, btcSideAmount.getValue())) {
+            return;
+        }
 
+        // The status closes the gate of confirmationAllowed before the trade exists, so that a second input while the
+        // trade is created cannot create a second trade. A failure before the protocol started opens it again.
+        model.getTakeOfferStatus().set(MuSigTakeOfferReviewModel.TakeOfferStatus.SENT);
+        boolean protocolStarted = false;
         try {
             UserIdentity takerIdentity = userIdentityService.getSelectedUserIdentity();
             MuSigProtocol muSigProtocol = muSigService.takerCreatesProtocol(takerIdentity,
@@ -266,11 +289,10 @@ public class MuSigTakeOfferReviewController implements Controller {
                             return;
                         }
                         closeAndNavigateToHandler.accept(NavigationTarget.MU_SIG);
-                        new Popup().warning(Res.get("muSig.offer.taker.timeout.warning", 150)).show();
+                        new Popup().warning(Res.get("muSig.offer.taker.noAnswer.warning",
+                                TAKE_OFFER_TIMEOUT.toSeconds())).show();
                     })
-                    .after(150, TimeUnit.SECONDS);
-            // We have 120 seconds socket timeout, so we should never
-            // get triggered here, as the message will be sent as mailbox message
+                    .after(TAKE_OFFER_TIMEOUT.toMillis());
 
             // A previous attempt's callbacks must not act on this attempt (retry case): the
             // unbind below stops future notifications, but a runnable the old observer already
@@ -332,35 +354,33 @@ public class MuSigTakeOfferReviewController implements Controller {
                     }
             );
 
+            // SUCCESS is the maker's answer (message B), not the send of the request (BT-27)
+            if (tradeStatePin != null) {
+                tradeStatePin.unbind();
+            }
+            tradeStatePin = trade.tradeStateObservable().addObserver(state -> {
+                if (state != null && state.isTakeOfferAnsweredByMaker()) {
+                    UIThread.run(() -> {
+                        if (model.getMuSigTrade() != trade
+                                || model.getTakeOfferStatus().get() != MuSigTakeOfferReviewModel.TakeOfferStatus.SENT) {
+                            return;
+                        }
+                        // The timeout must not navigate away from the success screen later
+                        if (timeoutScheduler != null) {
+                            timeoutScheduler.stop();
+                        }
+                        model.getTakeOfferStatus().set(MuSigTakeOfferReviewModel.TakeOfferStatus.SUCCESS);
+                    });
+                }
+            });
+
             // Start the protocol
             muSigService.takeOffer(trade);
+            protocolStarted = true;
 
             // Hide the navigation buttons only after the synchronous validation passed, so an abort
             // above leaves the overlay with its Close button intact.
             mainButtonsVisibleHandler.accept(false);
-
-            // todo We send the protocol message and log message inside the protocol handler and don't have an easy way
-            //  to get notified about the delivery state.
-            model.getTakeOfferStatus().set(MuSigTakeOfferReviewModel.TakeOfferStatus.SENT);
-            // todo simulate a small delay until we have a solution for the above issue
-            if (delayedSuccessScheduler != null) {
-                delayedSuccessScheduler.stop();
-            }
-            delayedSuccessScheduler = UIScheduler.run(() -> {
-                if (model.getMuSigTrade() != trade) {
-                    return;
-                }
-                if (trade.getErrorMessage() != null || trade.getPeersErrorMessage() != null) {
-                    // The maker rejected the take offer; the error observer already informed the user.
-                    return;
-                }
-                // The attempt succeeded; the timeout must not navigate away from the success
-                // screen later with a warning about this same attempt.
-                if (timeoutScheduler != null) {
-                    timeoutScheduler.stop();
-                }
-                model.getTakeOfferStatus().set(MuSigTakeOfferReviewModel.TakeOfferStatus.SUCCESS);
-            }).after(200);
         } catch (TradeRestrictedException e) {
             // The timeout scheduler and error observers were already set up above; release them so
             // the aborted attempt cannot fire the timeout navigation later or stack observers on retry.
@@ -429,6 +449,14 @@ public class MuSigTakeOfferReviewController implements Controller {
                 peersErrorMessagePin = null;
             }
             throw e;
+        } finally {
+            if (!protocolStarted) {
+                if (tradeStatePin != null) {
+                    tradeStatePin.unbind();
+                    tradeStatePin = null;
+                }
+                model.getTakeOfferStatus().set(MuSigTakeOfferReviewModel.TakeOfferStatus.NOT_STARTED);
+            }
         }
     }
 
@@ -436,12 +464,57 @@ public class MuSigTakeOfferReviewController implements Controller {
         model.reset();
     }
 
+    // The wallet affordability check of take-offer.md: the spendable balance must cover what the taker commits to the
+    // DepositTx. Without a wallet service (wallet disabled) musigd refuses an unfunded deposit instead.
+    private boolean isAffordable(MuSigOffer muSigOffer, long btcSideAmount) {
+        if (walletService.isEmpty()) {
+            return true;
+        }
+        WalletService wallet = walletService.get();
+        BalanceBreakdown balance = wallet.getBalanceBreakdown().get();
+        MuSigTakerFunding.Check check = MuSigTakerFunding.check(wallet.getState().get() == WalletService.State.OPEN,
+                Optional.ofNullable(balance).map(BalanceBreakdown::getSpendable),
+                Boolean.TRUE.equals(wallet.getWalletSyncing().get()),
+                muSigOffer,
+                btcSideAmount);
+        switch (check.refusal()) {
+            case NONE -> {
+                return true;
+            }
+            case WALLET_NOT_READY -> new Popup().warning(Res.get("muSig.offer.taker.wallet.notReady.warning"))
+                    .owner(view.getRoot())
+                    .show();
+            case AMOUNT_INVALID -> {
+                log.warn("The funds of the taker cannot be computed for the amount {}", btcSideAmount);
+                new Popup().warning(Res.get("muSig.takeOffer.validation.amountOutsideLimits"))
+                        .owner(view.getRoot())
+                        .show();
+            }
+            case WALLET_SYNCING -> new Popup().warning(Res.get("muSig.offer.taker.wallet.syncing.warning",
+                            formatSats(balance.getSpendable()), formatSats(check.requiredSats())))
+                    .owner(view.getRoot())
+                    .show();
+            case INSUFFICIENT_FUNDS -> new Popup().warning(Res.get("muSig.offer.taker.wallet.insufficientFunds.warning",
+                            formatSats(check.requiredSats()), formatSats(balance.getSpendable())))
+                    .actionButtonText(Res.get("muSig.offer.taker.wallet.insufficientFunds.fundWallet"))
+                    .onAction(() -> closeAndNavigateToHandler.accept(NavigationTarget.WALLET_RECEIVE))
+                    .owner(view.getRoot())
+                    .show();
+        }
+        return false;
+    }
+
+    private static String formatSats(long sats) {
+        return AmountFormatter.formatBaseAmountWithCode(Coin.asBtcFromValue(sats));
+    }
+
     private void resetTakeOfferStatusOnFailure() {
         if (timeoutScheduler != null) {
             timeoutScheduler.stop();
         }
-        if (delayedSuccessScheduler != null) {
-            delayedSuccessScheduler.stop();
+        if (tradeStatePin != null) {
+            tradeStatePin.unbind();
+            tradeStatePin = null;
         }
         mainButtonsVisibleHandler.accept(true);
         model.getTakeOfferStatus().set(MuSigTakeOfferReviewModel.TakeOfferStatus.NOT_STARTED);
@@ -538,8 +611,9 @@ public class MuSigTakeOfferReviewController implements Controller {
         if (timeoutScheduler != null) {
             timeoutScheduler.stop();
         }
-        if (delayedSuccessScheduler != null) {
-            delayedSuccessScheduler.stop();
+        if (tradeStatePin != null) {
+            tradeStatePin.unbind();
+            tradeStatePin = null;
         }
     }
 

@@ -28,6 +28,38 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MuSigTradeStoreTest {
+    // BT-09: the ID of a closed trade stays known, so that a late copy of its take offer request creates no trade
+    @Test
+    void theIdOfARemovedTradeStaysKnownAcrossAWrite() throws UnresolvableProtobufException {
+        MuSigTrade trade = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, true);
+        MuSigTradeStore store = new MuSigTradeStore();
+        store.addTrade(trade);
+        store.removeTrade(trade.getId());
+
+        MuSigTradeStore restored = MuSigTradeStore.fromProto(store.toProto(false));
+
+        assertThat(store.findOpenTrade(trade.getId())).isEmpty();
+        assertThat(store.wasTradeIdUsed(trade.getId())).isTrue();
+        assertThat(restored.wasTradeIdUsed(trade.getId())).isTrue();
+        assertThat(restored.getClone().wasTradeIdUsed(trade.getId())).isTrue();
+        assertThat(restored.wasTradeIdUsed("other-trade-id")).isFalse();
+    }
+
+    // A store of a build without the field knows the IDs of its trades, also of one which cannot be read
+    @Test
+    void aStoreWithoutTheIdListKnowsTheIdsOfItsTrades() throws UnresolvableProtobufException {
+        MuSigTrade trade = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, true);
+        bisq.trade.protobuf.MuSigTradeStore proto = bisq.trade.protobuf.MuSigTradeStore.newBuilder()
+                .putTradeById(trade.getId(), trade.toProto(false))
+                .putTradeById("unreadable-trade-id", Trade.getDefaultInstance())
+                .build();
+
+        MuSigTradeStore store = MuSigTradeStore.fromProto(proto);
+
+        assertThat(store.wasTradeIdUsed(trade.getId())).isTrue();
+        assertThat(store.wasTradeIdUsed("unreadable-trade-id")).isTrue();
+    }
+
     // A trade of an older protocol version (contract without the snapshot reference) is skipped on its
     // own; the other trades of the store load.
     @Test

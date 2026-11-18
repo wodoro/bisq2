@@ -114,6 +114,31 @@ class NonceSharesRequestUtilTest {
                 .isEqualTo(makerFee + takerFee);
     }
 
+    // ADR-0009 D4, INV-0009-31: a retry rebuilds the request from the stored trade instead of sending stored bytes, so
+    // a repeated or restored build must give the same bytes. A determinism check only: the production fee rates are a
+    // constant which the test cannot change between two builds, so a live estimate (BT-21) would not fail here. The
+    // BT-21 wiring stores the agreed rates or the request bytes first (expert-test-engineer-r2-2)
+    @Test
+    void aRetryAndARestoredTradeBuildTheSameRequestBytes() throws UnresolvableProtobufException {
+        MuSigTrade trade = MuSigTestTrades.createTrade(1_230_000, 0.25, Direction.BUY, true);
+        PubKeyShares peersPubKeyShares = pubKeyShares();
+        MuSigTrade restored = MuSigTrade.fromProto(trade.toProto(false));
+
+        byte[] first = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares, FEE_SCHEDULE,
+                DEFAULT_PREPARED_TX_FEE_RATE).toByteArray();
+        byte[] retry = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares, FEE_SCHEDULE,
+                DEFAULT_PREPARED_TX_FEE_RATE).toByteArray();
+        byte[] afterRestart = NonceSharesRequestUtil.createNonceSharesRequest(restored, peersPubKeyShares,
+                FEE_SCHEDULE, DEFAULT_PREPARED_TX_FEE_RATE).toByteArray();
+        byte[] production = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares).toByteArray();
+        byte[] productionRetry = NonceSharesRequestUtil.createNonceSharesRequest(restored, peersPubKeyShares)
+                .toByteArray();
+
+        assertThat(retry).isEqualTo(first);
+        assertThat(afterRestart).isEqualTo(first);
+        assertThat(productionRetry).isEqualTo(production);
+    }
+
     // INV-0008-05 (bisq2 part): the SwapTx coverage check fails before any nonce is requested.
     @Test
     void requestIsRefusedWhenThePreparedFeeRateExceedsTheSwapTxCoverage() throws UnresolvableProtobufException {

@@ -9,11 +9,12 @@ it keeps them in step with musigd, and which fields it must carry between the tr
 ## Interface definitions
 
 1. bisq2 uses the musigd protos of one pinned bisq-musig commit. The pinned commit is
-   `e158655513b3f839a5c96ad122053b0933358d96` (feat/musig-completion). Its daemon reports API 1.0 (`apiMajor` 1,
-   `apiMinor` 0) and has every call this client uses. The check of rule 11 accepts any API 1.x and checks no minimum
-   minor version. Unreleased bisq-musig branch builds from before the pinned commit can also report API 1.0 without
-   `RestoreWallet`, `SubscribeWalletEvents` or `SubscribeTradeChainStatus`; such a daemon answers those calls with
-   `UNIMPLEMENTED`, and the wallet uses the fallbacks of `docs/specifications/wallet/wallet-state.md`. No musigd is
+   `971befbb232ca1dfd425867399112a77569b14ad` (feat/musig-completion, with the durable trade store of bisq-musig
+   WP-03). Its daemon reports API 1.0 (`apiMajor` 1, `apiMinor` 0) and has every call this client uses. The check of
+   rule 11 accepts any API 1.x and checks no minimum minor version. Unreleased bisq-musig branch builds from before the
+   pinned commit can also report API 1.0 without `RestoreWallet`, `SubscribeWalletEvents`, `SubscribeTradeChainStatus`
+   or `GetTradeStatus`; such a daemon answers those calls with `UNIMPLEMENTED`, and the wallet uses the fallbacks of
+   `docs/specifications/wallet/wallet-state.md`. No musigd is
    released, so the API 1.0 of the pinned commit is the baseline.
    - `rpc.proto` (service `musigrpc.Musig`) is in the trade module.
    - `bmp_wallet.proto` (service `wallet.Wallet`) is `wallet.proto` of the wallet module.
@@ -129,9 +130,9 @@ it keeps them in step with musigd, and which fields it must carry between the tr
    - The wallet client does not retry a call. The periodic wallet poll repeats only reads. The wallet event stream
      (SubscribeWalletEvents) is opened again after it fails or ends, after 1 s doubling to 60 s, and at once when the
      wallet opens (`docs/specifications/wallet/wallet-state.md` rules 6 and 7); the stream changes nothing.
-   - Trade steps are not retried. A failed trade step fails the trade, whatever the outcome; the trade error names
-     the reason and the outcome. Retrying NOT_APPLIED_RETRYABLE steps and reconciling MAYBE_APPLIED ones are open
-     (FSM rules R1 to R3, WP-12).
+   - A failed trade step is kept, retried, reconciled with `GetTradeStatus` or fails the trade by the rules of
+     `step-failures.md` (FSM rules R1 to R3). A failed step that fails the trade names the reason and the outcome in the
+     trade error.
    - After a restart, bisq2 handles stored and queued trade events and mailbox messages again. That sends the
      identical request of a step a second time; musigd answers a completed step with its stored response, and
      refuses a changed one with CONFLICTING_REPLAY. The repeated request is identical only while its inputs are: the
@@ -176,6 +177,19 @@ it keeps them in step with musigd, and which fields it must carry between the tr
     module depends on the wallet module for them. ADR-0009 D8 asks for a module of their own. The package depends on
     nothing else of the wallet module, so that it can move to its own module once the gate of this project runs the
     tests of a new module.
+
+## Trade calls
+
+30. Every call on the `musigrpc.Musig` service has a deadline of 60 s (`MusigdCallDeadlines`, ADR-0009 D3, INV-0009-17).
+   A deadline that the caller sets is kept. The two streams which deliver until their owner cancels them,
+   `SubscribeTradeChainStatus` and `SubscribeTxConfirmationStatus`, get no call deadline; their owner bounds the wait
+   for the first message and cancels the stream when the trade no longer needs it.
+31. `PublishDepositTx` is a server stream. bisq2 reads its first message or its terminal status, then cancels the
+   stream, so an error of the broadcast reaches the handler before it commits (INV-0009-32). A stream that ends
+   without a message fails as UNKNOWN without a detail, which rule 20 makes MAYBE_APPLIED.
+32. A trade step calls musigd inside the state machine of its trade, so the call holds the monitor of that trade only
+   while the deadline allows. A deadline that expires without a detail is MAYBE_APPLIED for a step that changes state
+   (rule 20). No handler waits or loops for a retry under the monitor.
 
 ## Known limitations
 

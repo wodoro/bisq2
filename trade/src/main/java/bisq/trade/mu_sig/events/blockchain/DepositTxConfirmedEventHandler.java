@@ -34,7 +34,6 @@ public final class DepositTxConfirmedEventHandler extends MuSigTradeEventHandler
 
     @Override
     protected void commit() {
-        //trade.setDepositTxConfirmationStatus(txConfirmationStatus);
     }
 
     @Override

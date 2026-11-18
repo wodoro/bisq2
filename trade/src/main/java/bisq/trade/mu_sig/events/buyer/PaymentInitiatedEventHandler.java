@@ -46,8 +46,6 @@ public class PaymentInitiatedEventHandler extends MuSigTradeEventHandlerAsMessag
                     .setBuyerReadyToRelease(true)
                     .build();
             myPartialSignaturesMessage = PartialSignaturesMessage.fromProto(blockingStub.getPartialSignatures(partialSignaturesRequest));
-
-            tradeService.startCloseTradeTimeout(trade, new BuyersCloseTradeTimeoutEvent());
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
         }
@@ -57,6 +55,7 @@ public class PaymentInitiatedEventHandler extends MuSigTradeEventHandlerAsMessag
     protected void commit() {
         MuSigTradeParty mySelf = trade.getMyself();
         mySelf.setMyPartialSignaturesMessage(myPartialSignaturesMessage);
+        tradeService.startCloseTradeTimeout(trade, new BuyersCloseTradeTimeoutEvent());
     }
 
     @Override

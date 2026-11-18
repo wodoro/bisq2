@@ -34,6 +34,7 @@ import bisq.desktop.components.controls.validator.SettableErrorValidator;
 import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
 import bisq.support.moderator.ModerationRequestService;
+import bisq.trade.mu_sig.MuSigDepositTxNotConfirmedException;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.user.profile.UserProfile;
 import de.jensd.fx.fontawesome.AwesomeIcon;
@@ -148,9 +149,18 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
         }
 
         private void onConfirmFiatSent() {
-            if (TradeExceptionHandler.run(() -> muSigTradeService.paymentInitiated(model.getTrade()))) {
-                sendTradeLogMessage(Res.encode("muSig.trade.state.phase2a.tradeLogMessage.buyer",
-                        model.getChannel().getMyUserIdentity().getUserName(), model.getQuoteCode()));
+            try {
+                if (TradeExceptionHandler.run(() -> muSigTradeService.paymentInitiated(model.getTrade()))) {
+                    sendTradeLogMessage(Res.encode("muSig.trade.state.phase2a.tradeLogMessage.buyer",
+                            model.getChannel().getMyUserIdentity().getUserName(), model.getQuoteCode()));
+                }
+            } catch (MuSigDepositTxNotConfirmedException e) {
+                String key = switch (e.getReason()) {
+                    case REORGED_BACK -> "muSig.trade.state.phase2a.depositReorged.popup.warning";
+                    case NOT_KNOWN -> "muSig.trade.state.phase2a.depositNotKnown.popup.warning";
+                    case CONFLICTED -> "muSig.trade.state.phase2a.depositConflicted.popup.warning";
+                };
+                new Popup().warning(Res.get(key)).show();
             }
         }
     }

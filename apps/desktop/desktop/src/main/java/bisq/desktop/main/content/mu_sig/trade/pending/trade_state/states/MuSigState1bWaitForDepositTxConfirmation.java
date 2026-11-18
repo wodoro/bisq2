@@ -18,14 +18,13 @@
 package bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states;
 
 import bisq.bonded_roles.explorer.ExplorerService;
-import bisq.bonded_roles.explorer.dto.Output;
 import bisq.bonded_roles.explorer.dto.Tx;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
+import bisq.common.observable.Pin;
 import bisq.common.util.ExceptionUtil;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.Browser;
 import bisq.desktop.common.threading.UIScheduler;
-import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.components.controls.MaterialTextField;
 import bisq.desktop.components.controls.WrappingText;
@@ -33,16 +32,15 @@ import bisq.desktop.components.controls.validator.BitcoinTransactionValidator;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingAnimation;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingState;
 import bisq.i18n.Res;
+import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigTrade;
+import com.google.common.annotations.VisibleForTesting;
 import de.jensd.fx.fontawesome.AwesomeIcon;
-import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
-import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
 import javafx.geometry.Insets;
-import javafx.scene.control.Button;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import lombok.Getter;
@@ -52,14 +50,25 @@ import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
 import javax.annotation.Nullable;
-import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * The trade waits for the first confirmation of the DepositTx. The own daemon's chain watch decides it (ADR-0005), and
+ * the trade moves on by itself. The block explorer lookup only informs the user, so its failure is retried and never
+ * blocks the trade.
+ */
 @Slf4j
 public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
+    // Not derived: the explorer lookup only informs the user, so its retries stay rare (BU-41). The mempool poll is
+    // the one of the Bisq Easy lookup (StateMainChain3b)
+    private static final long MIN_EXPLORER_RETRY_SECONDS = 10;
+    private static final long MAX_EXPLORER_RETRY_SECONDS = 120;
+    private static final long MEMPOOL_POLL_SECONDS = 20;
+
     private final Controller controller;
 
     public MuSigState1bWaitForDepositTxConfirmation(ServiceProvider serviceProvider,
@@ -72,14 +81,26 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         return controller.getView().getRoot();
     }
 
+    /**
+     * BU-41: 10 s after the first failed explorer lookup, doubling to 120 s.
+     */
+    @VisibleForTesting
+    static long explorerRetryDelaySeconds(int failedLookups) {
+        int exponent = Math.max(0, Math.min(failedLookups - 1, 4));
+        return Math.min(MAX_EXPLORER_RETRY_SECONDS, MIN_EXPLORER_RETRY_SECONDS << exponent);
+    }
+
     private static class Controller extends MuSigBaseState.Controller<Model, View> {
-        private final static Map<String, Tx> CONFIRMED_TX_CACHE = new HashMap<>();
+        private final static Map<String, Tx> CONFIRMED_TX_CACHE = new ConcurrentHashMap<>();
 
         private final ExplorerService explorerService;
         @Nullable
         private UIScheduler scheduler;
         @Nullable
         private CompletableFuture<Tx> requestFuture;
+        @Nullable
+        private Pin depositTxIdPin, depositTxStatusPin, observationAvailablePin;
+        private int failedLookups;
 
         private Controller(ServiceProvider serviceProvider,
                            MuSigTrade trade,
@@ -104,8 +125,6 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             super.onActivate();
 
             MuSigTrade trade = model.getTrade();
-            model.setTxId(trade.getDepositTxId());
-
             if (trade.isBuyer()) {
                 model.setInfo(Res.get("muSig.trade.state.phase1b.info.buyer", model.getNonBtcCurrencyCode()));
             } else {
@@ -114,25 +133,60 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
                         : Res.get("muSig.trade.state.phase1b.info.crypto", model.getNonBtcCurrencyCode()));
             }
 
-            // The button emits the deposit confirmation itself, also after the explorer lookup found the DepositTx
-            // confirmed, so it is a dev shortcut in both cases (ADR-0008 D5).
-            model.getConfirmationSkipAllowed().set(muSigService.devShortcutsAllowed());
-
-            if (model.getConfirmationState().get() == null) {
-                model.getConfirmationState().set(Model.ConfirmationState.REQUEST_STARTED);
-                requestTx();
-            }
-
-            if (model.getConfirmationState().get() == Model.ConfirmationState.CONFIRMED) {
-                model.getButtonText().set(Res.get("muSig.trade.state.phase3b.button.next"));
-            } else {
-                model.getButtonText().set("SKIP (just for dev)");
-            }
+            failedLookups = 0;
+            depositTxIdPin = trade.depositTxId().addObserver(txId -> UIThread.run(() -> onDepositTxId(txId)));
+            depositTxStatusPin = trade.depositTxStatusObservable().addObserver(status ->
+                    UIThread.run(this::updateChainStatus));
+            observationAvailablePin = trade.depositTxObservationAvailableObservable().addObserver(available ->
+                    UIThread.run(this::updateChainStatus));
         }
 
         @Override
         public void onDeactivate() {
             super.onDeactivate();
+            Optional.ofNullable(depositTxIdPin).ifPresent(Pin::unbind);
+            Optional.ofNullable(depositTxStatusPin).ifPresent(Pin::unbind);
+            Optional.ofNullable(observationAvailablePin).ifPresent(Pin::unbind);
+            depositTxIdPin = null;
+            depositTxStatusPin = null;
+            observationAvailablePin = null;
+            stopLookup();
+            // A new activation sees the txid again and starts the lookup again (onDepositTxId skips a known txid)
+            model.getTxId().set(null);
+        }
+
+        public void openExplorer() {
+            String txId = model.getTxId().get();
+            if (!MuSigDepositTxStatus.isTxId(txId)) {
+                return;
+            }
+            explorerService.getExplorerServiceProvider()
+                    .ifPresent(provider -> Browser.open(provider.getBaseUrl() + "/" + provider.getTxPath() + "/" + txId));
+        }
+
+        private void onDepositTxId(@Nullable String txId) {
+            if (!MuSigDepositTxStatus.isTxId(txId) || txId.equals(model.getTxId().get())) {
+                return;
+            }
+            model.getTxId().set(txId);
+            stopLookup();
+            requestTx();
+        }
+
+        private void updateChainStatus() {
+            MuSigTrade trade = model.getTrade();
+            if (!Boolean.TRUE.equals(trade.depositTxObservationAvailableObservable().get())) {
+                model.getChainStatusInfo().set(Res.get("muSig.trade.state.phase1b.chainStatus.unavailable"));
+                return;
+            }
+            model.getChainStatusInfo().set(Optional.ofNullable(trade.depositTxStatusObservable().get())
+                    .map(status -> status.confirmations() == 0
+                            ? Res.get("muSig.trade.state.phase1b.chainStatus.unconfirmed")
+                            : Res.get("muSig.trade.state.phase1b.chainStatus.confirmed", status.confirmations()))
+                    .orElseGet(() -> Res.get("muSig.trade.state.phase1b.chainStatus.waiting")));
+        }
+
+        private void stopLookup() {
             if (scheduler != null) {
                 scheduler.stop();
                 scheduler = null;
@@ -143,95 +197,68 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             }
         }
 
-        public void openExplorer() {
-            explorerService.getExplorerServiceProvider()
-                    .ifPresent(provider -> {
-                        String txPath = provider.getTxPath();
-                        String txId = model.getTxId();
-                        String url = provider.getBaseUrl() + "/" + txPath + "/" + txId;
-                        Browser.open(url);
-                    });
-        }
-
-        void onSkipWaitForConfirmation() {
-            TradeExceptionHandler.run(() -> muSigTradeService.skipWaitForConfirmation(model.getTrade()));
-        }
-
         private void requestTx() {
-            String paymentProof = model.getTxId();
-            if (CONFIRMED_TX_CACHE.containsKey(paymentProof)) {
-                Tx tx = CONFIRMED_TX_CACHE.get(paymentProof);
-                model.getIsConfirmed().set(tx.getStatus().isConfirmed());
-                model.getConfirmationState().set(Model.ConfirmationState.CONFIRMED);
-                model.getButtonText().set(Res.get("muSig.trade.state.phase3b.button.next"));
-                model.getConfirmationInfo().set(Res.get("muSig.trade.state.phase3b.balance.help.confirmed"));
-                if (scheduler != null) {
-                    scheduler.stop();
-                }
+            String txId = model.getTxId().get();
+            Tx cachedTx = CONFIRMED_TX_CACHE.get(txId);
+            if (cachedTx != null) {
+                onConfirmedByExplorer();
                 return;
             }
 
             model.getConfirmationInfo().set(Res.get("muSig.trade.state.phase3b.balance.help.explorerLookup",
                     explorerService.getSelectedProviderBaseUrl()));
-            requestFuture = explorerService.requestTx(paymentProof)
+            requestFuture = explorerService.requestTx(txId)
                     .whenComplete((tx, throwable) -> UIThread.run(() -> {
-                        if (scheduler != null) {
-                            scheduler.stop();
+                        if (!txId.equals(model.getTxId().get()) || requestFuture == null) {
+                            return;
                         }
+                        requestFuture = null;
                         if (throwable == null) {
-                            model.getIsConfirmed().set(tx.getStatus().isConfirmed());
+                            failedLookups = 0;
                             if (tx.getStatus().isConfirmed()) {
-                                CONFIRMED_TX_CACHE.put(paymentProof, tx);
-                                model.getConfirmationState().set(Model.ConfirmationState.CONFIRMED);
-                                model.getButtonText().set(Res.get("muSig.trade.state.phase3b.button.next"));
-                                model.getConfirmationInfo().set(Res.get("muSig.trade.state.phase3b.balance.help.confirmed"));
-                                if (scheduler != null) {
-                                    scheduler.stop();
-                                }
+                                CONFIRMED_TX_CACHE.put(txId, tx);
+                                onConfirmedByExplorer();
                             } else {
                                 model.getConfirmationState().set(Model.ConfirmationState.IN_MEMPOOL);
-                                model.getConfirmationInfo().set(Res.get("muSig.trade.state.phase3b.balance.help.notConfirmed"));
-                                scheduler = UIScheduler.run(this::requestTx).after(20, TimeUnit.SECONDS);
+                                model.getConfirmationInfo().set(Res.get("muSig.trade.state.phase1b.explorer.notConfirmed"));
+                                scheduler = UIScheduler.run(this::requestTx).after(MEMPOOL_POLL_SECONDS, TimeUnit.SECONDS);
                             }
                         } else {
+                            // A tx which the explorer does not know yet also ends here, so the lookup is retried
+                            failedLookups++;
+                            long retrySeconds = explorerRetryDelaySeconds(failedLookups);
                             model.getConfirmationState().set(Model.ConfirmationState.FAILED);
                             Throwable rootCause = ExceptionUtil.getRootCause(throwable);
-                            model.getConfirmationInfo().set(Res.get("muSig.trade.state.phase3b.txId.failed",
+                            model.getConfirmationInfo().set(Res.get("muSig.trade.state.phase1b.txId.failedWithRetry",
                                     explorerService.getSelectedProviderBaseUrl(),
                                     rootCause.getClass().getSimpleName(),
-                                    ExceptionUtil.getRootCauseMessage(rootCause)));
+                                    ExceptionUtil.getRootCauseMessage(rootCause),
+                                    retrySeconds));
+                            scheduler = UIScheduler.run(this::requestTx).after(retrySeconds, TimeUnit.SECONDS);
                         }
                     }));
         }
 
-        private List<Long> findTxOutputValuesForAddress(Tx tx, String address) {
-            return tx.getOutputs().stream()
-                    .filter(output -> address.equals(output.getAddress()))
-                    .map(Output::getValue)
-                    .toList();
+        private void onConfirmedByExplorer() {
+            model.getConfirmationState().set(Model.ConfirmationState.CONFIRMED);
+            model.getConfirmationInfo().set(Res.get("muSig.trade.state.phase1b.explorer.confirmed"));
         }
     }
 
     @Getter
     private static class Model extends MuSigBaseState.Model {
         enum ConfirmationState {
-            REQUEST_STARTED,
             IN_MEMPOOL,
             CONFIRMED,
             FAILED,
         }
 
         @Setter
-        private String txId;
-        @Setter
-        private long txOutputValueForAddress;
-        @Setter
         private String info;
 
+        private final StringProperty txId = new SimpleStringProperty();
         private final StringProperty confirmationInfo = new SimpleStringProperty();
-        private final StringProperty buttonText = new SimpleStringProperty();
-        private final BooleanProperty isConfirmed = new SimpleBooleanProperty();
-        private final BooleanProperty confirmationSkipAllowed = new SimpleBooleanProperty();
+        private final StringProperty chainStatusInfo = new SimpleStringProperty();
         private final ObjectProperty<ConfirmationState> confirmationState = new SimpleObjectProperty<>();
 
         private Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
@@ -240,11 +267,10 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
     }
 
     public static class View extends MuSigBaseState.View<Model, Controller> {
-        private final Button button;
         private final MaterialTextField txId;
         private final MuSigWaitingAnimation waitingAnimation;
-        private final WrappingText info;
-        private Subscription confirmationStatePin;
+        private final WrappingText info, chainStatus;
+        private Subscription confirmationStatePin, txIdPin;
 
         private View(Model model, Controller controller) {
             super(model, controller);
@@ -254,6 +280,8 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             waitingAnimation = new MuSigWaitingAnimation(MuSigWaitingState.BITCOIN_CONFIRMATION);
             HBox waitingInfo = createWaitingInfo(waitingAnimation, headline, info);
 
+            chainStatus = MuSigFormUtils.getInfo();
+
             txId = MuSigFormUtils.getTextField(Res.get("muSig.trade.state.phase1b.txId"), "", false);
             txId.setPromptText(Res.get("muSig.trade.state.phase1b.txId.prompt"));
             txId.setIcon(AwesomeIcon.EXTERNAL_LINK);
@@ -261,9 +289,8 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             txId.setValidator(new BitcoinTransactionValidator());
             txId.filterMouseEventOnNonEditableText();
 
-            button = new Button();
             VBox.setMargin(txId, new Insets(10, 0, 5, 0));
-            root.getChildren().addAll(waitingInfo, txId, button);
+            root.getChildren().addAll(waitingInfo, chainStatus, txId);
         }
 
         @Override
@@ -271,38 +298,28 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             super.onViewAttached();
 
             info.setText(model.getInfo());
-
-            txId.setText(model.getTxId());
-            txId.validate();
-
-            button.defaultButtonProperty().bind(model.getIsConfirmed());
-            button.textProperty().bind(model.getButtonText());
-            button.visibleProperty().bind(model.getConfirmationSkipAllowed());
-            button.managedProperty().bind(model.getConfirmationSkipAllowed());
+            chainStatus.textProperty().bind(model.getChainStatusInfo());
             txId.helpProperty().bind(model.getConfirmationInfo());
+            txIdPin = EasyBind.subscribe(model.getTxId(), value -> {
+                txId.setText(value);
+                if (value != null) {
+                    txId.validate();
+                }
+            });
 
             confirmationStatePin = EasyBind.subscribe(model.getConfirmationState(), confirmationState -> {
+                txId.getHelpLabel().getStyleClass().remove("tx-lookup-in-mempool");
+                txId.getHelpLabel().getStyleClass().remove("tx-lookup-confirmed");
+                txId.getHelpLabel().getStyleClass().remove("tx-lookup-failed");
                 if (confirmationState != null) {
-                    txId.getHelpLabel().getStyleClass().remove("tx-lookup-in-mempool");
-                    txId.getHelpLabel().getStyleClass().remove("tx-lookup-confirmed");
-                    txId.getHelpLabel().getStyleClass().remove("tx-lookup-failed");
                     switch (confirmationState) {
-                        case REQUEST_STARTED:
-                            break;
-                        case IN_MEMPOOL:
-                            txId.getHelpLabel().getStyleClass().add("tx-lookup-in-mempool");
-                            break;
-                        case CONFIRMED:
-                            txId.getHelpLabel().getStyleClass().add("tx-lookup-confirmed");
-                            break;
-                        case FAILED:
-                            txId.getHelpLabel().getStyleClass().add("tx-lookup-failed");
-                            break;
+                        case IN_MEMPOOL -> txId.getHelpLabel().getStyleClass().add("tx-lookup-in-mempool");
+                        case CONFIRMED -> txId.getHelpLabel().getStyleClass().add("tx-lookup-confirmed");
+                        case FAILED -> txId.getHelpLabel().getStyleClass().add("tx-lookup-failed");
                     }
                 }
             });
 
-            button.setOnAction(e -> controller.onSkipWaitForConfirmation());
             txId.getIconButton().setOnAction(e -> controller.openExplorer());
 
             waitingAnimation.play();
@@ -312,14 +329,11 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         protected void onViewDetached() {
             super.onViewDetached();
 
-            button.defaultButtonProperty().unbind();
-            button.textProperty().unbind();
-            button.visibleProperty().unbind();
-            button.managedProperty().unbind();
+            chainStatus.textProperty().unbind();
             txId.helpProperty().unbind();
+            txIdPin.unsubscribe();
             confirmationStatePin.unsubscribe();
 
-            button.setOnAction(null);
             txId.getIconButton().setOnAction(null);
 
             txId.resetValidation();

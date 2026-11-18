@@ -33,7 +33,7 @@ import bisq.trade.TradeLifecycleState;
 import bisq.trade.TradeParty;
 import bisq.trade.TradeRole;
 import bisq.trade.exceptions.TradeProtocolFailure;
-import bisq.trade.mu_sig.messages.grpc.TxConfirmationStatus;
+import bisq.trade.mu_sig.messages.grpc.ContractualTxIds;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -43,8 +43,6 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.Optional;
 import java.util.Set;
 
-import static bisq.trade.mu_sig.protocol.MuSigTradeState.DEPOSIT_TX_CONFIRMED;
-import static bisq.trade.mu_sig.protocol.MuSigTradeState.INIT;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
@@ -56,15 +54,31 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
     // Wrapper for stateObservable which is not handled as generic in Fsm
     private final transient Observable<MuSigTradeState> tradeState = new Observable<>();
 
-    private final transient Observable<TxConfirmationStatus> depositTxConfirmationStatus = new Observable<>();
+    // The DepositTx as the daemon's chain watch sees it; not persisted, the daemon sends a snapshot on every new stream
+    private final transient Observable<MuSigDepositTxStatus> depositTxStatus = new Observable<>();
+    // False while the daemon cannot deliver the chain status, for example without chain watch
+    private final transient Observable<Boolean> depositTxObservationAvailable = new Observable<>(true);
+    // True while the daemon's trade status at the last resume needs the attention of the user (step-failures.md rule 13)
+    private final transient Observable<Boolean> daemonStatusAlert = new Observable<>(false);
+    // True while the buyer's close timeout passed and the daemon has not closed the trade from the seller's SwapTx
+    private final transient Observable<Boolean> closeTradeDelayed = new Observable<>(false);
+    // True while the DepositTx of a committed trade has no confirmation long after the marker (deposit-confirmation.md)
+    private final transient Observable<Boolean> depositTxConfirmationOverdue = new Observable<>(false);
 
-    private final Observable<String> depositTxId = new Observable<>("TODO depositTxId");
+    // The own daemon's txid of the DepositTx (ContractualTxIds of GetPartialSignatures); null until it is known
+    private final Observable<String> depositTxId = new Observable<>();
     @Getter
     private Optional<Long> tradeCompletedDate = Optional.empty();
     private MuSigTradeDispute tradeDispute = new MuSigTradeDispute();
     // The snapshot named in the contract, fixed at take time and kept for the whole trade
     // (ADR-0007 D5), so that a newer oracle list never changes the trade's receivers.
     private volatile Optional<BurningmanSnapshot> burningmanSnapshot = Optional.empty();
+    // The write-ahead marker of ADR-0009 R1, written to disk before the first SignDepositTx call
+    private volatile Optional<Long> depositSigningStartedDate = Optional.empty();
+    // The start of the close timeout (BT-22)
+    private volatile Optional<Long> closeTradeTimeoutStartDate = Optional.empty();
+    // A failed step which the trade keeps (ADR-0009 R2); null if there is none
+    private final Observable<MuSigDaemonProblem> daemonProblem = new Observable<>();
 
     public MuSigTrade(MuSigContract contract,
                       boolean isBuyer,
@@ -121,6 +135,9 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
         tradeCompletedDate.ifPresent(builder::setTradeCompletedDate);
         builder.setTradeDispute(tradeDispute.toProto(serializeForHash));
         burningmanSnapshot.ifPresent(snapshot -> builder.setBurningmanSnapshot(snapshot.toProto(serializeForHash)));
+        depositSigningStartedDate.ifPresent(builder::setDepositSigningStartedDate);
+        closeTradeTimeoutStartDate.ifPresent(builder::setCloseTradeTimeoutStartDate);
+        findDaemonProblem().ifPresent(problem -> builder.setDaemonProblem(problem.toProto(serializeForHash)));
         return builder;
     }
 
@@ -160,7 +177,8 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
                 trade.setTradeCompletedDate(muSigTradeProto.getTradeCompletedDate());
             }
 
-            if (muSigTradeProto.hasDepositTxId()) {
+            // Builds before the txid of the own daemon stored a placeholder, which is no txid
+            if (muSigTradeProto.hasDepositTxId() && MuSigDepositTxStatus.isTxId(muSigTradeProto.getDepositTxId())) {
                 trade.setDepositTxId(muSigTradeProto.getDepositTxId());
             }
 
@@ -170,6 +188,18 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
 
             if (muSigTradeProto.hasBurningmanSnapshot()) {
                 trade.setBurningmanSnapshot(BurningmanSnapshot.fromProto(muSigTradeProto.getBurningmanSnapshot()));
+            }
+
+            if (muSigTradeProto.hasDepositSigningStartedDate()) {
+                trade.depositSigningStartedDate = Optional.of(muSigTradeProto.getDepositSigningStartedDate());
+            }
+
+            if (muSigTradeProto.hasCloseTradeTimeoutStartDate()) {
+                trade.closeTradeTimeoutStartDate = Optional.of(muSigTradeProto.getCloseTradeTimeoutStartDate());
+            }
+
+            if (muSigTradeProto.hasDaemonProblem()) {
+                trade.daemonProblem.set(MuSigDaemonProblem.fromProto(muSigTradeProto.getDaemonProblem()));
             }
 
             return trade;
@@ -199,25 +229,161 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
         return tradeState.get();
     }
 
+    /**
+     * Sets the write-ahead marker of ADR-0009 R1 once. From then on the trade counts as committed, as the daemon may
+     * have signed the DepositTx.
+     *
+     * @return whether this call set it
+     */
+    public boolean markDepositSigningStarted(long date) {
+        if (depositSigningStartedDate.isEmpty()) {
+            depositSigningStartedDate = Optional.of(date);
+            return true;
+        }
+        return false;
+    }
+
+    // Only for a marker whose completed write failed: the daemon was not called, so the trade is not committed
+    void clearDepositSigningMarker() {
+        depositSigningStartedDate = Optional.empty();
+    }
+
+    public Optional<Long> getDepositSigningStartedDate() {
+        return depositSigningStartedDate;
+    }
+
+    /**
+     * Sets the start of the close timeout once, so that a repeated step does not move the deadline.
+     */
+    public void markCloseTradeTimeoutStarted(long date) {
+        if (closeTradeTimeoutStartDate.isEmpty()) {
+            closeTradeTimeoutStartDate = Optional.of(date);
+        }
+    }
+
+    public Optional<Long> getCloseTradeTimeoutStartDate() {
+        return closeTradeTimeoutStartDate;
+    }
+
+    public MuSigCommitPosition getCommitPosition() {
+        if (getTradeState().isPastCommitPoint()) {
+            return MuSigCommitPosition.PAST_COMMIT_POINT;
+        }
+        return depositSigningStartedDate.isPresent()
+                ? MuSigCommitPosition.MARKER_WRITTEN
+                : MuSigCommitPosition.BEFORE_COMMIT_POINT;
+    }
+
+    /**
+     * Whether the trade counts as committed: its state is past the commit point, or the write-ahead marker was written
+     * (ADR-0009 R1). Unlike {@link MuSigTradeState#isPastCommitPoint()}, which only knows the state.
+     */
+    public boolean isCommitted() {
+        return getCommitPosition() != MuSigCommitPosition.BEFORE_COMMIT_POINT;
+    }
+
+    public Optional<MuSigDaemonProblem> findDaemonProblem() {
+        return Optional.ofNullable(daemonProblem.get());
+    }
+
+    public ReadOnlyObservable<MuSigDaemonProblem> daemonProblemObservable() {
+        return daemonProblem;
+    }
+
+    public void setDaemonProblem(MuSigDaemonProblem problem) {
+        daemonProblem.set(problem);
+    }
+
+    public void clearDaemonProblem() {
+        daemonProblem.set(null);
+    }
+
     public ReadOnlyObservable<MuSigTradeState> tradeStateObservable() {
         return tradeState;
     }
 
-    public boolean isDepositTxCreatedButNotConfirmed() {
-        // TODO make more rigid check
-        log.error(tradeState.get().name());
-        return /*getMyself().getDepositPsbt() != null &&*/  // todo not persisted yet
-                tradeState.get().ordinal() > INIT.ordinal() &&
-                        tradeState.get().ordinal() < DEPOSIT_TX_CONFIRMED.ordinal();
+    public void setDepositTxStatus(MuSigDepositTxStatus status) {
+        depositTxStatus.set(status);
     }
 
-    public void setDepositTxConfirmationStatus(TxConfirmationStatus txConfirmationStatus) {
-        depositTxConfirmationStatus.set(txConfirmationStatus);
-
+    public ReadOnlyObservable<MuSigDepositTxStatus> depositTxStatusObservable() {
+        return depositTxStatus;
     }
 
-    public ReadOnlyObservable<TxConfirmationStatus> getDepositTxConfirmationStatus() {
-        return depositTxConfirmationStatus;
+    public void setDepositTxObservationAvailable(boolean available) {
+        depositTxObservationAvailable.set(available);
+    }
+
+    public ReadOnlyObservable<Boolean> depositTxObservationAvailableObservable() {
+        return depositTxObservationAvailable;
+    }
+
+    public void setDaemonStatusAlert(boolean alert) {
+        daemonStatusAlert.set(alert);
+    }
+
+    public ReadOnlyObservable<Boolean> daemonStatusAlertObservable() {
+        return daemonStatusAlert;
+    }
+
+    public void setCloseTradeDelayed(boolean delayed) {
+        closeTradeDelayed.set(delayed);
+    }
+
+    public ReadOnlyObservable<Boolean> closeTradeDelayedObservable() {
+        return closeTradeDelayed;
+    }
+
+    public void setDepositTxConfirmationOverdue(boolean overdue) {
+        depositTxConfirmationOverdue.set(overdue);
+    }
+
+    public ReadOnlyObservable<Boolean> depositTxConfirmationOverdueObservable() {
+        return depositTxConfirmationOverdue;
+    }
+
+    /**
+     * Whether the daemon's chain watch shows the DepositTx without a confirmation although the trade moved on after its
+     * confirmation: a reorg took it back (INV-0005-28). Without a snapshot of this run it is false.
+     */
+    public boolean isDepositTxReorgedBack() {
+        MuSigDepositTxStatus status = depositTxStatus.get();
+        MuSigTradeState state = getTradeState();
+        return status != null && !status.isConfirmed() && state != null && state.isAfterDepositConfirmation();
+    }
+
+    /**
+     * Why the buyer cannot confirm the payment now, if anything. The chain watch of this run must show the DepositTx
+     * confirmed and without a conflicted input, so that the check fails closed after a restart before the first
+     * snapshot and while the daemon cannot watch the chain (INV-0005-28).
+     */
+    public Optional<MuSigDepositTxNotConfirmedException.Reason> findDepositPaymentBlocker() {
+        MuSigDepositTxStatus status = depositTxStatus.get();
+        if (status == null || !Boolean.TRUE.equals(depositTxObservationAvailable.get())) {
+            return Optional.of(MuSigDepositTxNotConfirmedException.Reason.NOT_KNOWN);
+        }
+        if (status.depositConflicted()) {
+            return Optional.of(MuSigDepositTxNotConfirmedException.Reason.CONFLICTED);
+        }
+        if (!status.isConfirmed()) {
+            return Optional.of(MuSigDepositTxNotConfirmedException.Reason.REORGED_BACK);
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Takes the txid of the DepositTx from the own daemon's ContractualTxIds (BT-19). Each trader learns it before it
+     * signs the DepositTx, so the trader can show it and compare the chain status with it. A txid in another format
+     * is not taken.
+     */
+    public void setDepositTxIdOfContractualTxIds(Optional<ContractualTxIds> contractualTxIds) {
+        contractualTxIds.map(ContractualTxIds::getDepositTxId).ifPresentOrElse(txId -> {
+            if (MuSigDepositTxStatus.isTxId(txId)) {
+                setDepositTxId(txId);
+            } else {
+                log.warn("musigd returned a deposit txid in an unknown format for trade {}", getId());
+            }
+        }, () -> log.warn("musigd returned no ContractualTxIds for trade {}", getId()));
     }
 
 

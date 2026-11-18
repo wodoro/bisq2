@@ -39,10 +39,10 @@ import org.fxmisc.easybind.Subscription;
 
 @Slf4j
 public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigTradeStateController> {
-    private final HBox phaseAndInfoHBox, errorHBox, isInMediationHBox, isInArbitrationHBox;
+    private final HBox phaseAndInfoHBox, errorHBox, isInMediationHBox, isInArbitrationHBox, tradeAlertHBox;
     private final Button closeTradeButton, exportButton, reportToMediatorButton,
             tradeDetailsButton, acceptMediationResultButton, rejectMediationResultButton;
-    private final Label errorMessage, mediationBannerLabel, arbitrationBannerLabel;
+    private final Label errorMessage, mediationBannerLabel, arbitrationBannerLabel, tradeAlertLabel;
     private final VBox tradePhaseBox, tradeDataHeaderBox;
     private final BisqMenuItem tryAgainMenuItem;
     private Subscription stateInfoVBoxPin, shouldShowTryRequestMediationAgainPin;
@@ -119,6 +119,21 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         isInArbitrationHBox.setPadding(new Insets(10));
         isInArbitrationHBox.getStyleClass().add("bisq-easy-trade-isInMediation-bg");
 
+        Label tradeAlertIcon = Icons.getIcon(AwesomeIcon.WARNING_SIGN);
+        tradeAlertIcon.getStyleClass().add("mu-sig-trade-alert-headline");
+
+        tradeAlertLabel = new Label();
+        tradeAlertLabel.getStyleClass().add("mu-sig-trade-alert-headline");
+        tradeAlertLabel.setWrapText(true);
+        tradeAlertLabel.setMaxWidth(Double.MAX_VALUE);
+        tradeAlertLabel.setMinHeight(Region.USE_PREF_SIZE);
+        HBox.setHgrow(tradeAlertLabel, Priority.ALWAYS);
+
+        tradeAlertHBox = new HBox(10, tradeAlertIcon, tradeAlertLabel);
+        tradeAlertHBox.setAlignment(Pos.TOP_LEFT);
+        tradeAlertHBox.setPadding(new Insets(10));
+        tradeAlertHBox.getStyleClass().add("mu-sig-trade-alert-bg");
+
         exportButton = new Button(Res.get("muSig.trade.pending.exportTrade"));
         exportButton.setMinWidth(180);
 
@@ -142,9 +157,11 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
 
         VBox.setMargin(isInMediationHBox, new Insets(20, 30, 0, 30));
         VBox.setMargin(isInArbitrationHBox, new Insets(20, 30, 0, 30));
+        VBox.setMargin(tradeAlertHBox, new Insets(20, 30, 0, 30));
         VBox.setMargin(errorHBox, new Insets(20, 30, 20, 30));
         VBox.setMargin(phaseAndInfoHBox, new Insets(0, 30, 15, 30));
-        VBox content = new VBox(tradeDataHeaderBox, isInMediationHBox, isInArbitrationHBox, errorHBox, phaseAndInfoHBox);
+        VBox content = new VBox(tradeDataHeaderBox, tradeAlertHBox, isInMediationHBox, isInArbitrationHBox, errorHBox,
+                phaseAndInfoHBox);
         content.getStyleClass().add("bisq-easy-container");
 
         root.getChildren().add(content);
@@ -162,6 +179,8 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         isInMediationHBox.managedProperty().bind(model.getIsInMediation());
         isInArbitrationHBox.visibleProperty().bind(model.getIsInArbitration());
         isInArbitrationHBox.managedProperty().bind(model.getIsInArbitration());
+        tradeAlertHBox.visibleProperty().bind(model.getShowTradeAlert());
+        tradeAlertHBox.managedProperty().bind(model.getShowTradeAlert());
         errorHBox.visibleProperty().bind(model.getError());
         errorHBox.managedProperty().bind(model.getError());
         phaseAndInfoHBox.visibleProperty().bind(model.getPhaseAndInfoVisible());
@@ -178,6 +197,7 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         errorMessage.textProperty().bind(model.getErrorMessage());
         mediationBannerLabel.textProperty().bind(model.getMediationBannerText());
         arbitrationBannerLabel.textProperty().bind(model.getArbitrationBannerText());
+        tradeAlertLabel.textProperty().bind(model.getTradeAlertText());
 
         stateInfoVBoxPin = EasyBind.subscribe(model.getStateInfoVBox(), stateInfoVBox -> {
             if (phaseAndInfoHBox.getChildren().size() == 2) {
@@ -217,6 +237,8 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         isInMediationHBox.managedProperty().unbind();
         isInArbitrationHBox.visibleProperty().unbind();
         isInArbitrationHBox.managedProperty().unbind();
+        tradeAlertHBox.visibleProperty().unbind();
+        tradeAlertHBox.managedProperty().unbind();
         errorHBox.visibleProperty().unbind();
         errorHBox.managedProperty().unbind();
         phaseAndInfoHBox.visibleProperty().unbind();
@@ -231,6 +253,7 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         errorMessage.textProperty().unbind();
         mediationBannerLabel.textProperty().unbind();
         arbitrationBannerLabel.textProperty().unbind();
+        tradeAlertLabel.textProperty().unbind();
 
         stateInfoVBoxPin.unsubscribe();
         shouldShowTryRequestMediationAgainPin.unsubscribe();

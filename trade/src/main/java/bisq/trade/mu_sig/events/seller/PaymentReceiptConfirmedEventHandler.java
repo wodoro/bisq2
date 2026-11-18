@@ -45,11 +45,9 @@ public final class PaymentReceiptConfirmedEventHandler extends MuSigTradeEventHa
                     .setTradeId(trade.getId())
                     .setSellerReadyToRelease(true)
                     .build()));
-            // A response without the key share cannot become message F; it fails here, before the close timeout
-            // starts and before commit() stores the response
+            // A response without the key share cannot become message F; it fails here, before commit() stores the
+            // response and starts the close timeout
             swapTxSignature = SwapTxSignature.from(mySwapTxSignatureResponse);
-
-            tradeService.startCloseTradeTimeout(trade, new SellersCloseTradeTimeoutEvent());
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
         }
@@ -58,6 +56,7 @@ public final class PaymentReceiptConfirmedEventHandler extends MuSigTradeEventHa
     @Override
     protected void commit() {
         trade.getMyself().setMySwapTxSignatureResponse(mySwapTxSignatureResponse);
+        tradeService.startCloseTradeTimeout(trade, new SellersCloseTradeTimeoutEvent());
     }
 
     @Override

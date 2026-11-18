@@ -59,6 +59,8 @@ public class MuSigTradeStateModel implements Model {
     private final BooleanProperty showMediationResultDecisionButtons = new SimpleBooleanProperty();
     private final StringProperty mediationBannerText = new SimpleStringProperty();
     private final StringProperty arbitrationBannerText = new SimpleStringProperty();
+    private final BooleanProperty showTradeAlert = new SimpleBooleanProperty();
+    private final StringProperty tradeAlertText = new SimpleStringProperty();
 
     void resetAll() {
         reset();
@@ -87,5 +89,7 @@ public class MuSigTradeStateModel implements Model {
         showMediationResultDecisionButtons.set(false);
         mediationBannerText.set(null);
         arbitrationBannerText.set(null);
+        showTradeAlert.set(false);
+        tradeAlertText.set(null);
     }
 }

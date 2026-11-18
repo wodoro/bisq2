@@ -28,9 +28,8 @@ the open activation decision (PM-01) for the maintainers.
 5. The release phase and the activation date are constants of the release. Only a new release changes them. The date is
    compared with the local clock at each evaluation.
 6. The dev shortcuts are allowed only in dev mode with a known daemon on a test network: a trade without mediator or
-   arbitrator (on the taker and on the maker), test network addresses in wallet send, and the skip of the deposit
-   confirmation. Without the dev shortcuts the trade view shows no skip button, and the trade service refuses the skip
-   before it applies the confirmation event.
+   arbitrator (on the taker and on the maker) and test network addresses in wallet send. No shortcut skips the deposit
+   confirmation (`deposit-confirmation.md`, rule 11).
 7. Outside the dev shortcuts every MuSig trade names a mediator and an arbitrator. The taker refuses to take without
    them, and the maker refuses a take request whose contract names none.
 8. The dispute agent services run in dev mode, or in a BETA or GA release after the activation date. They do not need a
@@ -193,13 +192,6 @@ shortcuts:
   - What removes it: the committed marker of ADR-0004 D3 and ADR-0008 D6; then only committed trades keep the
     wind-down, and setups that are not committed are aborted.
   - Who decides: the developers, with ADR-0004.
-- **Outside the dev shortcuts no path confirms the DepositTx.** The trade service does not subscribe to the daemon's
-  confirmation status yet, so the skip of rule 6 is the only source of the deposit confirmation event. Outside the dev
-  shortcuts a trade therefore waits at the deposit confirmation.
-  - Why it is not removed now: the chain observation belongs to ADR-0005.
-  - What removes it: the daemon reports the DepositTx confirmation (ADR-0005), and the skip is removed. BETA criterion 2
-    requires it.
-  - Who decides: the developers, with ADR-0005.
 - **A restart ends the wind-down.** After a restart without availability the services do not start (rule 14), so the
   open trades wait until MuSig is available again.
   - What removes it: the daemon launcher of ADR-0009 D7, which starts the daemon and the trade service while a committed

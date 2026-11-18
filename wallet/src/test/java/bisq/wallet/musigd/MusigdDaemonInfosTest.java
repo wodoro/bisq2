@@ -24,6 +24,7 @@ import bisq.common.mu_sig.MuSigReleasePhase;
 import bisq.musigd.protobuf.GetInfoResponse;
 import bisq.musigd.protobuf.Network;
 import bisq.musigd.protobuf.Readiness;
+import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
@@ -91,6 +92,17 @@ class MusigdDaemonInfosTest {
                         .setWalletOpen(false).setChainSynced(false)).build();
 
         assertThat(blocker(MusigdDaemonInfos.toDaemonInfo(closed), true)).isEmpty();
+    }
+
+    // A new instance ID tells the client that the daemon restarted (ADR-0009 D5)
+    @Test
+    void theInstanceIdIsKeptAsHex() {
+        GetInfoResponse withId = answer(Network.NETWORK_REGTEST, VERSION, true, true).toBuilder()
+                .setInstanceId(ByteString.copyFrom(new byte[]{0x01, (byte) 0xab})).build();
+
+        assertThat(MusigdDaemonInfos.toDaemonInfo(withId).orElseThrow().getInstanceId()).isEqualTo("01ab");
+        assertThat(MusigdDaemonInfos.toDaemonInfo(answer(Network.NETWORK_REGTEST, VERSION, true, true))
+                .orElseThrow().getInstanceId()).isEmpty();
     }
 
     private static BitcoinNetwork network(Network network) {

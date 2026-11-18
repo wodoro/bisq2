@@ -287,6 +287,27 @@ class MuSigTradeServicePendingMessageHandoffTest {
         assertErrorReportReachesTheProtocol();
     }
 
+    // ADR-0009 R2 through the pending path: a report which arrived before the protocol of a trade with the marker
+    // existed is recorded when the protocol takes it, and the trade goes on (expert-test-engineer-r1-13)
+    @Test
+    void pendingErrorReportOfATradeWithTheMarkerIsRecordedAndTheTradeGoesOn() throws Exception {
+        trade.markDepositSigningStarted(1);
+        service.onMessage(reportErrorMessage());
+        service.initialize().get(5, SECONDS);
+
+        service.onMessage(paymentInitiatedMessage("first-message"));
+
+        long deadline = System.nanoTime() + SECONDS.toNanos(10);
+        while ((trade.getPeersErrorMessage() == null || !service.getPendingTradeMessages().isEmpty())
+                && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        awaitIdleExecutor();
+        assertThat(trade.getPeersErrorMessage()).isEqualTo("The peer reported a trade failure");
+        assertThat(service.getPendingTradeMessages().isEmpty()).isTrue();
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.INIT);
+    }
+
     // Each pending message reaches the protocol once. Two messages which the peer sent before the protocol existed are
     // pending. The first message which the protocol handles makes the node pass them to the protocol.
     @Test
@@ -360,6 +381,8 @@ class MuSigTradeServicePendingMessageHandoffTest {
     // request. This is the only path which registers a protocol while messages of its trade can be pending. The
     // validation of the request has its own tests, so the test replaces it. The maker finds its identity, its user
     // identity and the account of the offer, as a real maker does.
+    // TODO(TC-19) This covers the take offer request and the queued messages up to the protocol; the maker's daemon path
+    //  (InitTrade, GetNonceShares) needs valid MuSig2 key and nonce shares from bisq-musig as a fixture
     @Test
     void takeOfferRequestPassesThePendingMessagesOfItsTradeToTheProtocol() throws Exception {
         service.initialize().get(5, SECONDS);
@@ -628,6 +651,57 @@ class MuSigTradeServicePendingMessageHandoffTest {
         }
         assertThat(service.findProtocol(tradeId)).isEmpty();
         assertThat(service.getTrades()).hasSize(numTrades);
+    }
+
+    // BT-09: a late copy of the take request of a closed trade finds the kept trade ID and creates no second trade
+    @Test
+    void lateCopyOfTheTakeOfferRequestOfAClosedTradeCreatesNoTrade() throws Exception {
+        service.initialize().get(5, SECONDS);
+        SetupTradeMessage_A request = mock(SetupTradeMessage_A.class);
+        when(request.getTradeId()).thenReturn(trade.getId());
+        when(request.getSender()).thenReturn(peerNetworkId);
+        when(request.getReceiver()).thenReturn(myNetworkId);
+        when(request.getContract()).thenReturn(trade.getContract());
+        service.removeTrade(trade);
+        assertThat(service.findOpenTrade(trade.getId())).isEmpty();
+
+        try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
+                     mockStatic(MuSigTakeOfferRequestValidator.class)) {
+            service.onMessage(request);
+            awaitIdleExecutor();
+            validator.verify(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(any()), never());
+        }
+        assertThat(service.wasTradeIdUsed(trade.getId())).isTrue();
+        assertThat(service.findProtocol(trade.getId())).isEmpty();
+        assertThat(service.getTrades()).isEmpty();
+        verify(serviceProvider.getNetworkService(), never())
+                .confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+    }
+
+    // BT-08: a take request whose task cannot run now creates no trade, so that no trade stays in INIT without its
+    // request being handled
+    @Test
+    void takeOfferRequestWhichCannotRunNowCreatesNoTrade() throws Exception {
+        service.initialize().get(5, SECONDS);
+        MuSigOffer offer = createOffer("busy-executor-take-request", List.of(new CollateralOption(0.25, 0.25)));
+        MuSigTrade requestedTrade = createSellerAsMakerTrade(offer, System.currentTimeMillis());
+        String tradeId = requestedTrade.getId();
+        SetupTradeMessage_A request = mock(SetupTradeMessage_A.class);
+        when(request.getTradeId()).thenReturn(tradeId);
+        when(request.getSender()).thenReturn(peerNetworkId);
+        when(request.getReceiver()).thenReturn(myNetworkId);
+        when(request.getContract()).thenReturn(requestedTrade.getContract());
+        int numTrades = service.getTrades().size();
+        service.getExecutor().shutdown();
+
+        try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
+                     mockStatic(MuSigTakeOfferRequestValidator.class)) {
+            service.onMessage(request);
+            validator.verify(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(any()), never());
+        }
+        assertThat(service.findProtocol(tradeId)).isEmpty();
+        assertThat(service.getTrades()).hasSize(numTrades);
+        assertThat(service.wasTradeIdUsed(tradeId)).isFalse();
     }
 
     // A resend of the take request, or its replay at startup, finds the trade of the request. The maker drops it before

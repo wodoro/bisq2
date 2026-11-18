@@ -48,6 +48,13 @@ public abstract class MuSigTradeEventHandler<T extends MuSigTrade, E extends Eve
         sendLogMessage();
     }
 
+    // An event refused by its preconditions changed nothing, so past the commit point the trade drops it instead of
+    // failing (step-failures.md rule 6)
+    @Override
+    protected void verifyEvent(E event) {
+        MuSigStepRefusedException.wrap(() -> super.verifyEvent(event));
+    }
+
     protected abstract void sendLogMessage();
 
     protected Optional<CompletableFuture<SendMessageResult>> sendLogMessage(String encoded) {

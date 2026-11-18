@@ -36,7 +36,6 @@ import static com.google.common.base.Preconditions.checkArgument;
 public abstract class BaseSendAccountPayloadAndDepositTxMessage_Handler extends MuSigTradeMessageHandlerAsMessageSender<MuSigTrade, SendAccountPayloadAndDepositTxMessage> {
     private ByteArray depositTx;
     private AccountPayload<?> accountPayload;
-    private String depositTxId;
 
     public BaseSendAccountPayloadAndDepositTxMessage_Handler(ServiceProvider serviceProvider, MuSigTrade model) {
         super(serviceProvider, model);
@@ -53,12 +52,7 @@ public abstract class BaseSendAccountPayloadAndDepositTxMessage_Handler extends 
     @Override
     protected void process(SendAccountPayloadAndDepositTxMessage message) {
         depositTx = message.getDepositTx();
-        depositTxId = message.getDepositTxId();
         accountPayload = message.getAccountPayload();
-
-        // We observe the txConfirmationStatus to get informed once the deposit tx is confirmed (gets published by the
-        // buyer when they receive the MuSigSetupTradeMessage_D).
-        tradeService.observeDepositTxConfirmationStatus(trade);
 
         // Maybe remove makers offer
         if (serviceProvider.getSettingsService().getCloseMyOfferWhenTaken().get()) {
@@ -79,7 +73,6 @@ public abstract class BaseSendAccountPayloadAndDepositTxMessage_Handler extends 
     @Override
     protected void commit() {
         trade.getPeer().setDepositTx(depositTx);
-        trade.setDepositTxId(depositTxId);
         trade.getPeer().setAccountPayload(accountPayload);
     }
 
@@ -102,7 +95,6 @@ public abstract class BaseSendAccountPayloadAndDepositTxMessage_Handler extends 
     @Override
     protected void sendLogMessage() {
         sendLogMessage("Maker received the published deposit tx and the peers account payload.\n" +
-                "Maker starts listening for deposit tx confirmation.\n" +
                 "Maker sends account payload to taker.");
     }
 }

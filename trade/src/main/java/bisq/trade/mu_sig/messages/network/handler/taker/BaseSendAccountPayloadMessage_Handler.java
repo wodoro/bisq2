@@ -46,9 +46,6 @@ public abstract class BaseSendAccountPayloadMessage_Handler extends MuSigTradeMe
     @Override
     protected void process(SendAccountPayloadMessage message) {
         accountPayload = message.getAccountPayload();
-
-        // We observe the txConfirmationStatus to get informed once the deposit tx is confirmed.
-        tradeService.observeDepositTxConfirmationStatus(trade);
     }
 
     @Override

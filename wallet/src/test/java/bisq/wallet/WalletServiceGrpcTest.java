@@ -565,6 +565,51 @@ class WalletServiceGrpcTest {
         assertFalse(walletService.getWalletDatabaseRemoved().get());
     }
 
+    // BI-24: an open wallet which has not completed its first sync, for example after a restore, reports it
+    @Test
+    void anOpenWalletWhichSyncsReportsIt() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.ready = false;
+
+        walletService.refreshState().get();
+
+        assertEquals(WalletService.State.OPEN, walletService.getState().get());
+        assertTrue(walletService.getWalletSyncing().get());
+
+        daemon.ready = true;
+        walletService.refreshState().get();
+
+        assertFalse(walletService.getWalletSyncing().get());
+    }
+
+    // A failed IsWalletReady call says nothing about the sync, so the hint is hidden (HenrikJannsen-r2-4)
+    @Test
+    void aFailedReportHidesTheSyncHint() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.ready = false;
+        walletService.refreshState().get();
+        assertTrue(walletService.getWalletSyncing().get());
+
+        daemon.failure = Status.UNAVAILABLE;
+        walletService.refreshState().get();
+
+        assertFalse(walletService.getWalletSyncing().get());
+    }
+
+    // An older daemon does not report whether its wallet is open, so it is never shown as syncing
+    @Test
+    void aWalletOfAnOlderDaemonIsNotShownAsSyncing() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = false;
+        daemon.ready = false;
+
+        walletService.refreshState().get();
+
+        assertFalse(walletService.getWalletSyncing().get());
+    }
+
     @Test
     void thePollNoticesThatTheDatabaseOfTheOpenWalletWasRemoved() throws Exception {
         WalletService polling = pollingService(Duration.ofMillis(50));
