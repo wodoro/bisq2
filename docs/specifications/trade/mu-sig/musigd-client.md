@@ -1,0 +1,190 @@
+# The bisq2 client of musigd
+
+Status: Proposed (needs maintainer ratification). Source: ADR-0009 (daemon interface, D3 errors, D5 daemon info, D8
+launcher) and ADR-0001 D3 (d) of bisq-musig `concept/decisions`.
+
+This specification defines how bisq2 talks to its local MuSig daemon (musigd): which interface definitions it uses, how
+it keeps them in step with musigd, and which fields it must carry between the traders.
+
+## Interface definitions
+
+1. bisq2 uses the musigd protos of one pinned bisq-musig commit. The pinned commit is
+   `e158655513b3f839a5c96ad122053b0933358d96` (feat/musig-completion). Its daemon reports API 1.0 (`apiMajor` 1,
+   `apiMinor` 0) and has every call this client uses. The check of rule 11 accepts any API 1.x and checks no minimum
+   minor version. Unreleased bisq-musig branch builds from before the pinned commit can also report API 1.0 without
+   `RestoreWallet`, `SubscribeWalletEvents` or `SubscribeTradeChainStatus`; such a daemon answers those calls with
+   `UNIMPLEMENTED`, and the wallet uses the fallbacks of `docs/specifications/wallet/wallet-state.md`. No musigd is
+   released, so the API 1.0 of the pinned commit is the baseline.
+   - `rpc.proto` (service `musigrpc.Musig`) is in the trade module.
+   - `bmp_wallet.proto` (service `wallet.Wallet`) is `wallet.proto` of the wallet module.
+   - `daemon.proto` (service `musigd.Daemon`, `ErrorDetail`) is in the wallet module.
+   - `bmp_protocol.proto` (service `BmpProtocolService`, the rounds `Initialize` to `ExecuteRound5`) and the
+     upstream `wallet.proto` (service `walletrpc.Wallet`, the older wallet API with `WalletBalance` and
+     `NewAddress`) are not copied. bisq2 calls none of their RPCs, so the sync test does not cover them. A client of
+     one of these services must copy its file under the same rules first. The bisq2 `wallet.proto` is the copy of
+     `bmp_wallet.proto`, not of the upstream file with the same name.
+2. A bisq2 copy may differ from the upstream file only by edits that are listed, with a reason, in the sync test
+   (`MusigdProtoSyncTest`). The listed edits are:
+   - `rpc.proto`: the bisq2 license header; the `java_package` and `java_multiple_files` options; and
+     `reserved 1; reserved "swapTx";` in `SwapTxSignatureResponse` in place of the upstream comment for the removed
+     field. v2.1.15 persists that message with field 1, so bisq2 keeps the number and the name reserved.
+   - `wallet.proto`: one em dash in a comment is replaced, because bisq2 files are ASCII only.
+   - `daemon.proto`: no edit.
+3. The sync test removes the listed edits and compares the SHA-256 of each result with the hash of the upstream file at
+   the pinned commit. It needs no network and no bisq-musig checkout. It fails when a copy changes without a new pin,
+   when a listed edit is missing, or when a listed edit occurs more than once.
+4. To move to a new musigd commit, a developer copies the upstream files, applies the listed edits, updates the commit
+   and the hashes in the sync test, and adapts the bisq2 wrappers of every changed message in the same change. A new
+   upstream field that bisq2 does not carry yet is recorded in the change description. The sync test proves only
+   that each copy equals the pinned upstream text; it cannot notice that upstream moved on, so moving to a new commit
+   stays a manual step.
+5. A copy must also stay compatible with the protos of the last bisq2 release (see `docs/dev/backward-compatibility.md`).
+   When an upstream change would break that rule, bisq2 keeps a listed edit and reports the change to bisq-musig.
+
+## Connection and authentication
+
+6. bisq2 finds musigd through the cookie that musigd writes into its data directory. The data directory is
+    `musigd/data` in the bisq2 app data directory, so the cookie is `<app data dir>/musigd/data/musigd.cookie`. No
+    configuration selects another host or port; former `grpcServer` and wallet `host`/`port` keys are ignored, with
+    one warning in the log that names the cookie path.
+7. bisq2 reads the cookie only if it is a regular file and not a link. Where the file system has POSIX permissions,
+    the file must belong to the user of the bisq2 process and must give no permission to group or others. bisq2 takes
+    that user from the owner of a file it creates, not from the user name, which a wrapper or a container can set
+    to another or an unknown user. On other
+    file systems (Windows) musigd applies no owner-only mode, so bisq2 checks only the file type there.
+8. The cookie must have exactly the keys `version`, `pid`, `port`, `instance-id` and `token`, each once, in the
+    format of musigd: version 1, a positive pid, a port from 1 to 65535, 16 bytes of hex for the instance id and 32
+    bytes of hex for the token. bisq2 refuses any other cookie and never logs its content.
+9. bisq2 dials only `127.0.0.1` on the port of the cookie, and every call carries `authorization: Bearer <token>`.
+    The channel is plaintext; this is acceptable only because it does not leave the host.
+10. A call that musigd refuses as UNAUTHENTICATED, or that finds no daemon at the port (UNAVAILABLE without
+    musigd's error detail), makes bisq2 read the cookie again for the next call, as a restarted daemon has a new
+    port and token. Without a readable cookie bisq2 sends nothing, and the call fails as UNAVAILABLE.
+
+11. On every connection bisq2 first calls `GetInfo` and sends nothing else on that connection until the daemon's
+   instance id equals the cookie's and its API major version is 1. A daemon that fails the check gets no other call,
+   and the next call reads the cookie again. The GetInfo answer (network, protocol versions, readiness) is an
+   activation criterion (`activation.md`).
+   - The check is bound to the connection, not to the port. After a lost connection gRPC connects to the port
+     again, and another local process may listen there by then. A call on a new connection therefore waits for a new
+     check, so such a process gets GetInfo only and never a request with seed words, a password or a key share.
+   - bisq2 identifies a connection by the attributes object that gRPC creates for it. A connection without
+     attributes (`Attributes.EMPTY`, shared by all such connections) cannot be identified, so bisq2 sends nothing but
+     GetInfo on it. A test on the production transport (Netty, loopback) shows that a new connection of the same
+     channel is checked again.
+   - A call waits for the check inside gRPC (as call credentials do). Starting a call never blocks the calling
+     thread, so a call started on the UI thread or under a lock does not wait for the daemon.
+   - Assumptions: another process cannot learn the instance id, because the cookie is owner-only and musigd refuses
+     GetInfo without the token. Such a process does get the token of the ended daemon run in the GetInfo header; that
+     token opens nothing. The check proves who answered on a connection; it is no cryptographic authentication of
+     the daemon (the channel has no TLS).
+
+## Launch (managed mode)
+
+12. `MusigdLauncher` starts musigd with `--data-dir` (`musigd/data` in the app data directory, derived from the app data
+   directory so that it always equals the directory of rule 6), `--port 0` (the daemon
+   binds a free loopback port itself, so no port is allocated twice), and `--owner-pid` with the bisq2 process id, so
+   that musigd exits once bisq2 has ended. Windows gets no `--owner-pid`, as musigd refuses it there (exit 78). Wallet
+   directory, network, peers, Bitcoin Core RPC URL and log file are passed when configured.
+13. The command line holds no secret. The Bitcoin Core RPC credentials reach musigd only as a file
+   (`--bitcoin-rpc-credentials-file`), and bisq2 refuses an RPC URL with credentials before any start. Every path must be
+   absolute and every other value must match a fixed form, so that no value can be read as an option.
+14. musigd gets a reduced environment: only `PATH`, `HOME`, `USERPROFILE`, `SYSTEMROOT`, `TMPDIR`, `TEMP` and `TMP`
+   (names compared without case). `RUST_LOG` and every other variable of bisq2 are dropped.
+15. After the start bisq2 waits up to 30 s for a cookie whose `pid` is the started process. A cookie of an earlier run is
+   ignored. A cookie which is not owner-only, or not a regular file, stops the launch. On every failure bisq2 stops the
+   process.
+16. bisq2 turns the exit codes of musigd into reasons with a message for the user: 0 stopped, 1 failed (a restart can
+   help), 65 data format refused, 75 data directory in use, 78 configuration or usage error; any other code is reported
+   with its number. Restarts with backoff and the alert of ADR-0009 D8 are not part of this client yet.
+17. No code path calls `MusigdLauncher` yet, so bisq2 runs only against a daemon that the user started. Before the
+   launcher gets a caller, three gaps must be closed, as each one exposes keys or credentials to a local process:
+   - bisq2 runs the configured binary without checking it (ADR-0009 D7: hash of the shipped artifact);
+   - bisq2 does not check that the `--bitcoin-rpc-credentials-file` is owner-only, as it does for the cookie;
+   - on Windows musigd gets no `--owner-pid`, so it outlives bisq2 with the open wallet and the token, unless bisq2
+     stops it through the authenticated channel on shutdown.
+   A fourth point needs a decision when the RPC URL becomes a setting: bisq2 accepts an `http` URL to any host, and
+   musigd then sends the Bitcoin Core RPC credentials in clear. Bitcoin Core offers no TLS on its RPC port, so
+   requiring `https` would rule out a node on the local network without a TLS proxy. The setting must either accept
+   `http` only for a loopback host or warn the user that the credentials cross the network in clear.
+
+## Errors and retries
+
+18. musigd puts a `google.rpc.Status` with one `musigd.ErrorDetail` into the `grpc-status-details-bin` trailer of
+   every error (ADR-0009 D3). bisq2 decodes the two wrapper messages itself and reads the reason and the outcome.
+19. The detail decides over the status code. A reason that bisq2 does not know is decided by its outcome. An outcome
+   that bisq2 does not know is MAYBE_APPLIED.
+20. Without a detail (statuses of the gRPC library or the transport, and daemons before ADR-0009):
+   - UNAUTHENTICATED is NOT_APPLIED_RETRYABLE; the next call reads the cookie again.
+   - UNIMPLEMENTED is NOT_APPLIED_PERMANENT.
+   - A call that bisq2 never sent, because it found no readable cookie, is NOT_APPLIED_RETRYABLE.
+   - Every other code is MAYBE_APPLIED for a call that changes state and NOT_APPLIED_RETRYABLE for a call that only
+     reads.
+   - A malformed detail counts as no detail. This never assumes less effect than the detail could state.
+21. Wallet calls: only the reason WALLET_NOT_OPEN means that the wallet is not open. Any other FAILED_PRECONDITION
+   reason, such as TX_ALREADY_CONFIRMED or INSUFFICIENT_FUNDS, is a refusal with the daemon's description
+   (INV-0009-12). A send whose detail states MAYBE_APPLIED asks the user to check the transactions before a second
+   send; a stated NOT_APPLIED outcome does not.
+22. Where bisq2 retries today:
+   - The wallet client does not retry a call. The periodic wallet poll repeats only reads. The wallet event stream
+     (SubscribeWalletEvents) is opened again after it fails or ends, after 1 s doubling to 60 s, and at once when the
+     wallet opens (`docs/specifications/wallet/wallet-state.md` rules 6 and 7); the stream changes nothing.
+   - Trade steps are not retried. A failed trade step fails the trade, whatever the outcome; the trade error names
+     the reason and the outcome. Retrying NOT_APPLIED_RETRYABLE steps and reconciling MAYBE_APPLIED ones are open
+     (FSM rules R1 to R3, WP-12).
+   - After a restart, bisq2 handles stored and queued trade events and mailbox messages again. That sends the
+     identical request of a step a second time; musigd answers a completed step with its stored response, and
+     refuses a changed one with CONFLICTING_REPLAY. The repeated request is identical only while its inputs are: the
+     fee rates come from `MuSigFeeRateProvider`, which is a constant today. Once a fee rate follows an estimate
+     (BT-21), the rate used by each step must be stored with the trade and sent again, or a replay after a restart
+     gets CONFLICTING_REPLAY and fails the trade.
+
+## Fields carried between the traders
+
+23. The seller's daemon returns `swapTxOutputsHash` (the BIP341 `sha_outputs` of the Swap Tx) in
+   `PartialSignaturesMessage`. The seller sends it to the buyer in `PartialSignatures` field 7 together with the other
+   partial signatures, and the buyer passes it unchanged to its own daemon. musigd refuses the seller's partial
+   signatures without it. The buyer therefore refuses message C or D whose partial signatures lack the sighash or the
+   outputs hash when it receives the message, before it calls its daemon or stores anything.
+   - Reason: the buyer's daemon checks that the Swap Tx it pre-signs pays the outputs the seller's daemon computed
+     (ADR-0001 D3 (d)).
+   - The redacted form of `PartialSignatures` keeps the hash; it is no secret.
+24. `SignSwapTx` returns no Swap Tx. The P2P `SwapTxSignature` carries only the seller's key share for the buyer's
+   output; its field 1 (`swapTx`, released in v2.1.15) is reserved. A response without the key share cannot become a
+   `SwapTxSignature`.
+25. `CloseTrade` returns optional fields: the key share for the peer's output, the signed Swap Tx (the seller's forced
+   close) and the signed Penalty Tx. A cooperative close that returns no key share for the peer fails before bisq2
+   stores the response or sends message G. The seller refuses a message G whose key share is not a musigd `Scalar`
+   (32 bytes, not zero, below the group order) when it reads the message, before it calls `CloseTrade`; the same
+   check applies to the key share of message F.
+26. bisq2 does not set `CloseTradeRequest.penaltyTxFeeRate` yet, so musigd uses its default fee rate for the Penalty Tx.
+   Fee rate negotiation is a separate task (BT-21).
+
+## Compatibility with released clients
+
+27. A MuSig peer on v2.1.x sends no `swapTxOutputsHash`. A trade with such a seller fails when the buyer receives
+    message C or D (rule 23). MuSig trades run only in dev mode, so no released user is affected.
+28. This client and a v2.1.x client both use `MuSigProtocol.VERSION` 2.0.0, so the version checks of
+    `activation.md` rules 18 and 19 let them trade with each other in dev mode. A v2.1.x seller then fails at
+    message C or D (rule 27). A seller of this client sends message F without a Swap Tx (rule 24), and a v2.1.x buyer
+    reads an empty Swap Tx there. Such a trade reaches message F after the fiat payment, so any failure of the v2.1.x
+    buyer at that point comes late; this client does not check how a v2.1.x buyer handles it. Only the closed
+    activation gate keeps such pairs off mainnet today. Activation criterion 7 of `activation.md` (a BETA version
+    that differs from every version of a dev mode release) is what keeps them apart on mainnet; the new version must
+    be one which musigd lists in `supportedProtocolVersions`, so the bump is coordinated with bisq-musig.
+29. The channel, the cookie reader and the error decoding are in the package `bisq.wallet.musigd`, and the trade
+    module depends on the wallet module for them. ADR-0009 D8 asks for a module of their own. The package depends on
+    nothing else of the wallet module, so that it can move to its own module once the gate of this project runs the
+    tests of a new module.
+
+## Known limitations
+
+- A stored trade whose peer data fails the structural checks of SR-24 (`Secp256k1Encodings`) is skipped when the
+  trade store is read: bisq2 logs the trade id at warn level and the next write of the store drops the trade. The
+  checks follow the decoders of musigd (`rpc/src/pb/convert.rs` at the pinned commit) by reading the source; no test
+  compares them with values that musigd itself produced. Only data that musigd would refuse is affected, so such a
+  trade could not have reached the deposit with honest data. What removes the gap: golden vectors from musigd in the
+  tests (TC-02).
+- bisq2 has no mock daemon. The former `MockMusigServer` answered with random bytes, which the checks of SR-24 now
+  refuse, and it had no cookie, token or `GetInfo`. Running the app needs a musigd built from bisq-musig. A test
+  daemon that writes a cookie and checks the token is part of TC-02.

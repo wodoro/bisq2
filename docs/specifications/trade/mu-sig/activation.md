@@ -11,6 +11,9 @@ the open activation decision (PM-01) for the maintainers.
 1. One policy decides activation: MuSig is available only if all of the following hold.
    - The daemon (musigd) is known: it is reachable and reports its network.
    - The daemon supports this client's trade protocol version.
+   - The daemon can run trades: it was started with a trade wallet and allows trades on its network (GetInfo
+     readiness). Whether the wallet is open or synced does not count: the user opens the wallet in the MuSig UI,
+     which exists only while MuSig is available.
    - One of two branches holds:
      - Dev mode branch: dev mode is on, the daemon network is not mainnet, and the user switched MuSig on (the stored
        activation flag).
@@ -18,8 +21,8 @@ the open activation decision (PM-01) for the maintainers.
        daemon network is mainnet, and the user's consent for this phase is stored.
 2. Every criterion fails closed. An unknown daemon, an unknown network, a missing date, a date in the future and a
    missing consent all make MuSig unavailable.
-3. Dev mode with a mainnet daemon is never available, in every phase and at every date. Until musigd reports its
-   network, this rule cannot trigger: dev mode assumes a regtest daemon (see "Daemon info until musigd reports it").
+3. Dev mode with a mainnet daemon is never available, in every phase and at every date. Before a daemon answered
+   GetInfo, dev mode assumes a regtest daemon (see "Daemon info until musigd reports it").
 4. The stored activation flag counts only in dev mode. Consent counts only for the phase in which the user gave it:
    consent given in BETA does not count in GA.
 5. The release phase and the activation date are constants of the release. Only a new release changes them. The date is
@@ -103,14 +106,28 @@ the open activation decision (PM-01) for the maintainers.
 
 ## Daemon info until musigd reports it
 
-musigd has no call that reports its network and supported versions yet (`GetInfo`, ADR-0009 D5). Until it has, one
-place stands in for the report:
+The node asks musigd `GetInfo` (ADR-0009 D5) every 10 seconds, independent of the MuSig trade service, and evaluates
+the gate again after each changed answer. It asks only where MuSig can become available in this run: in dev mode, or
+in a BETA or GA release with an activation date, also before the date (`MuSigActivation.daemonInfoNeeded`). A release
+without a date reads no cookie and opens no connection to a daemon; the release that sets the date turns the poll
+on. The gate reads the last answer and never calls the daemon. A daemon that
+fails the checks of `docs/specifications/trade/mu-sig/musigd-client.md` (instance id of the cookie, API major
+version) gives no answer.
 
-- In dev mode the daemon is assumed to be the local regtest setup with this client's protocol version. This keeps the
-  behavior of earlier builds. The gate therefore cannot see a dev mode node whose daemon runs on mainnet: such a node
-  trusts the development keys and allows the dev shortcuts. Until `GetInfo` exists, only the mainnet gate of the daemon
-  itself (ADR-0008 D5 criterion 8) keeps such a node from trading on mainnet.
-- Outside dev mode the daemon is unknown. Rule 2 then keeps MuSig unavailable.
+- Before a daemon answered in this run, dev mode assumes the local regtest setup with this client's protocol version.
+  This keeps UI work without a daemon possible. A dev mode node whose daemon runs on mainnet is refused by rule 3 as
+  soon as the daemon answers.
+- After an answer the assumption no longer applies. A daemon that stops answering is unknown, also in dev mode, once
+  three polls in a row got no answer (no cookie, no daemon at the port, no answer in time). Until then the last
+  answer stays. Reason: one lost or slow answer, such as during a daemon restart or a long request, must not close
+  the gate and withdraw the user's offers.
+- A definite answer takes effect at once: a daemon that answered, a cookie refused for its permissions, owner, type
+  or format, a daemon of another run (instance id) and a daemon of another API major version. bisq2 logs a refused
+  cookie and another run at warn level, once per changed reason. An unreadable cookie counts as no answer, but is
+  logged at warn level once as well, so that a cookie which stays unreadable is visible.
+- A daemon of another run is asked once more in the same poll, with the cookie read again: a restarted daemon that
+  got the port of the old cookie looks like that until the new cookie is read. Only a second mismatch is a refusal.
+- Outside dev mode only an answer makes the daemon known. Rule 2 keeps MuSig unavailable until then.
 
 ## Reasons
 
@@ -151,22 +168,15 @@ shortcuts:
   - Why it is not removed now: the consent step belongs to the release that enters BETA and needs a reviewed risk text.
   - What removes it: a stored consent per phase in the settings and its step in the activation button.
   - Who decides: the developers, together with the activation date.
-- **The daemon network is assumed.** See "Daemon info until musigd reports it". Rule 3 and the network criterion of
-  the release branch cannot trigger from a real report yet, and "musigd reachable" is not checked in dev mode.
-  - The criterion "the trade network matches the daemon network" holds only because both come from this one seam.
-    It is derived, not checked: `TradeService` reads the trade network once, when it is constructed. Until a second
-    network source exists, nothing in this change is evidence that the check works.
-  - What removes it: `GetInfo` in musigd and in the bisq2 copy of `rpc.proto` (ADR-0009, bisq-musig WP-07). The seam
-    `MuSigDaemonInfoProvider` must use it before the daemon allows mainnet trades (BETA criteria 4 and 8). The same
-    change injects the provider into `MuSigTradeService` through its constructor, so that the service paths of rule 3
-    can be tested with a mainnet or unknown daemon. It also gives `MuSigBurningmanSnapshotService` the network as a
-    value that can change, and adds a blocker for a network mismatch once a wallet or settings network exists.
+- **The daemon network is assumed in dev mode until the first answer.** See "Daemon info until musigd reports it".
+  - The trade network (burningman receivers) is read from the last answer on every use, so it follows a daemon
+    restart on another network.
+  - No blocker compares the daemon network with a network of the wallet or the settings, as neither exists yet.
   - Who decides: the developers of bisq-musig and bisq2.
-- **The gate is evaluated on a few events only.** The triggers are those of rule 10. The activation date passing, a
-  new daemon report and a change of consent do not evaluate the gate. A node that runs across the activation date
+- **The gate is evaluated on a few events only.** The triggers are those of rule 10 and a changed daemon answer. The
+  activation date passing and a change of consent do not evaluate the gate. A node that runs across the activation date
   starts MuSig and the dispute agent services (and shows their tabs) only after a restart or the next trigger.
-  - What removes it: a trigger from the daemon client on a new report (ADR-0009 D5), a trigger from the consent step
-    (ADR-0008 D5), and a timer for the date.
+  - What removes it: a trigger from the consent step (ADR-0008 D5) and a timer for the date.
   - Who decides: the developers; whether the date is a start at restart or a live switch is question 5 of PM-01.
 
 - **Every trade in the store counts as open.** A trade that failed before its deposit was signed keeps MuSig in the
@@ -187,6 +197,12 @@ shortcuts:
   - What removes it: the daemon launcher of ADR-0009 D7, which starts the daemon and the trade service while a committed
     trade exists.
   - Who decides: the developers, with ADR-0009.
+- **The test networks are one network for the gate.** `MusigdDaemonInfos` maps testnet3, testnet4 and signet to one
+  test network, so in dev mode a signet daemon passes for a node set up for testnet. Outside dev mode every test
+  network is refused (`NETWORK_NOT_MAINNET`), so this matters in dev mode only.
+  - Why it is not removed now: the node has no configured test network to compare with (see the dev mode item above).
+  - What removes it: the finer network of the GetInfo answer in `MuSigDaemonInfo`, compared with such a setting.
+  - Who decides: the developers of bisq-musig and bisq2.
 
 ## Decision record PM-01: activation criteria and date
 

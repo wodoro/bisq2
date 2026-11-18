@@ -38,6 +38,7 @@ public final class PartialSignaturesMessage implements Proto {
                 peersPartialSignatures.getPeersClaimTxInputPartialSignature(),
                 peersPartialSignatures.getSwapTxInputPartialSignature(),
                 peersPartialSignatures.getSwapTxInputSighash(),
+                peersPartialSignatures.getSwapTxOutputsHash(),
                 Optional.empty()
         );
     }
@@ -48,6 +49,8 @@ public final class PartialSignaturesMessage implements Proto {
     private final byte[] peersClaimTxInputPartialSignature;
     private final Optional<byte[]> swapTxInputPartialSignature;
     private final Optional<byte[]> swapTxInputSighash;
+    // Sent with swapTxInputSighash; musigd refuses a seller's message without it
+    private final Optional<byte[]> swapTxOutputsHash;
     private final Optional<ContractualTxIds> contractualTxIds;
 
     public PartialSignaturesMessage(byte[] peersWarningTxBuyerInputPartialSignature,
@@ -56,6 +59,7 @@ public final class PartialSignaturesMessage implements Proto {
                                     byte[] peersClaimTxInputPartialSignature,
                                     Optional<byte[]> swapTxInputPartialSignature,
                                     Optional<byte[]> swapTxInputSighash,
+                                    Optional<byte[]> swapTxOutputsHash,
                                     Optional<ContractualTxIds> contractualTxIds) {
         this.peersWarningTxBuyerInputPartialSignature = peersWarningTxBuyerInputPartialSignature;
         this.peersWarningTxSellerInputPartialSignature = peersWarningTxSellerInputPartialSignature;
@@ -63,6 +67,7 @@ public final class PartialSignaturesMessage implements Proto {
         this.peersClaimTxInputPartialSignature = peersClaimTxInputPartialSignature;
         this.swapTxInputPartialSignature = swapTxInputPartialSignature;
         this.swapTxInputSighash = swapTxInputSighash;
+        this.swapTxOutputsHash = swapTxOutputsHash;
         this.contractualTxIds = contractualTxIds;
     }
 
@@ -75,6 +80,7 @@ public final class PartialSignaturesMessage implements Proto {
                 .setPeersClaimTxInputPartialSignature(ByteString.copyFrom(peersClaimTxInputPartialSignature));
         swapTxInputPartialSignature.ifPresent(e -> builder.setSwapTxInputPartialSignature(ByteString.copyFrom(e)));
         swapTxInputSighash.ifPresent(e -> builder.setSwapTxInputSighash(ByteString.copyFrom(e)));
+        swapTxOutputsHash.ifPresent(e -> builder.setSwapTxOutputsHash(ByteString.copyFrom(e)));
         contractualTxIds.ifPresent(e -> builder.setContractualTxIds(e.toProto(serializeForHash)));
         return builder;
     }
@@ -97,6 +103,9 @@ public final class PartialSignaturesMessage implements Proto {
                     proto.hasSwapTxInputSighash()
                             ? Optional.of(proto.getSwapTxInputSighash().toByteArray())
                             : Optional.empty(),
+                    proto.hasSwapTxOutputsHash()
+                            ? Optional.of(proto.getSwapTxOutputsHash().toByteArray())
+                            : Optional.empty(),
                     proto.hasContractualTxIds()
                             ? Optional.of(ContractualTxIds.fromProto(proto.getContractualTxIds()))
                             : Optional.empty());
@@ -116,6 +125,7 @@ public final class PartialSignaturesMessage implements Proto {
                 Arrays.equals(peersClaimTxInputPartialSignature, that.peersClaimTxInputPartialSignature) &&
                 OptionalUtils.optionalByteArrayEquals(swapTxInputPartialSignature, that.swapTxInputPartialSignature) &&
                 OptionalUtils.optionalByteArrayEquals(swapTxInputSighash, that.swapTxInputSighash) &&
+                OptionalUtils.optionalByteArrayEquals(swapTxOutputsHash, that.swapTxOutputsHash) &&
                 Objects.equals(contractualTxIds, that.contractualTxIds);
     }
 
@@ -127,6 +137,7 @@ public final class PartialSignaturesMessage implements Proto {
         result = 31 * result + Arrays.hashCode(peersClaimTxInputPartialSignature);
         result = 31 * result + swapTxInputPartialSignature.map(Arrays::hashCode).orElse(0);
         result = 31 * result + swapTxInputSighash.map(Arrays::hashCode).orElse(0);
+        result = 31 * result + swapTxOutputsHash.map(Arrays::hashCode).orElse(0);
         result = 31 * result + Objects.hashCode(contractualTxIds);
         return result;
     }

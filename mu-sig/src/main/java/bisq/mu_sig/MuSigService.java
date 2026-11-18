@@ -64,6 +64,7 @@ import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.NoUsableBurningmanSnapshotException;
 import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
+import bisq.trade.mu_sig.grpc.MuSigDaemonInfoProvider;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.user.UserService;
@@ -120,7 +121,7 @@ public class MuSigService extends LifecycleService {
     private final MuSigTraderArbitrationService muSigTraderArbitrationService;
     private final MuSigOpenTradeChannelService muSigOpenTradeChannelService;
     private final UserProfileService userProfileService;
-    private Pin muSigActivatedPin, tradeByIdPin;
+    private Pin muSigActivatedPin, tradeByIdPin, daemonInfoPin;
     private final ExecutorService activationGateExecutor = ExecutorFactory.newSingleThreadExecutor("MuSigActivationGate");
     private final MuSigActivationGate activationGate;
     private volatile boolean activatedInDevMode;
@@ -182,12 +183,25 @@ public class MuSigService extends LifecycleService {
         });
         // While MuSig winds down, closing the last open trade stops it.
         tradeByIdPin = muSigTradeService.getTradeById().addObserver(activationGate.evaluationOnTradeRemoval());
+        // The daemon's network, protocol versions and readiness are activation criteria (ADR-0009 D5). They are asked
+        // for independent of the MuSig trade service, which starts only after the gate allows MuSig, and only where
+        // MuSig can become available, so that a release without an activation date does no daemon work.
+        MuSigDaemonInfoProvider daemonInfoProvider = muSigTradeService.getMuSigDaemonInfoProvider();
+        daemonInfoPin = daemonInfoProvider.addChangeListener(activationGate::requestEvaluation);
+        if (MuSigActivation.daemonInfoNeeded()) {
+            daemonInfoProvider.start();
+        }
         return CompletableFuture.completedFuture(true);
     }
 
 
     public CompletableFuture<Boolean> shutdown() {
         log.info("shutdown");
+        muSigTradeService.getMuSigDaemonInfoProvider().stop();
+        if (daemonInfoPin != null) {
+            daemonInfoPin.unbind();
+            daemonInfoPin = null;
+        }
         if (tradeByIdPin != null) {
             tradeByIdPin.unbind();
             tradeByIdPin = null;

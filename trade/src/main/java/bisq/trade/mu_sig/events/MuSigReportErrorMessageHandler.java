@@ -24,11 +24,17 @@ import bisq.trade.mu_sig.handler.MuSigTradeMessageHandler;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import lombok.extern.slf4j.Slf4j;
 
+/**
+ * Records the peer's error report. Before the commit point the report ends the trade, so it arrives once. Past it the
+ * trade stays and the peer could send any number of reports: the first one is kept, as an honest peer whose trade
+ * failed sends one, and a later one is only logged at debug level (peer-error-reports.md rule 4).
+ */
 @Slf4j
 public final class MuSigReportErrorMessageHandler extends MuSigTradeMessageHandler<MuSigTrade, MuSigReportErrorMessage> {
     private String errorMessage;
     private String stackTrace;
     private TradeProtocolFailure tradeProtocolFailure;
+    private boolean alreadyRecorded;
 
     public MuSigReportErrorMessageHandler(ServiceProvider serviceProvider, MuSigTrade model) {
         super(serviceProvider, model);
@@ -40,21 +46,36 @@ public final class MuSigReportErrorMessageHandler extends MuSigTradeMessageHandl
 
     @Override
     protected void process(MuSigReportErrorMessage message) {
+        alreadyRecorded = trade.getPeersTradeProtocolFailure() != null
+                || trade.getPeersErrorMessage() != null
+                || trade.getPeersErrorStackTrace() != null;
+        if (alreadyRecorded) {
+            log.debug("We ignore a further error report from our peer. tradeId={}", trade.getId());
+            return;
+        }
         errorMessage = message.getErrorMessage();
         stackTrace = message.getStackTrace();
         tradeProtocolFailure = message.getTradeProtocolFailure();
-        log.warn("We received an error report from our peer.\n" +
-                        "errorMessage={}\nstackTrace={}\ntradeId={}",
-                errorMessage, stackTrace, trade.getId());
+        // The peer chooses both texts, so line breaks and other control characters must not shape our log
+        log.warn("We received an error report from our peer. errorMessage={} stackTrace={} tradeId={}",
+                forLog(errorMessage), forLog(stackTrace), trade.getId());
     }
 
     @Override
     protected void commit() {
-        trade.setPeersErrorData(tradeProtocolFailure, stackTrace, errorMessage);
+        if (!alreadyRecorded) {
+            trade.setPeersErrorData(tradeProtocolFailure, stackTrace, errorMessage);
+        }
     }
 
     @Override
     protected void sendLogMessage() {
-        sendLogMessage("We received an error report from our peer");
+        if (!alreadyRecorded) {
+            sendLogMessage("We received an error report from our peer");
+        }
+    }
+
+    static String forLog(String peerText) {
+        return peerText.replace("\n", "\\n").replaceAll("[\\p{Cc}\\p{Cf}\\u2028\\u2029]", "?");
     }
 }

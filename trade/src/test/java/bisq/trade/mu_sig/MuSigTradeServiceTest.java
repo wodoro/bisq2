@@ -132,7 +132,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class MuSigTradeServiceTest {
-    private static final String CUSTOM_PAYOUT_TX_ID = "ab".repeat(32);
+    private static final String CUSTOM_PAYOUT_TX_ID = MuSigTestPsbts.TX_ID;
 
     @Test
     void mediationCallsReturnWhileCustomSigningIsWaitingForAnRpcResponse() throws Exception {
@@ -164,7 +164,7 @@ class MuSigTradeServiceTest {
         try (MediationFixture fixture = new MediationFixture(true)) {
             fixture.enableConcurrentProcessing(2);
             fixture.trade.getPeer().setPeersCustomPayoutPsbt(
-                    new PeerCustomPayoutPsbt(CUSTOM_PAYOUT_TX_ID, new byte[]{4, 5, 6}));
+                    new PeerCustomPayoutPsbt(CUSTOM_PAYOUT_TX_ID, MuSigTestPsbts.psbtOfOtherSigner()));
             fixture.service.acceptMediationResult(fixture.trade);
             completeSigning(fixture.rpc.signing.get(5, SECONDS));
             StreamObserver<CustomCloseTradeResponse> response = fixture.rpc.closing.get(5, SECONDS);
@@ -196,8 +196,7 @@ class MuSigTradeServiceTest {
             assertThat(fixture.trade.getMyself().isMediationResultRejected()).isFalse();
 
             response.onNext(SwapTxSignatureResponse.newBuilder()
-                    .setSwapTx(ByteString.copyFrom(new byte[]{1, 2, 3}))
-                    .setPeerOutputPrvKeyShare(ByteString.copyFrom(new byte[]{4, 5, 6})).build());
+                    .setPeerOutputPrvKeyShare(ByteString.copyFrom(MuSigTestKeys.scalar(4))).build());
             response.onCompleted();
 
             fixture.finishProcessing();
@@ -220,7 +219,7 @@ class MuSigTradeServiceTest {
             fixture.enableConcurrentProcessing(2);
             if (finalize) {
                 fixture.trade.getPeer().setPeersCustomPayoutPsbt(
-                        new PeerCustomPayoutPsbt(CUSTOM_PAYOUT_TX_ID, new byte[]{4, 5, 6}));
+                        new PeerCustomPayoutPsbt(CUSTOM_PAYOUT_TX_ID, MuSigTestPsbts.psbtOfOtherSigner()));
             }
 
             fixture.service.acceptMediationResult(fixture.trade);
@@ -357,7 +356,9 @@ class MuSigTradeServiceTest {
     void queuedTradeMessageOfAStoredTradeIsAppliedAtStartup() throws Exception {
         MuSigTrade storedTrade = withQueuedErrorReportOfPeer(createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED));
         try (MediationFixture ignored = new MediationFixture(storedTrade, true)) {
-            assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.FAILED_AT_PEER);
+            // Past the commit point the report changes no state (INV-0009-29); its error data shows that it was applied
+            assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(storedTrade.getPeersErrorMessage()).isEqualTo("error");
             assertThat(storedTrade.getEventQueue()).isEmpty();
         }
     }
@@ -502,7 +503,7 @@ class MuSigTradeServiceTest {
         MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
         MuSigMediationStateChangeMessage result = createMediationMessage(trade, MediationCaseState.CLOSED);
         MuSigCustomPayoutPsbtMessage psbt = createPsbtMessage(trade);
-        trade.getMyself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(new byte[]{1, 2, 3}, CUSTOM_PAYOUT_TX_ID, 89_900, 59_900));
+        trade.getMyself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(MuSigTestPsbts.psbt(), CUSTOM_PAYOUT_TX_ID, 119_900, 79_900));
         bisq.trade.protobuf.Trade.Builder builder = trade.toProto(false).toBuilder();
         builder.getMuSigTradeBuilder().getTradeDisputeBuilder()
                 .setDisputeState(MuSigDisputeState.MEDIATION_OPEN.toProtoEnum())
@@ -565,7 +566,7 @@ class MuSigTradeServiceTest {
                 ? MuSigTradeState.CUSTOM_PAYOUT_SIGNED : MuSigTradeState.DEPOSIT_TX_CONFIRMED, Optional.of(arbitrator));
         if (alreadySigned) {
             trade.getMyself().setMyCustomPayoutPsbt(
-                    new CustomPayoutPsbt(new byte[]{1, 2, 3}, CUSTOM_PAYOUT_TX_ID, 89_900, 59_900));
+                    new CustomPayoutPsbt(MuSigTestPsbts.psbt(), CUSTOM_PAYOUT_TX_ID, 119_900, 79_900));
         }
         try (MediationFixture fixture = new MediationFixture(trade, true)) {
             fixture.addChannel();
@@ -781,7 +782,7 @@ class MuSigTradeServiceTest {
     }
 
     private static void completeSigning(StreamObserver<bisq.trade.protobuf.CustomPayoutPsbt> response) {
-        response.onNext(new CustomPayoutPsbt(new byte[]{1, 2, 3}, CUSTOM_PAYOUT_TX_ID, 89_900, 59_900).toProto(false));
+        response.onNext(new CustomPayoutPsbt(MuSigTestPsbts.psbt(), CUSTOM_PAYOUT_TX_ID, 119_900, 79_900).toProto(false));
         response.onCompleted();
     }
 
@@ -805,7 +806,7 @@ class MuSigTradeServiceTest {
         return new MuSigCustomPayoutPsbtMessage("peer-psbt", trade.getId(), MuSigProtocol.VERSION,
                 sender, trade.getMyself().getNetworkId(),
                 MuSigMediationResultService.getMediationResultHash(trade.getTradeDispute().getMuSigMediationResult().orElseThrow()),
-                CUSTOM_PAYOUT_TX_ID, new byte[]{4, 5, 6});
+                CUSTOM_PAYOUT_TX_ID, MuSigTestPsbts.psbtOfOtherSigner());
     }
 
     private static MuSigMediationResultRejectionMessage createRejectionMessage(MuSigTrade trade) {
@@ -865,7 +866,8 @@ class MuSigTradeServiceTest {
 
         private MediationFixture(MuSigTrade trade, boolean initialize) throws Exception {
             this.trade = trade;
-            server = Grpc.newServerBuilderForPort(0, InsecureServerCredentials.create()).addService(rpc).build().start();
+            server = Grpc.newServerBuilderForPort(0, InsecureServerCredentials.create()).addService(rpc)
+                    .addService(TestMusigdCookie.daemon()).build().start();
             networkService = mock(NetworkService.class);
             when(networkService.getConfidentialMessageServices()).thenReturn(Set.of());
             when(networkService.confidentialSend(any(), any(), any()))
@@ -903,7 +905,7 @@ class MuSigTradeServiceTest {
             when(serviceProvider.getSettingsService()).thenReturn(settingsService);
             when(serviceProvider.getPersistenceService()).thenReturn(persistenceService);
 
-            service = new MuSigTradeService(new MuSigTradeService.Config("127.0.0.1", server.getPort()),
+            service = new MuSigTradeService(new MuSigTradeService.Config(TestMusigdCookie.forPort(server.getPort())),
                     serviceProvider, AppType.DESKTOP);
             when(serviceProvider.getMuSigTradeService()).thenReturn(service);
             service.getPersistableStore().addTrade(trade);

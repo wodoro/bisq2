@@ -146,6 +146,20 @@ class MuSigActivationTest {
         assertThat(blocker(withLegacyFlag(ok, false))).contains(Blocker.NOT_ACTIVATED_IN_DEV_MODE);
     }
 
+    // musigd GetInfo readiness: no trade wallet, or a network on which the daemon refuses trades (ADR-0009 D5)
+    @Test
+    void aDaemonWhichCannotRunTradesBlocksInBothModesAfterTheVersionCheck() {
+        Optional<MuSigDaemonInfo> notReadyRegtest = Optional.of(new MuSigDaemonInfo(BitcoinNetwork.REGTEST, Set.of(VERSION), false));
+        Optional<MuSigDaemonInfo> notReadyMainnet = Optional.of(new MuSigDaemonInfo(BitcoinNetwork.MAINNET, Set.of(VERSION), false));
+        Inputs devOk = new Inputs(true, BETA, Optional.empty(), DATE, daemon(BitcoinNetwork.REGTEST, VERSION), VERSION,
+                true, Optional.empty());
+
+        assertThat(blocker(withDaemon(devOk, notReadyRegtest))).contains(Blocker.DAEMON_NOT_READY);
+        assertThat(blocker(withDaemon(releaseRow(), notReadyMainnet))).contains(Blocker.DAEMON_NOT_READY);
+        assertThat(blocker(withDaemon(devOk, Optional.of(new MuSigDaemonInfo(BitcoinNetwork.REGTEST, Set.of("1.0.0"), false)))))
+                .contains(Blocker.PROTOCOL_VERSION_NOT_SUPPORTED);
+    }
+
     // When several criteria fail, the reason is the first of them in the order of the Blocker enum.
     @Test
     void findBlockerReportsTheFirstUnmetCriterionInOrder() {
@@ -169,7 +183,7 @@ class MuSigActivationTest {
 
     @Test
     void aDaemonThatSupportsSeveralVersionsIsAvailableIfOneIsThisVersion() {
-        Optional<MuSigDaemonInfo> daemon = Optional.of(new MuSigDaemonInfo(BitcoinNetwork.MAINNET, Set.of("1.0.0", VERSION)));
+        Optional<MuSigDaemonInfo> daemon = Optional.of(new MuSigDaemonInfo(BitcoinNetwork.MAINNET, Set.of("1.0.0", VERSION), true));
         assertThat(blocker(withDaemon(releaseRow(), daemon))).isEmpty();
     }
 
@@ -270,6 +284,31 @@ class MuSigActivationTest {
         assertThat(MuSigActivation.disputeAgentServicesEnabled(false, BETA, Optional.of(DATE), BEFORE)).isFalse();
         assertThat(MuSigActivation.disputeAgentServicesEnabled(false, BETA, Optional.of(DATE), DATE)).isTrue();
         assertThat(MuSigActivation.disputeAgentServicesEnabled(false, GA, Optional.of(DATE), DATE)).isTrue();
+    }
+
+    // The daemon info is needed wherever findBlocker can return no blocker: dev mode, or the release branch with a date
+    @Test
+    void theDaemonInfoIsNeededOnlyWhereMuSigCanBecomeAvailable() {
+        for (MuSigReleasePhase phase : MuSigReleasePhase.values()) {
+            assertThat(MuSigActivation.daemonInfoNeeded(true, phase, Optional.empty())).isTrue();
+            assertThat(MuSigActivation.daemonInfoNeeded(false, phase, Optional.empty())).isFalse();
+        }
+        assertThat(MuSigActivation.daemonInfoNeeded(false, DEV, Optional.of(DATE))).isFalse();
+        assertThat(MuSigActivation.daemonInfoNeeded(false, BETA, Optional.of(DATE))).isTrue();
+        assertThat(MuSigActivation.daemonInfoNeeded(false, GA, Optional.of(DATE))).isTrue();
+    }
+
+    @Test
+    void theShippedBuildAsksNoDaemonOutsideDevMode() {
+        boolean wasDevMode = DevMode.isDevMode();
+        try {
+            DevMode.setDevMode(false);
+            assertThat(MuSigActivation.daemonInfoNeeded()).isFalse();
+            DevMode.setDevMode(true);
+            assertThat(MuSigActivation.daemonInfoNeeded()).isTrue();
+        } finally {
+            DevMode.setDevMode(wasDevMode);
+        }
     }
 
     @Test
@@ -453,7 +492,7 @@ class MuSigActivationTest {
     }
 
     private static Optional<MuSigDaemonInfo> daemon(BitcoinNetwork network, String version) {
-        return Optional.of(new MuSigDaemonInfo(network, Set.of(version)));
+        return Optional.of(new MuSigDaemonInfo(network, Set.of(version), true));
     }
 
     private static Optional<BitcoinNetwork> network(Inputs in) {

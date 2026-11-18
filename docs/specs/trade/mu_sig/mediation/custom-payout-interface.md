@@ -177,18 +177,33 @@ the local rejection is recorded. Changing the selected trade discards obsolete o
 an already submitted trader decision. A pending RPC holds only its trade's protocol monitor, although work can still
 wait for executor capacity.
 
+### Before the signing request
+
+The request carries only the seller's gross amount; the service gives the buyer the rest of the escrow. Before it calls
+`SignCustomPayoutTx`, Java therefore requires (`MuSigCustomPayoutValidation.checkBeforeSigning`, ADR-0006 D2):
+
+* the result type is not `NO_PAYOUT`
+* the gross buyer and seller payouts add up to exactly the contract pot B + S + T, with B and S from
+  `MuSigSecurityDeposits.compute` and T the contract's trade amount
+* the escrow which setup passed to the service, after the fee mapping of `MuSigDepositParams` (BP = B + f_b + T - f_b,
+  SP = S), is the same pot
+
+If a check fails, Java sends no request.
+
 ### On a local signing response
 
 The current implementation verifies:
 
-* `txId` is present and syntactically valid
 * the partial PSBT is present, non-empty, and no larger than 4,096 bytes
-* both returned actual payouts are non-negative
+* `txId` is the transaction ID of the PSBT's unsigned transaction (BIP174 version 0, global key `0x00`), which Java
+  computes itself
+* the unsigned transaction has exactly the two outputs buyer and seller with the returned actual payouts
+* with f_b and f_s the gross payout minus the actual payout of buyer and seller: f_s is not negative, f_b - f_s is 0 or
+  1 (the seller pays floor(fee / 2)), and f_b + f_s is at most 5% of the pot (the presigned fee budget of ADR-0003 D2)
 * no local custom-payout response was already stored, as enforced by the signing gate
 
-Java also requires that each actual payout is no greater than its corresponding gross mediation payout. Trade setup
-and the mediator derive the deposits from the same rule, `MuSigSecurityDeposits.compute`, so the service transaction and
-the mediation result use the same payout pool.
+Java computes no fee, weight, or dust limit; the service owns them. A conforming service never fails these checks. If one
+fails, Java stores and sends nothing, although the service has already signed.
 
 Java stores the successful response before constructing the P2P message.
 
@@ -206,7 +221,8 @@ Java validates in this order:
 1. Structurally validate the message when it is constructed, reject a banned sender in `MuSigTradeService`, and require
    the expected trade ID, protocol version, sender, and receiver in the contextual handler.
 2. Require a syntactically valid 64-character hexadecimal transaction ID.
-3. Require a non-empty PSBT within a named implementation size limit.
+3. Require a non-empty PSBT within a named implementation size limit, and require the transaction ID to be the one of
+   the PSBT's unsigned transaction. A message which fails steps 1 to 3 does not resolve.
 4. If the immutable mediation result is not yet available, keep the exact message pending in the existing live-process
    MuSig pending-message mechanism and do not use it.
 5. Recompute the hash of the stored result and require it to equal `mediationResultHash`.
@@ -214,8 +230,9 @@ Java validates in this order:
 7. Once the local PSBT exists, require an incoming peer `txId` to equal the locally returned `txId`.
 8. Store peer data and never replace it with conflicting data.
 
-The two serialized PSBTs are not expected to be equal. The peer's claimed transaction ID is a Java pre-check only;
-the peer-message handler does not itself pass the peer PSBT to `CustomCloseTrade` for authoritative validation. If the
+The two serialized PSBTs are not expected to be equal. Because Java derives the peer's transaction ID from the peer's
+PSBT, equal transaction IDs mean that both PSBTs hold the same unsigned transaction. They do not show that the peer's
+signatures are valid; the peer-message handler does not itself pass the peer PSBT to `CustomCloseTrade` for authoritative validation. If the
 peer PSBT was stored first and local signing later returns a different `txId`, the current handler logs the mismatch but
 still stores and sends the local result. This does not establish that either transaction ID is correct. The completion
 handler requires equality before calling `CustomCloseTrade`, where the service must validate the actual peer PSBT.

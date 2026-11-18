@@ -21,6 +21,8 @@ import bisq.common.fsm.State;
 import lombok.Getter;
 import lombok.ToString;
 
+import java.util.Arrays;
+
 @ToString
 @Getter
 public enum MuSigTradeState implements State {
@@ -35,22 +37,23 @@ public enum MuSigTradeState implements State {
     TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES,
 
     // Deposit tx published
-    MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX,
-    TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
-    MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX,
-    TAKER_RECEIVED_ACCOUNT_PAYLOAD,
+    // From here on the DepositTx is signed (see isPastCommitPoint)
+    MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX(false, true),
+    TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX(false, true),
+    MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX(false, true),
+    TAKER_RECEIVED_ACCOUNT_PAYLOAD(false, true),
 
     // Deposit confirmation phase
-    DEPOSIT_TX_CONFIRMED,
+    DEPOSIT_TX_CONFIRMED(false, true),
 
     // From here on the buyer/seller role is the relevant aspect
     // Settlement phase
-    BUYER_INITIATED_PAYMENT,
-    SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
-    SELLER_CONFIRMED_PAYMENT_RECEIPT,
+    BUYER_INITIATED_PAYMENT(false, true),
+    SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE(false, true),
+    SELLER_CONFIRMED_PAYMENT_RECEIPT(false, true),
 
     // Custom payout path
-    CUSTOM_PAYOUT_SIGNED,
+    CUSTOM_PAYOUT_SIGNED(false, true),
 
     // Cooperative path
     BUYER_CLOSED_TRADE(true),
@@ -66,6 +69,7 @@ public enum MuSigTradeState implements State {
     FAILED_AT_PEER(true);
 
     private final boolean isFinalState;
+    private final boolean pastCommitPoint;
     private final int ordinal;
 
     MuSigTradeState() {
@@ -73,7 +77,30 @@ public enum MuSigTradeState implements State {
     }
 
     MuSigTradeState(boolean isFinalState) {
+        this(isFinalState, false);
+    }
+
+    MuSigTradeState(boolean isFinalState, boolean pastCommitPoint) {
         this.isFinalState = isFinalState;
+        this.pastCommitPoint = pastCommitPoint;
         ordinal = ordinal();
+    }
+
+    /**
+     * Whether the trader has signed the DepositTx in its daemon (SignDepositTx): the maker does it on message C, the
+     * taker on message D, and both reach a state at or after MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX.
+     * From then on the peer can publish the DepositTx, so the trade must not end on a peer's error report
+     * (ADR-0009 D3 R4). ADR-0009 R1 moves the point to a write-ahead marker before the call (WP-12).
+     * <p>
+     * Each state declares it explicitly, so that adding or moving a state cannot move the commit point by its position.
+     */
+    public boolean isPastCommitPoint() {
+        return pastCommitPoint;
+    }
+
+    static MuSigTradeState[] nonFinalStates(boolean pastCommitPoint) {
+        return Arrays.stream(values())
+                .filter(state -> !state.isFinalState && state.isPastCommitPoint() == pastCommitPoint)
+                .toArray(MuSigTradeState[]::new);
     }
 }

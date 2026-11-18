@@ -38,6 +38,7 @@ public final class SetupTradeMessage_C_Handler extends BaseSetupTradeMessage_C_H
 
         checkArgument(message.getPartialSignatures().getSwapTxInputPartialSignature().isPresent(),
                 "We are the buyer and expect that the swapTxInputPartialSignature is not redacted (optional is present)");
+        message.getPartialSignatures().verifySellersSwapTxHashes();
     }
 
     @Override

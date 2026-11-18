@@ -33,6 +33,8 @@ import bisq.trade.protobuf.CloseTradeRequest;
 import com.google.protobuf.ByteString;
 import lombok.extern.slf4j.Slf4j;
 
+import static com.google.common.base.Preconditions.checkArgument;
+
 @Slf4j
 public final class PaymentReceivedMessage_F_Handler extends MuSigTradeMessageHandlerAsMessageSender<MuSigTrade, PaymentReceivedMessage_F> {
     private CloseTradeResponse myCloseTradeResponse;
@@ -44,6 +46,7 @@ public final class PaymentReceivedMessage_F_Handler extends MuSigTradeMessageHan
 
     @Override
     protected void verify(PaymentReceivedMessage_F message) {
+        // The key share in the message was checked when the SwapTxSignature was built (SR-24)
     }
 
     @Override
@@ -60,6 +63,9 @@ public final class PaymentReceivedMessage_F_Handler extends MuSigTradeMessageHan
                     .setMyOutputPeersPrvKeyShare(ByteString.copyFrom(peersSwapTxSignature.getPeerOutputPrvKeyShare()))
                     .build();
             myCloseTradeResponse = CloseTradeResponse.fromProto(blockingStub.closeTrade(closeTradeRequest));
+            // Message G hands this share to the seller, so a response without it fails here, before anything is stored
+            checkArgument(myCloseTradeResponse.getPeerOutputPrvKeyShare().isPresent(),
+                    "The cooperative CloseTrade response holds no key share for the peer");
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
         }
@@ -76,7 +82,7 @@ public final class PaymentReceivedMessage_F_Handler extends MuSigTradeMessageHan
 
     @Override
     protected void sendMessage() {
-        byte[] peerOutputPrvKeyShare = myCloseTradeResponse.getPeerOutputPrvKeyShare().clone();
+        byte[] peerOutputPrvKeyShare = myCloseTradeResponse.getPeerOutputPrvKeyShare().orElseThrow().clone();
         send(new CooperativeClosureMessage_G(StringUtils.createUid(),
                 trade.getId(),
                 trade.getProtocolVersion(),

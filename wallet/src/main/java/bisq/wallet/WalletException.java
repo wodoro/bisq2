@@ -17,6 +17,7 @@
 
 package bisq.wallet;
 
+import bisq.common.mu_sig.MusigdOutcome;
 import lombok.Getter;
 
 import java.util.Optional;
@@ -26,6 +27,10 @@ public class WalletException extends RuntimeException {
     public enum Reason {
         WALLET_NOT_OPEN,
         WALLET_MISSING,
+        // A restore found a wallet open or in the wallet directory and wrote nothing
+        WALLET_ALREADY_EXISTS,
+        // Another restore of this app still runs; this one was not sent
+        RESTORE_IN_PROGRESS,
         // The daemon cannot check whether its wallet directory holds the wallet which this install recorded
         WALLET_DIRECTORY_UNCHECKED,
         // The daemon built, signed and recorded the transaction, but could not broadcast it
@@ -42,6 +47,9 @@ public class WalletException extends RuntimeException {
     private final Reason reason;
     private final Optional<String> detail;
     private final Optional<String> unbroadcastTxId;
+    // The outcome musigd stated in its error detail (ADR-0009 D3), or NOT_APPLIED_RETRYABLE for a call the client never
+    // sent; empty if the outcome is not known (no detail) or no call was attempted
+    private final Optional<MusigdOutcome> daemonOutcome;
 
     public WalletException(Reason reason, String message, Optional<String> detail, Throwable cause) {
         this(reason, message, detail, cause, Optional.empty());
@@ -52,9 +60,19 @@ public class WalletException extends RuntimeException {
                            Optional<String> detail,
                            Throwable cause,
                            Optional<String> unbroadcastTxId) {
+        this(reason, message, detail, cause, unbroadcastTxId, Optional.empty());
+    }
+
+    public WalletException(Reason reason,
+                           String message,
+                           Optional<String> detail,
+                           Throwable cause,
+                           Optional<String> unbroadcastTxId,
+                           Optional<MusigdOutcome> daemonOutcome) {
         super(message, cause);
         this.reason = reason;
         this.detail = detail;
         this.unbroadcastTxId = unbroadcastTxId;
+        this.daemonOutcome = daemonOutcome;
     }
 }

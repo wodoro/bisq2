@@ -49,6 +49,7 @@ import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PubKeyShares;
@@ -1083,7 +1084,7 @@ class MuSigTakeOfferRequestValidatorTest {
     }
 
     private static Optional<MuSigDaemonInfo> daemon(BitcoinNetwork network) {
-        return Optional.of(new MuSigDaemonInfo(network, java.util.Set.of(MuSigProtocol.VERSION)));
+        return Optional.of(new MuSigDaemonInfo(network, java.util.Set.of(MuSigProtocol.VERSION), true));
     }
 
     private MuSigContract fiatContract(long baseSideAmount, long quoteSideAmount) {
@@ -1240,14 +1241,12 @@ class MuSigTakeOfferRequestValidatorTest {
                 PubKeyShares.fromProto(bisq.trade.protobuf.PubKeyShares.newBuilder()
                         .setBuyerOutputPubKeyShare(com.google.protobuf.ByteString.copyFrom(compressedKey()))
                         .setSellerOutputPubKeyShare(com.google.protobuf.ByteString.copyFrom(compressedKey()))
-                        .setMultisigScriptKey(com.google.protobuf.ByteString.copyFrom(compressedKey()))
+                        .setMultisigScriptKey(com.google.protobuf.ByteString.copyFrom(MuSigTestKeys.xOnlyKey()))
                         .build()));
     }
 
     private static byte[] compressedKey() {
-        byte[] key = new byte[33];
-        key[0] = 0x02;
-        return key;
+        return MuSigTestKeys.point();
     }
 
     private static MuSigContract createContract() {

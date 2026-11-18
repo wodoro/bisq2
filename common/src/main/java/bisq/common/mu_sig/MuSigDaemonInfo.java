@@ -31,8 +31,12 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 /**
  * What musigd reports about itself and what the MuSig activation gate needs from it (ADR-0008 D5, ADR-0009 D5
- * GetInfo): the Bitcoin network of its trade wallet and the trade protocol versions it supports. An unknown daemon,
- * one that is not reachable or cannot report, is represented by an empty Optional.
+ * GetInfo): the Bitcoin network of its trade wallet, the trade protocol versions it supports, and whether it can run
+ * trades at all (started with a trade wallet, on a network where it allows trades). An unknown daemon, one that is not
+ * reachable or cannot report, is represented by an empty Optional.
+ * <p>
+ * Whether the wallet is open or synced is not part of it: the user opens the wallet in the MuSig UI, which exists only
+ * while MuSig is available, and a trade step that needs the open wallet fails with the daemon's WALLET_NOT_OPEN.
  */
 @Getter
 @EqualsAndHashCode
@@ -40,10 +44,12 @@ import static com.google.common.base.Preconditions.checkNotNull;
 public final class MuSigDaemonInfo {
     private final BitcoinNetwork network;
     private final Set<String> supportedProtocolVersions;
+    private final boolean readyForTrades;
 
-    public MuSigDaemonInfo(BitcoinNetwork network, Set<String> supportedProtocolVersions) {
+    public MuSigDaemonInfo(BitcoinNetwork network, Set<String> supportedProtocolVersions, boolean readyForTrades) {
         this.network = checkNotNull(network, "network must not be null");
         this.supportedProtocolVersions = Set.copyOf(supportedProtocolVersions);
+        this.readyForTrades = readyForTrades;
     }
 
     /**
@@ -54,10 +60,10 @@ public final class MuSigDaemonInfo {
     }
 
     /**
-     * The one place that stands in for the daemon report while musigd has no GetInfo (ADR-0009 D5, bisq-musig
-     * WP-07). Dev mode is the local regtest setup with a daemon of this client's protocol version, which is what the
-     * code assumed before. Outside dev mode nothing is assumed: the daemon is unknown and MuSig stays unavailable.
-     * Replace the callers' use of this method by the GetInfo answer when it exists.
+     * The one place that stands in for the daemon report before any daemon answered GetInfo in this run (ADR-0009
+     * D5). Dev mode is the local regtest setup with a daemon of this client's protocol version, which is what the code
+     * assumed before GetInfo existed; it keeps UI work without a daemon possible. Outside dev mode nothing is assumed:
+     * the daemon is unknown and MuSig stays unavailable. A report always replaces the assumption.
      */
     public static Optional<MuSigDaemonInfo> untilReported(String protocolVersion) {
         return untilReported(DevMode.isDevMode(), protocolVersion);
@@ -65,7 +71,7 @@ public final class MuSigDaemonInfo {
 
     static Optional<MuSigDaemonInfo> untilReported(boolean devMode, String protocolVersion) {
         return devMode
-                ? Optional.of(new MuSigDaemonInfo(BitcoinNetwork.REGTEST, Set.of(protocolVersion)))
+                ? Optional.of(new MuSigDaemonInfo(BitcoinNetwork.REGTEST, Set.of(protocolVersion), true))
                 : Optional.empty();
     }
 

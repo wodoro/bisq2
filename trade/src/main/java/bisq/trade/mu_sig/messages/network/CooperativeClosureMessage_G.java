@@ -21,6 +21,7 @@ import bisq.common.data.ByteArray;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.network.identity.NetworkId;
 import bisq.network.p2p.services.data.storage.MetaData;
+import bisq.trade.mu_sig.messages.network.mu_sig_data.Secp256k1Encodings;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.ToString;
@@ -47,9 +48,11 @@ public final class CooperativeClosureMessage_G extends MuSigTradeMessage {
         verify();
     }
 
+    // The buyer's key share for the seller's output, which the seller passes to CloseTrade: a musigd Scalar (SR-24)
     @Override
     public void verify() {
         super.verify();
+        Secp256k1Encodings.checkScalar(peerOutputPrvKeyShare.getBytes(), "peerOutputPrvKeyShare");
     }
 
     @Override

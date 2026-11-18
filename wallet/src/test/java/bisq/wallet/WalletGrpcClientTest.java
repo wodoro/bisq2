@@ -17,6 +17,12 @@
 
 package bisq.wallet;
 
+import bisq.common.mu_sig.MusigdOutcome;
+import bisq.common.mu_sig.MusigdReason;
+import bisq.musigd.protobuf.ErrorDetail;
+import bisq.musigd.protobuf.Outcome;
+import bisq.musigd.protobuf.Reason;
+import bisq.wallet.musigd.MusigdTestErrors;
 import bisq.wallet.protobuf.ChangePasswordRequest;
 import bisq.wallet.protobuf.ChangePasswordResponse;
 import bisq.wallet.protobuf.GetBalanceRequest;
@@ -36,6 +42,8 @@ import bisq.wallet.protobuf.ListUtxosResponse;
 import bisq.wallet.protobuf.OpenOrCreateWalletRequest;
 import bisq.wallet.protobuf.OpenOrCreateWalletResponse;
 import bisq.wallet.protobuf.PubAddressInfo;
+import bisq.wallet.protobuf.RestoreWalletRequest;
+import bisq.wallet.protobuf.RestoreWalletResponse;
 import bisq.wallet.protobuf.SendToAddressRequest;
 import bisq.wallet.protobuf.SendToAddressResponse;
 import bisq.wallet.protobuf.Transaction;
@@ -56,6 +64,7 @@ import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -65,15 +74,18 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -545,6 +557,200 @@ class WalletGrpcClientTest {
             assertTrue(warning.contains("SendToAddress"));
             assertFalse(warning.contains("secret-passphrase"));
         });
+    }
+
+    // Without a cookie no call leaves the client, so the outcome is known also for a call which changes state
+    @Test
+    void aCallWhichWasNeverSentHasAKnownOutcome(@TempDir Path appDataDir) {
+        WalletGrpcClient withoutCookie = new WalletGrpcClient(appDataDir.resolve("musigd.cookie"));
+        withoutCookie.initialize();
+        try {
+            WalletException exception = getWalletException(
+                    withoutCookie.restoreWallet(List.of("zoo", "zoo"), "Wallet-Pa55!"));
+
+            assertEquals(WalletException.Reason.DAEMON_UNAVAILABLE, exception.getReason());
+            assertEquals(Optional.of(MusigdOutcome.NOT_APPLIED_RETRYABLE), exception.getDaemonOutcome());
+        } finally {
+            withoutCookie.shutdown();
+        }
+    }
+
+    // A daemon could quote a seed word in the description of a refused restore: it is neither logged nor kept, also not
+    // in the cause, while the daemon's reason still decides
+    @Test
+    void theDescriptionOfAFailedRestoreIsNeitherLoggedNorKept() {
+        String quotedWord = "unknown word: abandonx";
+        doAnswer(invocation -> {
+            StreamObserver<RestoreWalletResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onError(MusigdTestErrors.failure(Status.Code.INVALID_ARGUMENT, quotedWord,
+                    Reason.REASON_INVALID_REQUEST, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+            return null;
+        }).when(serviceImpl).restoreWallet(any(RestoreWalletRequest.class), any());
+
+        Logger logger = (Logger) LoggerFactory.getLogger(WalletGrpcClient.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        WalletException exception;
+        try {
+            exception = getWalletException(client.restoreWallet(List.of("abandonx", "zoo"), "Wallet-Pa55!"));
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertEquals(WalletException.Reason.INVALID_REQUEST, exception.getReason());
+        assertEquals(Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT), exception.getDaemonOutcome());
+        assertEquals(Optional.empty(), exception.getDetail());
+        for (Throwable t = exception; t != null; t = t.getCause()) {
+            assertFalse(String.valueOf(t.getMessage()).contains("abandonx"), t.getClass().getName());
+        }
+        assertFalse(appender.list.isEmpty());
+        appender.list.forEach(event -> {
+            assertFalse(event.getFormattedMessage().contains("abandonx"));
+            assertFalse(event.getFormattedMessage().contains("Wallet-Pa55!"));
+        });
+    }
+
+    // Every reason of daemon.proto has a row, so a new reason forces a decision. The detail decides over the status code,
+    // which is the same for every row here. BROADCAST_FAILED without a txid is a daemon error; with one it is
+    // BROADCAST_FAILED (aBroadcastFailureDetailNamesTheRecordedTransaction).
+    private static final Map<MusigdReason, WalletException.Reason> WALLET_REASON_OF_DAEMON_REASON = Map.ofEntries(
+            Map.entry(MusigdReason.UNSPECIFIED, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.STORE_LOCKED, WalletException.Reason.DAEMON_UNAVAILABLE),
+            Map.entry(MusigdReason.DAEMON_NOT_READY, WalletException.Reason.DAEMON_UNAVAILABLE),
+            Map.entry(MusigdReason.CHAIN_BACKEND_UNAVAILABLE, WalletException.Reason.DAEMON_UNAVAILABLE),
+            Map.entry(MusigdReason.SHUTTING_DOWN, WalletException.Reason.DAEMON_UNAVAILABLE),
+            Map.entry(MusigdReason.UNAUTHENTICATED, WalletException.Reason.DAEMON_UNAVAILABLE),
+            Map.entry(MusigdReason.WALLET_NOT_OPEN, WalletException.Reason.WALLET_NOT_OPEN),
+            Map.entry(MusigdReason.TX_NOT_YET_VALID, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.INSUFFICIENT_FUNDS, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.FEE_ESTIMATE_STALE, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.TRADE_UNRECONCILED, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.ILLEGAL_STATE, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.CONFLICTING_REPLAY, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.SETUP_ABORTED, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.TRADE_DEGRADED, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.TRADE_QUARANTINED, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.FEE_TOO_LOW, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.FEE_RATE_MISMATCH, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.PAYOUT_NOT_BUILDABLE, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.INPUTS_SPENT, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.TX_ALREADY_CONFIRMED, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.BROADCAST_REJECTED, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.TRADE_WALLET_NOT_CONFIGURED, WalletException.Reason.DAEMON_UNAVAILABLE),
+            Map.entry(MusigdReason.TRADES_DISABLED_ON_NETWORK, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.PROTOCOL_VERSION_UNSUPPORTED, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.INVALID_REQUEST, WalletException.Reason.INVALID_REQUEST),
+            Map.entry(MusigdReason.INVALID_PEER_DATA, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.PEER_SIGNATURE_INVALID, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.PEER_PSBT_INVALID, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.INVALID_RECEIVER_LIST, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.INVALID_EVIDENCE, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.NONCE_REUSE_REFUSED, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.INVALID_TRADE_PARAMETERS, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.WEAK_PASSWORD, WalletException.Reason.INVALID_REQUEST),
+            Map.entry(MusigdReason.TRADE_NOT_FOUND, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.TX_NOT_FOUND, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.TRADE_ALREADY_EXISTS, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.WALLET_ALREADY_EXISTS, WalletException.Reason.WALLET_ALREADY_EXISTS),
+            Map.entry(MusigdReason.WRONG_PASSWORD, WalletException.Reason.WRONG_PASSWORD),
+            Map.entry(MusigdReason.INTERNAL_ERROR, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.STORE_FAILURE, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.BROADCAST_FAILED, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.RECORD_FAILED, WalletException.Reason.DAEMON_ERROR));
+
+    @Test
+    void everyDaemonReasonHasItsWalletReason() {
+        AtomicReference<Reason> sent = new AtomicReference<>();
+        doAnswer(invocation -> {
+            StreamObserver<GetBalanceResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onError(MusigdTestErrors.failure(Status.Code.FAILED_PRECONDITION, "refused", sent.get(),
+                    Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+            return null;
+        }).when(serviceImpl).getBalance(any(GetBalanceRequest.class), any());
+
+        int rows = 0;
+        for (Reason reason : Reason.values()) {
+            if (reason == Reason.UNRECOGNIZED) {
+                continue;
+            }
+            MusigdReason javaReason = MusigdReason.fromNumber(reason.getNumber());
+            assertTrue(WALLET_REASON_OF_DAEMON_REASON.containsKey(javaReason), "no row for " + reason);
+            sent.set(reason);
+
+            WalletException exception = getWalletException(client.requestBalance());
+
+            assertEquals(WALLET_REASON_OF_DAEMON_REASON.get(javaReason), exception.getReason(), reason.name());
+            assertEquals(Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT), exception.getDaemonOutcome(), reason.name());
+            rows++;
+        }
+        assertEquals(WALLET_REASON_OF_DAEMON_REASON.size(), rows);
+    }
+
+    // INV-0009-12: a FAILED_PRECONDITION which is not WALLET_NOT_OPEN is a refusal with the daemon's description
+    @Test
+    void theDaemonsReasonDecidesOverTheStatusCode() {
+        doAnswer(invocation -> {
+            StreamObserver<SendToAddressResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onError(MusigdTestErrors.failure(Status.Code.FAILED_PRECONDITION, "insufficient funds",
+                    Reason.REASON_INSUFFICIENT_FUNDS, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE));
+            return null;
+        }).when(serviceImpl).sendToAddress(any(SendToAddressRequest.class), any());
+
+        WalletException exception = getWalletException(client.sendToAddress(SendToAddressRequest.newBuilder().build()));
+
+        assertEquals(WalletException.Reason.DAEMON_ERROR, exception.getReason());
+        assertEquals(Optional.of("insufficient funds"), exception.getDetail());
+        assertEquals(Optional.of(MusigdOutcome.NOT_APPLIED_RETRYABLE), exception.getDaemonOutcome());
+    }
+
+    @Test
+    void theDaemonsWalletNotOpenReasonIsWalletNotOpen() {
+        doAnswer(invocation -> {
+            StreamObserver<GetBalanceResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onError(MusigdTestErrors.failure(Status.Code.FAILED_PRECONDITION, "not open",
+                    Reason.REASON_WALLET_NOT_OPEN, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE));
+            return null;
+        }).when(serviceImpl).getBalance(any(GetBalanceRequest.class), any());
+
+        assertEquals(WalletException.Reason.WALLET_NOT_OPEN, getWalletException(client.requestBalance()).getReason());
+    }
+
+    @Test
+    void aBroadcastFailureDetailNamesTheRecordedTransaction() {
+        String txId = "c".repeat(64);
+        doAnswer(invocation -> {
+            StreamObserver<SendToAddressResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onError(MusigdTestErrors.failure(Status.Code.INTERNAL, "broadcast failed",
+                    ErrorDetail.newBuilder().setReason(Reason.REASON_BROADCAST_FAILED)
+                            .setOutcome(Outcome.OUTCOME_MAYBE_APPLIED).setTxid(txId).build()));
+            return null;
+        }).when(serviceImpl).sendToAddress(any(SendToAddressRequest.class), any());
+
+        WalletException exception = getWalletException(client.sendToAddress(SendToAddressRequest.newBuilder().build()));
+
+        assertEquals(WalletException.Reason.BROADCAST_FAILED, exception.getReason());
+        assertEquals(Optional.of(txId), exception.getUnbroadcastTxId());
+        assertEquals(Optional.of(MusigdOutcome.MAYBE_APPLIED), exception.getDaemonOutcome());
+    }
+
+    @Test
+    void theDaemonsWrongPasswordAndUnavailableReasonsKeepTheirMeaning() {
+        doAnswer(invocation -> {
+            StreamObserver<GetBalanceResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onError(MusigdTestErrors.failure(Status.Code.UNAVAILABLE, "store locked",
+                    Reason.REASON_STORE_LOCKED, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE));
+            return null;
+        }).when(serviceImpl).getBalance(any(GetBalanceRequest.class), any());
+        doAnswer(invocation -> {
+            StreamObserver<GetSeedWordsResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onError(MusigdTestErrors.failure(Status.Code.PERMISSION_DENIED, "wrong password",
+                    Reason.REASON_WRONG_PASSWORD, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+            return null;
+        }).when(serviceImpl).getSeedWords(any(GetSeedWordsRequest.class), any());
+
+        assertEquals(WalletException.Reason.DAEMON_UNAVAILABLE, getWalletException(client.requestBalance()).getReason());
+        assertEquals(WalletException.Reason.WRONG_PASSWORD, getWalletException(client.getSeedWords("x")).getReason());
     }
 
     private ManagedChannel createChannel(String name) {

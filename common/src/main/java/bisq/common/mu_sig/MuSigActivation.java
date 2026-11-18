@@ -49,6 +49,8 @@ public final class MuSigActivation {
         DAEMON_UNKNOWN,
         // The daemon does not support this client's trade protocol version.
         PROTOCOL_VERSION_NOT_SUPPORTED,
+        // The daemon reports that it cannot run trades: no trade wallet, or a network on which it refuses trades.
+        DAEMON_NOT_READY,
         // Dev mode trusts published dev keys for bonded roles, so it never trades on mainnet.
         MAINNET_IN_DEV_MODE,
         // Dev mode: the user has not switched MuSig on.
@@ -136,6 +138,9 @@ public final class MuSigActivation {
         if (!daemonInfo.supports(inputs.protocolVersion())) {
             return Optional.of(Blocker.PROTOCOL_VERSION_NOT_SUPPORTED);
         }
+        if (!daemonInfo.isReadyForTrades()) {
+            return Optional.of(Blocker.DAEMON_NOT_READY);
+        }
         boolean mainnet = daemonInfo.getNetwork() == BitcoinNetwork.MAINNET;
         if (inputs.devMode()) {
             if (mainnet) {
@@ -189,6 +194,21 @@ public final class MuSigActivation {
                                                       long now) {
         return devMode || (releasePhase != MuSigReleasePhase.DEV
                 && activationDate.map(date -> now >= date).orElse(false));
+    }
+
+    /**
+     * Whether MuSig can become available on this node in this run, so that the node asks musigd for its info: in dev
+     * mode, or in a BETA or GA release with an activation date, also before the date, so that the info is known when
+     * the date is reached. A release without a date does no daemon work at all.
+     */
+    public static boolean daemonInfoNeeded() {
+        return daemonInfoNeeded(DevMode.isDevMode(), MuSigReleasePhase.RELEASE, ACTIVATION_DATE);
+    }
+
+    public static boolean daemonInfoNeeded(boolean devMode,
+                                           MuSigReleasePhase releasePhase,
+                                           Optional<Long> activationDate) {
+        return devMode || (releasePhase != MuSigReleasePhase.DEV && activationDate.isPresent());
     }
 
     /**

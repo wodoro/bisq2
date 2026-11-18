@@ -36,7 +36,6 @@ import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import lombok.extern.slf4j.Slf4j;
 
-import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
 @Slf4j
@@ -54,6 +53,9 @@ public final class MediationResultAcceptedEventHandler
                 "Cannot sign custom payout after rejecting the mediation result");
         checkState(trade.getMyself().getCustomPayoutData().isEmpty(),
                 "Cannot sign custom payout when local custom-payout data already exists");
+        MuSigCustomPayoutValidation.checkBeforeSigning(trade.getContract(),
+                trade.getTradeDispute().getMuSigMediationResult().orElseThrow(
+                        () -> new IllegalStateException("Cannot sign custom payout without a mediation result")));
     }
 
     @Override
@@ -69,7 +71,7 @@ public final class MediationResultAcceptedEventHandler
                     MuSigFeeRateProvider.getPreparedTxFeeRate());
             customPayoutPsbt = CustomPayoutPsbt.fromProto(
                     blockingStub.signCustomPayoutTx(request.toProto(false)));
-            verifySigningResponse(customPayoutPsbt, mediationResult);
+            MuSigCustomPayoutValidation.checkSigningResponse(customPayoutPsbt, trade.getContract(), mediationResult);
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
         }
@@ -113,21 +115,5 @@ public final class MediationResultAcceptedEventHandler
                             channel.getMyUserIdentity().getUserName());
                     openTradeChannelService.sendTradeLogMessage(encoded, channel);
                 });
-    }
-
-    private void verifySigningResponse(CustomPayoutPsbt customPayoutPsbt,
-                                       MuSigMediationResult mediationResult) {
-        MuSigCustomPayoutValidation.validatePsbt(customPayoutPsbt.getPsbt());
-
-        long proposedBuyerPayoutAmount = mediationResult.getProposedBuyerPayoutAmount().orElseThrow();
-        long proposedSellerPayoutAmount = mediationResult.getProposedSellerPayoutAmount().orElseThrow();
-        long buyersPayoutAmountIncludingFee = customPayoutPsbt.getBuyersPayoutAmountIncludingFee();
-        long sellersPayoutAmountIncludingFee = customPayoutPsbt.getSellersPayoutAmountIncludingFee();
-        // Setup and mediator derive the deposits from MuSigSecurityDeposits, so the escrow musigd
-        // splits equals the mediator's pot and neither side may get more than proposed.
-        checkArgument(buyersPayoutAmountIncludingFee <= proposedBuyerPayoutAmount,
-                "Returned buyer payout must not exceed the proposed buyer payout");
-        checkArgument(sellersPayoutAmountIncludingFee <= proposedSellerPayoutAmount,
-                "Returned seller payout must not exceed the proposed seller payout");
     }
 }

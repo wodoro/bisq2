@@ -52,7 +52,10 @@ import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
+import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
+import bisq.trade.mu_sig.MuSigTestKeys;
+import bisq.trade.mu_sig.MuSigTestPsbts;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
@@ -67,6 +70,7 @@ import bisq.trade.mu_sig.messages.grpc.CustomCloseTradeResponse;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
+import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.SwapTxSignature;
 import bisq.trade.protobuf.CloseTradeRequest;
@@ -85,6 +89,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 
 import java.security.KeyPair;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -103,6 +108,8 @@ import static bisq.trade.mu_sig.protocol.MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TR
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.CUSTOM_PAYOUT_SIGNED;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.DEPOSIT_TX_CONFIRMED;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.FAILED;
+import static bisq.trade.mu_sig.protocol.MuSigTradeState.FAILED_AT_PEER;
+import static bisq.trade.mu_sig.protocol.MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE;
@@ -155,7 +162,11 @@ class MuSigProtocolTest {
         PaymentReceivedMessage_F paymentReceivedMessage = createPaymentReceivedMessage(trade);
         when(blockingStub.getPartialSignatures(any(PartialSignaturesRequest.class)))
                 .thenReturn(bisq.trade.protobuf.PartialSignaturesMessage.newBuilder()
-                        .setSwapTxInputPartialSignature(ByteString.copyFrom(new byte[]{1, 2, 3}))
+                        .setPeersWarningTxBuyerInputPartialSignature(ByteString.copyFrom(MuSigTestKeys.scalar(1)))
+                        .setPeersWarningTxSellerInputPartialSignature(ByteString.copyFrom(MuSigTestKeys.scalar(1)))
+                        .setPeersRedirectTxInputPartialSignature(ByteString.copyFrom(MuSigTestKeys.scalar(1)))
+                        .setPeersClaimTxInputPartialSignature(ByteString.copyFrom(MuSigTestKeys.scalar(1)))
+                        .setSwapTxInputPartialSignature(ByteString.copyFrom(MuSigTestKeys.scalar(3)))
                         .build());
         CloseTradeResponse closeTradeResponse = stubNormalTradeClosure();
 
@@ -219,7 +230,7 @@ class MuSigProtocolTest {
         MuSigTrade trade = copyTradeWithState(createTrade(true, false), BUYER_INITIATED_PAYMENT);
         MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
         trade.getPeer().setPeersCustomPayoutPsbt(
-                new PeerCustomPayoutPsbt("cd".repeat(32), new byte[]{4, 5, 6}));
+                new PeerCustomPayoutPsbt(MuSigTestPsbts.OTHER_TX_ID, MuSigTestPsbts.otherTxPsbt()));
         CustomPayoutPsbt customPayoutPsbt = stubCustomPayoutSigning(trade);
         AtomicBoolean messageSent = new AtomicBoolean();
         AtomicBoolean persistenceRequested = new AtomicBoolean();
@@ -313,6 +324,29 @@ class MuSigProtocolTest {
         verify(blockingStub, never()).signSwapTx(any(SwapTxSignatureRequest.class));
     }
 
+    // The seller's daemon answers SignSwapTx without the key share for the buyer's output: the step fails before the
+    // close timeout starts and before the response is stored, as the buyer's message F handler does
+    @Test
+    void givenSwapTxResponseWithoutKeyShare_whenPaymentReceiptConfirmed_thenNothingIsStoredOrStarted()
+            throws UnresolvableProtobufException {
+        MuSigTrade sellerTrade = copyTradeWithState(
+                createTrade(false, false),
+                SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
+        MuSigProtocol sellerProtocol = new MuSigSellerAsMakerProtocol(serviceProvider, sellerTrade);
+        when(blockingStub.signSwapTx(any(SwapTxSignatureRequest.class)))
+                .thenReturn(bisq.trade.protobuf.SwapTxSignatureResponse.getDefaultInstance());
+
+        try {
+            sellerProtocol.handle(new PaymentReceiptConfirmedEvent());
+        } catch (RuntimeException ignored) {
+            // The FSM may rethrow after its error handling; only the effects matter here
+        }
+
+        assertThat(sellerTrade.getTradeState()).isNotEqualTo(SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        assertThat(sellerTrade.getMyself().getMySwapTxSignatureResponse()).isEmpty();
+        verify(tradeService, never()).startCloseTradeTimeout(any(), any());
+    }
+
     @Test
     void givenConcurrentBuyerSettlementEvents_whenHandled_thenExactlyOnePathWins() throws Exception {
         MuSigTrade trade = copyTradeWithState(createTrade(true, false), BUYER_INITIATED_PAYMENT);
@@ -381,10 +415,10 @@ class MuSigProtocolTest {
         MuSigTrade trade = copyTradeWithState(createTrade(), BUYER_INITIATED_PAYMENT);
         setCustomPayoutMediationResult(trade);
         CustomPayoutPsbt customPayoutPsbt = new CustomPayoutPsbt(
-                new byte[]{4, 5, 6},
-                "ab".repeat(32),
-                59_900,
-                39_900);
+                MuSigTestPsbts.psbtOfOtherSigner(),
+                MuSigTestPsbts.TX_ID,
+                119_900,
+                79_900);
         trade.getMyself().setMyCustomPayoutPsbt(customPayoutPsbt);
         MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
 
@@ -425,8 +459,8 @@ class MuSigProtocolTest {
         setCustomPayoutMediationResult(trade);
         if (testCase.sourceState() == CUSTOM_PAYOUT_SIGNED) {
             trade.getMyself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(
-                    new byte[]{4, 5, 6},
-                    "ab".repeat(32),
+                    MuSigTestPsbts.psbtOfOtherSigner(),
+                    MuSigTestPsbts.TX_ID,
                     59_900,
                     39_900));
         }
@@ -439,7 +473,7 @@ class MuSigProtocolTest {
         assertThat(trade.getEventQueue()).isEmpty();
         assertThat(trade.getPeer().getCustomPayoutData())
                 .flatMap(MuSigCustomPayoutPartyData::getPeersCustomPayoutPsbt)
-                .contains(new PeerCustomPayoutPsbt("ab".repeat(32), new byte[]{1, 2, 3}));
+                .contains(new PeerCustomPayoutPsbt(MuSigTestPsbts.TX_ID, MuSigTestPsbts.psbt()));
         verify(tradeService).persist();
     }
 
@@ -466,7 +500,7 @@ class MuSigProtocolTest {
         assertThat(trade.getEventQueue()).isEmpty();
         assertThat(trade.getPeer().getCustomPayoutData())
                 .flatMap(MuSigCustomPayoutPartyData::getPeersCustomPayoutPsbt)
-                .contains(new PeerCustomPayoutPsbt("ab".repeat(32), new byte[]{1, 2, 3}));
+                .contains(new PeerCustomPayoutPsbt(MuSigTestPsbts.TX_ID, MuSigTestPsbts.psbt()));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -516,13 +550,13 @@ class MuSigProtocolTest {
                 CUSTOM_PAYOUT_SIGNED);
         setCustomPayoutMediationResult(trade);
         CustomPayoutPsbt myCustomPayoutPsbt = new CustomPayoutPsbt(
-                new byte[]{4, 5, 6},
-                "ab".repeat(32),
-                59_900,
-                39_900);
+                MuSigTestPsbts.psbtOfOtherSigner(),
+                MuSigTestPsbts.TX_ID,
+                119_900,
+                79_900);
         PeerCustomPayoutPsbt peersCustomPayoutPsbt = new PeerCustomPayoutPsbt(
-                "ab".repeat(32),
-                new byte[]{1, 2, 3});
+                MuSigTestPsbts.TX_ID,
+                MuSigTestPsbts.psbt());
         trade.getMyself().setMyCustomPayoutPsbt(myCustomPayoutPsbt);
         trade.getPeer().setPeersCustomPayoutPsbt(peersCustomPayoutPsbt);
         CustomCloseTradeResponse response = new CustomCloseTradeResponse(new byte[]{7, 8, 9});
@@ -551,13 +585,13 @@ class MuSigProtocolTest {
         MuSigTrade trade = copyTradeWithState(createTrade(), CUSTOM_PAYOUT_SIGNED);
         setCustomPayoutMediationResult(trade);
         trade.getMyself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(
-                new byte[]{4, 5, 6},
-                "ab".repeat(32),
-                59_900,
-                39_900));
+                MuSigTestPsbts.psbtOfOtherSigner(),
+                MuSigTestPsbts.TX_ID,
+                119_900,
+                79_900));
         trade.getPeer().setPeersCustomPayoutPsbt(new PeerCustomPayoutPsbt(
-                "ab".repeat(32),
-                new byte[]{1, 2, 3}));
+                MuSigTestPsbts.TX_ID,
+                MuSigTestPsbts.psbt()));
         CustomCloseTradeResponse response = new CustomCloseTradeResponse(new byte[]{7, 8, 9});
         trade.getMyself().setMyCustomCloseTradeResponse(response);
         MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
@@ -578,13 +612,13 @@ class MuSigProtocolTest {
         MuSigTrade trade = copyTradeWithState(createTrade(), CUSTOM_PAYOUT_SIGNED);
         setCustomPayoutMediationResult(trade);
         trade.getMyself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(
-                new byte[]{4, 5, 6},
-                "ab".repeat(32),
-                59_900,
-                39_900));
+                MuSigTestPsbts.psbtOfOtherSigner(),
+                MuSigTestPsbts.TX_ID,
+                119_900,
+                79_900));
         trade.getPeer().setPeersCustomPayoutPsbt(new PeerCustomPayoutPsbt(
-                "cd".repeat(32),
-                new byte[]{1, 2, 3}));
+                MuSigTestPsbts.OTHER_TX_ID,
+                MuSigTestPsbts.otherTxPsbt()));
         MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
 
         protocol.handle(new CustomPayoutFinalizationEvent());
@@ -654,8 +688,8 @@ class MuSigProtocolTest {
                 unexpectedSender,
                 trade.getMyself().getNetworkId(),
                 MuSigMediationResultService.getMediationResultHash(mediationResult),
-                "ab".repeat(32),
-                new byte[]{1, 2, 3});
+                MuSigTestPsbts.TX_ID,
+                MuSigTestPsbts.psbt());
 
         buyerProtocol.handle(message);
 
@@ -677,8 +711,8 @@ class MuSigProtocolTest {
                 trade.getPeer().getNetworkId(),
                 trade.getMyself().getNetworkId(),
                 MuSigMediationResultService.getMediationResultHash(mediationResult),
-                "ab".repeat(32),
-                new byte[]{1, 2, 3});
+                MuSigTestPsbts.TX_ID,
+                MuSigTestPsbts.psbt());
 
         buyerProtocol.handle(message);
 
@@ -765,10 +799,10 @@ class MuSigProtocolTest {
         MuSigTrade trade = copyTradeWithState(createTrade(), BUYER_INITIATED_PAYMENT);
         setCustomPayoutMediationResult(trade);
         CustomPayoutPsbt customPayoutPsbt = new CustomPayoutPsbt(
-                new byte[]{4, 5, 6},
-                "ab".repeat(32),
-                59_900,
-                39_900);
+                MuSigTestPsbts.psbtOfOtherSigner(),
+                MuSigTestPsbts.TX_ID,
+                119_900,
+                79_900);
         trade.getMyself().setMyCustomPayoutPsbt(customPayoutPsbt);
         MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
 
@@ -843,10 +877,10 @@ class MuSigProtocolTest {
                 CUSTOM_PAYOUT_SIGNED);
         setCustomPayoutMediationResult(trade);
         trade.getMyself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(
-                new byte[]{4, 5, 6},
-                "ab".repeat(32),
-                59_900,
-                39_900));
+                MuSigTestPsbts.psbtOfOtherSigner(),
+                MuSigTestPsbts.TX_ID,
+                119_900,
+                79_900));
         MuSigProtocol protocol = testCase.protocolFactory().apply(serviceProvider, trade);
 
         protocol.handle(createRejectionMessage(trade));
@@ -928,9 +962,106 @@ class MuSigProtocolTest {
 
         assertThat(trade.getPeer().getCustomPayoutData())
                 .flatMap(MuSigCustomPayoutPartyData::getPeersCustomPayoutPsbt)
-                .contains(new PeerCustomPayoutPsbt("ab".repeat(32), new byte[]{1, 2, 3}));
+                .contains(new PeerCustomPayoutPsbt(MuSigTestPsbts.TX_ID, MuSigTestPsbts.psbt()));
         assertThat(trade.getPeer().isMediationResultRejected()).isFalse();
         assertThat(trade.getTradeState()).isEqualTo(BUYER_INITIATED_PAYMENT);
+    }
+
+    // INV-0009-29: a peer's error report ends the trade only before the commit point (ADR-0009 D3 R4)
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("peerErrorReportCases")
+    void givenPeerErrorReport_whenHandled_thenFailsOnlyBeforeTheCommitPoint(PeerErrorReportCase testCase)
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(
+                createTrade(testCase.isBuyer(), testCase.isTaker()),
+                testCase.state());
+        MuSigProtocol protocol = testCase.protocolFactory().apply(serviceProvider, trade);
+
+        protocol.handle(createReportErrorMessage(trade, "report-1", "first error"));
+
+        assertThat(trade.getPeersErrorMessage()).isEqualTo("first error");
+        assertThat(trade.getEventQueue()).isEmpty();
+        if (testCase.state().isPastCommitPoint()) {
+            assertThat(trade.getTradeState()).isEqualTo(testCase.state());
+            protocol.handle(createReportErrorMessage(trade, "report-2", "second error"));
+            assertThat(trade.getTradeState()).isEqualTo(testCase.state());
+            // The first report is kept: a later one cannot replace the report of an honest peer
+            assertThat(trade.getPeersErrorMessage()).isEqualTo("first error");
+        } else {
+            assertThat(trade.getTradeState()).isEqualTo(FAILED_AT_PEER);
+        }
+    }
+
+    @Test
+    void givenPeerErrorReportPastTheCommitPoint_whenTheTradeGoesOn_thenLaterEventsAreProcessed()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(), DEPOSIT_TX_CONFIRMED);
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+
+        setCustomPayoutMediationResult(trade);
+
+        protocol.handle(createReportErrorMessage(trade, "report-1", "peer error"));
+        protocol.handle(createRejectionMessage(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(DEPOSIT_TX_CONFIRMED);
+        assertThat(trade.getPeer().isMediationResultRejected()).isTrue();
+        assertThat(trade.getPeersErrorMessage()).isEqualTo("peer error");
+    }
+
+    @Test
+    void theCommitPointIsTheFirstStateAfterSigningTheDepositTx() {
+        assertThat(Stream.of(MuSigTradeState.values()).filter(MuSigTradeState::isPastCommitPoint))
+                .containsExactly(MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX,
+                        TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
+                        MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX,
+                        TAKER_RECEIVED_ACCOUNT_PAYLOAD,
+                        DEPOSIT_TX_CONFIRMED,
+                        BUYER_INITIATED_PAYMENT,
+                        SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
+                        SELLER_CONFIRMED_PAYMENT_RECEIPT,
+                        CUSTOM_PAYOUT_SIGNED);
+    }
+
+    private static Stream<PeerErrorReportCase> peerErrorReportCases() {
+        List<PeerErrorReportCase> cases = new ArrayList<>();
+        for (MuSigTradeState state : MuSigTradeState.values()) {
+            if (state.isFinalState() || state == MuSigTradeState.UNSPECIFIED) {
+                continue;
+            }
+            cases.add(new PeerErrorReportCase("buyer as maker in " + state, true, false, state,
+                    MuSigBuyerAsMakerProtocol::new));
+            cases.add(new PeerErrorReportCase("buyer as taker in " + state, true, true, state,
+                    MuSigBuyerAsTakerProtocol::new));
+            cases.add(new PeerErrorReportCase("seller as maker in " + state, false, false, state,
+                    MuSigSellerAsMakerProtocol::new));
+            cases.add(new PeerErrorReportCase("seller as taker in " + state, false, true, state,
+                    MuSigSellerAsTakerProtocol::new));
+        }
+        return cases.stream();
+    }
+
+    private static MuSigReportErrorMessage createReportErrorMessage(MuSigTrade trade, String id, String errorMessage) {
+        return new MuSigReportErrorMessage(
+                id,
+                trade.getId(),
+                MuSigProtocol.VERSION,
+                trade.getPeer().getNetworkId(),
+                trade.getMyself().getNetworkId(),
+                errorMessage,
+                "stack trace",
+                TradeProtocolFailure.UNKNOWN);
+    }
+
+    private record PeerErrorReportCase(
+            String description,
+            boolean isBuyer,
+            boolean isTaker,
+            MuSigTradeState state,
+            BiFunction<ServiceProvider, MuSigTrade, MuSigProtocol> protocolFactory) {
+        @Override
+        public String toString() {
+            return description;
+        }
     }
 
     @Test
@@ -1110,7 +1241,8 @@ class MuSigProtocolTest {
     }
 
     private CloseTradeResponse stubNormalTradeClosure() {
-        CloseTradeResponse response = new CloseTradeResponse(new byte[]{7, 8, 9});
+        CloseTradeResponse response = new CloseTradeResponse(Optional.of(MuSigTestKeys.scalar(9)), Optional.empty(),
+                Optional.empty());
         when(blockingStub.closeTrade(any(CloseTradeRequest.class)))
                 .thenReturn(response.toProto(false));
         return response;
@@ -1119,10 +1251,10 @@ class MuSigProtocolTest {
     private CustomPayoutPsbt stubCustomPayoutSigning(MuSigTrade trade) {
         setCustomPayoutMediationResult(trade);
         CustomPayoutPsbt customPayoutPsbt = new CustomPayoutPsbt(
-                new byte[]{1, 2, 3},
-                "ab".repeat(32),
-                59_900,
-                39_900);
+                MuSigTestPsbts.psbt(),
+                MuSigTestPsbts.TX_ID,
+                119_900,
+                79_900);
         when(blockingStub.signCustomPayoutTx(any(CustomPayoutPsbtRequest.class)))
                 .thenReturn(customPayoutPsbt.toProto(false));
         return customPayoutPsbt;
@@ -1133,8 +1265,8 @@ class MuSigProtocolTest {
                 new byte[20],
                 MediationResultReason.OTHER,
                 MediationPayoutDistributionType.CUSTOM_PAYOUT,
-                Optional.of(60_000L),
-                Optional.of(40_000L),
+                Optional.of(120_000L),
+                Optional.of(80_000L),
                 Optional.empty(),
                 Optional.empty());
         trade.getTradeDispute().setDisputeState(MuSigDisputeState.MEDIATION_CLOSED);
@@ -1232,8 +1364,8 @@ class MuSigProtocolTest {
                 trade.getPeer().getNetworkId(),
                 trade.getMyself().getNetworkId(),
                 MuSigMediationResultService.getMediationResultHash(mediationResult),
-                "ab".repeat(32),
-                new byte[]{1, 2, 3});
+                MuSigTestPsbts.TX_ID,
+                MuSigTestPsbts.psbt());
     }
 
     private static MuSigMediationResultRejectionMessage createRejectionMessage(MuSigTrade trade) {
@@ -1257,8 +1389,7 @@ class MuSigProtocolTest {
             throws UnresolvableProtobufException {
         SwapTxSignature swapTxSignature = SwapTxSignature.fromProto(
                 bisq.trade.protobuf.SwapTxSignature.newBuilder()
-                        .setSwapTx(ByteString.copyFrom(new byte[]{1, 2, 3}))
-                        .setPeerOutputPrvKeyShare(ByteString.copyFrom(new byte[]{4, 5, 6}))
+                        .setPeerOutputPrvKeyShare(ByteString.copyFrom(MuSigTestKeys.scalar(4)))
                         .build());
         return new PaymentReceivedMessage_F(
                 messageId,

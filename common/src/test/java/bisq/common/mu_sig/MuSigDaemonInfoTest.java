@@ -32,7 +32,7 @@ class MuSigDaemonInfoTest {
     @Test
     void devModeAssumesARegtestDaemonOfThisVersionUntilTheDaemonReports() {
         Optional<MuSigDaemonInfo> info = MuSigDaemonInfo.untilReported(true, "2.0.0");
-        assertThat(info).contains(new MuSigDaemonInfo(BitcoinNetwork.REGTEST, Set.of("2.0.0")));
+        assertThat(info).contains(new MuSigDaemonInfo(BitcoinNetwork.REGTEST, Set.of("2.0.0"), true));
     }
 
     // Outside dev mode nothing is assumed, so the activation gate fails closed.
@@ -43,9 +43,9 @@ class MuSigDaemonInfoTest {
 
     @Test
     void tradeNetworkIsTheReportedNetwork() {
-        assertThat(MuSigDaemonInfo.tradeNetwork(Optional.of(new MuSigDaemonInfo(BitcoinNetwork.REGTEST, Set.of("2.0.0")))))
+        assertThat(MuSigDaemonInfo.tradeNetwork(Optional.of(new MuSigDaemonInfo(BitcoinNetwork.REGTEST, Set.of("2.0.0"), true))))
                 .isEqualTo(BitcoinNetwork.REGTEST);
-        assertThat(MuSigDaemonInfo.tradeNetwork(Optional.of(new MuSigDaemonInfo(BitcoinNetwork.TESTNET, Set.of("2.0.0")))))
+        assertThat(MuSigDaemonInfo.tradeNetwork(Optional.of(new MuSigDaemonInfo(BitcoinNetwork.TESTNET, Set.of("2.0.0"), true))))
                 .isEqualTo(BitcoinNetwork.TESTNET);
     }
 
@@ -58,7 +58,7 @@ class MuSigDaemonInfoTest {
     @Test
     void supportedVersionsAreCopiedAndMatchedExactly() {
         Set<String> versions = new HashSet<>(Set.of("2.0.0"));
-        MuSigDaemonInfo info = new MuSigDaemonInfo(BitcoinNetwork.MAINNET, versions);
+        MuSigDaemonInfo info = new MuSigDaemonInfo(BitcoinNetwork.MAINNET, versions, true);
         versions.add("3.0.0");
         assertThat(info.supports("2.0.0")).isTrue();
         assertThat(info.supports(null)).isFalse();

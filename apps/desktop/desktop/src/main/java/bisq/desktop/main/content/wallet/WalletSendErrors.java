@@ -17,6 +17,7 @@
 
 package bisq.desktop.main.content.wallet;
 
+import bisq.common.mu_sig.MusigdOutcome;
 import bisq.i18n.Res;
 import bisq.wallet.WalletException;
 
@@ -43,14 +44,22 @@ public class WalletSendErrors {
     // Only a refusal which the app can identify means that no payment was made. A daemon error with a description is
     // not one: the daemon reports a refused send such as insufficient funds as INTERNAL with a description, and grpc-java
     // reports some broken connections the same way, after the request may have reached the daemon.
+    // An outcome which musigd stated in its error detail decides (ADR-0009 D3).
     static boolean isOutcomeUnknown(Throwable throwable) {
         return WalletOpenErrors.findWalletException(throwable)
-                .map(walletException -> switch (walletException.getReason()) {
-                    case WRONG_PASSWORD, INVALID_REQUEST, WALLET_NOT_OPEN, UNSUPPORTED_CALL, CLIENT_NOT_READY,
-                         WALLET_MISSING, WALLET_DIRECTORY_UNCHECKED, BROADCAST_FAILED -> false;
-                    case DAEMON_UNAVAILABLE, CALL_TIMED_OUT, DAEMON_ERROR -> true;
-                })
+                .map(walletException -> walletException.getDaemonOutcome()
+                        .map(outcome -> outcome == MusigdOutcome.MAYBE_APPLIED)
+                        .orElseGet(() -> isOutcomeUnknown(walletException.getReason())))
                 .orElse(true);
+    }
+
+    private static boolean isOutcomeUnknown(WalletException.Reason reason) {
+        return switch (reason) {
+            case WRONG_PASSWORD, INVALID_REQUEST, WALLET_NOT_OPEN, UNSUPPORTED_CALL, CLIENT_NOT_READY,
+                 WALLET_MISSING, WALLET_ALREADY_EXISTS, RESTORE_IN_PROGRESS, WALLET_DIRECTORY_UNCHECKED,
+                 BROADCAST_FAILED -> false;
+            case DAEMON_UNAVAILABLE, CALL_TIMED_OUT, DAEMON_ERROR -> true;
+        };
     }
 
     public static String toMessage(Throwable throwable) {

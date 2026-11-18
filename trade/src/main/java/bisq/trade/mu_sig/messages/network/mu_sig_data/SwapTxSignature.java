@@ -21,36 +21,44 @@ import bisq.common.proto.NetworkProto;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.trade.mu_sig.messages.grpc.SwapTxSignatureResponse;
 import com.google.protobuf.ByteString;
-import lombok.Getter;
 
 import java.util.Arrays;
 
-@Getter
+/**
+ * The seller's release of its key share for the buyer's output (message F). musigd no longer returns a Swap Tx with
+ * it, so field 1 of the proto is reserved.
+ */
 public final class SwapTxSignature implements NetworkProto {
+    /**
+     * @throws IllegalArgumentException if the response holds no key share, which musigd returns only on the release
+     */
     public static SwapTxSignature from(SwapTxSignatureResponse swapTxSignatureResponse) {
-        return new SwapTxSignature(swapTxSignatureResponse.getSwapTx(),
-                swapTxSignatureResponse.getPeerOutputPrvKeyShare());
+        byte[] peerOutputPrvKeyShare = swapTxSignatureResponse.getPeerOutputPrvKeyShare()
+                .orElseThrow(() -> new IllegalArgumentException("The SignSwapTx response holds no key share"));
+        return new SwapTxSignature(peerOutputPrvKeyShare.clone());
     }
 
-    private final byte[] swapTx;
     private final byte[] peerOutputPrvKeyShare;
 
-    private SwapTxSignature(byte[] swapTx, byte[] peerOutputPrvKeyShare) {
-        this.swapTx = swapTx;
+    private SwapTxSignature(byte[] peerOutputPrvKeyShare) {
         this.peerOutputPrvKeyShare = peerOutputPrvKeyShare;
 
         verify();
     }
 
+    // A private key share (musigd Scalar): 32 bytes, not zero, below the group order (SR-24)
     @Override
     public void verify() {
-        // TODO
+        Secp256k1Encodings.checkScalar(peerOutputPrvKeyShare, "peerOutputPrvKeyShare");
+    }
+
+    public byte[] getPeerOutputPrvKeyShare() {
+        return peerOutputPrvKeyShare.clone();
     }
 
     @Override
     public bisq.trade.protobuf.SwapTxSignature.Builder getBuilder(boolean serializeForHash) {
         return bisq.trade.protobuf.SwapTxSignature.newBuilder()
-                .setSwapTx(ByteString.copyFrom(swapTx))
                 .setPeerOutputPrvKeyShare(ByteString.copyFrom(peerOutputPrvKeyShare));
     }
 
@@ -62,7 +70,7 @@ public final class SwapTxSignature implements NetworkProto {
     public static SwapTxSignature fromProto(bisq.trade.protobuf.SwapTxSignature proto)
             throws UnresolvableProtobufException {
         try {
-            return new SwapTxSignature(proto.getSwapTx().toByteArray(), proto.getPeerOutputPrvKeyShare().toByteArray());
+            return new SwapTxSignature(proto.getPeerOutputPrvKeyShare().toByteArray());
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }
@@ -72,14 +80,11 @@ public final class SwapTxSignature implements NetworkProto {
     public boolean equals(Object o) {
         if (!(o instanceof SwapTxSignature that)) return false;
 
-        return Arrays.equals(swapTx, that.swapTx) &&
-                Arrays.equals(peerOutputPrvKeyShare, that.peerOutputPrvKeyShare);
+        return Arrays.equals(peerOutputPrvKeyShare, that.peerOutputPrvKeyShare);
     }
 
     @Override
     public int hashCode() {
-        int result = Arrays.hashCode(swapTx);
-        result = 31 * result + Arrays.hashCode(peerOutputPrvKeyShare);
-        return result;
+        return Arrays.hashCode(peerOutputPrvKeyShare);
     }
 }

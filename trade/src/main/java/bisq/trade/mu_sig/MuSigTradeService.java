@@ -102,10 +102,12 @@ import bisq.user.contact_list.ContactListService;
 import bisq.user.contact_list.ContactReason;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
+import bisq.wallet.musigd.MusigdCookie;
 import io.grpc.stub.StreamObserver;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
@@ -123,20 +125,26 @@ import static com.google.common.base.Preconditions.checkState;
 @Slf4j
 @Getter
 public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigTradeStore> implements Service, ConfidentialMessageService.Listener {
+    // musigd is found through the cookie in its data directory, always on 127.0.0.1 (MusigdChannel)
     @Getter
     public static class Config {
-        private final String host;
-        private final int port;
+        private final Path musigdCookieFile;
 
-        public Config(String host, int port) {
-            this.host = host;
-            this.port = port;
+        public Config(Path musigdCookieFile) {
+            this.musigdCookieFile = musigdCookieFile;
         }
 
-        public static Config from(com.typesafe.config.Config config) {
-            com.typesafe.config.Config grpcServer = config.getConfig("grpcServer");
-            return new Config(grpcServer.getString("host"),
-                    grpcServer.getInt("port"));
+        /**
+         * A former {@code grpcServer} host and port is ignored, with one warning, as a developer who still starts
+         * musigd with a fixed port would otherwise only see that no cookie is found.
+         */
+        public static Config from(com.typesafe.config.Config config, Path appDataDir) {
+            Path cookieFile = MusigdCookie.defaultFile(appDataDir);
+            if (config.hasPath("grpcServer")) {
+                log.warn("The config key trade.muSig.grpcServer is ignored. bisq2 finds musigd through its cookie {}; "
+                        + "start musigd with --data-dir {}", cookieFile, cookieFile.getParent());
+            }
+            return new Config(cookieFile);
         }
     }
 
@@ -161,7 +169,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     private final Persistence<MuSigTradeStore> persistence;
     @Getter
     private final MusigGrpcClient musigGrpcClient;
-    private final MuSigDaemonInfoProvider muSigDaemonInfoProvider = new MuSigDaemonInfoProvider();
+    private final MuSigDaemonInfoProvider muSigDaemonInfoProvider;
     private final AppType appType;
 
     // We don't persist the protocol, only the model.
@@ -208,7 +216,8 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
 
         UserService userService = serviceProvider.getUserService();
         BondedRolesService bondedRolesService = serviceProvider.getBondedRolesService();
-        musigGrpcClient = new MusigGrpcClient(config.getHost(), config.getPort());
+        musigGrpcClient = new MusigGrpcClient(config.getMusigdCookieFile());
+        muSigDaemonInfoProvider = new MuSigDaemonInfoProvider(config.getMusigdCookieFile());
 
         muSigTraderMediationService = new MuSigTraderMediationService(
                 networkService,

@@ -3,14 +3,14 @@
 Clone the Bisq MuSig project from https://github.com/bisq-network/bisq-musig, follow the instructions in rpc readme
 file.
 
-As long branch https://github.com/stejbac/bisq-musig/tree/add-more-rpc-integration-tests is not merged, use that as that
-comes with support for custom ports.
-You need to run 2 instances for the 2 trade peers with different ports.
+You need to run 2 instances for the 2 trade peers. Each bisq2 app finds its musigd through the cookie that musigd
+writes into its data directory, `<app data dir>/musigd/data` (see
+`docs/specifications/trade/mu-sig/musigd-client.md`). Start each musigd with that directory and a free port:
 
-`cargo run --bin musigd -- --port 50090`
-`cargo run --bin musigd -- --port 50091`
+`cargo run --bin musigd -- --port 0 --data-dir <Alice's app data dir>/musigd/data --wallet-dir <dir> ...`
+`cargo run --bin musigd -- --port 0 --data-dir <Bob's app data dir>/musigd/data --wallet-dir <dir> ...`
 
-Start Bisq apps with the distinct port:
+Start Bisq apps with distinct app names:
 
 Alice:
 
@@ -18,7 +18,6 @@ Alice:
 -Dapplication.appName=bisq2_Alice
 -Dapplication.network.supportedTransportTypes.2=CLEAR
 -Dapplication.devMode=true
--Dapplication.trade.muSig.grpcServer.port=50090
 ```
 
 Bob:
@@ -27,7 +26,6 @@ Bob:
 -Dapplication.appName=bisq2_Bob
 -Dapplication.network.supportedTransportTypes.2=CLEAR
 -Dapplication.devMode=true
--Dapplication.trade.muSig.grpcServer.port=50091
 ```
 
 Create a sell Bitcoin offer (atm only one protocol pair is implemented).

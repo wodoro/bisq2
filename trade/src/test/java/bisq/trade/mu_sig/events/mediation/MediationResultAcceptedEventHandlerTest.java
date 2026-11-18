@@ -46,6 +46,7 @@ import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigFeeRateProvider;
+import bisq.trade.mu_sig.MuSigTestPsbts;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
@@ -66,47 +67,56 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class MediationResultAcceptedEventHandlerTest {
-    private static final String TX_ID = "ab".repeat(32);
-    private static final long BUYER_GROSS_PAYOUT = 90_000;
-    private static final long SELLER_GROSS_PAYOUT = 60_000;
+    private static final String TX_ID = MuSigTestPsbts.TX_ID;
+    private static final long BUYER_GROSS_PAYOUT = 120_000;
+    private static final long SELLER_GROSS_PAYOUT = 80_000;
 
+    private ServiceProvider serviceProvider;
     private MusigGrpc.MusigBlockingStub blockingStub;
     private MuSigTrade trade;
     private MediationResultAcceptedEventHandler handler;
 
     @BeforeEach
     void setUp() {
-        ServiceProvider serviceProvider = mock(ServiceProvider.class);
+        serviceProvider = mock(ServiceProvider.class);
         MuSigTradeService tradeService = mock(MuSigTradeService.class);
         blockingStub = mock(MusigGrpc.MusigBlockingStub.class);
         when(serviceProvider.getMuSigTradeService()).thenReturn(tradeService);
         when(tradeService.getMusigBlockingStub()).thenReturn(blockingStub);
 
+        handler = createHandler(customPayout(BUYER_GROSS_PAYOUT));
+    }
+
+    private MediationResultAcceptedEventHandler createHandler(MuSigMediationResult mediationResult) {
         trade = createTrade();
-        MuSigMediationResult mediationResult = new MuSigMediationResult(
+        trade.getTradeDispute().setMuSigMediationResult(mediationResult);
+        return new MediationResultAcceptedEventHandler(serviceProvider, trade);
+    }
+
+    private static MuSigMediationResult customPayout(long buyerPayout) {
+        return new MuSigMediationResult(
                 new byte[20],
                 MediationResultReason.OTHER,
                 MediationPayoutDistributionType.CUSTOM_PAYOUT,
-                Optional.of(BUYER_GROSS_PAYOUT),
+                Optional.of(buyerPayout),
                 Optional.of(SELLER_GROSS_PAYOUT),
                 Optional.empty(),
                 Optional.empty());
-        trade.getTradeDispute().setMuSigMediationResult(mediationResult);
-        handler = new MediationResultAcceptedEventHandler(serviceProvider, trade);
     }
 
     @Test
     void givenValidSigningResponse_whenProcessingAcceptance_thenBuildsRequestAndCommitsResponse()
             throws UnresolvableProtobufException {
         CustomPayoutPsbt response = new CustomPayoutPsbt(
-                new byte[]{1, 2, 3},
+                MuSigTestPsbts.psbt(),
                 TX_ID,
-                89_900,
-                59_900);
+                119_900,
+                79_900);
         stubSigningResponse(response);
 
         handler.process(new MediationResultAcceptedEvent());
@@ -133,26 +143,55 @@ class MediationResultAcceptedEventHandlerTest {
         assertInvalidSigningResponse(new CustomPayoutPsbt(
                 new byte[4_097],
                 TX_ID,
-                89_900,
-                59_900));
+                119_900,
+                79_900));
     }
 
     @Test
     void givenBuyerPayoutAboveGrossAllocation_whenProcessingAcceptance_thenRejectsResponseWithoutSideEffects() {
-        assertInvalidSigningResponse(new CustomPayoutPsbt(
-                new byte[]{1, 2, 3},
-                TX_ID,
-                BUYER_GROSS_PAYOUT + 1,
-                59_900));
+        assertInvalidSigningResponse(response(BUYER_GROSS_PAYOUT + 1, 79_900));
     }
 
     @Test
     void givenSellerPayoutAboveGrossAllocation_whenProcessingAcceptance_thenRejectsResponseWithoutSideEffects() {
-        assertInvalidSigningResponse(new CustomPayoutPsbt(
-                new byte[]{1, 2, 3},
-                TX_ID,
-                89_900,
-                SELLER_GROSS_PAYOUT + 1));
+        assertInvalidSigningResponse(response(119_900, SELLER_GROSS_PAYOUT + 1));
+    }
+
+    // ADR-0006 D2: the request carries only the seller amount, so a result which does not distribute the pot exactly
+    // never reaches the daemon
+    @Test
+    void givenResultWhichDoesNotDistributeThePot_whenVerifyingAcceptance_thenNoRpcIsCalled() {
+        handler.verifyIntegrity(new MediationResultAcceptedEvent());
+
+        for (long buyerPayout : new long[]{BUYER_GROSS_PAYOUT - 1, BUYER_GROSS_PAYOUT + 1}) {
+            MediationResultAcceptedEventHandler otherPotHandler = createHandler(customPayout(buyerPayout));
+
+            assertThatThrownBy(() -> otherPotHandler.verifyIntegrity(new MediationResultAcceptedEvent()))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        verify(blockingStub, never()).signCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class));
+    }
+
+    @Test
+    void givenResultWithoutPayout_whenVerifyingAcceptance_thenNoRpcIsCalled() {
+        MediationResultAcceptedEventHandler noPayoutHandler = createHandler(new MuSigMediationResult(
+                new byte[20],
+                MediationResultReason.OTHER,
+                MediationPayoutDistributionType.NO_PAYOUT,
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty()));
+
+        assertThatThrownBy(() -> noPayoutHandler.verifyIntegrity(new MediationResultAcceptedEvent()))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(blockingStub, never()).signCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class));
+    }
+
+    @Test
+    void givenResponseWhichSplitsTheFeeOtherwise_whenProcessingAcceptance_thenRejectsResponseWithoutSideEffects() {
+        assertInvalidSigningResponse(response(119_800, 80_000));
+        assertInvalidSigningResponse(response(119_900, 79_800));
     }
 
     @Test
@@ -172,6 +211,12 @@ class MediationResultAcceptedEventHandlerTest {
         assertThatThrownBy(() -> handler.process(new MediationResultAcceptedEvent()))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(trade.getMyself().getCustomPayoutData()).isEmpty();
+    }
+
+    // A response whose PSBT pays the given outputs
+    private static CustomPayoutPsbt response(long buyerOutput, long sellerOutput) {
+        MuSigTestPsbts.Fixture fixture = MuSigTestPsbts.customPayout(buyerOutput, sellerOutput);
+        return new CustomPayoutPsbt(fixture.psbt(), fixture.txId(), buyerOutput, sellerOutput);
     }
 
     private void stubSigningResponse(CustomPayoutPsbt response) {

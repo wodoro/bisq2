@@ -42,7 +42,8 @@ public final class PartialSignatures implements NetworkProto {
                 partialSignaturesMessage.getPeersRedirectTxInputPartialSignature().clone(),
                 partialSignaturesMessage.getPeersClaimTxInputPartialSignature().clone(),
                 swapTxInputPartialSignature,
-                partialSignaturesMessage.getSwapTxInputSighash().map(byte[]::clone)
+                partialSignaturesMessage.getSwapTxInputSighash().map(byte[]::clone),
+                partialSignaturesMessage.getSwapTxOutputsHash().map(byte[]::clone)
         );
     }
 
@@ -56,7 +57,8 @@ public final class PartialSignatures implements NetworkProto {
                 redactedPartialSignatures.getPeersRedirectTxInputPartialSignature().clone(),
                 redactedPartialSignatures.getPeersClaimTxInputPartialSignature().clone(),
                 Optional.of(swapTxInputPartialSignature.clone()),
-                redactedPartialSignatures.getSwapTxInputSighash().map(byte[]::clone)
+                redactedPartialSignatures.getSwapTxInputSighash().map(byte[]::clone),
+                redactedPartialSignatures.getSwapTxOutputsHash().map(byte[]::clone)
         );
     }
 
@@ -66,26 +68,49 @@ public final class PartialSignatures implements NetworkProto {
     private final byte[] peersClaimTxInputPartialSignature;
     private final Optional<byte[]> swapTxInputPartialSignature;
     private final Optional<byte[]> swapTxInputSighash;
+    private final Optional<byte[]> swapTxOutputsHash;
 
     private PartialSignatures(byte[] peersWarningTxBuyerInputPartialSignature,
                               byte[] peersWarningTxSellerInputPartialSignature,
                               byte[] peersRedirectTxInputPartialSignature,
                               byte[] peersClaimTxInputPartialSignature,
                               Optional<byte[]> swapTxInputPartialSignature,
-                              Optional<byte[]> swapTxInputSighash) {
+                              Optional<byte[]> swapTxInputSighash,
+                              Optional<byte[]> swapTxOutputsHash) {
         this.peersWarningTxBuyerInputPartialSignature = peersWarningTxBuyerInputPartialSignature;
         this.peersWarningTxSellerInputPartialSignature = peersWarningTxSellerInputPartialSignature;
         this.peersRedirectTxInputPartialSignature = peersRedirectTxInputPartialSignature;
         this.peersClaimTxInputPartialSignature = peersClaimTxInputPartialSignature;
         this.swapTxInputPartialSignature = swapTxInputPartialSignature;
         this.swapTxInputSighash = swapTxInputSighash;
+        this.swapTxOutputsHash = swapTxOutputsHash;
 
         verify();
     }
 
     @Override
     public void verify() {
-        // TODO
+        // The structural checks of musigd's decoders (SR-24). The Swap Tx fields are absent where the protocol omits
+        // them: the redacted signature until the payment is confirmed, and sighash and outputs hash of the buyer.
+        Secp256k1Encodings.checkMaybeScalar(peersWarningTxBuyerInputPartialSignature, "peersWarningTxBuyerInputPartialSignature");
+        Secp256k1Encodings.checkMaybeScalar(peersWarningTxSellerInputPartialSignature, "peersWarningTxSellerInputPartialSignature");
+        Secp256k1Encodings.checkMaybeScalar(peersRedirectTxInputPartialSignature, "peersRedirectTxInputPartialSignature");
+        Secp256k1Encodings.checkMaybeScalar(peersClaimTxInputPartialSignature, "peersClaimTxInputPartialSignature");
+        swapTxInputPartialSignature.ifPresent(e -> Secp256k1Encodings.checkMaybeScalar(e, "swapTxInputPartialSignature"));
+        swapTxInputSighash.ifPresent(e -> Secp256k1Encodings.checkHash(e, "swapTxInputSighash"));
+        swapTxOutputsHash.ifPresent(e -> Secp256k1Encodings.checkHash(e, "swapTxOutputsHash"));
+    }
+
+    /**
+     * The buyer's check of the seller's signatures (messages C and D): the seller sends the Swap Tx sighash together
+     * with its outputs hash, which the buyer's daemon needs to compute the sighash it signs (ADR-0001 D3 (d)); musigd
+     * refuses the call without it. Checked at receipt, so such a message fails before anything is stored. It is not
+     * part of {@link #verify()}, as the buyer's own signatures carry the sighash without an outputs hash once the buyer
+     * has signed (message E).
+     */
+    public void verifySellersSwapTxHashes() {
+        checkArgument(swapTxInputSighash.isPresent(), "The seller's partial signatures carry no swapTxInputSighash");
+        checkArgument(swapTxOutputsHash.isPresent(), "The seller's partial signatures carry no swapTxOutputsHash");
     }
 
     @Override
@@ -97,6 +122,7 @@ public final class PartialSignatures implements NetworkProto {
                 .setPeersClaimTxInputPartialSignature(ByteString.copyFrom(peersClaimTxInputPartialSignature));
         swapTxInputPartialSignature.ifPresent(e -> builder.setSwapTxInputPartialSignature(ByteString.copyFrom(e)));
         swapTxInputSighash.ifPresent(e -> builder.setSwapTxInputSighash(ByteString.copyFrom(e)));
+        swapTxOutputsHash.ifPresent(e -> builder.setSwapTxOutputsHash(ByteString.copyFrom(e)));
         return builder;
     }
 
@@ -117,6 +143,9 @@ public final class PartialSignatures implements NetworkProto {
                             : Optional.empty(),
                     proto.hasSwapTxInputSighash()
                             ? Optional.of(proto.getSwapTxInputSighash().toByteArray())
+                            : Optional.empty(),
+                    proto.hasSwapTxOutputsHash()
+                            ? Optional.of(proto.getSwapTxOutputsHash().toByteArray())
                             : Optional.empty());
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
@@ -132,7 +161,8 @@ public final class PartialSignatures implements NetworkProto {
                 Arrays.equals(peersRedirectTxInputPartialSignature, that.peersRedirectTxInputPartialSignature) &&
                 Arrays.equals(peersClaimTxInputPartialSignature, that.peersClaimTxInputPartialSignature) &&
                 OptionalUtils.optionalByteArrayEquals(swapTxInputPartialSignature, that.swapTxInputPartialSignature) &&
-                OptionalUtils.optionalByteArrayEquals(swapTxInputSighash, that.swapTxInputSighash);
+                OptionalUtils.optionalByteArrayEquals(swapTxInputSighash, that.swapTxInputSighash) &&
+                OptionalUtils.optionalByteArrayEquals(swapTxOutputsHash, that.swapTxOutputsHash);
     }
 
     @Override
@@ -143,6 +173,7 @@ public final class PartialSignatures implements NetworkProto {
         result = 31 * result + Arrays.hashCode(peersClaimTxInputPartialSignature);
         result = 31 * result + swapTxInputPartialSignature.map(Arrays::hashCode).orElse(0);
         result = 31 * result + swapTxInputSighash.map(Arrays::hashCode).orElse(0);
+        result = 31 * result + swapTxOutputsHash.map(Arrays::hashCode).orElse(0);
         return result;
     }
 }

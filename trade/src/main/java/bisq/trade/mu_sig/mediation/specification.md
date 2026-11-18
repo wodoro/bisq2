@@ -227,10 +227,10 @@ Rules for accepting:
   reach `DEPOSIT_TX_CONFIRMED`.
 * The handler calls `SignCustomPayoutTx` with the mediator's seller gross payout and
   `MuSigFeeRateProvider.getPreparedTxFeeRate()`, whose current default is 2,500 sat/kwu.
-* The response must contain a non-empty PSBT of at most 4,096 bytes, a valid transaction ID, and non-negative buyer and
-  seller output amounts.
-* The checks that returned output amounts do not exceed the mediation proposal are temporarily disabled because trade
-  setup passes fixed 30,000-sat security deposits to the MuSig service while mediation uses the contract collateral.
+* Before the call, the gross payouts must add up to the contract pot, and so must the escrow passed at setup.
+* The response must contain a non-empty PSBT of at most 4,096 bytes whose unsigned transaction has the returned
+  transaction ID and pays the returned buyer and seller outputs. The seller must pay floor(fee / 2) and the buyer the
+  rest, and the fee must be at most 5% of the pot (`docs/specs/trade/mu_sig/mediation/custom-payout-interface.md`).
 * A successful response is stored before a `MuSigCustomPayoutPsbtMessage` is sent to the peer, and the trade transitions
   to `CUSTOM_PAYOUT_SIGNED`.
 * There is no separate acceptance message or persisted acceptance Boolean.
@@ -241,7 +241,8 @@ Rules for receiving a peer custom-payout PSBT:
 * The message contains the mediation-result hash, the service-returned transaction ID, and the serialized partial PSBT.
 * The sender must not be banned, and the trade ID, protocol version, sender, and receiver must match the local trade.
 * The result must be present, signed, closed, not `NO_PAYOUT`, and match the message hash.
-* The transaction ID must be syntactically valid and the PSBT must contain between 1 and 4,096 bytes.
+* The transaction ID must be the one of the PSBT's unsigned transaction, and the PSBT must contain between 1 and 4,096
+  bytes.
 * If a peer rejection was stored first, the PSBT is ignored; otherwise the first valid peer PSBT is persisted and cannot
   be replaced by conflicting data.
 * If the local PSBT already exists, the peer transaction ID must match it. If the peer PSBT was stored first and local

@@ -17,6 +17,7 @@
 
 package bisq.desktop.main.content.wallet;
 
+import bisq.common.mu_sig.MusigdOutcome;
 import bisq.i18n.Res;
 import bisq.wallet.WalletException;
 import org.junit.jupiter.api.BeforeAll;
@@ -109,5 +110,18 @@ class WalletSendErrorsTest {
         assertEquals(Res.get("wallet.protectWallet.error.daemonError"), WalletSendErrors.toMessage(new RuntimeException("boom")));
         assertEquals(Res.get("wallet.protectWallet.error.daemonUnavailable"), WalletSendErrors.toMessage(
                 new WalletException(WalletException.Reason.DAEMON_UNAVAILABLE, "down", Optional.empty(), null)));
+    }
+
+    // musigd's error detail states the outcome (ADR-0009 D3), which decides over the reason
+    @Test
+    void theOutcomeOfTheDaemonDecidesWhetherTheSendMayHavePaid() {
+        WalletException refusedInternal = new WalletException(WalletException.Reason.DAEMON_ERROR, "insufficient funds",
+                Optional.of("insufficient funds"), null, Optional.empty(), Optional.of(MusigdOutcome.NOT_APPLIED_RETRYABLE));
+        WalletException maybePaid = new WalletException(WalletException.Reason.DAEMON_UNAVAILABLE, "store failure",
+                Optional.of("store failure"), null, Optional.empty(), Optional.of(MusigdOutcome.MAYBE_APPLIED));
+
+        assertEquals(WalletSendErrors.toMessage(refusedInternal), WalletSendErrors.toSendFailureMessage(refusedInternal));
+        assertEquals(Res.get("wallet.send.error.outcomeUnknown", WalletSendErrors.toMessage(maybePaid)),
+                WalletSendErrors.toSendFailureMessage(maybePaid));
     }
 }

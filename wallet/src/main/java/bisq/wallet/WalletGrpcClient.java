@@ -18,6 +18,11 @@
 package bisq.wallet;
 
 import bisq.common.application.Service;
+import bisq.common.mu_sig.MusigdException;
+import bisq.common.mu_sig.MusigdOutcome;
+import bisq.common.mu_sig.MusigdReason;
+import bisq.wallet.musigd.MusigdChannel;
+import bisq.wallet.musigd.MusigdErrors;
 import bisq.wallet.protobuf.ChangePasswordRequest;
 import bisq.wallet.protobuf.ChangePasswordResponse;
 import bisq.wallet.protobuf.GetBalanceRequest;
@@ -38,21 +43,34 @@ import bisq.wallet.protobuf.OpenOrCreateWalletRequest;
 import bisq.wallet.protobuf.OpenOrCreateWalletResponse;
 import bisq.wallet.protobuf.RebroadcastTransactionRequest;
 import bisq.wallet.protobuf.RebroadcastTransactionResponse;
+import bisq.wallet.protobuf.RestoreWalletRequest;
+import bisq.wallet.protobuf.RestoreWalletResponse;
 import bisq.wallet.protobuf.SendToAddressRequest;
 import bisq.wallet.protobuf.SendToAddressResponse;
+import bisq.wallet.protobuf.SubscribeWalletEventsRequest;
+import bisq.wallet.protobuf.WalletEvent;
 import bisq.wallet.protobuf.WalletGrpc;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.util.concurrent.ListenableFuture;
+import io.grpc.Channel;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
 import io.grpc.Status;
+import io.grpc.stub.ClientCallStreamObserver;
+import io.grpc.stub.ClientResponseObserver;
 import lombok.extern.slf4j.Slf4j;
 
+import javax.annotation.Nullable;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -68,15 +86,18 @@ public class WalletGrpcClient implements Service {
             Metadata.Key.of("x-broadcast-failed-txid", Metadata.ASCII_STRING_MARSHALLER);
     private static final Pattern TX_ID = Pattern.compile("[0-9a-f]{64}");
 
-    private ManagedChannel managedChannel;
+    // The cookie channel in production; a test channel otherwise
+    @Nullable
+    private Channel channel;
     private WalletGrpc.WalletFutureStub futureStub;
-    private final String host;
-    private final int port;
+    @Nullable
+    private WalletGrpc.WalletStub asyncStub;
+    @Nullable
+    private final Path cookieFile;
     private final Duration callDeadline;
 
-    public WalletGrpcClient(String host, int port) {
-        this.host = host;
-        this.port = port;
+    public WalletGrpcClient(Path cookieFile) {
+        this.cookieFile = cookieFile;
         this.callDeadline = DEFAULT_CALL_DEADLINE;
     }
 
@@ -87,29 +108,31 @@ public class WalletGrpcClient implements Service {
 
     @VisibleForTesting
     WalletGrpcClient(ManagedChannel managedChannel, Duration callDeadline) {
-        this.managedChannel = managedChannel;
-        this.host = null;
-        this.port = 0;
+        this.channel = managedChannel;
+        this.cookieFile = null;
         this.callDeadline = callDeadline;
     }
 
 
     @Override
     public CompletableFuture<Boolean> initialize() {
-        if (managedChannel == null) {
-            this.managedChannel = ManagedChannelBuilder.forAddress(host, port)
-                    .usePlaintext()
-                    // .useTransportSecurity() //Todo turn this on in prod env
-                    .build();
+        if (channel == null) {
+            channel = MusigdChannel.forCookieFile(Objects.requireNonNull(cookieFile, "cookieFile"));
         }
-        this.futureStub = WalletGrpc.newFutureStub(managedChannel);
+        this.futureStub = WalletGrpc.newFutureStub(channel);
+        this.asyncStub = WalletGrpc.newStub(channel);
 
         return CompletableFuture.completedFuture(true);
     }
 
     @Override
     public CompletableFuture<Boolean> shutdown() {
-        if (managedChannel != null) {
+        if (channel instanceof MusigdChannel musigdChannel) {
+            musigdChannel.shutdown();
+            channel = null;
+            futureStub = null;
+            asyncStub = null;
+        } else if (channel instanceof ManagedChannel managedChannel) {
             managedChannel.shutdown();
             try {
                 if (!managedChannel.awaitTermination(1000, TimeUnit.MILLISECONDS)) {
@@ -121,15 +144,25 @@ public class WalletGrpcClient implements Service {
 
                 managedChannel.shutdownNow();
             }
-            managedChannel = null;
+            channel = null;
             futureStub = null;
+            asyncStub = null;
         }
         return CompletableFuture.completedFuture(true);
     }
 
     public CompletableFuture<OpenOrCreateWalletResponse> openOrCreateWallet(String password) {
         var request = OpenOrCreateWalletRequest.newBuilder().setPassword(password).build();
-        return call("OpenOrCreateWallet", stub -> stub.openOrCreateWallet(request));
+        return call("OpenOrCreateWallet", stub -> stub.openOrCreateWallet(request), true, true);
+    }
+
+    // The request holds the seed words and the password; neither is logged here or by musigd (redacted serializers)
+    public CompletableFuture<RestoreWalletResponse> restoreWallet(List<String> seedWords, String password) {
+        var request = RestoreWalletRequest.newBuilder()
+                .addAllSeedWords(seedWords)
+                .setPassword(password)
+                .build();
+        return call("RestoreWallet", stub -> stub.restoreWallet(request), true, true);
     }
 
     public CompletableFuture<ChangePasswordResponse> changePassword(String oldPassword, String newPassword) {
@@ -137,7 +170,7 @@ public class WalletGrpcClient implements Service {
                 .setOldPassword(oldPassword)
                 .setNewPassword(newPassword)
                 .build();
-        return call("ChangePassword", stub -> stub.changePassword(request));
+        return call("ChangePassword", stub -> stub.changePassword(request), true, true);
     }
 
     public CompletableFuture<GetSeedWordsResponse> getSeedWords(String password) {
@@ -173,7 +206,7 @@ public class WalletGrpcClient implements Service {
     // No deadline: once the daemon holds the lock it builds and broadcasts the transaction without a cancellation point,
     // so a send which timed out on the client may still have paid, and a retry would pay twice.
     public CompletableFuture<SendToAddressResponse> sendToAddress(SendToAddressRequest request) {
-        return call("SendToAddress", stub -> stub.sendToAddress(request), false);
+        return call("SendToAddress", stub -> stub.sendToAddress(request), false, true);
     }
 
     // Rebroadcasting the same transaction again is harmless, so this call keeps the deadline
@@ -187,14 +220,78 @@ public class WalletGrpcClient implements Service {
         return call("GetBalance", stub -> stub.getBalance(request));
     }
 
+    public interface WalletEventListener {
+        void onEvent(WalletEvent event);
+
+        void onError(WalletException exception);
+
+        void onCompleted();
+    }
+
+    /**
+     * Opens a SubscribeWalletEvents stream, which has no deadline. The listener gets the events in order, then either
+     * onError or onCompleted, once. A cancel from the returned action ends the stream without a further callback.
+     */
+    public Runnable subscribeWalletEvents(WalletEventListener listener) {
+        WalletGrpc.WalletStub stub = asyncStub;
+        if (stub == null) {
+            listener.onError(clientNotReady("SubscribeWalletEvents"));
+            return () -> {
+            };
+        }
+        AtomicReference<ClientCallStreamObserver<SubscribeWalletEventsRequest>> call = new AtomicReference<>();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        ClientResponseObserver<SubscribeWalletEventsRequest, WalletEvent> observer = new ClientResponseObserver<>() {
+            @Override
+            public void beforeStart(ClientCallStreamObserver<SubscribeWalletEventsRequest> requestStream) {
+                call.set(requestStream);
+            }
+
+            @Override
+            public void onNext(WalletEvent event) {
+                if (!cancelled.get()) {
+                    listener.onEvent(event);
+                }
+            }
+
+            @Override
+            public void onError(Throwable throwable) {
+                if (!cancelled.get()) {
+                    listener.onError(toWalletException("SubscribeWalletEvents", throwable, false));
+                }
+            }
+
+            @Override
+            public void onCompleted() {
+                if (!cancelled.get()) {
+                    listener.onCompleted();
+                }
+            }
+        };
+        try {
+            stub.subscribeWalletEvents(SubscribeWalletEventsRequest.newBuilder().build(), observer);
+        } catch (RuntimeException e) {
+            listener.onError(toWalletException("SubscribeWalletEvents", e, false));
+        }
+        return () -> {
+            if (cancelled.compareAndSet(false, true)) {
+                ClientCallStreamObserver<SubscribeWalletEventsRequest> requestStream = call.get();
+                if (requestStream != null) {
+                    requestStream.cancel("unsubscribed", null);
+                }
+            }
+        };
+    }
+
     private <T> CompletableFuture<T> call(String rpcName,
                                           Function<WalletGrpc.WalletFutureStub, ListenableFuture<T>> invocation) {
-        return call(rpcName, invocation, true);
+        return call(rpcName, invocation, true, false);
     }
 
     private <T> CompletableFuture<T> call(String rpcName,
                                           Function<WalletGrpc.WalletFutureStub, ListenableFuture<T>> invocation,
-                                          boolean withDeadline) {
+                                          boolean withDeadline,
+                                          boolean changesState) {
         WalletGrpc.WalletFutureStub stub = futureStub;
         if (stub == null) {
             return CompletableFuture.failedFuture(clientNotReady(rpcName));
@@ -206,7 +303,7 @@ public class WalletGrpcClient implements Service {
         try {
             source = toCompletableFuture(invocation.apply(stub));
         } catch (RuntimeException e) {
-            return CompletableFuture.failedFuture(toWalletException(rpcName, e));
+            return CompletableFuture.failedFuture(toWalletException(rpcName, e, changesState));
         }
         CompletableFuture<T> result = new CompletableFuture<>();
         source.whenComplete((response, throwable) -> {
@@ -215,7 +312,7 @@ public class WalletGrpcClient implements Service {
             } else if (source.isCancelled()) {
                 result.cancel(false);
             } else {
-                result.completeExceptionally(toWalletException(rpcName, throwable));
+                result.completeExceptionally(toWalletException(rpcName, throwable, changesState));
             }
         });
         result.whenComplete((response, throwable) -> {
@@ -232,40 +329,87 @@ public class WalletGrpcClient implements Service {
         return new WalletException(WalletException.Reason.CLIENT_NOT_READY, message, Optional.empty(), null);
     }
 
-    private static WalletException toWalletException(String rpcName, Throwable throwable) {
+    // The daemon's description of these calls is neither logged nor shown: bisq2 cannot rule out that a daemon quotes a
+    // word of the request in it. The user gets a fixed text for the reason instead.
+    private static final Set<String> SEED_WORDS_IN_REQUEST = Set.of("RestoreWallet");
+
+    // musigd's error detail decides where it sent one (ADR-0009 D3). The status code alone decides only for statuses
+    // without a detail: those of the gRPC library, of the transport, and of daemons before ADR-0009.
+    private static WalletException toWalletException(String rpcName, Throwable throwable, boolean changesState) {
         Status status = Status.fromThrowable(throwable);
-        WalletException.Reason reason = switch (status.getCode()) {
-            case FAILED_PRECONDITION -> WalletException.Reason.WALLET_NOT_OPEN;
-            case PERMISSION_DENIED -> WalletException.Reason.WRONG_PASSWORD;
-            case INVALID_ARGUMENT -> WalletException.Reason.INVALID_REQUEST;
-            case UNAVAILABLE -> WalletException.Reason.DAEMON_UNAVAILABLE;
-            case UNIMPLEMENTED -> WalletException.Reason.UNSUPPORTED_CALL;
-            case DEADLINE_EXCEEDED -> WalletException.Reason.CALL_TIMED_OUT;
-            default -> WalletException.Reason.DAEMON_ERROR;
-        };
+        if (SEED_WORDS_IN_REQUEST.contains(rpcName) && status.getDescription() != null) {
+            status = status.withDescription(null);
+        }
+        MusigdException daemonError = MusigdErrors.toMusigdException(rpcName, throwable, changesState);
+        WalletException.Reason reason = daemonError.isHasDaemonDetail()
+                ? toReason(daemonError.getReason())
+                : toReason(status.getCode());
         // musigd never sends CANCELLED or UNKNOWN; grpc-java sets them itself, for example when the call is cancelled or
         // the connection breaks. Their description is no answer of the daemon, so the request may have taken effect.
         Optional<String> detail = status.getCode() == Status.Code.CANCELLED || status.getCode() == Status.Code.UNKNOWN
                 ? Optional.empty()
                 : Optional.ofNullable(status.getDescription());
-        Optional<String> unbroadcastTxId = status.getCode() == Status.Code.INTERNAL
-                ? findUnbroadcastTxId(throwable)
-                : Optional.empty();
+        Optional<String> unbroadcastTxId = findUnbroadcastTxId(throwable, status, daemonError);
         if (unbroadcastTxId.isPresent()) {
             reason = WalletException.Reason.BROADCAST_FAILED;
         }
         // The txid is public, and the log is the place where the recorded transaction can be found again
         String message = rpcName + " failed with " + status.getCode()
+                + (daemonError.isHasDaemonDetail()
+                ? " (" + daemonError.getReason() + ", " + daemonError.getOutcome() + ")"
+                : "")
                 + Optional.ofNullable(status.getDescription()).map(d -> ": " + d).orElse("")
                 + unbroadcastTxId.map(txId -> "; the daemon recorded the transaction " + txId).orElse("");
         log.warn(message);
-        return new WalletException(reason, message, detail, throwable, unbroadcastTxId);
+        // Known if the daemon stated it, or if the client never sent the call (no usable cookie or daemon)
+        Optional<MusigdOutcome> daemonOutcome = daemonError.isHasDaemonDetail()
+                || daemonError.getReason() == MusigdReason.NOT_SENT
+                ? Optional.of(daemonError.getOutcome())
+                : Optional.empty();
+        // The cause would carry the description again
+        Throwable cause = SEED_WORDS_IN_REQUEST.contains(rpcName) ? status.asRuntimeException() : throwable;
+        return new WalletException(reason, message, detail, cause, unbroadcastTxId, daemonOutcome);
     }
 
-    // The trailer comes from the daemon; a value which is not a txid is ignored rather than shown to the user
-    private static Optional<String> findUnbroadcastTxId(Throwable throwable) {
-        return Optional.ofNullable(Status.trailersFromThrowable(throwable))
-                .map(trailers -> trailers.get(BROADCAST_FAILED_TXID))
-                .filter(txId -> TX_ID.matcher(txId).matches());
+    // INV-0009-12: only WALLET_NOT_OPEN means that the wallet is not open; another FAILED_PRECONDITION reason such as
+    // TX_ALREADY_CONFIRMED or INSUFFICIENT_FUNDS is a refusal with the daemon's description
+    private static WalletException.Reason toReason(MusigdReason reason) {
+        return switch (reason) {
+            case WALLET_NOT_OPEN -> WalletException.Reason.WALLET_NOT_OPEN;
+            case WRONG_PASSWORD -> WalletException.Reason.WRONG_PASSWORD;
+            case WALLET_ALREADY_EXISTS -> WalletException.Reason.WALLET_ALREADY_EXISTS;
+            case INVALID_REQUEST, WEAK_PASSWORD -> WalletException.Reason.INVALID_REQUEST;
+            case STORE_LOCKED, DAEMON_NOT_READY, CHAIN_BACKEND_UNAVAILABLE, SHUTTING_DOWN, UNAUTHENTICATED,
+                 TRADE_WALLET_NOT_CONFIGURED -> WalletException.Reason.DAEMON_UNAVAILABLE;
+            default -> WalletException.Reason.DAEMON_ERROR;
+        };
+    }
+
+    private static WalletException.Reason toReason(Status.Code code) {
+        return switch (code) {
+            case FAILED_PRECONDITION -> WalletException.Reason.WALLET_NOT_OPEN;
+            case PERMISSION_DENIED -> WalletException.Reason.WRONG_PASSWORD;
+            case INVALID_ARGUMENT -> WalletException.Reason.INVALID_REQUEST;
+            case ALREADY_EXISTS -> WalletException.Reason.WALLET_ALREADY_EXISTS;
+            case UNAVAILABLE -> WalletException.Reason.DAEMON_UNAVAILABLE;
+            case UNIMPLEMENTED -> WalletException.Reason.UNSUPPORTED_CALL;
+            case DEADLINE_EXCEEDED -> WalletException.Reason.CALL_TIMED_OUT;
+            default -> WalletException.Reason.DAEMON_ERROR;
+        };
+    }
+
+    // The daemon names the recorded transaction of a failed broadcast in the BROADCAST_FAILED detail, and in the
+    // trailer of daemons before ADR-0009. A value which is not a txid is ignored rather than shown to the user.
+    private static Optional<String> findUnbroadcastTxId(Throwable throwable, Status status, MusigdException daemonError) {
+        Optional<String> txId;
+        if (daemonError.isHasDaemonDetail()) {
+            txId = daemonError.getReason() == MusigdReason.BROADCAST_FAILED ? daemonError.getTxId() : Optional.empty();
+        } else if (status.getCode() == Status.Code.INTERNAL) {
+            txId = Optional.ofNullable(Status.trailersFromThrowable(throwable))
+                    .map(trailers -> trailers.get(BROADCAST_FAILED_TXID));
+        } else {
+            txId = Optional.empty();
+        }
+        return txId.filter(value -> TX_ID.matcher(value).matches());
     }
 }

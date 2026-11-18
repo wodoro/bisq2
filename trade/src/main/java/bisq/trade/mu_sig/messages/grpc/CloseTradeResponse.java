@@ -19,23 +19,50 @@ package bisq.trade.mu_sig.messages.grpc;
 
 import bisq.common.proto.Proto;
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.common.util.OptionalUtils;
 import com.google.protobuf.ByteString;
-import lombok.Getter;
 
 import java.util.Arrays;
+import java.util.Optional;
 
-@Getter
+/**
+ * The CloseTrade answer. A cooperative close returns the own key share for the peer; a forced close
+ * returns the signed Swap Tx (seller) or no key share; the signed Penalty Tx comes only when no
+ * Swap Tx does.
+ */
 public final class CloseTradeResponse implements Proto {
-    private final byte[] peerOutputPrvKeyShare;
+    private final Optional<byte[]> peerOutputPrvKeyShare;
+    private final Optional<byte[]> swapTx;
+    private final Optional<byte[]> penaltyTx;
 
-    public CloseTradeResponse(byte[] peerOutputPrvKeyShare) {
-        this.peerOutputPrvKeyShare = peerOutputPrvKeyShare;
+    public CloseTradeResponse(Optional<byte[]> peerOutputPrvKeyShare,
+                              Optional<byte[]> swapTx,
+                              Optional<byte[]> penaltyTx) {
+        this.peerOutputPrvKeyShare = peerOutputPrvKeyShare.map(byte[]::clone);
+        this.swapTx = swapTx.map(byte[]::clone);
+        this.penaltyTx = penaltyTx.map(byte[]::clone);
+    }
+
+    // The arrays are copied on the way out as well, so no caller can change a stored key share or transaction
+    public Optional<byte[]> getPeerOutputPrvKeyShare() {
+        return peerOutputPrvKeyShare.map(byte[]::clone);
+    }
+
+    public Optional<byte[]> getSwapTx() {
+        return swapTx.map(byte[]::clone);
+    }
+
+    public Optional<byte[]> getPenaltyTx() {
+        return penaltyTx.map(byte[]::clone);
     }
 
     @Override
     public bisq.trade.protobuf.CloseTradeResponse.Builder getBuilder(boolean serializeForHash) {
-        return bisq.trade.protobuf.CloseTradeResponse.newBuilder()
-                .setPeerOutputPrvKeyShare(ByteString.copyFrom(peerOutputPrvKeyShare));
+        bisq.trade.protobuf.CloseTradeResponse.Builder builder = bisq.trade.protobuf.CloseTradeResponse.newBuilder();
+        peerOutputPrvKeyShare.ifPresent(share -> builder.setPeerOutputPrvKeyShare(ByteString.copyFrom(share)));
+        swapTx.ifPresent(tx -> builder.setSwapTx(ByteString.copyFrom(tx)));
+        penaltyTx.ifPresent(tx -> builder.setPenaltyTx(ByteString.copyFrom(tx)));
+        return builder;
     }
 
     @Override
@@ -46,7 +73,10 @@ public final class CloseTradeResponse implements Proto {
     public static CloseTradeResponse fromProto(bisq.trade.protobuf.CloseTradeResponse proto)
             throws UnresolvableProtobufException {
         try {
-            return new CloseTradeResponse(proto.getPeerOutputPrvKeyShare().toByteArray());
+            return new CloseTradeResponse(
+                    proto.hasPeerOutputPrvKeyShare() ? Optional.of(proto.getPeerOutputPrvKeyShare().toByteArray()) : Optional.empty(),
+                    proto.hasSwapTx() ? Optional.of(proto.getSwapTx().toByteArray()) : Optional.empty(),
+                    proto.hasPenaltyTx() ? Optional.of(proto.getPenaltyTx().toByteArray()) : Optional.empty());
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }
@@ -56,11 +86,16 @@ public final class CloseTradeResponse implements Proto {
     public boolean equals(Object o) {
         if (!(o instanceof CloseTradeResponse that)) return false;
 
-        return Arrays.equals(peerOutputPrvKeyShare, that.peerOutputPrvKeyShare);
+        return OptionalUtils.optionalByteArrayEquals(peerOutputPrvKeyShare, that.peerOutputPrvKeyShare) &&
+                OptionalUtils.optionalByteArrayEquals(swapTx, that.swapTx) &&
+                OptionalUtils.optionalByteArrayEquals(penaltyTx, that.penaltyTx);
     }
 
     @Override
     public int hashCode() {
-        return Arrays.hashCode(peerOutputPrvKeyShare);
+        int result = peerOutputPrvKeyShare.map(Arrays::hashCode).orElse(0);
+        result = 31 * result + swapTx.map(Arrays::hashCode).orElse(0);
+        result = 31 * result + penaltyTx.map(Arrays::hashCode).orElse(0);
+        return result;
     }
 }

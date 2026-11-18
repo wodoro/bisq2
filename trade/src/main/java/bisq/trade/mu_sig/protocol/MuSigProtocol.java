@@ -23,6 +23,8 @@ import bisq.common.fsm.FsmException;
 import bisq.common.util.StringUtils;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.events.MuSigReportErrorMessageHandler;
+import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.protocol.TradeProtocol;
 import lombok.extern.slf4j.Slf4j;
 
@@ -49,6 +51,22 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
 
     public MuSigProtocol(ServiceProvider serviceProvider, MuSigTrade model) {
         super(VERSION, serviceProvider, model);
+    }
+
+    /**
+     * A peer's error report ends the trade in FAILED_AT_PEER only before the commit point. After it the peer can
+     * publish the DepositTx, so the report is recorded and the trade goes on (ADR-0009 D3 R4, INV-0009-29).
+     */
+    protected void configPeerErrorReport() {
+        fromStates(MuSigTradeState.nonFinalStates(false))
+                .on(MuSigReportErrorMessage.class)
+                .run(MuSigReportErrorMessageHandler.class)
+                .to(MuSigTradeState.FAILED_AT_PEER);
+
+        fromStates(MuSigTradeState.nonFinalStates(true))
+                .on(MuSigReportErrorMessage.class)
+                .run(MuSigReportErrorMessageHandler.class)
+                .stay();
     }
 
     @Override

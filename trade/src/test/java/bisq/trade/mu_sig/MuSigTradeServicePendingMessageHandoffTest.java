@@ -159,6 +159,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
     @BeforeEach
     void setUp() throws Exception {
         server = Grpc.newServerBuilderForPort(0, InsecureServerCredentials.create())
+                .addService(TestMusigdCookie.daemon())
                 .addService(new MusigGrpc.MusigImplBase() {
                 })
                 .build()
@@ -212,7 +213,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
                         TorKeyGeneration.generateKeyPair(),
                         I2PKeyGeneration.generateKeyPair()));
         trade = createSellerAsMakerTradeAtInit();
-        service = spy(new MuSigTradeService(new MuSigTradeService.Config("127.0.0.1", server.getPort()),
+        service = spy(new MuSigTradeService(new MuSigTradeService.Config(TestMusigdCookie.forPort(server.getPort())),
                 serviceProvider, AppType.DESKTOP));
         when(serviceProvider.getMuSigTradeService()).thenReturn(service);
         service.getPersistableStore().addTrade(trade);
@@ -568,7 +569,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
     void newTradesAreRefusedUntilMuSigServiceAllowsThem() throws Exception {
         // The shared service is initialized for the tear down only
         service.initialize().get(5, SECONDS);
-        MuSigTradeService freshService = new MuSigTradeService(new MuSigTradeService.Config("127.0.0.1", server.getPort()),
+        MuSigTradeService freshService = new MuSigTradeService(new MuSigTradeService.Config(TestMusigdCookie.forPort(server.getPort())),
                 serviceProvider, AppType.DESKTOP);
         assertThat(freshService.isNewTradesAllowed()).isFalse();
         MuSigOffer offer = createOffer("fresh-service-offer", List.of(new CollateralOption(0.25, 0.25)));

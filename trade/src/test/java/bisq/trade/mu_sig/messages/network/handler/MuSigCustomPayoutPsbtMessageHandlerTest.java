@@ -46,6 +46,7 @@ import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
+import bisq.trade.mu_sig.MuSigTestPsbts;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeDispute;
 import bisq.trade.mu_sig.MuSigTradeParty;
@@ -68,8 +69,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class MuSigCustomPayoutPsbtMessageHandlerTest {
-    private static final String TX_ID = "ab".repeat(32);
-    private static final byte[] PSBT = {1, 2, 3};
+    private static final String TX_ID = MuSigTestPsbts.TX_ID;
+    private static final byte[] PSBT = MuSigTestPsbts.psbt();
 
     private ServiceProvider serviceProvider;
 
@@ -202,10 +203,10 @@ class MuSigCustomPayoutPsbtMessageHandlerTest {
     void givenLocalPsbtWithDifferentTxId_whenMessageReceived_thenIgnoresMessage() {
         TradeFixture fixture = createTradeFixture(createMediationResult());
         fixture.myself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(
-                new byte[]{4, 5, 6},
-                "cd".repeat(32),
-                59_900,
-                39_900));
+                MuSigTestPsbts.otherTxPsbt(),
+                MuSigTestPsbts.OTHER_TX_ID,
+                119_900,
+                79_900));
 
         handle(fixture, createMessage(fixture));
 
@@ -216,10 +217,10 @@ class MuSigCustomPayoutPsbtMessageHandlerTest {
     void givenLocalPsbtWithSameTxId_whenMessageReceived_thenStoresPeerPsbt() {
         TradeFixture fixture = createTradeFixture(createMediationResult());
         fixture.myself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(
-                new byte[]{4, 5, 6},
+                MuSigTestPsbts.psbtOfOtherSigner(),
                 TX_ID,
-                59_900,
-                39_900));
+                119_900,
+                79_900));
 
         handle(fixture, createMessage(fixture));
 
@@ -237,12 +238,12 @@ class MuSigCustomPayoutPsbtMessageHandlerTest {
                 fixture,
                 fixture.tradeDispute().getMuSigMediationResult().orElseThrow(),
                 TX_ID,
-                new byte[]{4, 5, 6}));
+                MuSigTestPsbts.psbtOfOtherSigner()));
         handle(fixture, createMessage(
                 fixture,
                 fixture.tradeDispute().getMuSigMediationResult().orElseThrow(),
-                "cd".repeat(32),
-                new byte[]{4, 5, 6}));
+                MuSigTestPsbts.OTHER_TX_ID,
+                MuSigTestPsbts.otherTxPsbt()));
 
         assertThat(fixture.peer().getCustomPayoutData())
                 .flatMap(MuSigCustomPayoutPartyData::getPeersCustomPayoutPsbt)
@@ -384,8 +385,8 @@ class MuSigCustomPayoutPsbtMessageHandlerTest {
                 new byte[20],
                 MediationResultReason.OTHER,
                 MediationPayoutDistributionType.CUSTOM_PAYOUT,
-                Optional.of(60_000L),
-                Optional.of(40_000L),
+                Optional.of(120_000L),
+                Optional.of(80_000L),
                 Optional.empty(),
                 Optional.empty());
     }

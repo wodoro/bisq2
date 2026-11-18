@@ -20,6 +20,8 @@ dependencies {
     implementation(project(":presentation"))
     implementation(project(":notifications"))
     implementation(project(":bonded-roles"))
+    // musigd connection (cookie, token, loopback channel), shared with the wallet client
+    implementation(project(":wallet"))
 
     implementation("network:network:$version")
     implementation("network:network-identity:$version")

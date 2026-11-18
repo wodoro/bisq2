@@ -44,6 +44,7 @@ import org.fxmisc.easybind.Subscription;
 public class WalletView extends ContentTabView<WalletModel, WalletController> {
     private Button setupWalletButton, unlockButton, retryButton;
     private Hyperlink restoreWalletLink;
+    private Button restoreMissingWalletButton;
     private MaterialPasswordField unlockPasswordField;
     private Subscription walletStatePin;
 
@@ -86,6 +87,9 @@ public class WalletView extends ContentTabView<WalletModel, WalletController> {
         }
         if (restoreWalletLink != null) {
             restoreWalletLink.setOnAction(null);
+        }
+        if (restoreMissingWalletButton != null) {
+            restoreMissingWalletButton.setOnAction(null);
         }
         if (unlockButton != null) {
             unlockButton.setOnAction(null);
@@ -163,8 +167,12 @@ public class WalletView extends ContentTabView<WalletModel, WalletController> {
         retryButton = new Button(Res.get("wallet.unavailable.button.retry"));
         retryButton.setDefaultButton(true);
         retryButton.setOnAction(e -> controller.onRetryWalletConnection());
+        // The daemon's wallet directory is empty, so a restore from the seed words is possible
+        restoreMissingWalletButton = new Button(Res.get("wallet.missing.button.restore"));
+        restoreMissingWalletButton.getStyleClass().add("outlined-button");
+        restoreMissingWalletButton.setOnAction(e -> controller.onRestoreWalletLinkClicked());
 
-        setContentToMessage(Res.get("wallet.missing.headline"), description, retryButton);
+        setContentToMessage(Res.get("wallet.missing.headline"), description, retryButton, restoreMissingWalletButton);
     }
 
     private void setContentToMessage(String headline, Node... controls) {

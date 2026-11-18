@@ -32,6 +32,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class PaymentReceiptConfirmedEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, PaymentReceiptConfirmedEvent> {
     private SwapTxSignatureResponse mySwapTxSignatureResponse;
+    private SwapTxSignature swapTxSignature;
 
     public PaymentReceiptConfirmedEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {
         super(serviceProvider, model);
@@ -44,6 +45,9 @@ public final class PaymentReceiptConfirmedEventHandler extends MuSigTradeEventHa
                     .setTradeId(trade.getId())
                     .setSellerReadyToRelease(true)
                     .build()));
+            // A response without the key share cannot become message F; it fails here, before the close timeout
+            // starts and before commit() stores the response
+            swapTxSignature = SwapTxSignature.from(mySwapTxSignatureResponse);
 
             tradeService.startCloseTradeTimeout(trade, new SellersCloseTradeTimeoutEvent());
         } catch (UnresolvableProtobufException e) {
@@ -58,8 +62,6 @@ public final class PaymentReceiptConfirmedEventHandler extends MuSigTradeEventHa
 
     @Override
     protected void sendMessage() {
-        SwapTxSignature swapTxSignature = SwapTxSignature.from(mySwapTxSignatureResponse);
-
         // TODO simulate storage of swapTx in blockchain
       /*  byte[] swapTx = mySwapTxSignatureResponse.getSwapTx();
         Path path = PlatformUtils.getUserDataDir().resolve("swapTx_" + trade.getId());

@@ -93,10 +93,22 @@ public final class NonceShares implements NetworkProto {
     }
 
     // The peer's half deposit PSBT is forwarded to the daemon, so it is bounded where it enters, as the full deposit
-    // PSBT is. The other fields are still unchecked (SR-24).
+    // PSBT is. The nonces and addresses get the structural checks of musigd's decoders (SR-24).
     @Override
     public void verify() {
         NetworkDataValidation.validateByteArray(halfDepositPsbt, 1, DepositPsbt.MAX_LENGTH);
+        Secp256k1Encodings.checkAddress(warningTxFeeBumpAddress, "warningTxFeeBumpAddress");
+        Secp256k1Encodings.checkAddress(redirectTxFeeBumpAddress, "redirectTxFeeBumpAddress");
+        Secp256k1Encodings.checkAddress(claimTxPayoutAddress, "claimTxPayoutAddress");
+        Secp256k1Encodings.checkPubNonce(swapTxInputNonceShare, "swapTxInputNonceShare");
+        Secp256k1Encodings.checkPubNonce(buyersWarningTxBuyerInputNonceShare, "buyersWarningTxBuyerInputNonceShare");
+        Secp256k1Encodings.checkPubNonce(buyersWarningTxSellerInputNonceShare, "buyersWarningTxSellerInputNonceShare");
+        Secp256k1Encodings.checkPubNonce(sellersWarningTxBuyerInputNonceShare, "sellersWarningTxBuyerInputNonceShare");
+        Secp256k1Encodings.checkPubNonce(sellersWarningTxSellerInputNonceShare, "sellersWarningTxSellerInputNonceShare");
+        Secp256k1Encodings.checkPubNonce(buyersRedirectTxInputNonceShare, "buyersRedirectTxInputNonceShare");
+        Secp256k1Encodings.checkPubNonce(sellersRedirectTxInputNonceShare, "sellersRedirectTxInputNonceShare");
+        Secp256k1Encodings.checkPubNonce(buyersClaimTxInputNonceShare, "buyersClaimTxInputNonceShare");
+        Secp256k1Encodings.checkPubNonce(sellersClaimTxInputNonceShare, "sellersClaimTxInputNonceShare");
     }
 
     @Override

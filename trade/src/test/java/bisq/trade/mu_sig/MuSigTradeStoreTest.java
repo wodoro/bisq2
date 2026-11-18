@@ -22,6 +22,7 @@ import bisq.contract.protobuf.Contract;
 import bisq.contract.protobuf.TwoPartyContract;
 import bisq.offer.Direction;
 import bisq.trade.protobuf.Trade;
+import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -71,6 +72,33 @@ class MuSigTradeStoreTest {
         bisq.trade.protobuf.MuSigTradeStore proto = bisq.trade.protobuf.MuSigTradeStore.newBuilder()
                 .putTradeById(readable.getId(), readable.toProto(false))
                 .putTradeById(older.getId(), withoutVersion)
+                .build();
+
+        MuSigTradeStore store = MuSigTradeStore.fromProto(proto);
+
+        assertThat(store.getTradeById()).containsOnlyKeys(readable.getId());
+    }
+
+    // SR-24 checks peer data also when a stored trade is read. A trade which a dev build stored with peer data that the
+    // check now refuses (for example placeholder bytes of the former mock server) is skipped on its own.
+    @Test
+    void tradeWithStoredPeerDataWhichTheCheckRefusesIsSkippedAndTheOthersLoad() throws UnresolvableProtobufException {
+        MuSigTrade readable = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, true);
+        MuSigTrade older = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.BUY, true);
+        Trade olderProto = older.toProto(false);
+        bisq.trade.protobuf.PubKeyShares placeholder = bisq.trade.protobuf.PubKeyShares.newBuilder()
+                .setBuyerOutputPubKeyShare(ByteString.copyFrom(new byte[33]))
+                .setSellerOutputPubKeyShare(ByteString.copyFrom(new byte[33]))
+                .setMultisigScriptKey(ByteString.copyFrom(new byte[32]))
+                .build();
+        Trade withPlaceholderPeerData = olderProto.toBuilder()
+                .setTaker(olderProto.getTaker().toBuilder()
+                        .setMuSigTradeParty(olderProto.getTaker().getMuSigTradeParty().toBuilder()
+                                .setPeersPubKeyShares(placeholder)))
+                .build();
+        bisq.trade.protobuf.MuSigTradeStore proto = bisq.trade.protobuf.MuSigTradeStore.newBuilder()
+                .putTradeById(readable.getId(), readable.toProto(false))
+                .putTradeById(older.getId(), withPlaceholderPeerData)
                 .build();
 
         MuSigTradeStore store = MuSigTradeStore.fromProto(proto);

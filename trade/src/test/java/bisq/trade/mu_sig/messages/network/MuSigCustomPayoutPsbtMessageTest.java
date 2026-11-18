@@ -24,6 +24,7 @@ import bisq.common.proto.UnresolvableProtobufException;
 import bisq.network.identity.NetworkId;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
+import bisq.trade.mu_sig.MuSigTestPsbts;
 import bisq.trade.protocol.messages.TradeMessage;
 import org.junit.jupiter.api.Test;
 
@@ -33,11 +34,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MuSigCustomPayoutPsbtMessageTest {
-    private static final String TX_ID = "ab".repeat(32);
+    private static final String TX_ID = MuSigTestPsbts.TX_ID;
 
     @Test
     void roundTripsThroughTradeMessageResolver() throws UnresolvableProtobufException {
-        MuSigCustomPayoutPsbtMessage message = createMessage(new byte[]{1, 2, 3});
+        MuSigCustomPayoutPsbtMessage message = createMessage(MuSigTestPsbts.psbt());
 
         bisq.trade.protobuf.TradeMessage proto = message.resolveValueProto(false);
         TradeMessage restored = TradeMessage.fromProto(proto);
@@ -50,7 +51,7 @@ class MuSigCustomPayoutPsbtMessageTest {
     @Test
     void defensivelyCopiesByteArrays() {
         byte[] mediationResultHash = new byte[20];
-        byte[] psbt = {1, 2, 3};
+        byte[] psbt = MuSigTestPsbts.psbt();
         MuSigCustomPayoutPsbtMessage message = createMessage(mediationResultHash, psbt);
 
         mediationResultHash[0] = 99;
@@ -61,32 +62,43 @@ class MuSigCustomPayoutPsbtMessageTest {
         returnedPsbt[1] = 99;
 
         assertThat(message.getMediationResultHash()).containsOnly(0);
-        assertThat(message.getPsbt()).containsExactly(1, 2, 3);
+        assertThat(message.getPsbt()).isEqualTo(MuSigTestPsbts.psbt());
     }
 
     @Test
     void excludesPsbtFromToString() {
-        MuSigCustomPayoutPsbtMessage message = createMessage(new byte[]{1, 2, 3});
+        MuSigCustomPayoutPsbtMessage message = createMessage(MuSigTestPsbts.psbt());
 
         assertThat(message.toString()).doesNotContain("psbt=");
     }
 
     @Test
     void acceptsPsbtAtSizeLimitAndRejectsLargerPsbt() {
-        assertThat(createMessage(new byte[4_096]).getPsbt())
+        assertThat(createMessage(MuSigTestPsbts.psbtOfSize(4_096)).getPsbt())
                 .hasSize(4_096);
-        assertThatThrownBy(() -> createMessage(new byte[4_097]))
+        assertThatThrownBy(() -> createMessage(MuSigTestPsbts.psbtOfSize(4_097)))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
     void rejectsInvalidPayload() {
-        assertThatThrownBy(() -> createMessage(new byte[19], new byte[]{1}))
+        assertThatThrownBy(() -> createMessage(new byte[19], MuSigTestPsbts.psbt()))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> createMessage(new byte[20], "gg".repeat(32), new byte[]{1}))
+        assertThatThrownBy(() -> createMessage(new byte[20], "gg".repeat(32), MuSigTestPsbts.psbt()))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> createMessage(new byte[20], new byte[0]))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> createMessage(new byte[20], new byte[]{1, 2, 3}))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // ADR-0006 D2: the transaction ID which binds the message is the PSBT's own, not a value the sender chooses
+    @Test
+    void rejectsATransactionIdWhichIsNotThePsbts() {
+        assertThatThrownBy(() -> createMessage(new byte[20], MuSigTestPsbts.OTHER_TX_ID, MuSigTestPsbts.psbt()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(createMessage(new byte[20], MuSigTestPsbts.OTHER_TX_ID, MuSigTestPsbts.otherTxPsbt()).getTxId())
+                .isEqualTo(MuSigTestPsbts.OTHER_TX_ID);
     }
 
     private static MuSigCustomPayoutPsbtMessage createMessage(byte[] psbt) {

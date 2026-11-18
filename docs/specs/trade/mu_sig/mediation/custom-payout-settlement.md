@@ -236,12 +236,30 @@ different local signing response is stored and sent after logging the mismatch. 
 transaction is correct, but it must prevent finalization.
 
 Despite their current `IncludingFee` names, `buyersPayoutAmountIncludingFee` and
-`sellersPayoutAmountIncludingFee` are the actual transaction output amounts after fee deduction. Java currently requires
-both values to be non-negative, validates the PSBT and transaction ID, and does not deduct another fee.
+`sellersPayoutAmountIncludingFee` are the actual transaction output amounts after fee deduction. Java does not deduct
+another fee.
 
-Java rejects a response in which a returned amount is greater than its corresponding proposed payout. The
-`NonceSharesRequest` of both setup handlers and the mediator's payout pool take the deposits from
-`MuSigSecurityDeposits.compute`, so the service transaction and the mediation result use the same payout pool.
+Before the request, Java requires that the gross payouts add up to the contract pot and that the escrow passed at setup
+is the same pot (ADR-0006 D2). The request carries only the seller amount, so a shortfall would otherwise go to the
+buyer. After the response, Java derives the transaction ID and both outputs from the PSBT's unsigned transaction and
+checks the fee split (the seller pays floor(fee / 2)) and that the fee is at most 5% of the pot.
+`MuSigCustomPayoutValidation` owns these rules; `custom-payout-interface.md` lists them. The setup escrow check is
+an identity of `MuSigDepositParams` today and only guards a later change of that mapping, so the checks after the
+response are the effective protection of the amounts. Java compares the mediator amounts without forming their sum, so
+huge amounts are refused and cannot overflow.
+
+To derive the outputs, `MuSigPsbtUnsignedTx` reads the unsigned transaction from the PSBT's global map. ADR-0006 D2
+says that Java does not parse the PSBT, so this reader is a deviation from the ADR. Status of the deviation: Proposed
+(needs maintainer ratification). The reader reads only the global unsigned transaction, and Java refuses a PSBT of
+more than 4096 bytes before the reader runs. It checks each length against the remaining bytes before it reads, accepts only minimal CompactSize values and
+an empty scriptSig, and refuses trailing bytes. musigd stays the authority for the rest of the PSBT.
+
+Java deliberately leaves two checks to musigd: that the peer's PSBT pays the mediation result (Java binds the peer PSBT
+only to its own stated transaction ID), and the verification of the peer's signatures when musigd combines the PSBTs.
+Open (WP-12): ADR-0006 D1 (do not send the own PSBT when a stored peer PSBT names another transaction ID; today it is
+sent after logging, see above), the comparison of the final `CustomCloseTrade` transaction with the agreed
+transaction ID (D5; the response carries the signed transaction only, so Java must first derive its ID from the
+witness-free serialization), and the exits of D6.
 
 Java does not reproduce service-side fee or script-specific dust calculations. If `SignCustomPayoutTx` returns an error,
 Java stores no local PSBT and sends no peer PSBT message.
@@ -319,7 +337,8 @@ but not production recovery.
 * Do not request a wallet signature before all business and local-state prerequisites are satisfied.
 * Use only the payout addresses fixed during trade setup; a mediation message must not introduce payout addresses.
 * Bind every peer artifact to the exact immutable mediation result.
-* Treat result hashes and claimed transaction IDs as untrusted metadata until the applicable validation succeeds.
+* Treat result hashes as untrusted metadata until the applicable validation succeeds. Derive the transaction ID of a
+  peer PSBT from the PSBT instead of trusting the stated one.
 * Apply a named maximum size before accepting or parsing a peer PSBT.
 * Do not log raw PSBTs, signatures, derivation metadata, or transaction bytes at normal log levels.
 * Treat the local gRPC endpoint as security-sensitive; localhost binding alone is not authorization.
@@ -332,7 +351,6 @@ The following are intentionally outside the first happy-path contract and requir
 corresponding production behavior is implemented:
 
 * the production fee source and how both clients agree on the same value
-* deriving the service-side buyer and seller security deposits from the contract and restoring response amount checks
 * enabling or replacing automatic DepositTx confirmation observation
 * authoritative live checking that the expected DepositTx outputs remain unspent
 * RPC idempotency and reconciliation after an error or process restart, using the unchanged RPC schemas

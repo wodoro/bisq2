@@ -26,6 +26,7 @@ import bisq.desktop.common.view.Navigation;
 import bisq.desktop.common.view.NavigationController;
 import bisq.desktop.common.view.View;
 import bisq.desktop.components.overlay.Popup;
+import bisq.desktop.main.content.wallet.RestoreWalletPopup;
 import bisq.desktop.main.content.wallet.WalletOpenErrors;
 import bisq.desktop.main.content.wallet.setup_wallet_wizard.backup.SetupWalletWizardBackupController;
 import bisq.desktop.main.content.wallet.setup_wallet_wizard.protect.SetupWalletWizardProtectController;
@@ -217,11 +218,8 @@ public class SetupWalletWizardController extends NavigationController {
         if (prevIndex < 0) {
             // The first step labels this button "Restore wallet". A popup owner outside a scene keeps the popup from
             // showing, so the wizard is the owner only while it is shown.
-            Popup popup = new Popup().information(Res.get("wallet.restore.notAvailable"));
-            if (activated) {
-                popup.owner(view.getRoot());
-            }
-            popup.show();
+            new RestoreWalletPopup(walletService, () -> closeAndNavigateTo(NavigationTarget.WALLET))
+                    .show(activated ? view.getRoot() : null);
         } else {
             model.setAnimateRightOut(true);
             model.getCurrentIndex().set(prevIndex);

@@ -21,7 +21,6 @@ import bisq.common.fsm.FsmErrorEvent;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.events.MuSigFsmErrorEventHandler;
-import bisq.trade.mu_sig.events.MuSigReportErrorMessageHandler;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEventHandler;
 import bisq.trade.mu_sig.events.buyer.BuyersCloseTradeTimeoutEvent;
@@ -39,7 +38,6 @@ import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEventHandler;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
-import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_B;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_D;
@@ -58,7 +56,6 @@ import static bisq.trade.mu_sig.protocol.MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TR
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.CUSTOM_PAYOUT_SIGNED;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.DEPOSIT_TX_CONFIRMED;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.FAILED;
-import static bisq.trade.mu_sig.protocol.MuSigTradeState.FAILED_AT_PEER;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.INIT;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_INITIALIZED_TRADE;
@@ -79,10 +76,7 @@ public final class MuSigBuyerAsTakerProtocol extends MuSigProtocol {
                 .run(MuSigFsmErrorEventHandler.class)
                 .to(FAILED);
 
-        fromAny()
-                .on(MuSigReportErrorMessage.class)
-                .run(MuSigReportErrorMessageHandler.class)
-                .to(FAILED_AT_PEER);
+        configPeerErrorReport();
     }
 
     @Override

@@ -16,15 +16,10 @@
  */
 
 syntax = "proto3";
-
 package musigrpc;
-
 option java_package = "bisq.trade.protobuf";
 option java_multiple_files = true;
 
-/**
- * Same as the rpc.proto from https://github.com/bisq-network/bisq-musig/blob/main/rpc/src/main/proto/rpc.proto
- */
 service Musig {
   rpc InitTrade (PubKeySharesRequest) returns (PubKeySharesResponse);
 
@@ -45,9 +40,14 @@ service Musig {
   rpc SignCustomPayoutTx (CustomPayoutPsbtRequest) returns (CustomPayoutPsbt);
 
   rpc CustomCloseTrade (CustomCloseTradeRequest) returns (CustomCloseTradeResponse);
+
+  // The chain status of a trade as the daemon's chain engine sees it (ADR-0005 D5): a snapshot,
+  // re-derived from the blocks at every sync, so a reorg shows as fewer confirmations or a spend
+  // gone. The latest snapshot comes at once. FAILED_PRECONDITION without a chain engine.
+  rpc SubscribeTradeChainStatus (SubscribeTradeChainStatusRequest) returns (stream TradeChainStatus);
 }
 
-//TODO same as TradeRole
+// TODO: Same as 'trade.TradeRole' from Bisq2 protos (minus 'UNSPECIFIED' variant, which should probably be added):
 enum Role {
   SELLER_AS_MAKER = 0;
   SELLER_AS_TAKER = 1;
@@ -125,6 +125,9 @@ message PartialSignaturesMessage {
   optional bytes swapTxInputPartialSignature = 5;
   optional bytes swapTxInputSighash = 6;
   optional ContractualTxIds contractualTxIds = 7;
+  // BIP341 sha_outputs of the seller's Swap Tx, sent with swapTxInputSighash so that the buyer can
+  // compute the sighash it signs instead of trusting it (ADR-0001 D3 (d)).
+  optional bytes swapTxOutputsHash = 8;
 }
 
 message DepositTxSignatureRequest {
@@ -151,6 +154,43 @@ message TxConfirmationStatus {
   uint32 numConfirmations = 3;
 }
 
+message SubscribeTradeChainStatusRequest {
+  string tradeId = 1;
+}
+
+// Every message is a complete snapshot (ADR-0005 D5). It carries no raw tx and no key material.
+// Txids are 32 bytes in the byte order of the tx encoding (rust-bitcoin's `Txid::to_byte_array`),
+// the reverse of the hex that block explorers show.
+message TradeChainStatus {
+  uint32 tipHeight = 1;
+  bytes depositTxId = 2;
+  // 0 while the deposit is in no block of the scanned chain, whatever any mempool holds.
+  uint32 depositConfirmations = 3;
+  repeated TradeOutputSpend spends = 4;
+  // Unknown spends, a conflicted deposit, a reorg deeper than the final depth, a tx the network
+  // calls invalid, a peer's Warning Tx this daemon does not answer. Each is repeated in every
+  // snapshot while its cause lasts.
+  repeated string alerts = 5;
+  // Goes up by one with every changed snapshot of the trade, within one run of the daemon.
+  uint64 revision = 6;
+  // Reserved for ADR-0005 D5: 7 for `daemonRunId` (the `instance_id` of ADR-0009 `GetInfo`) and
+  // 8 for the trade's `stateSeq` (ADR-0004 store, WP-03), so a client can tell a new daemon run.
+}
+
+// A confirmed spend of one of the trade's watched outputs.
+message TradeOutputSpend {
+  // DepositInput, BuyerPayout, SellerPayout, Escrow(Buyer) or Escrow(Seller).
+  string watchedOutput = 1;
+  // The class of the spend (ADR-0005 D2): Deposit, DepositConflicted, Warning(Buyer),
+  // Warning(Seller), CustomPayout, Swap, PayoutSweep(Buyer), PayoutSweep(Seller),
+  // Redirect(Buyer), Redirect(Seller), Claim(Buyer), Claim(Seller), Penalty(Buyer),
+  // Penalty(Seller) or UnknownSpend; new classes may be added. The seller sees its own Swap Tx
+  // as PayoutSweep(Seller), and so does the buyer once it holds the seller's key share.
+  string spendClass = 2;
+  bytes txId = 3;
+  uint32 numConfirmations = 4;
+}
+
 message SwapTxSignatureRequest {
   string tradeId = 1;
   bytes swapTxInputPeersPartialSignature = 2;
@@ -158,18 +198,22 @@ message SwapTxSignatureRequest {
 }
 
 message SwapTxSignatureResponse {
-  bytes swapTx = 1;
-  bytes peerOutputPrvKeyShare = 2;
+  reserved 1;
+  reserved "swapTx";
+  optional bytes peerOutputPrvKeyShare = 2;
 }
 
 message CloseTradeRequest {
   string tradeId = 1;
   optional bytes myOutputPeersPrvKeyShare = 2;
   optional bytes swapTx = 3;
+  optional uint64 penaltyTxFeeRate = 4;
 }
 
 message CloseTradeResponse {
-  bytes peerOutputPrvKeyShare = 1;
+  optional bytes peerOutputPrvKeyShare = 1;
+  optional bytes swapTx = 2;
+  optional bytes penaltyTx = 3;
 }
 
 message CustomPayoutPsbtRequest {

@@ -214,10 +214,14 @@ message PartialSignatures {
   bytes peersClaimTxInputPartialSignature = 6;
   optional bytes swapTxInputPartialSignature = 4;
   optional bytes swapTxInputSighash = 5;
+  // BIP341 sha_outputs of the seller's Swap Tx, so that the buyer's daemon computes the sighash it signs (ADR-0001 D3 (d))
+  optional bytes swapTxOutputsHash = 7;
 }
 
 message SwapTxSignature {
-  bytes swapTx = 1;
+  // musigd no longer returns the Swap Tx with the key share (rpc.proto SwapTxSignatureResponse)
+  reserved 1;
+  reserved "swapTx";
   bytes peerOutputPrvKeyShare = 2;
 }
 

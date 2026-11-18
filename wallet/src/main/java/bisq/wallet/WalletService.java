@@ -20,6 +20,7 @@ package bisq.wallet;
 import bisq.common.application.Service;
 import bisq.common.monetary.Coin;
 import bisq.common.observable.Observable;
+import bisq.common.observable.Pin;
 import bisq.common.observable.ReadOnlyObservable;
 import bisq.common.observable.collection.ObservableSet;
 import bisq.common.observable.collection.ReadOnlyObservableSet;
@@ -27,12 +28,15 @@ import bisq.common.proto.ProtobufUtils;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.timer.Scheduler;
 import bisq.persistence.PersistenceService;
+import bisq.wallet.musigd.MusigdCookie;
 import bisq.wallet.protobuf.GetBalanceResponse;
 import bisq.wallet.protobuf.GetSeedWordsResponse;
 import bisq.wallet.protobuf.IsWalletReadyResponse;
 import bisq.wallet.protobuf.PubAddressInfo;
+import bisq.wallet.protobuf.RestoreWalletResponse;
 import bisq.wallet.protobuf.SendToAddressRequest;
 import bisq.wallet.protobuf.SendToAddressResponse;
+import bisq.wallet.protobuf.WalletEvent;
 import bisq.wallet.receive_address.ReceiveAddressService;
 import bisq.wallet.vo.Transaction;
 import bisq.wallet.vo.Utxo;
@@ -40,7 +44,7 @@ import bisq.wallet.vo.AddressBalance;
 import bisq.wallet.vo.BalanceBreakdown;
 import bisq.wallet.receive_address.ReceiveAddressEntry;
 
-import com.google.common.net.InetAddresses;
+import com.google.common.annotations.VisibleForTesting;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
@@ -53,14 +57,15 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
-
-import static com.google.common.base.Preconditions.checkArgument;
 
 @Slf4j
 public class WalletService implements Service {
     private static final Duration DEFAULT_REFRESH_INTERVAL = Duration.ofSeconds(30);
+    static final Duration FULL_POLL_WHILE_RECEIVING = Duration.ofMinutes(1);
 
     private final WalletGrpcClient client;
     protected final ReceiveAddressService receiveAddressService;
@@ -76,6 +81,10 @@ public class WalletService implements Service {
     protected final Observable<Boolean> seedBackupVerified = new Observable<>(false);
     private final Observable<Boolean> walletDatabaseRemoved = new Observable<>(false);
     private final Duration refreshInterval;
+    private final LongSupplier nanoClock;
+    private final AtomicBoolean restoreRunning = new AtomicBoolean();
+    // Read and written by the poll only, which runs one at a time
+    private volatile long lastFullPollNanos;
     private final AtomicInteger balanceSequence = new AtomicInteger();
     private final AtomicInteger transactionsSequence = new AtomicInteger();
     private final AtomicInteger utxosSequence = new AtomicInteger();
@@ -91,6 +100,9 @@ public class WalletService implements Service {
     private volatile Scheduler refreshScheduler;
     @Nullable
     private volatile CompletableFuture<?> pollInFlight;
+    private final WalletEventStream eventStream;
+    @Nullable
+    private Pin walletOpenPin;
 
     public enum State {
         NOT_SET_UP,
@@ -100,35 +112,26 @@ public class WalletService implements Service {
         MISSING
     }
 
+    // The daemon is found through its cookie (MusigdChannel), always on 127.0.0.1. Former host and port keys of the
+    // config are ignored: the port changes with every daemon start and the host must not be configurable, as the
+    // channel is plaintext and carries the wallet password and the seed words.
     @Getter
     public static class Config {
         private final boolean enabled;
-        private final String host;
-        private final int port;
         private final boolean mock;
 
-        public Config(boolean enabled, String host, int port, boolean mock) {
-            String trimmedHost = host.trim();
-            // The channel is plaintext, so the wallet password and the seed words would cross the network unencrypted
-            checkArgument(mock || !enabled || isLoopback(trimmedHost),
-                    "application.wallet.host must be localhost or a loopback IP address such as 127.0.0.1 or ::1 " +
-                            "while the connection to the wallet daemon is plaintext, but is %s", host);
+        public Config(boolean enabled, boolean mock) {
             this.enabled = enabled;
-            this.host = trimmedHost;
-            this.port = port;
             this.mock = mock;
         }
 
-        private static boolean isLoopback(String host) {
-            return host.equalsIgnoreCase("localhost")
-                    || (InetAddresses.isInetAddress(host) && InetAddresses.forString(host).isLoopbackAddress());
-        }
-
         public static Config from(com.typesafe.config.Config config) {
+            if (config.hasPath("host") || config.hasPath("port")) {
+                log.warn("The config keys wallet.host and wallet.port are ignored. bisq2 finds musigd through the "
+                        + "cookie in <app data dir>/musigd/data");
+            }
             return new Config(
                     config.getBoolean("enabled"),
-                    config.getString("host"),
-                    config.getInt("port"),
                     config.hasPath("mock") && config.getBoolean("mock")
             );
         }
@@ -136,7 +139,8 @@ public class WalletService implements Service {
 
     public WalletService(Config config,
                          PersistenceService persistenceService) {
-        this(config, persistenceService, new WalletGrpcClient(config.host, config.port));
+        this(config, persistenceService,
+                new WalletGrpcClient(MusigdCookie.defaultFile(persistenceService.getAppDataDirPath())));
     }
 
     WalletService(Config config,
@@ -149,6 +153,27 @@ public class WalletService implements Service {
                   PersistenceService persistenceService,
                   WalletGrpcClient client,
                   Duration refreshInterval) {
+        this(config, persistenceService, client, refreshInterval, WalletService::scheduleReconnect);
+    }
+
+    WalletService(Config config,
+                  PersistenceService persistenceService,
+                  WalletGrpcClient client,
+                  Duration refreshInterval,
+                  WalletEventStream.Timer reconnectTimer) {
+        this(config, persistenceService, client, refreshInterval, reconnectTimer, System::nanoTime);
+    }
+
+    @VisibleForTesting
+    WalletService(Config config,
+                  PersistenceService persistenceService,
+                  WalletGrpcClient client,
+                  Duration refreshInterval,
+                  WalletEventStream.Timer reconnectTimer,
+                  LongSupplier nanoClock) {
+        this.nanoClock = nanoClock;
+        this.lastFullPollNanos = nanoClock.getAsLong();
+        this.eventStream = new WalletEventStream(client::subscribeWalletEvents, reconnectTimer, this::applyWalletEvent);
         this.config = config;
         this.client = client;
         this.refreshInterval = refreshInterval;
@@ -173,8 +198,9 @@ public class WalletService implements Service {
         return walletStoreService.persistIfUnsaved().thenCompose(saved -> client.shutdown());
     }
 
-    // The periodic poll runs only while started; the desktop starts it with the MuSig setting, as the wallet UI exists
-    // only then. Until the first probe the state keeps its initial value.
+    // The periodic poll and the wallet event stream run only while started; the desktop starts them with the MuSig
+    // setting, as the wallet UI exists only then. Until the first probe the state keeps its initial value.
+    // The stream fails with WALLET_NOT_OPEN until the wallet opens; the open then opens the stream at once.
     public synchronized void startPolling() {
         if (refreshScheduler != null) {
             return;
@@ -184,13 +210,35 @@ public class WalletService implements Service {
                 .host(this)
                 .runnableName("refreshWallet")
                 .periodically(refreshInterval.toMillis());
+        eventStream.start();
+        // The observer runs under the lock of applyState and takes the lock of the stream. The stream calls this service
+        // only outside its own lock, so the order is always service then stream. Opening the stream does not block, as
+        // MusigdChannel checks a connection without blocking the caller.
+        walletOpenPin = state.addObserver(newState -> {
+            if (newState == State.OPEN) {
+                eventStream.reconnectNowIfDown();
+            }
+        });
     }
 
-    public synchronized void stopPolling() {
-        if (refreshScheduler != null) {
-            refreshScheduler.stop();
+    // The scheduler is cleared first, so a poll in flight sees the stop and triggers no further call. The stop waits
+    // for that poll outside the lock of this service: the poll takes the lock to apply its answers.
+    public void stopPolling() {
+        Scheduler scheduler;
+        Pin pin;
+        synchronized (this) {
+            scheduler = refreshScheduler;
             refreshScheduler = null;
+            pin = walletOpenPin;
+            walletOpenPin = null;
         }
+        if (scheduler != null) {
+            scheduler.stop();
+        }
+        if (pin != null) {
+            pin.unbind();
+        }
+        eventStream.stop();
     }
 
     public ReadOnlyObservable<State> getState() {
@@ -215,7 +263,11 @@ public class WalletService implements Service {
         seedBackupVerified.set(true);
     }
 
-    // The daemon sees new blocks on its own poll, so the balance is polled here, and the transactions and UTXOs follow a
+    // While the wallet event stream delivers events, they carry the balance, the transactions and the UTXOs, and the poll
+    // only asks IsWalletReady, which the stream does not report. A stream can stay open and send nothing (a wedged
+    // server task, a half-open connection), so the poll still runs in full once per FULL_POLL_WHILE_RECEIVING.
+    // Otherwise the poll is the fallback:
+    // the daemon sees new blocks on its own poll, so the balance is polled here, and the transactions and UTXOs follow a
     // changed breakdown (an incoming payment is untrusted pending first, which leaves the spendable balance alone; a
     // reservation for a trade changes the locked part).
     // A failing call re-probes the state, which is how a restarted daemon shows up as LOCKED; while the daemon is
@@ -233,6 +285,12 @@ public class WalletService implements Service {
         if (current != State.OPEN) {
             return;
         }
+        long now = nanoClock.getAsLong();
+        if (eventStream.isReceiving() && now - lastFullPollNanos < FULL_POLL_WHILE_RECEIVING.toNanos()) {
+            pollInFlight = tracked(fetchWalletReport()).handle((response, reportFailure) -> (Void) null);
+            return;
+        }
+        lastFullPollNanos = now;
         Scheduler scheduler = refreshScheduler;
         BalanceBreakdown previousBreakdown = balanceBreakdown.get();
         pollInFlight = fetchBalance().handle((newBalance, throwable) -> {
@@ -364,6 +422,58 @@ public class WalletService implements Service {
             log.warn(message);
             throw new WalletException(WalletException.Reason.WALLET_DIRECTORY_UNCHECKED, message, Optional.empty(), null);
         }
+    }
+
+    /**
+     * Whether the restored wallet got back the keys imported for trade payouts. musigd says false for now: the seed
+     * words do not hold them and no backup carries them yet (ADR-0004 D8, D10), so the unswept payouts of closed trades
+     * are missing and the user must be told.
+     */
+    public record RestoreResult(boolean importedKeysRestored) {
+    }
+
+    /**
+     * Creates and opens the wallet of the seed words on the daemon (RestoreWallet), in place of openOrCreateWallet.
+     * musigd never overwrites a wallet: one which is open or in its wallet directory fails as WALLET_ALREADY_EXISTS. The
+     * words are not logged and not kept: a Java String cannot be cleared, so the caller drops its references.
+     * Success records the wallet and its seed backup as verified, as the user just entered the words.
+     */
+    public CompletableFuture<RestoreResult> restoreWallet(List<String> seedWords, String password) {
+        List<String> words;
+        try {
+            words = WalletSeedWords.parse(String.join(" ", seedWords));
+        } catch (IllegalArgumentException e) {
+            return CompletableFuture.failedFuture(new WalletException(WalletException.Reason.INVALID_REQUEST,
+                    e.getMessage(), Optional.of(e.getMessage()), null));
+        }
+        // Two forms (the user closed one while its restore ran) must not send two restores: the daemon would refuse
+        // the second with WALLET_ALREADY_EXISTS, and the user would see an error for a restore which worked
+        if (!restoreRunning.compareAndSet(false, true)) {
+            return CompletableFuture.failedFuture(new WalletException(WalletException.Reason.RESTORE_IN_PROGRESS,
+                    "Another restore still runs", Optional.empty(), null));
+        }
+        CompletableFuture<RestoreWalletResponse> call;
+        try {
+            call = client.restoreWallet(words, password);
+        } catch (RuntimeException e) {
+            restoreRunning.set(false);
+            throw e;
+        }
+        return call
+                .whenComplete((response, throwable) -> {
+                    restoreRunning.set(false);
+                    if (throwable == null) {
+                        walletStoreService.setWalletExists();
+                        markSeedBackupVerified();
+                        applyState(State.OPEN);
+                        fetchBalance();
+                    } else {
+                        // The daemon may hold a wallet which this install does not know: one that existed before, or
+                        // the restored one if the answer was lost. The probe shows it as LOCKED.
+                        refreshState();
+                    }
+                })
+                .thenApply(response -> new RestoreResult(response.getImportedKeysRestored()));
     }
 
     public CompletableFuture<List<String>> getSeedWords(String password) {
@@ -519,6 +629,29 @@ public class WalletService implements Service {
 
     public CompletableFuture<Coin> requestBalance() {
         return tracked(fetchBalance());
+    }
+
+    // An event states what changed since the previous event of its stream; the first event of a stream sets every flag.
+    // An event without a flag means that only the tip moved, which changes the confirmations of the transactions.
+    private void applyWalletEvent(WalletEvent event) {
+        if (event.hasBalance()) {
+            applyBalance(balanceSequence.incrementAndGet(), event.getBalance());
+        }
+        boolean tipOnly = !event.getBalanceChanged() && !event.getTransactionsChanged() && !event.getUtxosChanged();
+        if (event.getTransactionsChanged() || tipOnly) {
+            requestTransactions();
+        }
+        if (event.getUtxosChanged()) {
+            requestUtxos();
+        }
+    }
+
+    private static Runnable scheduleReconnect(Duration delay, Runnable task) {
+        Scheduler scheduler = Scheduler.run(task)
+                .host(WalletService.class)
+                .runnableName("reconnectWalletEvents")
+                .after(delay.toMillis());
+        return scheduler::stop;
     }
 
     // An answer older than the last applied one is dropped: with the poll and the dashboard both asking, a slow

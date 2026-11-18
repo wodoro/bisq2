@@ -1,0 +1,95 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package bisq.trade.mu_sig.messages.network.mu_sig_data;
+
+import bisq.common.proto.UnresolvableProtobufException;
+import bisq.trade.mu_sig.messages.grpc.PartialSignaturesMessage;
+import com.google.protobuf.ByteString;
+import org.junit.jupiter.api.Test;
+
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+// musigd refuses the seller's partial signatures without swapTxOutputsHash (REQUIRE_SWAP_TX_OUTPUTS_HASH), so the hash
+// must reach the buyer's daemon on every path: the redacted message, its completion, persistence and the request.
+class PartialSignaturesTest {
+    private static final byte[] OUTPUTS_HASH = filled(32, 3);
+
+    @Test
+    void theOutputsHashSurvivesRedactionCompletionPersistenceAndTheRequest() throws UnresolvableProtobufException {
+        PartialSignaturesMessage daemonAnswer = PartialSignaturesMessage.fromProto(sellersDaemonAnswer());
+
+        PartialSignatures redacted = PartialSignatures.from(daemonAnswer, true);
+        assertThat(redacted.getSwapTxInputPartialSignature()).isEmpty();
+        assertThat(redacted.getSwapTxOutputsHash()).hasValueSatisfying(hash -> assertThat(hash).isEqualTo(OUTPUTS_HASH));
+
+        PartialSignatures completed = PartialSignatures.toUnRedacted(redacted, filled(32, 1));
+        PartialSignatures restored = PartialSignatures.fromProto(completed.toProto(false));
+        assertThat(restored).isEqualTo(completed);
+        assertThat(restored.getSwapTxOutputsHash()).hasValueSatisfying(hash -> assertThat(hash).isEqualTo(OUTPUTS_HASH));
+
+        bisq.trade.protobuf.PartialSignaturesMessage request = PartialSignaturesMessage.from(restored).toProto(false);
+        assertThat(request.hasSwapTxOutputsHash()).isTrue();
+        assertThat(request.getSwapTxOutputsHash().toByteArray()).isEqualTo(OUTPUTS_HASH);
+    }
+
+    @Test
+    void theBuyersSignaturesCarryNoOutputsHash() throws UnresolvableProtobufException {
+        PartialSignatures buyers = PartialSignatures.from(PartialSignaturesMessage.fromProto(
+                sellersDaemonAnswer().toBuilder().clearSwapTxOutputsHash().clearSwapTxInputSighash().build()), false);
+
+        assertThat(buyers.getSwapTxOutputsHash()).isEqualTo(Optional.empty());
+        assertThat(PartialSignatures.fromProto(buyers.toProto(false)).getSwapTxOutputsHash()).isEmpty();
+    }
+
+    // The buyer's own signatures after it signed (message E) carry the sighash alone, so the rule is no part of verify()
+    @Test
+    void onlyTheSellersSignaturesMustCarrySighashAndOutputsHash() throws UnresolvableProtobufException {
+        PartialSignatures sellers = PartialSignatures.from(PartialSignaturesMessage.fromProto(sellersDaemonAnswer()), true);
+        PartialSignatures buyersAfterSigning = PartialSignatures.from(PartialSignaturesMessage.fromProto(
+                sellersDaemonAnswer().toBuilder().clearSwapTxOutputsHash().build()), false);
+        PartialSignatures withoutSighash = PartialSignatures.from(PartialSignaturesMessage.fromProto(
+                sellersDaemonAnswer().toBuilder().clearSwapTxInputSighash().build()), true);
+
+        sellers.verifySellersSwapTxHashes();
+        assertThatThrownBy(buyersAfterSigning::verifySellersSwapTxHashes)
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("swapTxOutputsHash");
+        assertThatThrownBy(withoutSighash::verifySellersSwapTxHashes)
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("swapTxInputSighash");
+    }
+
+    static bisq.trade.protobuf.PartialSignaturesMessage sellersDaemonAnswer() {
+        return bisq.trade.protobuf.PartialSignaturesMessage.newBuilder()
+                .setPeersWarningTxBuyerInputPartialSignature(ByteString.copyFrom(filled(32, 1)))
+                .setPeersWarningTxSellerInputPartialSignature(ByteString.copyFrom(filled(32, 1)))
+                .setPeersRedirectTxInputPartialSignature(ByteString.copyFrom(filled(32, 1)))
+                .setPeersClaimTxInputPartialSignature(ByteString.copyFrom(filled(32, 1)))
+                .setSwapTxInputPartialSignature(ByteString.copyFrom(filled(32, 1)))
+                .setSwapTxInputSighash(ByteString.copyFrom(filled(32, 2)))
+                .setSwapTxOutputsHash(ByteString.copyFrom(OUTPUTS_HASH))
+                .build();
+    }
+
+    static byte[] filled(int length, int value) {
+        byte[] bytes = new byte[length];
+        java.util.Arrays.fill(bytes, (byte) value);
+        return bytes;
+    }
+}

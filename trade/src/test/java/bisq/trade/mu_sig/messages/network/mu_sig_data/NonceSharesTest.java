@@ -18,6 +18,7 @@
 package bisq.trade.mu_sig.messages.network.mu_sig_data;
 
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.messages.grpc.DepositPsbt;
 import bisq.trade.mu_sig.messages.grpc.NonceSharesMessage;
 import com.google.protobuf.ByteString;
@@ -57,7 +58,6 @@ class NonceSharesTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
-    // The shape of MockMusigServer.getNonceShares
     @Test
     void anAnswerOfTheDaemonWithAHalfDepositPsbtIsAccepted() throws UnresolvableProtobufException {
         NonceShares nonceShares = NonceShares.from(NonceSharesMessage.fromProto(daemonAnswer(new byte[100])));
@@ -66,17 +66,32 @@ class NonceSharesTest {
     }
 
     private static bisq.trade.protobuf.NonceSharesMessage daemonAnswer(byte[] halfDepositPsbt) {
+        ByteString nonce = ByteString.copyFrom(MuSigTestKeys.pubNonce());
         return bisq.trade.protobuf.NonceSharesMessage.newBuilder()
-                .setWarningTxFeeBumpAddress("tb1qexamplewarning")
-                .setRedirectTxFeeBumpAddress("tb1qexampleredirect")
+                .setWarningTxFeeBumpAddress(MuSigTestKeys.ADDRESS)
+                .setRedirectTxFeeBumpAddress(MuSigTestKeys.ADDRESS)
+                .setClaimTxPayoutAddress(MuSigTestKeys.ADDRESS)
                 .setHalfDepositPsbt(ByteString.copyFrom(halfDepositPsbt))
-                .setSwapTxInputNonceShare(ByteString.copyFrom(new byte[32]))
+                .setSwapTxInputNonceShare(nonce)
+                .setBuyersWarningTxBuyerInputNonceShare(nonce)
+                .setBuyersWarningTxSellerInputNonceShare(nonce)
+                .setSellersWarningTxBuyerInputNonceShare(nonce)
+                .setSellersWarningTxSellerInputNonceShare(nonce)
+                .setBuyersRedirectTxInputNonceShare(nonce)
+                .setSellersRedirectTxInputNonceShare(nonce)
+                .setBuyersClaimTxInputNonceShare(nonce)
+                .setSellersClaimTxInputNonceShare(nonce)
                 .build();
     }
 
-    private static bisq.trade.protobuf.NonceShares withHalfDepositPsbt(byte[] halfDepositPsbt) {
-        return bisq.trade.protobuf.NonceShares.newBuilder()
-                .setHalfDepositPsbt(ByteString.copyFrom(halfDepositPsbt))
-                .build();
+    // A valid peer message with the given half deposit PSBT
+    static bisq.trade.protobuf.NonceShares withHalfDepositPsbt(byte[] halfDepositPsbt) {
+        try {
+            return NonceShares.from(NonceSharesMessage.fromProto(daemonAnswer(new byte[1]))).toProto(false).toBuilder()
+                    .setHalfDepositPsbt(ByteString.copyFrom(halfDepositPsbt))
+                    .build();
+        } catch (UnresolvableProtobufException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

@@ -66,7 +66,8 @@ public final class MuSigCustomPayoutPsbtMessage extends MuSigTradeMessage {
 
         NetworkDataValidation.validateHash(mediationResultHash);
         checkArgument(BitcoinTransactionValidation.isValid(txId), "Invalid Bitcoin transaction ID");
-        MuSigCustomPayoutValidation.validatePsbt(psbt);
+        // The transaction ID binds the message to one transaction, so it must be the PSBT's own (ADR-0006 D2)
+        MuSigCustomPayoutValidation.checkPsbtTxId(psbt, txId);
     }
 
     @Override

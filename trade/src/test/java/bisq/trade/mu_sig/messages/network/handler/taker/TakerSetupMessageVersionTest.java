@@ -114,4 +114,42 @@ class TakerSetupMessageVersionTest {
         when(message.getPartialSignatures()).thenReturn(partialSignatures);
         assertThatCode(() -> handler.verify(message)).doesNotThrowAnyException();
     }
+
+    // The buyer refuses the seller's signatures without the Swap Tx outputs hash at receipt (wire incompatibility 1
+    // of a v2.1.x seller), before its daemon is called or anything is stored
+    @Test
+    void setupMessageDWithoutTheSellersOutputsHashIsRefused() throws Exception {
+        ServiceProvider serviceProvider = mock(ServiceProvider.class);
+        when(serviceProvider.getMuSigTradeService()).thenReturn(mock(MuSigTradeService.class));
+        MuSigTrade trade = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, false);
+        BaseSetupTradeMessage_D_Handler handler = new SetupTradeMessage_D_Handler(serviceProvider, trade);
+        SetupTradeMessage_D message = mock(SetupTradeMessage_D.class);
+        when(message.getProtocolVersion()).thenReturn(MuSigProtocol.VERSION);
+
+        when(message.getPartialSignatures()).thenReturn(sellersSignatures(false));
+        assertThatThrownBy(() -> handler.verify(message))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("swapTxOutputsHash");
+
+        when(message.getPartialSignatures()).thenReturn(sellersSignatures(true));
+        assertThatCode(() -> handler.verify(message)).doesNotThrowAnyException();
+    }
+
+    // The seller's signatures as they arrive: valid scalars, with or without the Swap Tx outputs hash
+    private static PartialSignatures sellersSignatures(boolean withOutputsHash) throws Exception {
+        com.google.protobuf.ByteString scalar = com.google.protobuf.ByteString.copyFrom(new byte[]{
+                1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1});
+        com.google.protobuf.ByteString hash = com.google.protobuf.ByteString.copyFrom(new byte[32]);
+        bisq.trade.protobuf.PartialSignatures.Builder builder = bisq.trade.protobuf.PartialSignatures.newBuilder()
+                .setPeersWarningTxBuyerInputPartialSignature(scalar)
+                .setPeersWarningTxSellerInputPartialSignature(scalar)
+                .setPeersRedirectTxInputPartialSignature(scalar)
+                .setPeersClaimTxInputPartialSignature(scalar)
+                .setSwapTxInputPartialSignature(scalar)
+                .setSwapTxInputSighash(hash);
+        if (withOutputsHash) {
+            builder.setSwapTxOutputsHash(hash);
+        }
+        return PartialSignatures.fromProto(builder.build());
+    }
 }

@@ -24,7 +24,6 @@ import bisq.burningman.BurningmanService;
 import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
 import bisq.chat.ChatService;
 import bisq.common.application.Service;
-import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.contract.ContractService;
 import bisq.identity.IdentityService;
 import bisq.network.NetworkService;
@@ -100,13 +99,13 @@ public class TradeService implements Service, ServiceProvider {
         this.burningmanService = burningmanService;
 
         bisqEasyTradeService = new BisqEasyTradeService(this, appType);
-        muSigTradeService = new MuSigTradeService(MuSigTradeService.Config.from(config.getMuSigConfig()), this, appType);
+        muSigTradeService = new MuSigTradeService(MuSigTradeService.Config.from(config.getMuSigConfig(),
+                persistenceService.getAppDataDirPath()), this, appType);
 
-        // The trade network is the network the daemon reports; an unknown daemon gives mainnet, which has no
+        // The trade network is the network the daemon reports now; an unknown daemon gives mainnet, which has no
         // receiver fixture. Only a regtest daemon can use the regtest fixture.
-        // TODO Read the network again when the daemon reports another one (ADR-0009 D5 GetInfo).
-        BitcoinNetwork bitcoinNetwork = muSigTradeService.getMuSigDaemonInfoProvider().getTradeNetwork();
-        muSigBurningmanSnapshotService = new MuSigBurningmanSnapshotService(burningmanService, bitcoinNetwork);
+        muSigBurningmanSnapshotService = new MuSigBurningmanSnapshotService(burningmanService,
+                muSigTradeService.getMuSigDaemonInfoProvider()::getTradeNetwork);
     }
 
 

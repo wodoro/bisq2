@@ -76,6 +76,20 @@ public class MockWalletService extends WalletService {
     }
 
     @Override
+    public CompletableFuture<RestoreResult> restoreWallet(List<String> seedWords, String password) {
+        try {
+            WalletSeedWords.parse(String.join(" ", seedWords));
+        } catch (IllegalArgumentException e) {
+            return CompletableFuture.failedFuture(new WalletException(WalletException.Reason.INVALID_REQUEST,
+                    e.getMessage(), Optional.of(e.getMessage()), null));
+        }
+        walletExists = true;
+        seedBackupVerified.set(true);
+        applyState(State.OPEN);
+        return CompletableFuture.completedFuture(new RestoreResult(false));
+    }
+
+    @Override
     public void markSeedBackupVerified() {
         seedBackupVerified.set(true);
     }

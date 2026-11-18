@@ -26,15 +26,19 @@ import bisq.trade.mu_sig.messages.network.SetupTradeMessage_C;
 import bisq.trade.mu_sig.messages.network.handler.buyer_as_maker.SetupTradeMessage_C_Handler;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
+import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.trade.protobuf.MusigGrpc;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -74,5 +78,69 @@ class MakerSetupMessageVersionTest {
         when(partialSignatures.getSwapTxInputPartialSignature()).thenReturn(Optional.of(new byte[32]));
         when(message.getPartialSignatures()).thenReturn(partialSignatures);
         assertThatCode(() -> handler.verify(message)).doesNotThrowAnyException();
+    }
+
+    // The buyer refuses the seller's signatures without the Swap Tx outputs hash at receipt (wire incompatibility 1
+    // of a v2.1.x seller), before its daemon is called or anything is stored
+    @Test
+    void setupMessageCWithoutTheSellersOutputsHashIsRefused() throws Exception {
+        ServiceProvider serviceProvider = mock(ServiceProvider.class);
+        when(serviceProvider.getMuSigTradeService()).thenReturn(mock(MuSigTradeService.class));
+        MuSigTrade trade = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.BUY, true);
+        BaseSetupTradeMessage_C_Handler handler = new SetupTradeMessage_C_Handler(serviceProvider, trade);
+        SetupTradeMessage_C message = mock(SetupTradeMessage_C.class);
+        when(message.getProtocolVersion()).thenReturn(MuSigProtocol.VERSION);
+
+        when(message.getPartialSignatures()).thenReturn(sellersSignatures(false));
+        assertThatThrownBy(() -> handler.verify(message))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("swapTxOutputsHash");
+
+        when(message.getPartialSignatures()).thenReturn(sellersSignatures(true));
+        assertThatCode(() -> handler.verify(message)).doesNotThrowAnyException();
+    }
+
+    // The whole handler run: verify refuses before process, so the buyer's daemon gets no call and the trade keeps
+    // its state; the protocol turns the exception into the FSM error event, which ends the trade before the commit point
+    @Test
+    void setupMessageCWithoutTheSellersOutputsHashCallsNoDaemon() throws Exception {
+        ServiceProvider serviceProvider = mock(ServiceProvider.class);
+        MuSigTradeService tradeService = mock(MuSigTradeService.class);
+        MusigGrpc.MusigBlockingStub blockingStub = mock(MusigGrpc.MusigBlockingStub.class);
+        when(tradeService.getMusigBlockingStub()).thenReturn(blockingStub);
+        when(serviceProvider.getMuSigTradeService()).thenReturn(tradeService);
+        MuSigTrade trade = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.BUY, true);
+        MuSigTradeState stateBefore = trade.getTradeState();
+        SetupTradeMessage_C_Handler handler = new SetupTradeMessage_C_Handler(serviceProvider, trade);
+        SetupTradeMessage_C message = mock(SetupTradeMessage_C.class);
+        when(message.getTradeId()).thenReturn(trade.getId());
+        when(message.getSender()).thenReturn(trade.getPeer().getNetworkId());
+        when(message.getProtocolVersion()).thenReturn(MuSigProtocol.VERSION);
+        when(message.getPartialSignatures()).thenReturn(sellersSignatures(false));
+
+        assertThatThrownBy(() -> handler.handle(message))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("swapTxOutputsHash");
+
+        verifyNoInteractions(blockingStub);
+        assertThat(trade.getTradeState()).isEqualTo(stateBefore);
+    }
+
+    // The seller's signatures as they arrive: valid scalars, with or without the Swap Tx outputs hash
+    private static PartialSignatures sellersSignatures(boolean withOutputsHash) throws Exception {
+        com.google.protobuf.ByteString scalar = com.google.protobuf.ByteString.copyFrom(new byte[]{
+                1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1});
+        com.google.protobuf.ByteString hash = com.google.protobuf.ByteString.copyFrom(new byte[32]);
+        bisq.trade.protobuf.PartialSignatures.Builder builder = bisq.trade.protobuf.PartialSignatures.newBuilder()
+                .setPeersWarningTxBuyerInputPartialSignature(scalar)
+                .setPeersWarningTxSellerInputPartialSignature(scalar)
+                .setPeersRedirectTxInputPartialSignature(scalar)
+                .setPeersClaimTxInputPartialSignature(scalar)
+                .setSwapTxInputPartialSignature(scalar)
+                .setSwapTxInputSighash(hash);
+        if (withOutputsHash) {
+            builder.setSwapTxOutputsHash(hash);
+        }
+        return PartialSignatures.fromProto(builder.build());
     }
 }

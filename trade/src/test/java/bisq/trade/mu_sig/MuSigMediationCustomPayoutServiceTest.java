@@ -70,7 +70,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MuSigMediationCustomPayoutServiceTest {
-    private static final String TX_ID = "ab".repeat(32);
+    private static final String TX_ID = MuSigTestPsbts.TX_ID;
     private static final long TRADE_AMOUNT = 100_000;
     // 25% of the trade amount is below the protocol floor, so both deposits are the floor.
     private static final long BUYER_SECURITY_DEPOSIT = MuSigSecurityDeposits.MIN_DEPOSIT_SATS;
@@ -203,7 +203,7 @@ class MuSigMediationCustomPayoutServiceTest {
             throws GeneralSecurityException, UnresolvableProtobufException {
         SigningFixture fixture = createValidSigningFixture();
         fixture.myself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(
-                new byte[]{1, 2, 3},
+                MuSigTestPsbts.psbt(),
                 TX_ID,
                 120_000,
                 80_000));
@@ -215,7 +215,7 @@ class MuSigMediationCustomPayoutServiceTest {
     void givenPeerCustomPayoutAlreadyExists_whenCheckingSigningEligibility_thenStillAllowsSigning()
             throws GeneralSecurityException, UnresolvableProtobufException {
         SigningFixture fixture = createValidSigningFixture();
-        fixture.peer().setPeersCustomPayoutPsbt(new PeerCustomPayoutPsbt(TX_ID, new byte[]{1, 2, 3}));
+        fixture.peer().setPeersCustomPayoutPsbt(new PeerCustomPayoutPsbt(TX_ID, MuSigTestPsbts.psbt()));
 
         assertThat(service.canSignCustomPayout(fixture.trade())).isTrue();
     }
@@ -225,7 +225,7 @@ class MuSigMediationCustomPayoutServiceTest {
             throws GeneralSecurityException, UnresolvableProtobufException {
         MuSigTrade trade = createCustomPayoutSignedTrade();
         trade.getPeer().setPeersCustomPayoutPsbt(
-                new PeerCustomPayoutPsbt(TX_ID, new byte[]{1, 2, 3}));
+                new PeerCustomPayoutPsbt(TX_ID, MuSigTestPsbts.psbt()));
 
         assertThat(service.canFinalizeCustomPayout(trade)).isFalse();
 
@@ -243,7 +243,7 @@ class MuSigMediationCustomPayoutServiceTest {
         assertThat(service.canFinalizeCustomPayout(trade)).isFalse();
 
         trade.getPeer().setPeersCustomPayoutPsbt(
-                new PeerCustomPayoutPsbt(TX_ID, new byte[]{1, 2, 3}));
+                new PeerCustomPayoutPsbt(TX_ID, MuSigTestPsbts.psbt()));
 
         assertThat(service.canFinalizeCustomPayout(trade)).isTrue();
     }
@@ -254,7 +254,7 @@ class MuSigMediationCustomPayoutServiceTest {
         MuSigTrade trade = createCustomPayoutSignedTrade();
         trade.getMyself().setMyCustomPayoutPsbt(createLocalCustomPayoutPsbt(TX_ID));
         trade.getPeer().setPeersCustomPayoutPsbt(
-                new PeerCustomPayoutPsbt("cd".repeat(32), new byte[]{1, 2, 3}));
+                new PeerCustomPayoutPsbt(MuSigTestPsbts.OTHER_TX_ID, MuSigTestPsbts.otherTxPsbt()));
 
         assertThat(service.canFinalizeCustomPayout(trade)).isFalse();
     }
@@ -265,7 +265,7 @@ class MuSigMediationCustomPayoutServiceTest {
         SigningFixture fixture = createValidSigningFixture();
         fixture.myself().setMyCustomPayoutPsbt(createLocalCustomPayoutPsbt(TX_ID));
         fixture.peer().setPeersCustomPayoutPsbt(
-                new PeerCustomPayoutPsbt(TX_ID, new byte[]{1, 2, 3}));
+                new PeerCustomPayoutPsbt(TX_ID, MuSigTestPsbts.psbt()));
 
         assertThat(service.canFinalizeCustomPayout(fixture.trade())).isFalse();
     }
@@ -329,7 +329,7 @@ class MuSigMediationCustomPayoutServiceTest {
                 fixture.myself().getNetworkId(),
                 first.getMediationResultHash(),
                 TX_ID,
-                new byte[]{4, 5, 6});
+                MuSigTestPsbts.psbtOfOtherSigner());
 
         service.addPendingMessage(first);
         service.addPendingMessage(second);
@@ -348,10 +348,10 @@ class MuSigMediationCustomPayoutServiceTest {
 
     private static CustomPayoutPsbt createLocalCustomPayoutPsbt(String txId) {
         return new CustomPayoutPsbt(
-                new byte[]{4, 5, 6},
+                MuSigTestPsbts.psbtOfOtherSigner(),
                 txId,
-                89_900,
-                59_900);
+                119_900,
+                79_900);
     }
 
     private static MuSigCustomPayoutPsbtMessage createMessage(SigningFixture fixture) {
@@ -366,7 +366,7 @@ class MuSigMediationCustomPayoutServiceTest {
                 fixture.myself().getNetworkId(),
                 MuSigMediationResultService.getMediationResultHash(mediationResult),
                 TX_ID,
-                new byte[]{1, 2, 3});
+                MuSigTestPsbts.psbt());
     }
 
     private static MuSigMediationResultRejectionMessage createRejectionMessage(SigningFixture fixture) {

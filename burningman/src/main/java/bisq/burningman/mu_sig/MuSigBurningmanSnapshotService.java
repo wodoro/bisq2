@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /**
  * The one source of burningman receivers for MuSig trades (ADR-0007 D4): oracle-signed
@@ -41,21 +42,32 @@ public class MuSigBurningmanSnapshotService {
             new BurningmanData("2N2x2bA28AsLZZEHss4SjFoyToQV5YYZsJM", 0.1));
 
     private final BurningmanService burningmanService;
-    private final BitcoinNetwork network;
+    // Read on every use: the network is the one the daemon reports now, which can change after a daemon restart
+    private final Supplier<BitcoinNetwork> network;
     private final LongSupplier clock;
 
     public MuSigBurningmanSnapshotService(BurningmanService burningmanService, BitcoinNetwork network) {
+        this(burningmanService, () -> network);
+    }
+
+    public MuSigBurningmanSnapshotService(BurningmanService burningmanService, Supplier<BitcoinNetwork> network) {
         this(burningmanService, network, System::currentTimeMillis);
     }
 
     MuSigBurningmanSnapshotService(BurningmanService burningmanService, BitcoinNetwork network, LongSupplier clock) {
+        this(burningmanService, () -> network, clock);
+    }
+
+    private MuSigBurningmanSnapshotService(BurningmanService burningmanService,
+                                           Supplier<BitcoinNetwork> network,
+                                           LongSupplier clock) {
         this.burningmanService = burningmanService;
         this.network = network;
         this.clock = clock;
     }
 
     public BitcoinNetwork getNetwork() {
-        return network;
+        return network.get();
     }
 
     /**
@@ -76,10 +88,11 @@ public class MuSigBurningmanSnapshotService {
 
     private NavigableMap<Integer, BurningmanSnapshot> findUsableSnapshotsByHeight(int maxHeights) {
         long now = clock.getAsLong();
+        BitcoinNetwork currentNetwork = network.get();
         NavigableMap<Integer, BurningmanSnapshot> usable = BurningmanSnapshots.findNewestUsableSnapshotsByHeight(
-                burningmanService.getCurrentlyAuthorizedBurningmanLists(), network, now, maxHeights);
-        if (usable.isEmpty() && network == BitcoinNetwork.REGTEST) {
-            BurningmanSnapshots.toUsableSnapshot(REGTEST_FIXTURE_HEIGHT, REGTEST_FIXTURE, now, now, network,
+                burningmanService.getCurrentlyAuthorizedBurningmanLists(), currentNetwork, now, maxHeights);
+        if (usable.isEmpty() && currentNetwork == BitcoinNetwork.REGTEST) {
+            BurningmanSnapshots.toUsableSnapshot(REGTEST_FIXTURE_HEIGHT, REGTEST_FIXTURE, now, now, currentNetwork,
                             Optional.empty(), BurningmanSnapshots.MIN_INCLUDED_SHARE_SUM)
                     .ifPresent(snapshot -> usable.put(REGTEST_FIXTURE_HEIGHT, snapshot));
         }

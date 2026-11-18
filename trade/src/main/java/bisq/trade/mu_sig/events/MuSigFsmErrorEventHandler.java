@@ -19,6 +19,7 @@ package bisq.trade.mu_sig.events;
 
 import bisq.common.fsm.FsmErrorEvent;
 import bisq.common.fsm.FsmException;
+import bisq.common.mu_sig.MusigdException;
 import bisq.common.util.ExceptionUtil;
 import bisq.trade.ServiceProvider;
 import bisq.trade.exceptions.TradeProtocolException;
@@ -26,7 +27,12 @@ import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
+import bisq.wallet.musigd.MusigdErrors;
+import com.google.common.base.Throwables;
+import io.grpc.StatusRuntimeException;
 import lombok.extern.slf4j.Slf4j;
+
+import java.util.Optional;
 
 import static bisq.common.util.StringUtils.createUid;
 import static bisq.common.util.StringUtils.truncate;
@@ -36,6 +42,7 @@ import static bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage.MAX_LEN
 @Slf4j
 public final class MuSigFsmErrorEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, FsmErrorEvent> {
     private String errorMessage;
+    private String peerErrorMessage;
     private String errorStackTrace;
     private TradeProtocolFailure tradeProtocolFailure;
 
@@ -51,8 +58,51 @@ public final class MuSigFsmErrorEventHandler extends MuSigTradeEventHandlerAsMes
         } else {
             tradeProtocolFailure = TradeProtocolFailure.UNKNOWN;
         }
-        errorMessage = ExceptionUtil.getRootCauseMessage(fsmException);
+        errorMessage = toErrorMessage(fsmException);
+        peerErrorMessage = toPeerErrorMessage(fsmException);
         errorStackTrace = ExceptionUtil.getSafeStackTraceAsString(fsmException);
+    }
+
+    // The handler does not know which call failed
+    private static final String UNKNOWN_RPC = "A musigd call";
+
+    // A failed musigd call is described by its reason and outcome (ADR-0009 D3). The trade fails whatever the outcome:
+    // retrying a NOT_APPLIED_RETRYABLE step and reconciling a MAYBE_APPLIED one are the FSM rules of WP-12.
+    // Without a detail the outcome is decided as for a call that changes state, the case that assumes more effect.
+    static String toErrorMessage(Throwable throwable) {
+        return findMusigdException(throwable)
+                .map(MusigdException::getMessage)
+                .orElseGet(() -> ExceptionUtil.getRootCauseMessage(throwable));
+    }
+
+    // What the peer gets: reason and outcome of a daemon error, never the daemon's description, which can name local
+    // wallet or host state that a peer could provoke and read
+    static String toPeerErrorMessage(Throwable throwable) {
+        return findMusigdException(throwable)
+                .map(MusigdException::getSummary)
+                .orElseGet(() -> toPeerTextOfLocalFailure(throwable));
+    }
+
+    // The text of a protocol check (Preconditions, a TradeProtocolException) names the refused data, which helps the
+    // peer. Any other failure, such as I/O, persistence or a library's parser, can name paths or host state, so the
+    // peer gets its class name only. The classes are compared exactly: subclasses such as InvalidPathException quote
+    // local values.
+    static String toPeerTextOfLocalFailure(Throwable throwable) {
+        Throwable rootCause = Throwables.getRootCause(throwable);
+        boolean protocolCheck = rootCause.getClass() == IllegalArgumentException.class
+                || rootCause.getClass() == IllegalStateException.class
+                || rootCause instanceof TradeProtocolException;
+        return protocolCheck
+                ? ExceptionUtil.getRootCauseMessage(throwable)
+                : "Local failure: " + rootCause.getClass().getSimpleName();
+    }
+
+    private static Optional<MusigdException> findMusigdException(Throwable throwable) {
+        return Throwables.getCausalChain(throwable).stream()
+                .filter(StatusRuntimeException.class::isInstance)
+                .findFirst()
+                .map(statusException -> MusigdErrors.toMusigdException(UNKNOWN_RPC,
+                        (StatusRuntimeException) statusException, true));
     }
 
     @Override
@@ -69,7 +119,7 @@ public final class MuSigFsmErrorEventHandler extends MuSigTradeEventHandlerAsMes
                 trade.getProtocolVersion(),
                 trade.getMyIdentity().getNetworkId(),
                 trade.getPeer().getNetworkId(),
-                truncate(errorMessage, MAX_LENGTH_ERROR_MESSAGE),
+                truncate(peerErrorMessage, MAX_LENGTH_ERROR_MESSAGE),
                 truncate(errorStackTrace, MAX_LENGTH_STACKTRACE),
                 tradeProtocolFailure));
     }

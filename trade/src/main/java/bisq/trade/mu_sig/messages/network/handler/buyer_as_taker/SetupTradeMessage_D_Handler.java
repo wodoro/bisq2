@@ -36,5 +36,6 @@ public class SetupTradeMessage_D_Handler extends BaseSetupTradeMessage_D_Handler
 
         checkArgument(message.getPartialSignatures().getSwapTxInputPartialSignature().isPresent(),
                 "We are the buyer and expect that the swapTxInputPartialSignature is not redacted (optional is present)");
+        message.getPartialSignatures().verifySellersSwapTxHashes();
     }
 }

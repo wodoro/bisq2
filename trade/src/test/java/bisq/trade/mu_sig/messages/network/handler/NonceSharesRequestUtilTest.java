@@ -22,6 +22,7 @@ import bisq.offer.Direction;
 import bisq.offer.mu_sig.MuSigSecurityDeposits;
 import bisq.offer.mu_sig.MuSigTradeFee;
 import bisq.support.mediation.mu_sig.MuSigMediationPayoutResolver;
+import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.MuSigDepositParams;
 import bisq.trade.mu_sig.MuSigTrade;
@@ -131,9 +132,9 @@ class NonceSharesRequestUtilTest {
 
     private static PubKeyShares pubKeyShares() throws UnresolvableProtobufException {
         return PubKeyShares.fromProto(bisq.trade.protobuf.PubKeyShares.newBuilder()
-                .setBuyerOutputPubKeyShare(ByteString.copyFrom(new byte[33]))
-                .setSellerOutputPubKeyShare(ByteString.copyFrom(new byte[33]))
-                .setMultisigScriptKey(ByteString.copyFrom(new byte[33]))
+                .setBuyerOutputPubKeyShare(ByteString.copyFrom(MuSigTestKeys.point()))
+                .setSellerOutputPubKeyShare(ByteString.copyFrom(MuSigTestKeys.point()))
+                .setMultisigScriptKey(ByteString.copyFrom(MuSigTestKeys.xOnlyKey()))
                 .build());
     }
 }

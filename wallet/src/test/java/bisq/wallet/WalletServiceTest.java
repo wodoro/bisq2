@@ -41,7 +41,7 @@ class WalletServiceTest {
 
     @BeforeEach
     void setUp() {
-        WalletService.Config config = new WalletService.Config(true, "localhost", 50051, true);
+        WalletService.Config config = new WalletService.Config(true, true);
         persistenceService = new PersistenceService(tempDirPath);
         walletService = new MockWalletService(config, persistenceService);
     }

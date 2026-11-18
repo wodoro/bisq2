@@ -19,27 +19,24 @@ package bisq.trade.mu_sig.grpc;
 
 import bisq.common.application.Service;
 import bisq.trade.protobuf.MusigGrpc;
-import io.grpc.Grpc;
-import io.grpc.InsecureChannelCredentials;
-import io.grpc.ManagedChannel;
+import bisq.wallet.musigd.MusigdChannel;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 
 @Slf4j
 public class MusigGrpcClient implements Service {
-    private final String host;
-    private final int port;
-    private ManagedChannel managedChannel;
+    private final Path cookieFile;
+    private MusigdChannel channel;
     @Getter
     private MusigGrpc.MusigBlockingStub blockingStub;
     @Getter
     private MusigGrpc.MusigStub asyncStub;
 
-    public MusigGrpcClient(String host, int port) {
-        this.host = host;
-        this.port = port;
+    public MusigGrpcClient(Path cookieFile) {
+        this.cookieFile = cookieFile;
     }
 
 
@@ -48,15 +45,12 @@ public class MusigGrpcClient implements Service {
     /* --------------------------------------------------------------------- */
 
     public CompletableFuture<Boolean> initialize() {
-        managedChannel = Grpc.newChannelBuilderForAddress(
-                host,
-                port,
-                InsecureChannelCredentials.create()
-        ).build();
+        // Every call carries the cookie's token and goes to 127.0.0.1 only; the stubs follow daemon restarts
+        channel = MusigdChannel.forCookieFile(cookieFile);
 
         try {
-            blockingStub = MusigGrpc.newBlockingStub(managedChannel);
-            asyncStub = MusigGrpc.newStub(managedChannel);
+            blockingStub = MusigGrpc.newBlockingStub(channel);
+            asyncStub = MusigGrpc.newStub(channel);
         } catch (Exception e) {
             log.error("Initializing grpc client failed", e);
             dispose();
@@ -73,9 +67,9 @@ public class MusigGrpcClient implements Service {
     }
 
     private void dispose() {
-        if (managedChannel != null) {
-            managedChannel.shutdown();
-            managedChannel = null;
+        if (channel != null) {
+            channel.shutdown();
+            channel = null;
         }
         blockingStub = null;
         asyncStub = null;
