@@ -88,6 +88,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -627,6 +628,63 @@ class WalletServiceGrpcTest {
         walletService.refreshState().get();
 
         assertFalse(walletService.getWalletSynced().get());
+    }
+
+    // BI-24: musigd forgets its open wallet at a restart, so the report of the old daemon process says nothing about the
+    // new one. The wallet counts as not synced at once and the new daemon is asked (wallet-state.md rule 9)
+    @Test
+    void aNewDaemonInstanceMarksTheWalletNotSyncedUntilTheNewDaemonReports() throws Exception {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.ready = true;
+        walletService.refreshState().get();
+        assertTrue(walletService.getWalletSynced().get());
+        daemon.holdWalletReadyReply = true;
+
+        CompletableFuture<Void> report = walletService.onDaemonInstanceChanged();
+
+        assertFalse(walletService.getWalletSynced().get());
+        awaitHeldWalletReadyReply();
+        daemon.heldWalletReadyReply.onNext(IsWalletReadyResponse.newBuilder()
+                .setOpen(true).setExists(true).setReady(true).build());
+        daemon.heldWalletReadyReply.onCompleted();
+        report.get(5, TimeUnit.SECONDS);
+        assertTrue(walletService.getWalletSynced().get());
+        assertEquals(WalletService.State.OPEN, walletService.getState().get());
+    }
+
+    // An answer of the old daemon process which arrives after the change must not mark the wallet synced again
+    @Test
+    void aReportOfTheOldDaemonInstanceDoesNotMarkTheWalletSynced() throws Exception {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.ready = true;
+        walletService.refreshState().get();
+        daemon.holdWalletReadyReply = true;
+        CompletableFuture<Void> reportOfOldDaemon = walletService.refreshState();
+        awaitHeldWalletReadyReply();
+        StreamObserver<IsWalletReadyResponse> replyOfOldDaemon = daemon.heldWalletReadyReply;
+
+        CompletableFuture<Void> reportOfNewDaemon = walletService.onDaemonInstanceChanged();
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (daemon.heldWalletReadyReply == replyOfOldDaemon && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        StreamObserver<IsWalletReadyResponse> replyOfNewDaemon = daemon.heldWalletReadyReply;
+        assertNotSame(replyOfOldDaemon, replyOfNewDaemon);
+        // The answer of the old daemon process arrives first
+        replyOfOldDaemon.onNext(IsWalletReadyResponse.newBuilder().setOpen(true).setExists(true).setReady(true).build());
+        replyOfOldDaemon.onCompleted();
+        reportOfOldDaemon.get(5, TimeUnit.SECONDS);
+        assertFalse(walletService.getWalletSynced().get());
+
+        // The new daemon process has not opened the wallet
+        replyOfNewDaemon.onNext(IsWalletReadyResponse.newBuilder().setOpen(false).setExists(true).setReady(false).build());
+        replyOfNewDaemon.onCompleted();
+        reportOfNewDaemon.get(5, TimeUnit.SECONDS);
+
+        assertFalse(walletService.getWalletSynced().get());
+        assertEquals(WalletService.State.LOCKED, walletService.getState().get());
     }
 
     @Test

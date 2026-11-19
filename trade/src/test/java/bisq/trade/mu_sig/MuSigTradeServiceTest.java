@@ -31,6 +31,7 @@ import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.application.DevMode;
 import bisq.common.market.Market;
+import bisq.common.mu_sig.MuSigDaemonInfo;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.common.network.AddressByTransportTypeMap;
@@ -538,6 +539,77 @@ class MuSigTradeServiceTest {
             assertThat(storedTrade.getPeersErrorMessage()).isEqualTo("error");
             assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
         }
+    }
+
+    // BI-24: musigd forgets its open wallet at a restart, so the sync report of the old daemon process must not resume a
+    // setup on the new one. The application marks the report as unknown before the resume, and the first report of the
+    // new daemon resumes the setup (wallet-state.md rule 9, step-failures.md rule 16)
+    @Test
+    void aNewDaemonInstanceHoldsTheResumeOfASetupUntilTheNewDaemonReportsTheSync() throws Exception {
+        MuSigTrade storedTrade = createMediatedTrade(true, MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("setup").build());
+            fixture.initialize();
+            fixture.rpc.tradeStatusCalls.set(0);
+            AtomicInteger handlerCalls = new AtomicInteger();
+            fixture.service.setNewDaemonInstanceHandler(() -> {
+                handlerCalls.incrementAndGet();
+                fixture.service.onWalletSyncedChanged(false, true);
+            });
+
+            fixture.service.onDaemonInfoChanged(Optional.of(withInstanceId(fixture, "bb")));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(handlerCalls.get()).isEqualTo(1);
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+
+            fixture.service.onWalletSyncedChanged(true, true);
+
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+        }
+    }
+
+    // The committed trade is compared with the new daemon at once: its steps select no wallet coin
+    @Test
+    void aNewDaemonInstanceResumesACommittedTradeWithoutAWalletReport() throws Exception {
+        MuSigTrade storedTrade = createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit").build());
+            fixture.initialize();
+            fixture.rpc.tradeStatusCalls.set(0);
+            fixture.service.setNewDaemonInstanceHandler(() -> fixture.service.onWalletSyncedChanged(false, true));
+
+            fixture.service.onDaemonInfoChanged(Optional.of(withInstanceId(fixture, "bb")));
+
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+        }
+    }
+
+    // After three silent polls the daemon is unknown and the trade service forgets the instance ID, so a daemon which
+    // answers again counts as new. Its report is asked for again, whether or not it restarted
+    @Test
+    void aDaemonWhichAnswersAgainAfterBeingUnknownGetsAWalletReportAgain() throws Exception {
+        MuSigTrade storedTrade = createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit").build());
+            fixture.initialize();
+            AtomicInteger handlerCalls = new AtomicInteger();
+            fixture.service.setNewDaemonInstanceHandler(handlerCalls::incrementAndGet);
+            MuSigDaemonInfo sameDaemon = fixture.service.getMuSigDaemonInfoProvider().findDaemonInfo().orElseThrow();
+
+            fixture.service.onDaemonInfoChanged(Optional.of(sameDaemon));
+            assertThat(handlerCalls.get()).isZero();
+            fixture.service.onDaemonInfoChanged(Optional.empty());
+            fixture.service.onDaemonInfoChanged(Optional.of(sameDaemon));
+
+            assertThat(handlerCalls.get()).isEqualTo(1);
+        }
+    }
+
+    private static MuSigDaemonInfo withInstanceId(MediationFixture fixture, String instanceId) {
+        MuSigDaemonInfo reported = fixture.service.getMuSigDaemonInfoProvider().findDaemonInfo().orElseThrow();
+        return new MuSigDaemonInfo(reported.getNetwork(), reported.getSupportedProtocolVersions(),
+                reported.isReadyForTrades(), instanceId);
     }
 
     // BI-24: the steps of a committed trade select no wallet coin, so its resume does not wait for the sync

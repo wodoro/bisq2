@@ -139,6 +139,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static bisq.offer.options.OfferOptionUtil.createSaltedAccountPayloadHash;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 
 @Slf4j
 @Getter
@@ -745,13 +746,41 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         }
     }
 
+    // Runs before the trades resume for a new ready daemon instance. musigd forgets its open wallet at a restart, so
+    // the application marks the wallet sync report as unknown with it and asks the new daemon (BI-24). An application
+    // without a wallet service sets none
+    private volatile Runnable newDaemonInstanceHandler = () -> {
+    };
+
+    /**
+     * The handler must pass the reset of the wallet sync report through {@link #onWalletSyncedChanged} before it
+     * returns, so that the resume which follows holds the setups (step-failures.md rule 16).
+     */
+    public void setNewDaemonInstanceHandler(Runnable handler) {
+        newDaemonInstanceHandler = checkNotNull(handler, "handler must not be null");
+    }
+
     // Runs on the thread of the GetInfo poll, and once at registration
     private void onDaemonInfoChanged() {
-        Optional<String> readyInstanceId = muSigDaemonInfoProvider.findDaemonInfo()
+        onDaemonInfoChanged(muSigDaemonInfoProvider.findDaemonInfo());
+    }
+
+    @VisibleForTesting
+    void onDaemonInfoChanged(Optional<MuSigDaemonInfo> daemonInfo) {
+        Optional<String> readyInstanceId = daemonInfo
                 .filter(MuSigDaemonInfo::isReadyForTrades)
                 .map(MuSigDaemonInfo::getInstanceId);
         Optional<String> previous = Optional.ofNullable(readyDaemonInstanceId.getAndSet(readyInstanceId.orElse(null)));
         if (isNewReadyDaemon(previous, readyInstanceId)) {
+            // The daemon was unknown or not ready before, or restarted: in each case the wallet report may come from
+            // another daemon process
+            try {
+                newDaemonInstanceHandler.run();
+            } catch (RuntimeException e) {
+                // Fail closed: without a reset the setups would resume on the report of the old daemon process
+                log.error("The handler of a new musigd instance failed. The setups wait for the next wallet report", e);
+                walletSynced.set(false);
+            }
             resumeTrades(previous.isEmpty() ? "musigd is ready for trades" : "musigd restarted");
         }
     }

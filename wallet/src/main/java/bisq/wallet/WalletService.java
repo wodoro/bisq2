@@ -284,8 +284,9 @@ public class WalletService implements Service {
 
     // True only after an IsWalletReady answer said that the open wallet has completed its sync, or came from an older
     // daemon which does not report it. Unlike getWalletSyncing, an unknown value counts as not synced: a failed call,
-    // leaving OPEN and a direct open set it to false until the next answer. musigd reports the first sync of its
-    // process only (ready never turns false again), so a wallet which falls behind the chain later stays synced here.
+    // leaving OPEN, a direct open and a new daemon instance set it to false until the next answer. musigd reports the
+    // first sync of its process only (ready never turns false again), so a wallet which falls behind the chain later
+    // stays synced here.
     // Steps which fund or sign from the wallet wait for it (BI-24): a wallet which syncs may still count a spent coin.
     public ReadOnlyObservable<Boolean> getWalletSynced() {
         return walletSynced;
@@ -390,6 +391,17 @@ public class WalletService implements Service {
         return Optional.of(recorded ? State.MISSING : State.NOT_SET_UP);
     }
 
+    /**
+     * The application calls it when musigd answers GetInfo with a new instance ID, before the trades resume (BI-24).
+     * musigd forgets its open wallet at a restart, so the last report came from the old daemon process: the wallet
+     * counts as not synced at once, answers to requests sent before are dropped, and the new daemon is asked. The
+     * probe also corrects an OPEN state which the old daemon reported (wallet-state.md rule 9).
+     */
+    public CompletableFuture<Void> onDaemonInstanceChanged() {
+        applyFailedWalletReport(walletReportSequence.incrementAndGet());
+        return refreshState();
+    }
+
     // The poll and the state probe both ask, so an answer older than the last applied one is dropped
     private CompletableFuture<IsWalletReadyResponse> fetchWalletReport() {
         int sequence = walletReportSequence.incrementAndGet();
@@ -405,6 +417,7 @@ public class WalletService implements Service {
                 });
     }
 
+    // Also the reset at a new daemon instance: an unknown report counts as not synced
     private synchronized void applyFailedWalletReport(int sequence) {
         if (sequence > appliedWalletReportSequence) {
             appliedWalletReportSequence = sequence;

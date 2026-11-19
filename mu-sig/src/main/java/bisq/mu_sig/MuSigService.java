@@ -421,6 +421,14 @@ public class MuSigService extends LifecycleService {
     }
 
     /**
+     * Runs on the thread of the GetInfo poll when musigd reports a new ready instance, before the trades resume. The
+     * application resets the wallet sync report with it, as musigd forgets its open wallet at a restart (BI-24).
+     */
+    public void setNewDaemonInstanceHandler(Runnable handler) {
+        muSigTradeService.setNewDaemonInstanceHandler(handler);
+    }
+
+    /**
      * Trades without dispute agents and test network addresses are allowed only in dev mode with a daemon on a test
      * network (ADR-0008 D5).
      */

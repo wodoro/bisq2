@@ -316,6 +316,8 @@ public class DesktopApplicationService extends JavaSeApplicationService {
                                 walletSyncedPin = walletService.getWalletSynced().addObserver(synced ->
                                         muSigService.onWalletSyncedChanged(Boolean.TRUE.equals(synced),
                                                 walletService.getState().get() == WalletService.State.OPEN));
+                                // The report of the old daemon process says nothing about a restarted one (BI-24)
+                                muSigService.setNewDaemonInstanceHandler(walletService::onDaemonInstanceChanged);
                                 return initialized;
                             });
                         })
