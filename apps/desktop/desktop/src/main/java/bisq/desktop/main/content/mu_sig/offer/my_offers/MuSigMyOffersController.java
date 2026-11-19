@@ -31,6 +31,7 @@ import bisq.desktop.common.view.Navigation;
 import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.main.content.mu_sig.offer.MuSigOfferListItem;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.MuSigCreateOfferController;
+import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.MuSigCreateOfferMarketCheck;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.i18n.Res;
 import bisq.identity.IdentityService;
@@ -155,6 +156,11 @@ public class MuSigMyOffersController implements Controller {
         Market market = model.getMuSigMarket() != null
                 ? model.getMuSigMarket()
                 : MarketRepository.getDefaultBtcFiatMarket();
+        Optional<String> warning = MuSigCreateOfferMarketCheck.findWarning(market, marketPriceService::hasMarketPrice);
+        if (warning.isPresent()) {
+            new Popup().warning(warning.get()).show();
+            return;
+        }
         Navigation.navigateTo(NavigationTarget.MU_SIG_CREATE_OFFER,
                 new MuSigCreateOfferController.InitData(market));
     }

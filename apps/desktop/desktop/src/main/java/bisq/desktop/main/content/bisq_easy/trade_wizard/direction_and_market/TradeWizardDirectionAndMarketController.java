@@ -35,6 +35,7 @@ import bisq.user.identity.UserIdentity;
 import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfile;
 import bisq.user.reputation.ReputationService;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.scene.input.KeyEvent;
 import lombok.Getter;
@@ -42,6 +43,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
+import javax.annotation.Nullable;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -101,15 +104,6 @@ public class TradeWizardDirectionAndMarketController implements Controller {
         applyShowReputationInfo();
 
         model.getSearchText().set("");
-        if (model.getSelectedMarket().get() == null) {
-            // Use selected public channel or if private channel is selected we use any of the public channels for
-            // setting the default market
-            Optional.ofNullable(bisqEasyOfferbookSelectionService.getSelectedChannel().get())
-                    .filter(channel -> channel instanceof BisqEasyOfferbookChannel)
-                    .map(channel -> (BisqEasyOfferbookChannel) channel)
-                    .map(BisqEasyOfferbookChannel::getMarket)
-                    .ifPresent(market -> model.getSelectedMarket().set(market));
-        }
 
         model.getListItems().setAll(MarketRepository.getAllFiatMarkets().stream()
                 .filter(market -> marketPriceService.getMarketPriceByCurrencyMap().containsKey(market))
@@ -126,13 +120,29 @@ public class TradeWizardDirectionAndMarketController implements Controller {
                             .map(ChatMessage::getAuthorUserProfileId)
                             .distinct()
                             .count();
-                    TradeWizardDirectionAndMarketView.ListItem item = new TradeWizardDirectionAndMarketView.ListItem(market, numOffersInChannel, numUsersInChannel);
-                    if (market.equals(model.getSelectedMarket().get())) {
-                        model.getSelectedMarketListItem().set(item);
-                    }
-                    return item;
+                    return new TradeWizardDirectionAndMarketView.ListItem(market, numOffersInChannel, numUsersInChannel);
                 })
                 .collect(Collectors.toList()));
+
+        // Only a market with a market price can be selected, as the offer needs it (#4271). The selected channel is
+        // not changed here, as the user may be in a private channel.
+        Optional<Market> selectedChannelMarket = Optional.ofNullable(bisqEasyOfferbookSelectionService.getSelectedChannel().get())
+                .filter(channel -> channel instanceof BisqEasyOfferbookChannel)
+                .map(channel -> ((BisqEasyOfferbookChannel) channel).getMarket());
+        Optional<Market> defaultChannelMarket = bisqEasyOfferbookChannelService.getDefaultChannel()
+                .map(BisqEasyOfferbookChannel::getMarket);
+        List<Market> pricedMarkets = model.getListItems().stream()
+                .map(TradeWizardDirectionAndMarketView.ListItem::getMarket)
+                .toList();
+        findMarketToSelect(pricedMarkets, selectedChannelMarket, defaultChannelMarket)
+                .flatMap(market -> model.getListItems().stream()
+                        .filter(item -> item.getMarket().equals(market))
+                        .findAny())
+                .ifPresentOrElse(item -> {
+                            model.getSelectedMarketListItem().set(item);
+                            model.getSelectedMarket().set(item.getMarket());
+                        },
+                        () -> log.error("No market with a market price found to select."));
 
         searchTextPin = EasyBind.subscribe(model.getSearchText(), searchText -> {
             if (searchText == null || searchText.isEmpty()) {
@@ -179,7 +189,7 @@ public class TradeWizardDirectionAndMarketController implements Controller {
         closeAndNavigateToHandler.accept(NavigationTarget.BUILD_REPUTATION);
     }
 
-    void onMarketListItemClicked(TradeWizardDirectionAndMarketView.ListItem item) {
+    void onMarketListItemClicked(@Nullable TradeWizardDirectionAndMarketView.ListItem item) {
         if (item == null || item.equals(model.getSelectedMarketListItem().get())) {
             return;
         }
@@ -226,5 +236,15 @@ public class TradeWizardDirectionAndMarketController implements Controller {
     private void showReputationInfoOverlay() {
         navigationButtonsVisibleHandler.accept(false);
         model.getShowReputationInfo().set(true);
+    }
+
+    // The market of the selected public channel, else of the default channel, else the first priced market
+    @VisibleForTesting
+    static Optional<Market> findMarketToSelect(List<Market> pricedMarkets,
+                                               Optional<Market> selectedChannelMarket,
+                                               Optional<Market> defaultChannelMarket) {
+        return selectedChannelMarket.filter(pricedMarkets::contains)
+                .or(() -> defaultChannelMarket.filter(pricedMarkets::contains))
+                .or(() -> pricedMarkets.stream().findFirst());
     }
 }

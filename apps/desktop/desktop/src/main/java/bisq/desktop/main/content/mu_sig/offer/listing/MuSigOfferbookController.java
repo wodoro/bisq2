@@ -38,6 +38,7 @@ import bisq.desktop.common.view.Navigation;
 import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.main.content.mu_sig.offer.MuSigOfferListItem;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.MuSigCreateOfferController;
+import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.MuSigCreateOfferMarketCheck;
 import bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsController;
 import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.MuSigTakeOfferController;
 import bisq.desktop.navigation.NavigationTarget;
@@ -66,8 +67,6 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
-
-import static com.google.common.base.Preconditions.checkArgument;
 
 @Slf4j
 public class MuSigOfferbookController implements Controller {
@@ -291,8 +290,13 @@ public class MuSigOfferbookController implements Controller {
 
     void onCreateOffer() {
         MuSigMarketItem marketItem = model.getSelectedMarketItem().get();
-        checkArgument(marketItem != null, "No selected market item");
-        Navigation.navigateTo(NavigationTarget.MU_SIG_CREATE_OFFER, new MuSigCreateOfferController.InitData(marketItem.getMarket()));
+        Market market = marketItem != null ? marketItem.getMarket() : null;
+        Optional<String> warning = MuSigCreateOfferMarketCheck.findWarning(market, marketPriceService::hasMarketPrice);
+        if (warning.isPresent()) {
+            new Popup().warning(warning.get()).show();
+            return;
+        }
+        Navigation.navigateTo(NavigationTarget.MU_SIG_CREATE_OFFER, new MuSigCreateOfferController.InitData(market));
     }
 
 
