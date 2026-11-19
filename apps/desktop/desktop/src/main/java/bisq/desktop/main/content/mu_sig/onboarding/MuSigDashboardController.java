@@ -17,11 +17,8 @@
 
 package bisq.desktop.main.content.mu_sig.onboarding;
 
-import bisq.common.observable.Pin;
-import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.Navigation;
-import bisq.desktop.main.content.mu_sig.onboarding.top_panel.MuSigDashboardTopPanel;
 import bisq.desktop.navigation.NavigationTarget;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -30,12 +27,10 @@ import lombok.extern.slf4j.Slf4j;
 public class MuSigDashboardController implements Controller {
     @Getter
     private final MuSigDashboardView view;
-    private Pin cookieChangedPin;
 
-    public MuSigDashboardController(ServiceProvider serviceProvider) {
-        MuSigDashboardTopPanel muSigDashboardTopPanel = new MuSigDashboardTopPanel(serviceProvider);
+    public MuSigDashboardController() {
         MuSigDashboardModel model = new MuSigDashboardModel();
-        view = new MuSigDashboardView(model, this, muSigDashboardTopPanel.getViewRoot());
+        view = new MuSigDashboardView(model, this);
     }
 
     @Override

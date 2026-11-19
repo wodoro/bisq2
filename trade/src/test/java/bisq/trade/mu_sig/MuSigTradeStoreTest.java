@@ -20,8 +20,11 @@ package bisq.trade.mu_sig;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.contract.protobuf.Contract;
 import bisq.contract.protobuf.TwoPartyContract;
+import bisq.network.identity.NetworkId;
 import bisq.offer.Direction;
+import bisq.security.pow.ProofOfWork;
 import bisq.trade.protobuf.Trade;
+import bisq.user.profile.UserProfile;
 import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.Test;
 
@@ -136,5 +139,70 @@ class MuSigTradeStoreTest {
         MuSigTradeStore store = MuSigTradeStore.fromProto(proto);
 
         assertThat(store.getTradeById()).containsOnlyKeys(readable.getId());
+    }
+
+    // BU-43: a closed trade stays in the history across a write, and its ID stays known
+    @Test
+    void aClosedTradeIsKeptAcrossAWrite() throws UnresolvableProtobufException {
+        MuSigTrade trade = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, true);
+        MuSigTradeStore store = new MuSigTradeStore();
+        store.addTrade(trade);
+        store.addClosedTrade(closedTrade(trade));
+        store.removeTrade(trade.getId());
+
+        MuSigTradeStore restored = MuSigTradeStore.fromProto(store.toProto(false));
+
+        assertThat(restored.getClosedTrades()).singleElement()
+                .satisfies(closedTrade -> {
+                    assertThat(closedTrade.trade().getId()).isEqualTo(trade.getId());
+                    assertThat(closedTrade.peerUserProfile().getNickName()).isEqualTo("peer");
+                });
+        assertThat(restored.findOpenTrade(trade.getId())).isEmpty();
+        assertThat(restored.wasTradeIdUsed(trade.getId())).isTrue();
+        assertThat(restored.getClone().getClosedTrades()).hasSize(1);
+    }
+
+    // A write between the two steps of the close stores the trade as open and as closed; the next start keeps it
+    // closed only, so it gets no protocol
+    @Test
+    void anOpenCopyOfAClosedTradeIsDroppedAtTheStart() throws UnresolvableProtobufException {
+        MuSigTrade closed = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, true);
+        MuSigTrade open = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.BUY, true);
+        MuSigTradeStore store = new MuSigTradeStore();
+        store.addTrade(closed);
+        store.addTrade(open);
+        store.addClosedTrade(closedTrade(closed));
+
+        MuSigTradeStore pruned = MuSigTradeStore.fromProto(store.toProto(false)).withoutOpenCopiesOfClosedTrades();
+
+        assertThat(pruned.findOpenTrade(closed.getId())).isEmpty();
+        assertThat(pruned.findOpenTrade(open.getId())).isPresent();
+        assertThat(pruned.getClosedTrades()).hasSize(1);
+        assertThat(pruned.wasTradeIdUsed(closed.getId())).isTrue();
+    }
+
+    @Test
+    void anUnreadableClosedTradeIsSkippedAndTheOthersLoad() throws UnresolvableProtobufException {
+        MuSigTrade trade = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, true);
+        bisq.trade.protobuf.MuSigTradeStore proto = bisq.trade.protobuf.MuSigTradeStore.newBuilder()
+                .addClosedTrades(closedTrade(trade).toProto(false))
+                .addClosedTrades(bisq.trade.protobuf.MuSigClosedTrade.getDefaultInstance())
+                .build();
+
+        MuSigTradeStore store = MuSigTradeStore.fromProto(proto);
+
+        assertThat(store.getClosedTrades()).singleElement()
+                .satisfies(closedTrade -> assertThat(closedTrade.trade().getId()).isEqualTo(trade.getId()));
+    }
+
+    private static MuSigClosedTrade closedTrade(MuSigTrade trade) {
+        return new MuSigClosedTrade(trade,
+                userProfile(trade.getMyself().getNetworkId(), "me"),
+                userProfile(trade.getPeer().getNetworkId(), "peer"));
+    }
+
+    private static UserProfile userProfile(NetworkId networkId, String nickname) {
+        ProofOfWork proofOfWork = new ProofOfWork(networkId.getPubKey().getHash(), 0, null, 1.0, new byte[72], 0);
+        return new UserProfile(1, nickname, proofOfWork, 0, networkId, "", "", "1.0.0");
     }
 }

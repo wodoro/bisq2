@@ -32,6 +32,7 @@ import bisq.desktop.common.threading.UIScheduler;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.components.overlay.Popup;
+import bisq.desktop.main.content.mu_sig.MuSigSecurityDepositDisplay;
 import bisq.desktop.main.content.mu_sig.MuSigTradeFeeDisplay;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigPriceInput;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigReviewDataDisplay;
@@ -39,7 +40,6 @@ import bisq.desktop.navigation.NavigationTarget;
 import bisq.i18n.Res;
 import bisq.mu_sig.MuSigService;
 import bisq.offer.Direction;
-import bisq.offer.amount.OfferAmountFormatter;
 import bisq.offer.amount.OfferAmountUtil;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigTakerFunding;
@@ -587,7 +587,6 @@ public class MuSigTakeOfferReviewController implements Controller {
         muSigReviewDataDisplay.setPriceDescription(Res.get("muSig.offer.taker.review.price.price").toUpperCase());
         muSigReviewDataDisplay.setPrice(model.getPrice());
         muSigReviewDataDisplay.setPriceCode(model.getPriceCode());
-        muSigReviewDataDisplay.setIsCryptoMarket(model.getMuSigOffer().getMarket().isCrypto());
     }
 
     @Override
@@ -719,7 +718,7 @@ public class MuSigTakeOfferReviewController implements Controller {
                         takersBaseSideAmount,
                         takersQuoteSideAmount,
                         securityDeposit)
-                .map(OfferAmountFormatter::formatDepositAmountAsBTC)
+                .map(MuSigSecurityDepositDisplay::formatAmount)
                 .orElseGet(() -> Res.get("data.na"));
     }
 }

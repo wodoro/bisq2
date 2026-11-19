@@ -94,6 +94,19 @@ class MuSigOfferServiceTest {
         assertThat(myOffersService.getActivatedOffers()).contains(newOffer);
     }
 
+    // The offer is in My offers then, so the create review must take the failure as a failed broadcast, not as a
+    // refused publish which the user may try again
+    @Test
+    void aBroadcastWhichThrowsAfterTheOfferWasAddedFailsTheFuture() {
+        MuSigOffer newOffer = offer("new-offer");
+        when(offerbookService.publishToNetwork(newOffer)).thenThrow(new IllegalStateException("not connected"));
+
+        CompletableFuture<BroadcastResult> publish = service.publishAndAddOffer(newOffer, () -> true);
+
+        assertThat(publish).isCompletedExceptionally();
+        assertThat(myOffersService.getActivatedOffers()).contains(newOffer);
+    }
+
     @Test
     void anOfferPublishedWhileNewTradesAreAllowedStaysOnTheNetwork() {
         MuSigOffer newOffer = offer("new-offer");

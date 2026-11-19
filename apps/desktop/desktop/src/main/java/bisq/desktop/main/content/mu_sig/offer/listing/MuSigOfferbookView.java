@@ -73,6 +73,7 @@ import java.util.Map;
 
 @Slf4j
 public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, MuSigOfferbookController> {
+    static final String TAKE_OFFER_BUTTON_STYLE_CLASS = "mu-sig-offerbook-offerlist-take-offer-button";
     private static final double HEADER_HEIGHT = 61;
     private static final double LIST_CELL_HEIGHT = 53;
     private static final double MARKET_LIST_WIDTH = 210;
@@ -105,7 +106,8 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
             favouritesRemoveFilterDefaultIcon, favouritesRemoveFilterActiveIcon;
     private Subscription selectedMarketItemPin, marketListViewSelectionPin, favouritesListViewNeedsHeightUpdatePin,
             favouritesListViewSelectionPin, selectedMarketFilterPin, selectedMarketSortTypePin, shouldShowAppliedFiltersPin,
-            selectedOffersFilterPin, activeMarketPaymentsCountPin, selectedMarketTypePin, selectedMuSigOfferPin;
+            selectedOffersFilterPin, activeMarketPaymentsCountPin, selectedMarketTypePin, selectedMuSigOfferPin,
+            offersPlaceholderTextPin;
 
     public MuSigOfferbookView(MuSigOfferbookModel model, MuSigOfferbookController controller) {
         super(new VBox(), model, controller);
@@ -217,6 +219,7 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
         });
 
         selectedMuSigOfferPin = EasyBind.subscribe(model.getSelectedMuSigOfferListItem(), this::trySelectingMuSigOfferListItem);
+        offersPlaceholderTextPin = EasyBind.subscribe(model.getOffersPlaceholderText(), this::updateOffersPlaceholder);
 
         sortByMostOffers.setOnAction(e -> controller.onSortMarkets(MuSigMarketSortType.NUM_OFFERS));
         sortByNameAZ.setOnAction(e -> controller.onSortMarkets(MuSigMarketSortType.ASC));
@@ -281,6 +284,7 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
         activeMarketPaymentsCountPin.unsubscribe();
         selectedMarketTypePin.unsubscribe();
         selectedMuSigOfferPin.unsubscribe();
+        offersPlaceholderTextPin.unsubscribe();
 
         sortByMostOffers.setOnAction(null);
         sortByNameAZ.setOnAction(null);
@@ -570,7 +574,7 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
                 takeOfferButton.setMinWidth(PREF_WIDTH);
                 takeOfferButton.setPrefWidth(PREF_WIDTH);
                 takeOfferButton.setMaxWidth(PREF_WIDTH);
-                takeOfferButton.getStyleClass().add("mu-sig-offerbook-offerlist-take-offer-button");
+                takeOfferButton.getStyleClass().add(TAKE_OFFER_BUTTON_STYLE_CLASS);
                 takeOfferButton.setMinHeight(PREF_HEIGHT);
                 takeOfferButton.setPrefHeight(PREF_HEIGHT);
                 takeOfferButton.setMaxHeight(PREF_HEIGHT);
@@ -996,6 +1000,17 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
         paymentsFilterMenu.clearMenuItems();
     }
 
+    // null restores the default placeholder of the table
+    private void updateOffersPlaceholder(String text) {
+        if (text == null || text.isEmpty()) {
+            muSigOfferListView.getTableView().setPlaceholder(null);
+        } else {
+            Label placeholder = new Label(text);
+            placeholder.setWrapText(true);
+            muSigOfferListView.getTableView().setPlaceholder(placeholder);
+        }
+    }
+
     private void trySelectingMuSigOfferListItem(MuSigOfferListItem muSigOfferListItem) {
         if (muSigOfferListItem != null) {
             Direction displayDirection = muSigOfferListItem.getDisplayDirection();
@@ -1016,5 +1031,10 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
 
     Button createOfferAction() {
         return createOfferButton;
+    }
+
+    // The take buttons live in recycled table cells; a harness finds them in this node by their style class
+    Node offerTable() {
+        return muSigOfferListView.getTableView();
     }
 }

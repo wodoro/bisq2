@@ -29,7 +29,7 @@ run before a trade starts.
    fees of the smallest and the largest amount), the take review the taker's fee, the offer details the maker's fee for
    an own offer and the taker's fee for any other offer (from the Bitcoin side of the offer, a range for a range offer),
    and the trade details the trader's own fee. An amount without a valid fee, or an offer without a Bitcoin side, shows
-   N/A.
+   N/A. A fee of 0 shows as "No fee", and a range whose two fees are equal shows one fee.
 
 ## Assumptions and residuals
 

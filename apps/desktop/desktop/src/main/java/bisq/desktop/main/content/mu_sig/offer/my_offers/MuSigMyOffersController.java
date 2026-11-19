@@ -90,14 +90,20 @@ public class MuSigMyOffersController implements Controller {
                     if (isMyOffer) {
                         String offerId = muSigOffer.getId();
                         if (!model.getMuSigMyOffersIds().contains(offerId)) {
-                            model.getMuSigMyOffersListItems().add(new MuSigOfferListItem(muSigOffer,
-                                    marketPriceService,
-                                    userProfileService,
-                                    identityService,
-                                    reputationService,
-                                    accountService));
-                            model.getMuSigMyOffersIds().add(offerId);
-                            updateFilteredMuSigMyOffersListItems();
+                            // The own profile is known, so an item is only missing in a broken state
+                            MuSigOfferListItem.create(muSigOffer,
+                                            marketPriceService,
+                                            userProfileService,
+                                            identityService,
+                                            reputationService,
+                                            accountService)
+                                    .ifPresentOrElse(item -> {
+                                                model.getMuSigMyOffersListItems().add(item);
+                                                model.getMuSigMyOffersIds().add(offerId);
+                                                updateFilteredMuSigMyOffersListItems();
+                                            },
+                                            () -> log.warn("My offer {} is not listed: the profile of its maker, "
+                                                    + "one of my profiles, is not known", muSigOffer.getShortId()));
                         }
                     }
                 });

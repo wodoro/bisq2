@@ -57,6 +57,7 @@ import bisq.trade.mu_sig.MuSigTradeAlert;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.wallet.WalletService;
+import com.google.common.annotations.VisibleForTesting;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
@@ -606,16 +607,23 @@ public class MuSigTradeStateController implements Controller {
         return "muSig.trade.pending.alert." + alert.name();
     }
 
-    // A trade alert comes first; otherwise an open trade tells that the wallet still syncs (BI-24)
     private void updateAlertBanner() {
         MuSigTrade trade = model.getTrade().get();
         boolean tradeOpen = trade != null && trade.getTradeState() != null && !trade.getTradeState().isFinalState();
-        Optional<String> text = tradeAlert.map(alert -> Res.get(alertTextKey(alert)))
-                .or(() -> tradeOpen && walletSyncing
-                        ? Optional.of(Res.get("muSig.trade.pending.walletSyncing"))
-                        : Optional.empty());
+        Optional<String> text = alertBannerTextKey(tradeAlert, tradeOpen, walletSyncing).map(Res::get);
         model.getShowTradeAlert().set(text.isPresent());
         model.getTradeAlertText().set(text.orElse(null));
+    }
+
+    // A trade alert comes first; otherwise an open trade tells that the wallet still syncs (BI-24)
+    @VisibleForTesting
+    static Optional<String> alertBannerTextKey(Optional<MuSigTradeAlert> tradeAlert,
+                                               boolean tradeOpen,
+                                               boolean walletSyncing) {
+        return tradeAlert.map(MuSigTradeStateController::alertTextKey)
+                .or(() -> tradeOpen && walletSyncing
+                        ? Optional.of("muSig.trade.pending.walletSyncing")
+                        : Optional.empty());
     }
 
     private void removeChannelRelatedBindings() {

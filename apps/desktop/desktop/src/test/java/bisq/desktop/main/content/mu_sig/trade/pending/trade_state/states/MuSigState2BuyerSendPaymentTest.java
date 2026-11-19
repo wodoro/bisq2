@@ -1,0 +1,188 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+package bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states;
+
+import bisq.account.accounts.AccountPayload;
+import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
+import bisq.desktop.main.content.mu_sig.MuSigDesktopTestTrades;
+import bisq.desktop.testutil.JavaFxToolkitExtension;
+import bisq.desktop.testutil.ViewSnapshots;
+import javafx.scene.layout.StackPane;
+import javafx.stage.Stage;
+import bisq.i18n.Res;
+import bisq.trade.mu_sig.MuSigDepositTxStatus;
+import bisq.trade.mu_sig.MuSigTrade;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+// BU-42: the buyer confirms the payment only after a question, and only while the deposit is confirmed
+@ExtendWith(JavaFxToolkitExtension.class)
+@ResourceLock(value = "Transitions.settingsService", mode = ResourceAccessMode.READ_WRITE)
+class MuSigState2BuyerSendPaymentTest {
+    private static final String DEPOSIT_TX_ID = "a".repeat(64);
+
+    private MuSigTradeStepTestSupport support;
+    private MuSigTrade trade;
+
+    @BeforeEach
+    void setUp() {
+        JavaFxToolkitExtension.runOnFxThread(() -> support = new MuSigTradeStepTestSupport());
+        trade = MuSigDesktopTestTrades.takersTrade("buyer-step-offer");
+        trade.setDepositTxStatus(new MuSigDepositTxStatus(DEPOSIT_TX_ID, 1, 100));
+    }
+
+    @AfterEach
+    void tearDown() {
+        JavaFxToolkitExtension.runOnFxThread(() -> support.close());
+    }
+
+    @Test
+    void noOnTheQuestionDoesNotSendThePayment() throws Exception {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState2BuyerSendPayment.Controller controller = activatedController();
+            controller.onConfirmFiatSent();
+            assertThat(support.popupTexts()).contains(question(controller));
+        });
+        support.firePopupButton(Res.get("confirmation.no"));
+
+        verify(support.muSigTradeService, never()).paymentInitiated(any());
+    }
+
+    @Test
+    void yesSendsThePaymentOnce() throws Exception {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            activatedController().onConfirmFiatSent();
+        });
+        support.firePopupButton(Res.get("confirmation.yes"));
+
+        verify(support.muSigTradeService, times(1)).paymentInitiated(trade);
+    }
+
+    // The banner already says not to pay; the question would only lead into the refusal of the domain
+    @Test
+    void aReorgedDepositShowsTheReasonInsteadOfTheQuestion() throws Exception {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+        trade.setDepositTxStatus(new MuSigDepositTxStatus(DEPOSIT_TX_ID, 0, 100));
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState2BuyerSendPayment.Controller controller = activatedController();
+            controller.onConfirmFiatSent();
+
+            assertThat(support.popupTexts())
+                    .contains(Res.get("muSig.trade.state.phase2a.depositReorged.popup.warning"))
+                    .doesNotContain(question(controller));
+        });
+        // After the show animation
+        JavaFxToolkitExtension.runOnFxThread(() -> ViewSnapshots.writePopupIfRequested(support.popupScene(),
+                "trade-payment-step-deposit-reorged-popup"));
+        support.firePopupButton(Res.get("action.close"));
+
+        verify(support.muSigTradeService, never()).paymentInitiated(any());
+    }
+
+    // Without the seller's account data the buyer does not know where to pay
+    @Test
+    void aMissingPeerAccountDisablesTheConfirmation() {
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState2BuyerSendPayment.Controller controller = shownController();
+
+            assertThat(controller.model.getConfirmFiatSentButtonDisabled().get()).isTrue();
+            assertThat(controller.model.getSellersAccountData()).isEqualTo(Res.get("data.na"));
+            // The buyer is told why the step is blocked and what to do
+            assertThat(controller.model.getAccountDataMissingValidator().getIsInvalid()).isTrue();
+            assertThat(controller.getView().confirmFiatSentButton().isDisabled()).isTrue();
+            assertThat(controller.getView().sellersAccountData().getIconButton().isVisible()).isFalse();
+            ViewSnapshots.writeIfRequested(controller.getView().getRoot().getScene(),
+                    "trade-payment-step-seller-account-missing");
+        });
+    }
+
+    @Test
+    void aMissingPeerAccountRefusesTheHandlerEvenWhenItIsCalled() throws Exception {
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState2BuyerSendPayment.Controller controller = activatedController();
+            controller.onConfirmFiatSent();
+
+            assertThat(support.numPopups()).isZero();
+        });
+
+        verify(support.muSigTradeService, never()).paymentInitiated(any());
+    }
+
+    @Test
+    void aKnownPeerAccountAllowsTheConfirmation() {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState2BuyerSendPayment.Controller controller = shownController();
+
+            assertThat(controller.model.getAccountDataMissingValidator().getIsInvalid()).isFalse();
+            assertThat(controller.getView().confirmFiatSentButton().isDisabled()).isFalse();
+            assertThat(controller.getView().sellersAccountData().getIconButton().isVisible()).isTrue();
+        });
+    }
+
+    // The view is added to a shown window, which activates the controller
+    private MuSigState2BuyerSendPayment.Controller shownController() {
+        MuSigState2BuyerSendPayment.Controller controller = new MuSigState2BuyerSendPayment(support.serviceProvider,
+                trade, channel()).getController();
+        Stage stage = ViewSnapshots.show(new StackPane(), "bisq-content-bg", 900, 520);
+        ((StackPane) stage.getScene().getRoot()).getChildren().add(controller.getView().getRoot());
+        ViewSnapshots.layout(stage.getScene());
+        return controller;
+    }
+
+    private static String question(MuSigState2BuyerSendPayment.Controller controller) {
+        return Res.get("muSig.trade.state.phase2a.confirmPaymentSent.popup", controller.model.getFormattedNonBtcAmount());
+    }
+
+    private MuSigState2BuyerSendPayment.Controller activatedController() {
+        MuSigState2BuyerSendPayment.Controller controller = new MuSigState2BuyerSendPayment(support.serviceProvider,
+                trade, channel()).getController();
+        controller.onActivate();
+        return controller;
+    }
+
+    static AccountPayload<?> sellersAccountPayload() {
+        AccountPayload<?> payload = mock(AccountPayload.class, RETURNS_DEEP_STUBS);
+        when(payload.getAccountDataDisplayString()).thenReturn("IBAN DE00 0000 0000 0000 0000 00");
+        return payload;
+    }
+
+    private static MuSigOpenTradeChannel channel() {
+        MuSigOpenTradeChannel channel = mock(MuSigOpenTradeChannel.class, RETURNS_DEEP_STUBS);
+        when(channel.getMyUserIdentity().getUserName()).thenReturn("me");
+        return channel;
+    }
+}

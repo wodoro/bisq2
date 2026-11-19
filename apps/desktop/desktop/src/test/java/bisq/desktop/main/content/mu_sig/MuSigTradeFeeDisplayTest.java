@@ -18,11 +18,13 @@
 package bisq.desktop.main.content.mu_sig;
 
 import bisq.common.monetary.Coin;
+import bisq.i18n.Res;
 import bisq.offer.Direction;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigTradeFee;
 import bisq.presentation.formatters.AmountFormatter;
 import bisq.presentation.formatters.PercentageFormatter;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -35,6 +37,11 @@ import static org.mockito.Mockito.when;
 class MuSigTradeFeeDisplayTest {
     // Distinct maker and taker rates, so that a swapped role shows the wrong number.
     private static final MuSigTradeFee.Schedule SCHEDULE = new MuSigTradeFee.Schedule(15, 115, 546, 200);
+
+    @BeforeAll
+    static void loadTexts() {
+        Res.setAndApplyLanguageTag("en");
+    }
 
     @ParameterizedTest
     @EnumSource(Direction.class)
@@ -63,6 +70,25 @@ class MuSigTradeFeeDisplayTest {
 
         assertThat(MuSigTradeFeeDisplay.formatFeeRange(offer, 1_230_000, 2_460_000, true, SCHEDULE))
                 .isEqualTo(sats(1_845) + " - " + sats(3_690));
+    }
+
+    // The minimum fee output makes both ends equal for small amounts; one value is shown
+    @Test
+    void rangeWithEqualFeesShowsTheFeeOnce() {
+        MuSigOffer offer = offer(Direction.BUY);
+
+        assertThat(MuSigTradeFeeDisplay.formatFeeRange(offer, 100_000, 200_000, true, SCHEDULE)).isEqualTo(sats(546));
+    }
+
+    // The current schedule has no fee; a zero amount of BTC read as an unfinished value
+    @Test
+    void noFeeIsSaidInWords() {
+        MuSigOffer offer = offer(Direction.SELL);
+        MuSigTradeFee.Schedule noFee = new MuSigTradeFee.Schedule(0, 0, 546, 0);
+
+        // The literal: comparing with Res.get would also pass with a missing key
+        assertThat(MuSigTradeFeeDisplay.formatFee(offer, 1_230_000, false, noFee)).isEqualTo("No fee");
+        assertThat(MuSigTradeFeeDisplay.formatFeeRange(offer, 1_230_000, 2_460_000, true, noFee)).isEqualTo("No fee");
     }
 
     @Test

@@ -40,6 +40,7 @@ import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
 import javax.annotation.Nullable;
+import java.util.List;
 
 public class MuSigReviewDataDisplay {
     private final Controller controller;
@@ -114,10 +115,6 @@ public class MuSigReviewDataDisplay {
         controller.model.getPriceCode().set(value);
     }
 
-    public void setIsCryptoMarket(boolean value) {
-        controller.model.getIsCryptoMarket().set(value);
-    }
-
     private static class Controller implements bisq.desktop.common.view.Controller {
         @Getter
         private final View view;
@@ -156,13 +153,13 @@ public class MuSigReviewDataDisplay {
         private final StringProperty priceDescription = new SimpleStringProperty();
         private final StringProperty price = new SimpleStringProperty();
         private final StringProperty priceCode = new SimpleStringProperty();
-        private final BooleanProperty isCryptoMarket = new SimpleBooleanProperty();
     }
 
     private static class View extends bisq.desktop.common.view.View<HBox, Model, Controller> {
         private static final double HEIGHT = 61;
         @SuppressWarnings("UnnecessaryUnicodeEscape")
         private static final String DASH_SYMBOL = "\u2013"; // Unicode for "–"
+        private static final String RANGE_VALUE_STYLE = "mu-sig-review-header-range";
 
         private final Triple<Text, Label, VBox> direction;
         private final Triple<Triple<Text, Text, Text>, HBox, VBox> toSendMaxOrFixedAmount, toReceiveMaxOrFixedAmount, price;
@@ -279,14 +276,15 @@ public class MuSigReviewDataDisplay {
                 }
             });
 
+            // A range header leaves out the price, which the review shows below it, so that the two ranges fit in the
+            // row. The layout is the same for all markets: stacking the ranges of a crypto market put two boxes of the
+            // row height into one row (BU-15).
             isRangeAmountPin = EasyBind.subscribe(model.getIsRangeAmount(), isRangeAmount -> {
                 VBox toSendVBox = toSendMaxOrFixedAmount.getThird();
                 VBox toReceiveVBox = toReceiveMaxOrFixedAmount.getThird();
+                applyAmountSize(isRangeAmount);
                 root.getChildren().clear();
-                if (model.getIsCryptoMarket().get() && isRangeAmount) {
-                    VBox sendAndReceiveVBox = new VBox(toSendVBox, toReceiveVBox);
-                    root.getChildren().addAll(direction.getThird(), Spacer.fillHBox(), sendAndReceiveVBox, Spacer.fillHBox(), price.getThird());
-                } else if (isRangeAmount) {
+                if (isRangeAmount) {
                     root.getChildren().addAll(direction.getThird(), Spacer.fillHBox(), toSendVBox, Spacer.fillHBox(), toReceiveVBox);
                 } else {
                     VBox.setMargin(price.getSecond(), null);
@@ -318,6 +316,28 @@ public class MuSigReviewDataDisplay {
             toSendBitcoinMaxOrFixedAmountDisplay.btcAmountProperty().unbind();
             toReceiveBitcoinMinAmountDisplay.btcAmountProperty().unbind();
             toReceiveBitcoinMaxOrFixedAmountDisplay.btcAmountProperty().unbind();
+        }
+
+        // Two ranges with 8 decimals and the direction need about 770 px at the full size, more than the review column
+        // of about 760 px. A range uses the smaller amount size, as it has two numbers per box.
+        private void applyAmountSize(boolean isRangeAmount) {
+            List.of(toSendBitcoinMinAmountDisplay, toSendBitcoinMaxOrFixedAmountDisplay,
+                            toReceiveBitcoinMinAmountDisplay, toReceiveBitcoinMaxOrFixedAmountDisplay)
+                    .forEach(display -> {
+                        if (isRangeAmount) {
+                            display.applySmallCompactConfig();
+                        } else {
+                            display.applyMediumCompactConfig();
+                        }
+                    });
+            List.of(toSendMinAmount, toSendMaxOrFixedAmount.getFirst().getSecond(),
+                            toReceiveMinAmount, toReceiveMaxOrFixedAmount.getFirst().getSecond())
+                    .forEach(value -> {
+                        value.getStyleClass().remove(RANGE_VALUE_STYLE);
+                        if (isRangeAmount) {
+                            value.getStyleClass().add(RANGE_VALUE_STYLE);
+                        }
+                    });
         }
 
         private void configureBitcoinAmountDisplay(BitcoinAmountDisplay bitcoinAmountDisplay) {

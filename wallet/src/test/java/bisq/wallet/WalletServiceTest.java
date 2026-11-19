@@ -76,6 +76,25 @@ class WalletServiceTest {
         assertFalse(stored.readPersisted().map(WalletStore::isWalletExists).orElse(false));
     }
 
+    @Test
+    void anOpenMockReportsACompletedSync() throws ExecutionException, InterruptedException {
+        walletService.initialize().get();
+        walletService.openOrCreateWallet("anything").get();
+
+        assertEquals(Boolean.TRUE, walletService.getWalletSynced().get());
+    }
+
+    @Test
+    void aSyncingMockStaysOpenWithoutACompletedSync() throws ExecutionException, InterruptedException {
+        MockWalletService syncing = new MockWalletService(new WalletService.Config(true, true, true),
+                persistenceService);
+        syncing.initialize().get();
+        syncing.openOrCreateWallet("anything").get();
+
+        assertEquals(WalletService.State.OPEN, syncing.getState().get());
+        assertEquals(Boolean.FALSE, syncing.getWalletSynced().get());
+    }
+
     /**
      * Test that requestAddressBalances() correctly aggregates UTXOs by address.
      */

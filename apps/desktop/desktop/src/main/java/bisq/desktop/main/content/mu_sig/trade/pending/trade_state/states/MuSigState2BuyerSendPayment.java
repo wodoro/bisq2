@@ -37,6 +37,7 @@ import bisq.support.moderator.ModerationRequestService;
 import bisq.trade.mu_sig.MuSigDepositTxNotConfirmedException;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.user.profile.UserProfile;
+import com.google.common.annotations.VisibleForTesting;
 import de.jensd.fx.fontawesome.AwesomeIcon;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
@@ -66,7 +67,13 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
         return controller.getView().getRoot();
     }
 
-    private static class Controller extends MuSigBaseState.Controller<Model, View> {
+    @VisibleForTesting
+    Controller getController() {
+        return controller;
+    }
+
+    @VisibleForTesting
+    static class Controller extends MuSigBaseState.Controller<Model, View> {
         private final ModerationRequestService moderationRequestService;
 
         private Controller(ServiceProvider serviceProvider,
@@ -93,10 +100,19 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
 
             MuSigTrade trade = model.getTrade();
 
-            AccountPayload<?> peersAccountPayload = trade.getPeer().getAccountPayload().orElseThrow();
-            if (muSigService.isAccountDataBanned(peersAccountPayload)) {
+            AccountPayload<?> peersAccountPayload = trade.getPeer().getAccountPayload().orElse(null);
+            if (peersAccountPayload == null) {
+                // The payloads arrive with the deposit messages, before this state. Without the seller's account data
+                // the buyer cannot pay, so the confirmation stays disabled.
+                log.error("The peer's account data of trade {} is missing", trade.getShortId());
+                model.getConfirmFiatSentButtonDisabled().set(true);
+                model.getAccountDataBannedValidator().setIsInvalid(false);
+                model.getAccountDataMissingValidator().setIsInvalid(true);
+                model.setSellersAccountData(Res.get("data.na"));
+            } else if (muSigService.isAccountDataBanned(peersAccountPayload)) {
                 model.getConfirmFiatSentButtonDisabled().set(true);
                 model.getAccountDataBannedValidator().setIsInvalid(true);
+                model.getAccountDataMissingValidator().setIsInvalid(false);
 
                 UserProfile peer = model.getChannel().getPeer();
                 String peerUserName = peer.getUserName();
@@ -109,24 +125,33 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             } else {
                 model.getConfirmFiatSentButtonDisabled().set(false);
                 model.getAccountDataBannedValidator().setIsInvalid(false);
+                model.getAccountDataMissingValidator().setIsInvalid(false);
             }
 
-            model.setSellersAccountData(peersAccountPayload.getAccountDataDisplayString());
+            if (peersAccountPayload != null) {
+                model.setSellersAccountData(peersAccountPayload.getAccountDataDisplayString());
+            }
 
-            AccountPayload<?> myAccountPayload = trade.getMyself().getAccountPayload().orElseThrow();
-            PaymentRail paymentRail = myAccountPayload.getPaymentMethod().getPaymentRail();
-            Set<Account<? extends PaymentMethod<?>, ?>> accountsWithSamePaymentRail = accountService.findAccountsForPaymentRail(paymentRail);
-            Optional<Account<? extends PaymentMethod<?>, ?>> myAccount = accountService.findAccount(myAccountPayload);
-            if (accountsWithSamePaymentRail.size() > 1) {
-                String myAccountName = myAccount
-                        .map(Account::getAccountName)
-                        .orElse(Res.get("data.na"));
-                model.setMyAccountName(Optional.of(myAccountName));
+            Optional<AccountPayload<?>> optionalMyAccountPayload = trade.getMyself().getAccountPayload();
+            if (optionalMyAccountPayload.isPresent()) {
+                AccountPayload<?> myAccountPayload = optionalMyAccountPayload.get();
+                PaymentRail paymentRail = myAccountPayload.getPaymentMethod().getPaymentRail();
+                Set<Account<? extends PaymentMethod<?>, ?>> accountsWithSamePaymentRail = accountService.findAccountsForPaymentRail(paymentRail);
+                Optional<Account<? extends PaymentMethod<?>, ?>> myAccount = accountService.findAccount(myAccountPayload);
+                if (accountsWithSamePaymentRail.size() > 1) {
+                    String myAccountName = myAccount
+                            .map(Account::getAccountName)
+                            .orElse(Res.get("data.na"));
+                    model.setMyAccountName(Optional.of(myAccountName));
+                } else {
+                    model.setMyAccountName(Optional.empty());
+                }
+                model.setPaymentReasonVisible(AccountUtils.showReasonForPayment(myAccountPayload));
             } else {
-                model.setMyAccountName(Optional.empty());
+                log.error("My account data of trade {} is missing", trade.getShortId());
+                model.setMyAccountName(Optional.of(Res.get("data.na")));
+                model.setPaymentReasonVisible(false);
             }
-
-            model.setPaymentReasonVisible(AccountUtils.showReasonForPayment(myAccountPayload));
 
             String formattedNonBtcAmount = model.getFormattedNonBtcAmount();
             if (model.getMarket().isBaseCurrencyBitcoin()) {
@@ -148,27 +173,56 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             super.onDeactivate();
         }
 
-        private void onConfirmFiatSent() {
+        // The domain refuses the payment while the deposit is not confirmed (MuSigTradeService.paymentInitiated). The
+        // question "did you send" would then only lead into that refusal, or let a buyer who has not paid think the
+        // step is open, so the reason is shown instead of the question.
+        void onConfirmFiatSent() {
+            // The disabled button is not the only way into this handler (the Enter key of a default button, a harness
+            // or a later shortcut), so the handler checks the same state
+            if (model.getConfirmFiatSentButtonDisabled().get()) {
+                log.warn("The payment of trade {} cannot be confirmed: the seller's account data is missing or banned",
+                        model.getTrade().getShortId());
+                return;
+            }
+            Optional<MuSigDepositTxNotConfirmedException.Reason> blocker = model.getTrade().findDepositPaymentBlocker();
+            if (blocker.isPresent()) {
+                showDepositNotConfirmedWarning(blocker.get());
+                return;
+            }
+            MuSigTradeActionConfirmation.create(
+                            Res.get("muSig.trade.state.phase2a.confirmPaymentSent.popup", model.getFormattedNonBtcAmount()),
+                            this::confirmFiatSent)
+                    .show();
+        }
+
+        private void confirmFiatSent() {
             try {
                 if (TradeExceptionHandler.run(() -> muSigTradeService.paymentInitiated(model.getTrade()))) {
                     sendTradeLogMessage(Res.encode("muSig.trade.state.phase2a.tradeLogMessage.buyer",
                             model.getChannel().getMyUserIdentity().getUserName(), model.getQuoteCode()));
                 }
             } catch (MuSigDepositTxNotConfirmedException e) {
-                String key = switch (e.getReason()) {
-                    case REORGED_BACK -> "muSig.trade.state.phase2a.depositReorged.popup.warning";
-                    case NOT_KNOWN -> "muSig.trade.state.phase2a.depositNotKnown.popup.warning";
-                    case CONFLICTED -> "muSig.trade.state.phase2a.depositConflicted.popup.warning";
-                };
-                new Popup().warning(Res.get(key)).show();
+                // The chain status changed while the question was shown
+                showDepositNotConfirmedWarning(e.getReason());
             }
+        }
+
+        private static void showDepositNotConfirmedWarning(MuSigDepositTxNotConfirmedException.Reason reason) {
+            String key = switch (reason) {
+                case REORGED_BACK -> "muSig.trade.state.phase2a.depositReorged.popup.warning";
+                case NOT_KNOWN -> "muSig.trade.state.phase2a.depositNotKnown.popup.warning";
+                case CONFLICTED -> "muSig.trade.state.phase2a.depositConflicted.popup.warning";
+            };
+            new Popup().warning(Res.get(key)).show();
         }
     }
 
     @Getter
-    private static class Model extends MuSigBaseState.Model {
+    @VisibleForTesting
+    static class Model extends MuSigBaseState.Model {
         private final BooleanProperty confirmFiatSentButtonDisabled = new SimpleBooleanProperty();
         private final SettableErrorValidator accountDataBannedValidator = new SettableErrorValidator(Res.get("muSig.trade.state.phase2a.accountDataBannedError.buyer"));
+        private final SettableErrorValidator accountDataMissingValidator = new SettableErrorValidator(Res.get("muSig.trade.state.phase2a.sellersAccountMissing.buyer"));
         @Setter
         private String sellersAccountData;
         @Setter
@@ -200,7 +254,7 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             quoteAmount = MuSigFormUtils.getTextField(Res.get("muSig.trade.state.phase2a.quoteAmount.buyer"), "", false);
             myAccountName = MuSigFormUtils.getTextField(Res.get("muSig.trade.state.phase2a.myAccountName.buyer"), "", false);
             sellersAccountData = MuSigFormUtils.addTextArea("", "", false);
-            sellersAccountData.setValidator(model.getAccountDataBannedValidator());
+            sellersAccountData.setValidators(model.getAccountDataBannedValidator(), model.getAccountDataMissingValidator());
 
             Label paymentReason = new Label(Res.get("muSig.trade.state.phase2a.paymentReason"));
             paymentReason.setWrapText(true);
@@ -239,11 +293,27 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             sellersAccountData.setDescription(model.getPeersAccountDataDescription());
             sellersAccountData.setText(model.getSellersAccountData());
             sellersAccountData.validate();
+            // Without the seller's data there is nothing to copy
+            if (model.getAccountDataMissingValidator().getIsInvalid()) {
+                sellersAccountData.hideIcon();
+            } else {
+                sellersAccountData.showIcon();
+            }
             paymentReasonHbox.setVisible(model.isPaymentReasonVisible());
             paymentReasonHbox.setManaged(model.isPaymentReasonVisible());
             confirmFiatSentButton.setText(Res.get("muSig.trade.state.phase2a.confirmFiatSent"));
             confirmFiatSentButton.setOnAction(e -> controller.onConfirmFiatSent());
             confirmFiatSentButton.disableProperty().bind(model.getConfirmFiatSentButtonDisabled());
+        }
+
+        @VisibleForTesting
+        Button confirmFiatSentButton() {
+            return confirmFiatSentButton;
+        }
+
+        @VisibleForTesting
+        MaterialTextArea sellersAccountData() {
+            return sellersAccountData;
         }
 
         @Override

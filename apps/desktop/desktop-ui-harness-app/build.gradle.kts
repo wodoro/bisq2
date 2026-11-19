@@ -19,10 +19,21 @@ dependencies {
     implementation("bisq:desktop-automation-contract")
     implementation(project(":desktop"))
     implementation(project(":desktop-app"))
+    // HarnessDesktopExecutable reaches the services, and MuSigOfferFixture builds an offer and its maker
+    implementation("bisq:account")
+    implementation("bisq:application")
+    implementation("bisq:common")
+    implementation("bisq:java-se")
+    implementation("bisq:offer")
+    implementation("bisq:persistence")
+    implementation("bisq:security")
+    implementation("bisq:trade")
+    implementation("bisq:user")
+    implementation("network:network")
+    implementation("network:network-identity")
 
     testImplementation("bisq:chat")
     testImplementation("bisq:i18n")
-    testImplementation("bisq:persistence")
     testImplementation("bisq:settings")
 }
 

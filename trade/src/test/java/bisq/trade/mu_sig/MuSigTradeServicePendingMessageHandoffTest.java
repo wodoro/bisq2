@@ -65,6 +65,7 @@ import bisq.security.keys.KeyBundle;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.security.keys.TorKeyGeneration;
+import bisq.security.pow.ProofOfWork;
 import bisq.settings.SettingsService;
 import bisq.trade.LockWaits;
 import bisq.trade.ServiceProvider;
@@ -83,6 +84,7 @@ import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
 import bisq.user.identity.UserIdentity;
 import bisq.user.identity.UserIdentityService;
+import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
 import io.grpc.Grpc;
 import io.grpc.InsecureServerCredentials;
@@ -121,6 +123,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
@@ -160,6 +163,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
     private Identity identity;
     private MuSigTrade trade;
     private MuSigTradeService service;
+    private Persistence<MuSigTradeStore> persistence;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -194,7 +198,8 @@ class MuSigTradeServicePendingMessageHandoffTest {
         when(settingsService.getNumDaysAfterRedactingTradeData()).thenReturn(new Observable<>(90));
 
         @SuppressWarnings("unchecked")
-        Persistence<MuSigTradeStore> persistence = mock(Persistence.class);
+        Persistence<MuSigTradeStore> mockedPersistence = mock(Persistence.class);
+        persistence = mockedPersistence;
         when(persistence.persistAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
         PersistenceService persistenceService = mock(PersistenceService.class);
         when(persistenceService.getOrCreatePersistence(any(), any(), any(MuSigTradeStore.class)))
@@ -938,8 +943,13 @@ class MuSigTradeServicePendingMessageHandoffTest {
     void messageOfAClosedTradeIsDroppedInsteadOfKeptAsPending() throws Exception {
         service.initialize().get(5, SECONDS);
         awaitIdleExecutor();
-        service.closeTrade(trade);
+        endTrade();
+        closeTrade();
         assertThat(service.wasTradeIdUsed(trade.getId())).isTrue();
+        assertThat(service.findOpenTrade(trade.getId())).isEmpty();
+        assertThat(service.findProtocol(trade.getId())).isEmpty();
+        assertThat(service.getClosedTrades()).singleElement()
+                .satisfies(closedTrade -> assertThat(closedTrade.trade().getId()).isEqualTo(trade.getId()));
 
         service.onMessage(paymentInitiatedMessage("late-message"));
         awaitIdleExecutor();
@@ -948,6 +958,102 @@ class MuSigTradeServicePendingMessageHandoffTest {
         assertThat(service.getPendingTradeMessages().isEmpty())
                 .as("the node dropped the message of the closed trade")
                 .isTrue();
+    }
+
+    // Only an ended trade is closed (rule 1 of docs/specifications/trade/mu-sig/closed-trades.md): closing a running
+    // trade would stop its deposit observation and close timeout, and its protocol could still queue an event
+    @Test
+    void aTradeWhichHasNotEndedIsNotClosed() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+
+        assertThatThrownBy(this::closeTrade).isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(service.findOpenTrade(trade.getId())).isPresent();
+        assertThat(service.findProtocol(trade.getId())).isPresent();
+        assertThat(service.getClosedTrades()).isEmpty();
+    }
+
+    // A repeated close, for example from a second click, keeps one closed trade
+    @Test
+    void closingATradeTwiceKeepsOneClosedTrade() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        endTrade();
+
+        closeTrade();
+        service.closeTrade(trade, userProfile(trade.getMyself().getNetworkId(), "me"),
+                userProfile(trade.getPeer().getNetworkId(), "peer with a new name"));
+
+        assertThat(service.getClosedTrades()).singleElement()
+                .satisfies(closedTrade -> assertThat(closedTrade.peerUserProfile().getNickName()).isEqualTo("peer"));
+    }
+
+    // A store written between the two steps of the close holds the trade as open and as closed. The start keeps it
+    // closed only, so it gets no protocol (MuSigTradeService.prunePersisted)
+    @Test
+    void aPersistedOpenCopyOfAClosedTradeGetsNoProtocolAtTheStart() throws Exception {
+        endTrade();
+        MuSigTradeStore persisted = new MuSigTradeStore();
+        persisted.addTrade(trade);
+        persisted.addClosedTrade(new MuSigClosedTrade(trade, userProfile(trade.getMyself().getNetworkId(), "me"),
+                userProfile(trade.getPeer().getNetworkId(), "peer")));
+        when(persistence.read()).thenReturn(Optional.of(persisted));
+
+        service.readPersisted();
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+
+        assertThat(service.findOpenTrade(trade.getId())).isEmpty();
+        assertThat(service.findProtocol(trade.getId())).isEmpty();
+        assertThat(service.getClosedTrades()).hasSize(1);
+    }
+
+    // The close must reach the disk: the written store holds the trade as closed only, and a start from its bytes
+    // shows the same history (test-engineer-r2-3)
+    @Test
+    void closeTradePersistsTheClosedTradeAndNotTheOpenTrade() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        endTrade();
+        clearInvocations(persistence);
+
+        closeTrade();
+
+        ArgumentCaptor<MuSigTradeStore> written = ArgumentCaptor.forClass(MuSigTradeStore.class);
+        verify(persistence, atLeastOnce()).persistAsync(written.capture());
+        MuSigTradeStore lastWrite = written.getValue();
+        assertThat(lastWrite.findOpenTrade(trade.getId())).isEmpty();
+        assertThat(lastWrite.getClosedTrades()).singleElement()
+                .satisfies(closedTrade -> assertThat(closedTrade.trade().getId()).isEqualTo(trade.getId()));
+
+        MuSigTradeStore reloaded = MuSigTradeStore.fromProto(lastWrite.toProto(false));
+        when(persistence.read()).thenReturn(Optional.of(reloaded));
+        MuSigTradeService restarted = new MuSigTradeService(
+                new MuSigTradeService.Config(TestMusigdCookie.forPort(server.getPort())), serviceProvider,
+                AppType.DESKTOP);
+        try {
+            restarted.readPersisted();
+            restarted.initialize().get(5, SECONDS);
+
+            assertThat(restarted.findOpenTrade(trade.getId())).isEmpty();
+            assertThat(restarted.findProtocol(trade.getId())).isEmpty();
+            assertThat(restarted.getClosedTrades()).singleElement()
+                    .satisfies(closedTrade -> assertThat(closedTrade.trade().getId()).isEqualTo(trade.getId()));
+            assertThat(restarted.wasTradeIdUsed(trade.getId())).isTrue();
+        } finally {
+            restarted.shutdown().get(5, SECONDS);
+        }
+    }
+
+    // The protocol of this test does not run to a final state; the close checks the state of the trade only
+    private void endTrade() {
+        trade.applyStateChange(MuSigTradeState.FAILED, System.currentTimeMillis());
+    }
+
+    private void closeTrade() {
+        service.closeTrade(trade, userProfile(trade.getMyself().getNetworkId(), "me"),
+                userProfile(trade.getPeer().getNetworkId(), "peer"));
     }
 
     // One pending setup for an offer and a taker (docs/specifications/trade/mu-sig-pending-setups.md, rule 1): the trade
@@ -1373,5 +1479,10 @@ class MuSigTradeServicePendingMessageHandoffTest {
         return new NetworkId(new AddressByTransportTypeMap(Map.of(
                 TransportType.CLEAR, new ClearnetAddress("127.0.0.1", port))),
                 new PubKey(keyPair.getPublic(), keyId));
+    }
+
+    private static UserProfile userProfile(NetworkId networkId, String nickname) {
+        ProofOfWork proofOfWork = new ProofOfWork(networkId.getPubKey().getHash(), 0, null, 1.0, new byte[72], 0);
+        return new UserProfile(1, nickname, proofOfWork, 0, networkId, "", "", "1.0.0");
     }
 }

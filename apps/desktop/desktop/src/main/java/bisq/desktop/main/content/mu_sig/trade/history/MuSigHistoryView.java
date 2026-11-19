@@ -18,37 +18,123 @@
 package bisq.desktop.main.content.mu_sig.trade.history;
 
 import bisq.desktop.common.view.View;
+import bisq.desktop.components.table.BisqTableColumn;
+import bisq.desktop.components.table.DateColumnUtil;
+import bisq.desktop.components.table.RichTableView;
 import bisq.i18n.Res;
 import javafx.geometry.Insets;
 import javafx.scene.control.Label;
 import javafx.scene.layout.VBox;
-import lombok.extern.slf4j.Slf4j;
 
-@Slf4j
+import java.util.Comparator;
+
 public class MuSigHistoryView extends View<VBox, MuSigHistoryModel, MuSigHistoryController> {
+    private final RichTableView<MuSigTradeHistoryListItem> tableView;
+    private final Label placeholderLabel = new Label();
 
     public MuSigHistoryView(MuSigHistoryModel model, MuSigHistoryController controller) {
         super(new VBox(), model, controller);
 
-        // The trade history is not implemented yet; the tab showed the class name of this view
-        Label headline = new Label(Res.get("muSig.trade.history.headline"));
-        headline.getStyleClass().add("bisq-easy-container-headline");
-        Label notAvailable = new Label(Res.get("muSig.trade.history.notAvailable"));
-        notAvailable.setWrapText(true);
-        notAvailable.getStyleClass().addAll("normal-text", "text-fill-grey-dimmed");
+        tableView = new RichTableView<>(model.getSortedListItems(),
+                Res.get("muSig.trade.history.headline"),
+                Res.get("muSig.trade.history.numTrades"),
+                controller::applySearchPredicate);
+        tableView.getTableView().setPlaceholder(placeholderLabel);
+        configTableView();
 
-        VBox contentBox = new VBox(20);
-        contentBox.getChildren().addAll(headline, notAvailable);
-        contentBox.getStyleClass().add("bisq-common-bg");
-        root.getChildren().add(contentBox);
-        root.setPadding(new Insets(0, 40, 500, 40));
+        root.setPadding(new Insets(0, 40, 0, 40));
+        root.getChildren().add(tableView);
     }
 
     @Override
     protected void onViewAttached() {
+        placeholderLabel.textProperty().bind(model.getPlaceholderText());
+        tableView.initialize();
     }
 
     @Override
     protected void onViewDetached() {
+        placeholderLabel.textProperty().unbind();
+        tableView.dispose();
+    }
+
+    RichTableView<MuSigTradeHistoryListItem> getTableView() {
+        return tableView;
+    }
+
+    private void configTableView() {
+        // At the smallest window (DesktopModel.MIN_WIDTH) the table is about 720 px wide and cuts the columns which do
+        // not fit. The columns which tell what happened in a trade come first; the CSV export has all columns.
+        tableView.getColumns().add(DateColumnUtil.getDateColumn(Res.get("muSig.trade.history.table.date"),
+                tableView.getSortOrder()));
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigTradeHistoryListItem>()
+                .title(Res.get("muSig.trade.history.table.outcome"))
+                .minWidth(90)
+                .comparator(Comparator.comparing(MuSigTradeHistoryListItem::getOutcome))
+                .valueSupplier(MuSigTradeHistoryListItem::getOutcome)
+                .build());
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigTradeHistoryListItem>()
+                .title(Res.get("muSig.trade.history.table.market"))
+                .minWidth(80)
+                .comparator(Comparator.comparing(item -> item.getMarket().getMarketCodes()))
+                .valueSupplier(item -> item.getMarket().getMarketCodes())
+                .build());
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigTradeHistoryListItem>()
+                .minWidth(95)
+                .left()
+                .comparator(Comparator.comparing(MuSigTradeHistoryListItem::getDirectionalTitle))
+                .valueSupplier(MuSigTradeHistoryListItem::getDirectionalTitle)
+                .build());
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigTradeHistoryListItem>()
+                .title(Res.get("muSig.trade.history.table.peerProfile"))
+                .minWidth(100)
+                .left()
+                .comparator(Comparator.comparing(MuSigTradeHistoryListItem::getPeersUserName))
+                .valueSupplier(MuSigTradeHistoryListItem::getPeersUserName)
+                .build());
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigTradeHistoryListItem>()
+                .title(Res.get("muSig.trade.history.table.quoteAmount"))
+                .minWidth(110)
+                .comparator(Comparator.comparing(MuSigTradeHistoryListItem::getNonBtcAmount))
+                .valueSupplier(MuSigTradeHistoryListItem::getNonBtcAmountString)
+                .build());
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigTradeHistoryListItem>()
+                .title(Res.get("muSig.trade.history.table.baseAmount"))
+                .minWidth(110)
+                .comparator(Comparator.comparing(MuSigTradeHistoryListItem::getBtcAmount))
+                .valueSupplier(MuSigTradeHistoryListItem::getBtcAmountString)
+                .build());
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigTradeHistoryListItem>()
+                .title(Res.get("muSig.trade.history.table.price"))
+                .minWidth(150)
+                .comparator(Comparator.comparing(MuSigTradeHistoryListItem::getPrice))
+                .valueSupplier(MuSigTradeHistoryListItem::getPriceString)
+                .build());
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigTradeHistoryListItem>()
+                .title(Res.get("muSig.trade.history.table.payment"))
+                .minWidth(80)
+                .comparator(Comparator.comparing(MuSigTradeHistoryListItem::getPaymentMethodString))
+                .valueSupplier(MuSigTradeHistoryListItem::getPaymentMethodString)
+                .build());
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigTradeHistoryListItem>()
+                .title(Res.get("muSig.trade.history.table.tradeId"))
+                .minWidth(85)
+                .comparator(Comparator.comparing(MuSigTradeHistoryListItem::getTradeId))
+                .valueSupplier(MuSigTradeHistoryListItem::getShortTradeId)
+                .tooltipSupplier(MuSigTradeHistoryListItem::getTradeId)
+                .build());
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigTradeHistoryListItem>()
+                .title(Res.get("muSig.trade.history.table.myRole"))
+                .minWidth(70)
+                .comparator(Comparator.comparing(MuSigTradeHistoryListItem::getMyRole))
+                .valueSupplier(MuSigTradeHistoryListItem::getMyRole)
+                .build());
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigTradeHistoryListItem>()
+                .title(Res.get("muSig.trade.history.table.myProfile"))
+                .minWidth(100)
+                .left()
+                .comparator(Comparator.comparing(MuSigTradeHistoryListItem::getMyUserName))
+                .valueSupplier(MuSigTradeHistoryListItem::getMyUserName)
+                .build());
     }
 }

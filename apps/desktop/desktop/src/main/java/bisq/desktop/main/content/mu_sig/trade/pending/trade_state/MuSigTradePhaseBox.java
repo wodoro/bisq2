@@ -37,6 +37,7 @@ import bisq.i18n.Res;
 import bisq.presentation.formatters.TimeFormatter;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
+import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.DoubleProperty;
 import javafx.beans.property.IntegerProperty;
@@ -62,6 +63,7 @@ import org.fxmisc.easybind.Subscription;
 
 import javax.annotation.Nullable;
 import java.util.List;
+import java.util.Optional;
 
 @Slf4j
 class MuSigTradePhaseBox {
@@ -89,6 +91,40 @@ class MuSigTradePhaseBox {
 
     int getPhaseIndex() {
         return controller.model.getPhaseIndex().get();
+    }
+
+    // Empty for a state which shows no phase of its own: the box keeps the phase it shows. A failed trade or a signed
+    // custom payout ends the trade outside the regular phases.
+    static Optional<Integer> findPhaseIndex(MuSigTradeState state) {
+        return switch (state) {
+            case INIT,
+                 TAKER_INITIALIZED_TRADE,
+                 MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES,
+                 TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES,
+                 MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX,
+                 TAKER_SIGNED_DEPOSIT_TX,
+                 TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
+                 MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX,
+                 TAKER_RECEIVED_ACCOUNT_PAYLOAD -> Optional.of(0);
+            case DEPOSIT_TX_CONFIRMED -> Optional.of(1);
+            case BUYER_INITIATED_PAYMENT,
+                 SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
+                 SELLER_CONFIRMED_PAYMENT_RECEIPT -> Optional.of(2);
+            case BUYER_CLOSED_TRADE,
+                 SELLER_CLOSED_TRADE,
+                 BUYER_FORCE_CLOSED_TRADE,
+                 SELLER_FORCE_CLOSED_TRADE,
+                 CUSTOM_PAYOUT_CLOSED_TRADE -> Optional.of(3);
+            case UNSPECIFIED,
+                 CUSTOM_PAYOUT_SIGNED,
+                 FAILED,
+                 FAILED_AT_PEER -> Optional.empty();
+        };
+    }
+
+    // The remaining time of a trade which ended means nothing, so the clock stops at its last value
+    static boolean isTradePeriodRunning(MuSigTradeState state) {
+        return !state.isFinalState();
     }
 
     public static class Controller implements bisq.desktop.common.view.Controller {
@@ -126,6 +162,7 @@ class MuSigTradePhaseBox {
                 muSigTradeStatePin.unbind();
                 muSigTradeStatePin = null;
             }
+            unbindSecondTickPin();
             if (trade == null) {
                 return;
             }
@@ -138,9 +175,11 @@ class MuSigTradePhaseBox {
             model.getMaxPeriod().set(Res.get("muSig.trade.period.maxPeriod", tradeDuration.getDisplayString()));
 
             long maxTradeDurationTime = tradeDuration.getTime();
-            unbindSecondTickPin();
-            secondTickPin = UIClock.observeSecondTick(() ->
-                    applyRemainingTime(trade.getTakeOfferDate(), maxTradeDurationTime));
+            applyRemainingTime(trade.getTakeOfferDate(), maxTradeDurationTime);
+            if (isTradePeriodRunning(trade.getTradeState())) {
+                secondTickPin = UIClock.observeSecondTick(() ->
+                        applyRemainingTime(trade.getTakeOfferDate(), maxTradeDurationTime));
+            }
 
             Market market = trade.getMarket();
             boolean isBaseCurrencyBitcoin = market.isBaseCurrencyBitcoin();
@@ -160,36 +199,14 @@ class MuSigTradePhaseBox {
             model.getPhase4Info().set(Res.get("muSig.trade.state.progress.phase4").toUpperCase());
 
             muSigTradeStatePin = trade.tradeStateObservable().addObserver(state -> UIThread.run(() -> {
+                // A state change of a trade which is no longer selected arrives after the next trade was set
+                if (model.getTrade() != trade) {
+                    return;
+                }
                 model.getRequestMediationButtonVisible().set(!state.isFinalState());
-
-                switch (state) {
-                    case INIT,
-                         TAKER_INITIALIZED_TRADE,
-                         MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES,
-                         TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES,
-                         MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX,
-                         TAKER_SIGNED_DEPOSIT_TX,
-                         TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
-                         MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX,
-                         TAKER_RECEIVED_ACCOUNT_PAYLOAD -> {
-                        model.getPhaseIndex().set(0);
-                    }
-                    case DEPOSIT_TX_CONFIRMED -> {
-                        model.getPhaseIndex().set(1);
-                    }
-                    case BUYER_INITIATED_PAYMENT -> {
-                        model.getPhaseIndex().set(2);
-                    }
-                    case SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
-                         SELLER_CONFIRMED_PAYMENT_RECEIPT -> {
-                        model.getPhaseIndex().set(2);
-                    }
-                    case BUYER_CLOSED_TRADE,
-                         SELLER_CLOSED_TRADE,
-                         BUYER_FORCE_CLOSED_TRADE,
-                         SELLER_FORCE_CLOSED_TRADE -> {
-                        model.getPhaseIndex().set(3);
-                    }
+                findPhaseIndex(state).ifPresent(model.getPhaseIndex()::set);
+                if (!isTradePeriodRunning(state)) {
+                    unbindSecondTickPin();
                 }
             }));
         }

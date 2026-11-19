@@ -246,4 +246,20 @@ public class MuSigTakeOfferView extends NavigationView<VBox, MuSigTakeOfferModel
             }
         }
     }
+
+    Button nextAction() {
+        return nextButton;
+    }
+
+    Button backAction() {
+        return backButton;
+    }
+
+    Button closeAction() {
+        return closeButton;
+    }
+
+    Button takeOfferAction() {
+        return takeOfferButton;
+    }
 }

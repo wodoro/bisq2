@@ -83,7 +83,8 @@ public class MuSigOfferbookController implements Controller {
     private final UserIdentityService userIdentityService;
     private final ReputationService reputationService;
     private final AccountService accountService;
-    private Pin offersPin, selectedMarketPin, favouriteMarketsPin, marketPriceByCurrencyMapPin, selectedMuSigOfferPin,
+    private final MuSigOfferbookListing listing;
+    private Pin selectedMarketPin, favouriteMarketsPin, marketPriceByCurrencyMapPin, selectedMuSigOfferPin,
             userProfileIgnoredPin;
     private Subscription selectedMarketItemPin, marketsSearchBoxTextPin, selectedMarketFilterPin, selectedMarketSortTypePin,
             selectedOffersFilterPin, activeMarketPaymentsCountPin, selectedMarketPricePin, selectedMarketTypePin,
@@ -102,6 +103,15 @@ public class MuSigOfferbookController implements Controller {
 
         model = new MuSigOfferbookModel();
         view = new MuSigOfferbookView(model, this);
+        listing = new MuSigOfferbookListing(model.getMuSigOfferListItems(),
+                offer -> MuSigOfferListItem.create(offer,
+                        marketPriceService,
+                        userProfileService,
+                        identityService,
+                        reputationService,
+                        accountService),
+                makerId -> userProfileService.findUserProfile(makerId).isPresent(),
+                this::onListingChanged);
     }
 
     @Override
@@ -130,61 +140,7 @@ public class MuSigOfferbookController implements Controller {
             }
         });
 
-        offersPin = muSigService.getObservableOffers().addObserver(new CollectionObserver<>() {
-            @Override
-            public void onAdded(MuSigOffer muSigOffer) {
-                UIThread.run(() -> {
-                    String offerId = muSigOffer.getId();
-                    if (!model.getMuSigOfferIds().contains(offerId)) {
-                        MuSigOfferListItem item;
-                        try {
-                            item = new MuSigOfferListItem(muSigOffer,
-                                    marketPriceService,
-                                    userProfileService,
-                                    identityService,
-                                    reputationService,
-                                    accountService);
-                        } catch (ArithmeticException e) {
-                            // The item formats the offer amounts at construction; an offer whose
-                            // amounts overflow at the current price is not listed instead of
-                            // failing on the JavaFX thread.
-                            log.warn("Skipping offer {}: its amounts cannot be converted at the current market price",
-                                    offerId);
-                            return;
-                        }
-                        model.getMuSigOfferListItems().add(item);
-                        model.getMuSigOfferIds().add(offerId);
-                        updateFilteredMuSigOfferListItems();
-                    }
-                });
-            }
-
-            @Override
-            public void onRemoved(Object element) {
-                if (element instanceof MuSigOffer muSigOffer) {
-                    UIThread.run(() -> {
-                        String offerId = muSigOffer.getId();
-                        Optional<MuSigOfferListItem> toRemove = model.getMuSigOfferListItems().stream()
-                                .filter(item -> item.getOffer().getId().equals(offerId))
-                                .findAny();
-                        toRemove.ifPresent(offer -> {
-                            model.getMuSigOfferListItems().remove(offer);
-                            model.getMuSigOfferIds().remove(offerId);
-                        });
-                        updateFilteredMuSigOfferListItems();
-                    });
-                }
-            }
-
-            @Override
-            public void onCleared() {
-                UIThread.run(() -> {
-                    model.getMuSigOfferListItems().clear();
-                    model.getMuSigOfferIds().clear();
-                    updateFilteredMuSigOfferListItems();
-                });
-            }
-        });
+        listing.activate(muSigService.getObservableOffers(), userProfileService.getUserProfileById(), UIThread::run);
 
         marketPriceByCurrencyMapPin = marketPriceService.getMarketPriceByCurrencyMap().addObserver(() ->
                 UIThread.run(() -> {
@@ -209,6 +165,7 @@ public class MuSigOfferbookController implements Controller {
             if (selectedMarketItem != null) {
                 UIThread.run(() -> {
                     updateFilteredMuSigOfferListItems();
+                    updateOffersPlaceholderText();
                     updateMarketData(selectedMarketItem);
                     updateMarketPrice(selectedMarketItem);
                     updateAvailablePaymentMethods();
@@ -301,11 +258,8 @@ public class MuSigOfferbookController implements Controller {
 
     @Override
     public void onDeactivate() {
-        model.getMuSigOfferListItems().forEach(MuSigOfferListItem::dispose);
-        model.getMuSigOfferListItems().clear();
-        model.getMuSigOfferIds().clear();
+        listing.deactivate();
 
-        offersPin.unbind();
         selectedMarketPin.unbind();
         favouriteMarketsPin.unbind();
         favouriteMarketsPin = null;
@@ -492,6 +446,26 @@ public class MuSigOfferbookController implements Controller {
 
     private MuSigMarketItem getFirstMarketItem() {
         return !model.getSortedMarketItems().isEmpty() ? model.getSortedMarketItems().get(0) : null;
+    }
+
+    private void onListingChanged() {
+        updateFilteredMuSigOfferListItems();
+        updateOffersPlaceholderText();
+    }
+
+    // The market list counts every offer, the table only those whose maker is known: say why they differ
+    private void updateOffersPlaceholderText() {
+        MuSigMarketItem selectedMarketItem = model.getSelectedMarketItem().get();
+        long numWaitingOffers = selectedMarketItem == null ? 0 : listing.numWaitingOffersOf(selectedMarketItem.getMarket());
+        String text;
+        if (numWaitingOffers == 0) {
+            text = "";
+        } else if (numWaitingOffers == 1) {
+            text = Res.get("muSig.offer.listing.table.placeholder.waitingForMakerProfile.one");
+        } else {
+            text = Res.get("muSig.offer.listing.table.placeholder.waitingForMakerProfile.many", numWaitingOffers);
+        }
+        model.getOffersPlaceholderText().set(text);
     }
 
     private void updateFilteredMuSigOfferListItems() {

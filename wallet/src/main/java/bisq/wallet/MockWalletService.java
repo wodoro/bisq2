@@ -89,11 +89,11 @@ public class MockWalletService extends WalletService {
         return CompletableFuture.completedFuture(new RestoreResult(false));
     }
 
-    // The mock has no chain to scan
+    // The mock has no chain to scan. With mockSyncing it never completes its sync.
     @Override
     protected synchronized void applyState(State newState) {
         super.applyState(newState);
-        walletSynced.set(newState == State.OPEN);
+        walletSynced.set(newState == State.OPEN && !config.isMockSyncing());
     }
 
     @Override

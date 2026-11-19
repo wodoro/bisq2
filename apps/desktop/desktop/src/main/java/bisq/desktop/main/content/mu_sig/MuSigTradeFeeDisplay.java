@@ -48,8 +48,8 @@ public final class MuSigTradeFeeDisplay {
     }
 
     /**
-     * The fees of the smallest and the largest amount of a range offer, or N/A if one of them has no
-     * valid fee.
+     * The fees of the smallest and the largest amount of a range offer, one fee if both are equal, or N/A if one of
+     * them has no valid fee.
      */
     public static String formatFeeRange(MuSigOffer offer, long minBtcSideAmount, long maxBtcSideAmount, boolean isMaker) {
         return formatFeeRange(offer, minBtcSideAmount, maxBtcSideAmount, isMaker, MuSigTradeFee.SCHEDULE);
@@ -62,7 +62,9 @@ public final class MuSigTradeFeeDisplay {
         if (minFee.isEmpty() || maxFee.isEmpty()) {
             return Res.get("data.na");
         }
-        return formatSats(minFee.get()) + " - " + formatSats(maxFee.get());
+        return minFee.get().equals(maxFee.get())
+                ? formatSats(minFee.get())
+                : formatSats(minFee.get()) + " - " + formatSats(maxFee.get());
     }
 
     public static String formatFeeAsPercent(MuSigOffer offer, long btcSideAmount, boolean isMaker) {
@@ -79,6 +81,9 @@ public final class MuSigTradeFeeDisplay {
     }
 
     private static String formatSats(long fee) {
+        if (fee == 0) {
+            return Res.get("muSig.tradeFee.none");
+        }
         return AmountFormatter.formatAmountWithCode(Coin.asBtcFromValue(fee), false);
     }
 

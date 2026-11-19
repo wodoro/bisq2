@@ -1,0 +1,146 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package bisq.desktop.main.content.mu_sig.trade.pending.trade_state;
+
+import bisq.common.observable.Observable;
+import bisq.desktop.ServiceProvider;
+import bisq.desktop.common.Transitions;
+import bisq.desktop.main.content.mu_sig.MuSigDesktopTestTrades;
+import bisq.desktop.testutil.JavaFxToolkitExtension;
+import bisq.settings.SettingsService;
+import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.testfx.util.WaitForAsyncUtils;
+
+import java.util.EnumSet;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(JavaFxToolkitExtension.class)
+@ResourceLock(value = "Transitions.settingsService", mode = ResourceAccessMode.READ_WRITE)
+class MuSigTradePhaseBoxTest {
+    @AfterEach
+    void resetTransitions() {
+        Transitions.setSettingsService(null);
+    }
+
+    // Every state, so that a new state needs a decision here and in the phase box
+    private static final Map<MuSigTradeState, Optional<Integer>> EXPECTED_PHASE = Map.ofEntries(
+            Map.entry(MuSigTradeState.UNSPECIFIED, Optional.empty()),
+            Map.entry(MuSigTradeState.INIT, Optional.of(0)),
+            Map.entry(MuSigTradeState.TAKER_INITIALIZED_TRADE, Optional.of(0)),
+            Map.entry(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES, Optional.of(0)),
+            Map.entry(MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES, Optional.of(0)),
+            Map.entry(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX, Optional.of(0)),
+            Map.entry(MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX, Optional.of(0)),
+            Map.entry(MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX, Optional.of(0)),
+            Map.entry(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX, Optional.of(0)),
+            Map.entry(MuSigTradeState.TAKER_RECEIVED_ACCOUNT_PAYLOAD, Optional.of(0)),
+            Map.entry(MuSigTradeState.DEPOSIT_TX_CONFIRMED, Optional.of(1)),
+            Map.entry(MuSigTradeState.BUYER_INITIATED_PAYMENT, Optional.of(2)),
+            Map.entry(MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE, Optional.of(2)),
+            Map.entry(MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT, Optional.of(2)),
+            Map.entry(MuSigTradeState.CUSTOM_PAYOUT_SIGNED, Optional.empty()),
+            Map.entry(MuSigTradeState.BUYER_CLOSED_TRADE, Optional.of(3)),
+            Map.entry(MuSigTradeState.SELLER_CLOSED_TRADE, Optional.of(3)),
+            Map.entry(MuSigTradeState.BUYER_FORCE_CLOSED_TRADE, Optional.of(3)),
+            Map.entry(MuSigTradeState.SELLER_FORCE_CLOSED_TRADE, Optional.of(3)),
+            Map.entry(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE, Optional.of(3)),
+            Map.entry(MuSigTradeState.FAILED, Optional.empty()),
+            Map.entry(MuSigTradeState.FAILED_AT_PEER, Optional.empty()));
+
+    @Test
+    void everyStateHasAPhaseOrKeepsTheShownOne() {
+        assertThat(EXPECTED_PHASE.keySet()).containsExactlyInAnyOrder(MuSigTradeState.values());
+
+        for (MuSigTradeState state : MuSigTradeState.values()) {
+            assertThat(MuSigTradePhaseBox.findPhaseIndex(state)).as("Phase of %s", state)
+                    .isEqualTo(EXPECTED_PHASE.get(state));
+        }
+    }
+
+    // The remaining time of a trade which ended means nothing, so its clock stops. The states are listed, so that a
+    // change of isFinalState shows here.
+    @Test
+    void theClockRunsUntilTheTradeEnded() {
+        Set<MuSigTradeState> clockStopped = EnumSet.of(MuSigTradeState.BUYER_CLOSED_TRADE,
+                MuSigTradeState.SELLER_CLOSED_TRADE,
+                MuSigTradeState.BUYER_FORCE_CLOSED_TRADE,
+                MuSigTradeState.SELLER_FORCE_CLOSED_TRADE,
+                MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE,
+                MuSigTradeState.FAILED,
+                MuSigTradeState.FAILED_AT_PEER);
+        for (MuSigTradeState state : MuSigTradeState.values()) {
+            assertThat(MuSigTradePhaseBox.isTradePeriodRunning(state)).as("Clock in %s", state)
+                    .isEqualTo(!clockStopped.contains(state));
+        }
+    }
+
+    // BU-42: the update of a state change is queued for the UI thread. If the user selected another trade meanwhile,
+    // the queued update must not move the phase of the trade which is shown now.
+    @Test
+    void aStateChangeOfATradeWhichIsNoLongerShownKeepsThePhaseOfTheShownTrade() {
+        Observable<MuSigTradeState> stateOfFirst = new Observable<>(MuSigTradeState.INIT);
+        MuSigTrade first = spy(MuSigDesktopTestTrades.takersTrade("phase-box-first"));
+        doReturn(stateOfFirst).when(first).tradeStateObservable();
+        MuSigTrade shown = MuSigDesktopTestTrades.takersTrade("phase-box-shown");
+        AtomicReference<MuSigTradePhaseBox> phaseBox = new AtomicReference<>();
+        // The phase change animates and reads the animation setting
+        SettingsService settingsService = mock(SettingsService.class);
+        when(settingsService.getUseAnimations()).thenReturn(new Observable<>(false));
+        Transitions.setSettingsService(settingsService);
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigTradePhaseBox box = new MuSigTradePhaseBox(mock(ServiceProvider.class, RETURNS_DEEP_STUBS));
+            phaseBox.set(box);
+            box.setMuSigTrade(first);
+            // A state change from another thread queues its update
+            Thread stateChange = new Thread(() -> stateOfFirst.set(MuSigTradeState.DEPOSIT_TX_CONFIRMED));
+            stateChange.start();
+            try {
+                stateChange.join(5_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+            // Otherwise the state did not change and the test would not exercise the queued update
+            assertThat(stateChange.isAlive()).isFalse();
+            box.setMuSigTrade(shown);
+        });
+        WaitForAsyncUtils.waitForFxEvents();
+
+        int phaseOfShown = MuSigTradePhaseBox.findPhaseIndex(shown.getTradeState()).orElseThrow();
+        assertThat(phaseOfShown).isNotEqualTo(MuSigTradePhaseBox.findPhaseIndex(MuSigTradeState.DEPOSIT_TX_CONFIRMED)
+                .orElseThrow());
+        assertThat(phaseBox.get().getPhaseIndex()).isEqualTo(phaseOfShown);
+    }
+}

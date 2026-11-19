@@ -775,7 +775,8 @@ class WalletServiceGrpcTest {
         daemon.failure = null;
 
         awaitWalletSynced(polling, true);
-        assertEquals(WalletService.State.OPEN, polling.getState().get());
+        // The poll applies the wallet report and the state in separate calls, so the state can follow a moment later
+        awaitState(polling, WalletService.State.OPEN);
     }
 
     // BI-24: the event stream of a daemon which stops drops at once, up to one GetInfo poll before the trade service sees

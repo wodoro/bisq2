@@ -29,14 +29,15 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.KeyHandlerUtil;
 import bisq.desktop.common.view.Controller;
+import bisq.desktop.main.content.mu_sig.MuSigSecurityDepositDisplay;
 import bisq.desktop.main.content.mu_sig.MuSigTradeFeeDisplay;
 import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigReviewDataDisplay;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.i18n.Res;
 import bisq.mu_sig.MuSigService;
+import bisq.network.p2p.services.data.BroadcastResult;
 import bisq.offer.Direction;
-import bisq.offer.amount.OfferAmountFormatter;
 import bisq.offer.amount.OfferAmountUtil;
 import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.amount.spec.RangeAmountSpec;
@@ -60,10 +61,12 @@ import javafx.scene.input.KeyEvent;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import javax.annotation.Nullable;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 @Slf4j
@@ -152,42 +155,75 @@ public class MuSigCreateOfferReviewController implements Controller {
     }
 
     public void publishOffer() {
+        // The Create offer button and the Enter key both call this. Once a publish runs or succeeded, another call
+        // would add and broadcast the offer a second time.
+        if (model.isPublishInFlight() || model.getShowCreateOfferSuccess().get()) {
+            return;
+        }
         MuSigOffer muSigOffer = model.getOffer();
+        model.setPublishInFlight(true);
+        CompletableFuture<BroadcastResult> publish;
         try {
-            muSigService.publishOffer(muSigOffer).whenComplete((result, throwable) -> {
-                if (throwable == null) {
-                    UIThread.run(() -> {
-                        model.getShowCreateOfferSuccess().set(true);
-                        mainButtonsVisibleHandler.accept(false);
-                        muSigService.getSelectedMuSigOffer().set(muSigOffer);
-                    });
-                    result.forEach(future -> {
-                        future.whenComplete((res, t) -> {
-                            if (t == null) {
-                                log.info("Offer published. result={}", res);
-                            } else {
-                                log.error("Offer publishing failed", t);
-                            }
-                        });
-                    });
-                } else {
-                    log.error("Offer publishing failed", throwable);
-                }
-            });
+            publish = muSigService.publishOffer(muSigOffer);
         } catch (UserProfileBannedException e) {
             // We do not inform banned users about being banned
+            model.setPublishInFlight(false);
+            return;
         } catch (RateLimitExceededException e) {
-            UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.create.rateLimitsExceeded.publish.warning")).show());
+            onPublishRefused(Res.get("muSig.offer.create.rateLimitsExceeded.publish.warning"));
+            return;
         } catch (MuSigOfferPolicyException e) {
             String key = switch (e.getRejection()) {
                 case MARKET_NOT_SUPPORTED -> "muSig.offer.policy.marketNotSupported";
                 case SECURITY_DEPOSIT_NOT_SUPPORTED -> "muSig.offer.policy.securityDepositNotSupported";
             };
-            UIThread.run(() -> new Popup().warning(Res.get(key)).show());
+            onPublishRefused(Res.get(key));
+            return;
         } catch (NoUsableBurningmanSnapshotException e) {
-            UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.create.noBurningmanSnapshot.warning")).show());
+            onPublishRefused(Res.get("muSig.offer.create.noBurningmanSnapshot.warning"));
+            return;
         } catch (MuSigNewTradesNotAllowedException e) {
-            UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.create.newTradesNotAllowed.warning")).show());
+            onPublishRefused(Res.get("muSig.offer.create.newTradesNotAllowed.warning"));
+            return;
+        } catch (RuntimeException e) {
+            // Thrown before the offer was added: MuSigOfferService.publishAndAddOffer reports a failure after the add
+            // through the future. For example MuSig was switched off after the review opened.
+            log.error("Publishing the offer failed before it was added to My offers", e);
+            onPublishRefused(Res.get("muSig.offer.create.publishError.warning"));
+            return;
+        }
+        publish.whenComplete((result, throwable) -> UIThread.run(() -> onPublishCompleted(muSigOffer, result, throwable)));
+    }
+
+    // Nothing was added to My offers, so the user can publish again once the cause is gone
+    private void onPublishRefused(String warning) {
+        model.setPublishInFlight(false);
+        new Popup().warning(warning).show();
+    }
+
+    private void onPublishCompleted(MuSigOffer muSigOffer, @Nullable BroadcastResult result, @Nullable Throwable throwable) {
+        model.setPublishInFlight(false);
+        if (throwable != null) {
+            log.error("Offer publishing failed", throwable);
+            // MuSigOfferService.publishAndAddOffer added the offer to My offers before the broadcast failed, and the
+            // periodic republish retries it. A second publish would add it again, so the review is left.
+            // The cause is in the log only: its message is not written for users
+            new Popup().warning(Res.get("muSig.offer.create.publishFailed.warning"))
+                    .onClose(() -> closeAndNavigateToHandler.accept(NavigationTarget.MU_SIG_MY_OFFERS))
+                    .show();
+            return;
+        }
+        model.getShowCreateOfferSuccess().set(true);
+        mainButtonsVisibleHandler.accept(false);
+        muSigService.getSelectedMuSigOffer().set(muSigOffer);
+        if (result != null) {
+            result.forEach(future -> future.whenComplete((res, t) -> {
+                if (t == null) {
+                    log.info("Offer published. result={}", res);
+                } else {
+                    log.error("Offer publishing failed", t);
+                }
+            }));
         }
     }
 
@@ -314,11 +350,14 @@ public class MuSigCreateOfferReviewController implements Controller {
         muSigReviewDataDisplay.setPriceDescription(model.getPriceDescription().toUpperCase());
         muSigReviewDataDisplay.setPrice(model.getPrice());
         muSigReviewDataDisplay.setPriceCode(model.getPriceCode());
-        muSigReviewDataDisplay.setIsCryptoMarket(market.isCrypto());
     }
 
     public void reset() {
         model.reset();
+    }
+
+    MuSigCreateOfferReviewModel getModel() {
+        return model;
     }
 
     @Override
@@ -395,6 +434,6 @@ public class MuSigCreateOfferReviewController implements Controller {
                 baseSideMonetary,
                 quoteSideMonetary,
                 securityDepositAsPercent);
-        return OfferAmountFormatter.formatDepositAmountAsBTC(securityDeposit);
+        return MuSigSecurityDepositDisplay.formatAmount(securityDeposit);
     }
 }

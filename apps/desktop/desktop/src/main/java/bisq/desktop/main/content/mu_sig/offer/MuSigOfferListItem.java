@@ -34,6 +34,8 @@ import bisq.offer.amount.OfferAmountFormatter;
 import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.amount.spec.RangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.options.OfferOption;
+import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.PriceUtil;
 import bisq.offer.price.spec.FixPriceSpec;
 import bisq.offer.price.spec.PriceSpec;
@@ -41,7 +43,6 @@ import bisq.offer.price.spec.PriceSpecFormatter;
 import bisq.presentation.formatters.DateFormatter;
 import bisq.presentation.formatters.PercentageFormatter;
 import bisq.presentation.formatters.PriceFormatter;
-import bisq.presentation.formatters.TimeFormatter;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
 import bisq.user.reputation.ReputationScore;
@@ -52,6 +53,7 @@ import lombok.Getter;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -92,13 +94,48 @@ public class MuSigOfferListItem {
             offerPriceWithSpec = Res.get("data.na");
     private long priceAsLong = 0;
 
-    public MuSigOfferListItem(MuSigOffer offer,
-                              MarketPriceService marketPriceService,
-                              UserProfileService userProfileService,
-                              IdentityService identityService,
-                              ReputationService reputationService,
-                              AccountService accountService) {
+    /**
+     * Empty while the maker's profile is unknown: the offer and the profile are separate network data, so the offer can
+     * arrive first. Such an offer cannot show its maker, reputation or take button.
+     */
+    public static Optional<MuSigOfferListItem> create(MuSigOffer offer,
+                                                      MarketPriceService marketPriceService,
+                                                      UserProfileService userProfileService,
+                                                      IdentityService identityService,
+                                                      ReputationService reputationService,
+                                                      AccountService accountService) {
+        Optional<UserProfile> makerUserProfile = userProfileService.findUserProfile(offer.getMakersUserProfileId());
+        if (makerUserProfile.isEmpty()) {
+            log.debug("The offer {} is not listed yet: the profile of its maker is not known", offer.getShortId());
+            return Optional.empty();
+        }
+        return Optional.of(new MuSigOfferListItem(offer, makerUserProfile.get(), marketPriceService,
+                userProfileService, identityService, reputationService, accountService));
+    }
+
+    /**
+     * The security deposit of the offer as a percentage of the trade amount, for example "25%". An offer whose two
+     * deposits differ shows both, buyer first; an offer without a collateral option shows N/A.
+     */
+    static String formatDeposit(Collection<OfferOption> offerOptions) {
+        return OfferOptionUtil.findCollateralOption(offerOptions)
+                .map(collateral -> {
+                    String buyer = PercentageFormatter.formatToPercentWithSymbol(collateral.getBuyerSecurityDeposit(), 0);
+                    String seller = PercentageFormatter.formatToPercentWithSymbol(collateral.getSellerSecurityDeposit(), 0);
+                    return buyer.equals(seller) ? buyer : buyer + " / " + seller;
+                })
+                .orElseGet(() -> Res.get("data.na"));
+    }
+
+    private MuSigOfferListItem(MuSigOffer offer,
+                               UserProfile makerUserProfile,
+                               MarketPriceService marketPriceService,
+                               UserProfileService userProfileService,
+                               IdentityService identityService,
+                               ReputationService reputationService,
+                               AccountService accountService) {
         this.offer = offer;
+        this.makerUserProfile = makerUserProfile;
         this.marketPriceService = marketPriceService;
         this.userProfileService = userProfileService;
 
@@ -129,7 +166,7 @@ public class MuSigOfferListItem {
         offerId = offer.getShortId().toUpperCase(Locale.ROOT);
         offerDate = offer.getDate();
         offerDateString = DateFormatter.formatDateTime(offerDate);
-        deposit = "15%";
+        deposit = formatDeposit(offer.getOfferOptions());
 
         paymentMethodsAsString = Joiner.on("\n")
                 .join((market.isBaseCurrencyBitcoin() ? offer.getQuoteSidePaymentMethodSpecs() : offer.getBaseSidePaymentMethodSpecs())
@@ -155,33 +192,9 @@ public class MuSigOfferListItem {
                 : Optional.of(Res.get("muSig.offer.listing.table.cell.takeOffer.cannotTakeOfferReason.noAccountForOfferPaymentMethods",
                         paymentMethodCurrencyCode));
 
-        makerUserProfile = userProfileService.findUserProfile(offer.getMakersUserProfileId())
-                .orElseThrow(() -> new RuntimeException("No maker user profile found for offer: " + offer.getId()));
-
         reputationScore = reputationService.getReputationScore(makerUserProfile);
         totalScore = reputationScore.getTotalScore();
-
-        maker = userProfileService.findUserProfile(offer.getMakersUserProfileId())
-                .map(UserProfile::getUserName)
-                .orElseGet(() -> Res.get("data.na"));
-
-        //  Monetary quoteSideMinAmount = OfferAmountUtil.findQuoteSideMinOrFixedAmount(marketPriceService, offer).orElseThrow();
-        // String formattedRangeQuoteAmount = OfferAmountFormatter.formatQuoteAmount(marketPriceService, offer, false);
-        // boolean isFixPrice = offer.getPriceSpec() instanceof FixPriceSpec;
-
-        // authorUserProfileId = offerbookMessage.getAuthorUserProfileId();
-
-        // TODO not used
-        String offerType = displayDirection.isBuy()
-                ? Res.get("muSig.offer.listing.offerList.table.columns.offerType.buy")
-                : Res.get("muSig.offer.listing.offerList.table.columns.offerType.sell");
-
-        // reputationScore = reputationService.getReputationScore(senderUserProfile);
-        // totalScore = reputationScore.getTotalScore();
-        long offerAgeInDays = TimeFormatter.getAgeInDays(offer.getDate());
-        String formattedOfferAge = TimeFormatter.formatAgeInDays(offer.getDate());
-        String offerAgeTooltipText = Res.get("user.profileCard.offers.table.columns.offerAge.tooltip",
-                DateFormatter.formatDateTime(offer.getDate()));
+        maker = makerUserProfile.getUserName();
 
         marketPriceByCurrencyMapPin = marketPriceService.getMarketPriceByCurrencyMap().addObserver(() ->
                 UIThread.run(this::updatePriceSpecAsPercent));

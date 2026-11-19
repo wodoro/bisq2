@@ -68,8 +68,9 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
 
     // The own daemon's txid of the DepositTx (ContractualTxIds of GetPartialSignatures); null until it is known
     private final Observable<String> depositTxId = new Observable<>();
+    // Written by the FSM thread at the completing transition, read by the persistence and UI threads
     @Getter
-    private Optional<Long> tradeCompletedDate = Optional.empty();
+    private volatile Optional<Long> tradeCompletedDate = Optional.empty();
     private MuSigTradeDispute tradeDispute = new MuSigTradeDispute();
     // The snapshot named in the contract, fixed at take time and kept for the whole trade
     // (ADR-0007 D5), so that a newer oracle list never changes the trade's receivers.
@@ -121,9 +122,33 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
     }
 
     private void onStateChanged(State state) {
-        MuSigTradeState muSigTradeState = (MuSigTradeState) state;
+        applyStateChange((MuSigTradeState) state, System.currentTimeMillis());
+    }
+
+    // The completed date is the time of the transition into a completed state (BT-39). The observer also reports the
+    // state which a stored trade is created with; that is no transition, and the stored date is read after it.
+    void applyStateChange(MuSigTradeState muSigTradeState, long now) {
+        MuSigTradeState previous = latestTradeState;
         latestTradeState = muSigTradeState;
+        if (previous != null && !previous.isFinalState() && isCompleted(muSigTradeState)) {
+            setTradeCompletedDate(now);
+        }
         tradeState.set(muSigTradeState);
+    }
+
+    /**
+     * Whether the trade ended with a payout to the traders: a cooperative or forced close, or a custom payout after
+     * mediation. A failed trade did not complete.
+     */
+    public static boolean isCompleted(MuSigTradeState state) {
+        return switch (state) {
+            case BUYER_CLOSED_TRADE,
+                 SELLER_CLOSED_TRADE,
+                 BUYER_FORCE_CLOSED_TRADE,
+                 SELLER_FORCE_CLOSED_TRADE,
+                 CUSTOM_PAYOUT_CLOSED_TRADE -> true;
+            default -> false;
+        };
     }
 
 
@@ -412,7 +437,7 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
         return depositTxId.get();
     }
 
-    public void setTradeCompletedDate(long tradeCompletedDate) {
+    public synchronized void setTradeCompletedDate(long tradeCompletedDate) {
         if (this.tradeCompletedDate.isEmpty()) {
             this.tradeCompletedDate = Optional.of(tradeCompletedDate);
         } else {

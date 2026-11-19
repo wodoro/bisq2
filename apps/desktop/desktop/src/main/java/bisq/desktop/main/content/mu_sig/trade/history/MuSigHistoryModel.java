@@ -18,8 +18,18 @@
 package bisq.desktop.main.content.mu_sig.trade.history;
 
 import bisq.desktop.common.view.Model;
+import javafx.beans.property.SimpleStringProperty;
+import javafx.beans.property.StringProperty;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableList;
+import javafx.collections.transformation.FilteredList;
+import javafx.collections.transformation.SortedList;
 import lombok.Getter;
 
 @Getter
 public class MuSigHistoryModel implements Model {
+    private final ObservableList<MuSigTradeHistoryListItem> listItems = FXCollections.observableArrayList();
+    private final FilteredList<MuSigTradeHistoryListItem> filteredListItems = new FilteredList<>(listItems);
+    private final SortedList<MuSigTradeHistoryListItem> sortedListItems = new SortedList<>(filteredListItems);
+    private final StringProperty placeholderText = new SimpleStringProperty("");
 }

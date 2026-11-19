@@ -309,10 +309,19 @@ message MuSigDaemonProblem {
   optional string txId = 8;
 }
 
+message MuSigClosedTrade {
+  Trade trade = 1;
+  user.UserProfile myUserProfile = 2;
+  user.UserProfile peerUserProfile = 3;
+}
+
 message MuSigTradeStore {
   map<string, Trade> tradeById = 1;
   // The ID of every trade which the node had, also of closed trades (BT-09)
   repeated string tradeIds = 2;
+  // The trades which the user closed, for the trade history. Not in v2.1.13, which drops it when it writes the store
+  // (closed-trades.md rule 13).
+  repeated MuSigClosedTrade closedTrades = 3;
 }
 
 // MuSig network messages

@@ -135,6 +135,7 @@ public class MuSigTradeCompletedTable extends VBox {
                            String nonBtcAmount,
                            String paymentMethod,
                            String tradeId,
+                           String tradeFee,
                            String tradeDate,
                            String tradeDuration,
                            String tradePrice,
@@ -241,13 +242,13 @@ public class MuSigTradeCompletedTable extends VBox {
         bodyGridPane.add(tradeIdLabel, colTitle, row);
         bodyGridPane.add(tradeIdValue, colValue, row);
 
-       /* ++row;
-        Label tradeFee = new Label(Res.get("muSig.trade.completed.body.tradeFee"));
-        tradeFee.getStyleClass().addAll("dimmed-text");
-        Label tradeFeeValue = new Label(Res.get("muSig.trade.completed.body.tradeFee.value"));
+        ++row;
+        Label tradeFeeLabel = new Label(Res.get("muSig.trade.completed.body.tradeFee"));
+        tradeFeeLabel.getStyleClass().addAll("dimmed-text");
+        Label tradeFeeValue = new Label(tradeFee);
         tradeFeeValue.getStyleClass().add("medium-text");
-        bodyGridPane.add(tradeFee, colTitle, row);
-        bodyGridPane.add(tradeFeeValue, colValue, row);*/
+        bodyGridPane.add(tradeFeeLabel, colTitle, row);
+        bodyGridPane.add(tradeFeeValue, colValue, row);
 
         if (txIdDescriptionAndValue.isPresent()) {
             ++row;

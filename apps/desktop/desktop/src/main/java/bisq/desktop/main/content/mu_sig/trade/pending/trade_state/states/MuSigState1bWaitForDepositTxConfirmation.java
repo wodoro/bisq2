@@ -36,11 +36,14 @@ import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigTrade;
 import com.google.common.annotations.VisibleForTesting;
 import de.jensd.fx.fontawesome.AwesomeIcon;
+import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
 import javafx.geometry.Insets;
+import javafx.scene.control.Button;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import lombok.Getter;
@@ -52,6 +55,7 @@ import org.fxmisc.easybind.Subscription;
 import javax.annotation.Nullable;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -59,7 +63,8 @@ import java.util.concurrent.TimeUnit;
 /**
  * The trade waits for the first confirmation of the DepositTx. The own daemon's chain watch decides it (ADR-0005), and
  * the trade moves on by itself. The block explorer lookup only informs the user, so its failure is retried and never
- * blocks the trade.
+ * blocks the trade. The lookup tells the explorer which transaction the user is interested in, so it starts only when
+ * the user asks for it.
  */
 @Slf4j
 public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
@@ -81,6 +86,11 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         return controller.getView().getRoot();
     }
 
+    @VisibleForTesting
+    Controller getController() {
+        return controller;
+    }
+
     /**
      * BU-41: 10 s after the first failed explorer lookup, doubling to 120 s.
      */
@@ -90,8 +100,18 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         return Math.min(MAX_EXPLORER_RETRY_SECONDS, MIN_EXPLORER_RETRY_SECONDS << exponent);
     }
 
-    private static class Controller extends MuSigBaseState.Controller<Model, View> {
+    @VisibleForTesting
+    static class Controller extends MuSigBaseState.Controller<Model, View> {
         private final static Map<String, Tx> CONFIRMED_TX_CACHE = new ConcurrentHashMap<>();
+        // The transactions for which the user started the lookup in this session, so it continues after the screen
+        // was left
+        private final static Set<String> LOOKUP_STARTED_TX_IDS = ConcurrentHashMap.newKeySet();
+
+        @VisibleForTesting
+        static void clearSessionState() {
+            CONFIRMED_TX_CACHE.clear();
+            LOOKUP_STARTED_TX_IDS.clear();
+        }
 
         private final ExplorerService explorerService;
         @Nullable
@@ -170,6 +190,25 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             }
             model.getTxId().set(txId);
             stopLookup();
+            model.getConfirmationState().set(null);
+            if (LOOKUP_STARTED_TX_IDS.contains(txId) || CONFIRMED_TX_CACHE.containsKey(txId)) {
+                model.getExplorerLookupStarted().set(true);
+                requestTx();
+            } else {
+                model.getExplorerLookupStarted().set(false);
+                model.getConfirmationInfo().set(Res.get("muSig.trade.state.phase1b.explorer.optIn",
+                        explorerService.getSelectedProviderBaseUrl()));
+            }
+        }
+
+        void onStartExplorerLookup() {
+            String txId = model.getTxId().get();
+            if (!MuSigDepositTxStatus.isTxId(txId) || model.getExplorerLookupStarted().get()) {
+                return;
+            }
+            LOOKUP_STARTED_TX_IDS.add(txId);
+            model.getExplorerLookupStarted().set(true);
+            failedLookups = 0;
             requestTx();
         }
 
@@ -246,7 +285,7 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
     }
 
     @Getter
-    private static class Model extends MuSigBaseState.Model {
+    static class Model extends MuSigBaseState.Model {
         enum ConfirmationState {
             IN_MEMPOOL,
             CONFIRMED,
@@ -260,6 +299,7 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         private final StringProperty confirmationInfo = new SimpleStringProperty();
         private final StringProperty chainStatusInfo = new SimpleStringProperty();
         private final ObjectProperty<ConfirmationState> confirmationState = new SimpleObjectProperty<>();
+        private final BooleanProperty explorerLookupStarted = new SimpleBooleanProperty();
 
         private Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
             super(trade, channel);
@@ -268,6 +308,7 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
 
     public static class View extends MuSigBaseState.View<Model, Controller> {
         private final MaterialTextField txId;
+        private final Button explorerLookupButton;
         private final MuSigWaitingAnimation waitingAnimation;
         private final WrappingText info, chainStatus;
         private Subscription confirmationStatePin, txIdPin;
@@ -289,8 +330,11 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             txId.setValidator(new BitcoinTransactionValidator());
             txId.filterMouseEventOnNonEditableText();
 
+            explorerLookupButton = new Button(Res.get("muSig.trade.state.phase1b.explorer.optIn.button"));
+            explorerLookupButton.getStyleClass().add("outlined-button");
+
             VBox.setMargin(txId, new Insets(10, 0, 5, 0));
-            root.getChildren().addAll(waitingInfo, chainStatus, txId);
+            root.getChildren().addAll(waitingInfo, chainStatus, txId, explorerLookupButton);
         }
 
         @Override
@@ -321,6 +365,11 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             });
 
             txId.getIconButton().setOnAction(e -> controller.openExplorer());
+            // Shown once the transaction is known and until the user started the lookup
+            explorerLookupButton.visibleProperty().bind(model.getTxId().isNotNull()
+                    .and(model.getExplorerLookupStarted().not()));
+            explorerLookupButton.managedProperty().bind(explorerLookupButton.visibleProperty());
+            explorerLookupButton.setOnAction(e -> controller.onStartExplorerLookup());
 
             waitingAnimation.play();
         }
@@ -335,6 +384,9 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             confirmationStatePin.unsubscribe();
 
             txId.getIconButton().setOnAction(null);
+            explorerLookupButton.visibleProperty().unbind();
+            explorerLookupButton.managedProperty().unbind();
+            explorerLookupButton.setOnAction(null);
 
             txId.resetValidation();
 

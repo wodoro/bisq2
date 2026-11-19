@@ -18,7 +18,6 @@
 package bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states;
 
 import bisq.account.AccountService;
-import bisq.account.accounts.fiat.UserDefinedFiatAccount;
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
@@ -40,7 +39,6 @@ import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.Optional;
 
 @Slf4j
 public abstract class MuSigBaseState {
@@ -98,15 +96,6 @@ public abstract class MuSigBaseState {
 
         @Override
         public void onDeactivate() {
-        }
-
-        protected Optional<String> findUsersAccountData() {
-            return accountService
-                    .findSelectedAccount().stream()
-                    .filter(UserDefinedFiatAccount.class::isInstance)
-                    .map(UserDefinedFiatAccount.class::cast)
-                    .map(account -> account.getAccountPayload().getAccountData())
-                    .findFirst();
         }
 
         protected void sendTradeLogMessage(String encoded) {

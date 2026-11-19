@@ -83,9 +83,15 @@ public class MuSigOfferService implements Service {
                 .orElseGet(() -> CompletableFuture.failedFuture(new RuntimeException("Offer not found. OfferID=" + offerId)));
     }
 
+    // Once the offer is in My offers, a failure of the broadcast is reported only through the future, so that a caller
+    // can tell "nothing added" (an exception) from "added, not published" (a failed future).
     public CompletableFuture<BroadcastResult> publishAndAddOffer(MuSigOffer offer) {
         myMuSigOffersService.addOffer(offer);
-        return muSigOfferbookService.publishToNetwork(offer);
+        try {
+            return muSigOfferbookService.publishToNetwork(offer);
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     /**

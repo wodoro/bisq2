@@ -37,6 +37,7 @@ import bisq.common.mu_sig.MusigdException;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.common.observable.Pin;
+import bisq.common.observable.collection.ReadOnlyObservableSet;
 import bisq.common.observable.map.ObservableHashMap;
 import bisq.common.platform.Version;
 import bisq.common.threading.AbortPolicyWithLogging;
@@ -892,9 +893,40 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         handleMuSigTradeEvent(trade, new PaymentReceiptConfirmedEvent());
     }
 
-    public void closeTrade(MuSigTrade trade) {
-        //todo: just temp, we will move it to closed trades in future
+    /**
+     * Moves the trade to the closed trades of the trade history. A closed trade has no protocol, so it can never apply a
+     * queued event, and a queued trade message can carry private data of the peer, so the queue is cleared (rule 8 of
+     * docs/specifications/trade/queued-trade-messages.md). The closed trade is added before the open trade is removed;
+     * see MuSigTradeStore.addClosedTrade.
+     * <p>
+     * Only a trade in a final state is closed (rule 1 of docs/specifications/trade/mu-sig/closed-trades.md). Its
+     * protocol takes no event anymore (Fsm.handle), so no event is queued after the clear, and nothing of a running
+     * trade (deposit observation, close timeout) is dropped. A trade which is not open, as it was closed already, is
+     * left as it is, so that a repeated close adds no second closed trade.
+     *
+     * @throws IllegalArgumentException if the trade is not in a final state
+     */
+    public void closeTrade(MuSigTrade trade, UserProfile myUserProfile, UserProfile peerUserProfile) {
+        if (persistableStore.findOpenTrade(trade.getId()).isEmpty()) {
+            log.info("Trade {} is not open, so it is not closed again", trade.getShortId());
+            return;
+        }
+        MuSigTradeState state = trade.getTradeState();
+        checkArgument(state != null && state.isFinalState(),
+                "Only a trade in a final state can be closed. tradeId=%s, state=%s", trade.getId(), state);
+        findProtocol(trade.getId()).ifPresent(MuSigProtocol::clearEventQueue);
+        persistableStore.addClosedTrade(new MuSigClosedTrade(trade, myUserProfile, peerUserProfile));
         removeTrade(trade);
+    }
+
+    public ReadOnlyObservableSet<MuSigClosedTrade> getClosedTrades() {
+        return persistableStore.getClosedTrades();
+    }
+
+    // A store written between the two steps of closeTrade contains the trade also as an open trade
+    @Override
+    public MuSigTradeStore prunePersisted(MuSigTradeStore persisted) {
+        return persisted.withoutOpenCopiesOfClosedTrades();
     }
 
     public void requestMediation(MuSigTrade trade) {

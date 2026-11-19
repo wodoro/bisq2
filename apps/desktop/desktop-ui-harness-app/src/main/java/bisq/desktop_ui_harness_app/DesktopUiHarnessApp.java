@@ -17,16 +17,21 @@
 
 package bisq.desktop_ui_harness_app;
 
+import bisq.application.State;
+import bisq.common.application.DevMode;
+import bisq.common.observable.ReadOnlyObservable;
 import bisq.common.platform.PlatformUtils;
 import bisq.desktop.common.view.ViewLifecycleObservers;
+import bisq.desktop_app.DesktopApplicationService;
 import bisq.desktop_automation.DesktopAutomationServer;
-import bisq.desktop_app.DesktopApp;
 import javafx.application.Platform;
 import javafx.stage.Stage;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 @Slf4j
 public class DesktopUiHarnessApp {
@@ -50,7 +55,11 @@ public class DesktopUiHarnessApp {
         Runtime.getRuntime().addShutdownHook(new Thread(this::onShutdown));
         automationViewObserverRegistration.set(ViewLifecycleObservers.register(new DesktopAutomationViewObserver()));
 
-        DesktopApp.main(args);
+        // As DesktopApp.main, which hides the executable that the fixtures need
+        System.setProperty("javafx.sg.warn", "false");
+        HarnessDesktopExecutable executable = new HarnessDesktopExecutable(args);
+        MuSigOfferFixture.fromProperties(System::getProperty).ifPresent(request ->
+                injectWhenInitialized(executable.applicationService(), request));
 
         Stage stage = new DesktopUiHarnessStageLocator(config.stageTimeoutMs(), config.fxTimeoutMs()).awaitStage();
         // Popups are no views; they are bound when their window shows
@@ -58,6 +67,35 @@ public class DesktopUiHarnessApp {
         desktopAutomationServer.set(DesktopAutomationServer.start(stage, config.toAutomationConfig()));
         log.info("Desktop UI harness attached on {}:{}", config.bindHost(), config.bindPort());
         keepRunning();
+    }
+
+    private static void injectWhenInitialized(DesktopApplicationService applicationService,
+                                              MuSigOfferFixture.Request request) {
+        runOnceWhenInitialized(applicationService.getState(), () -> injectInDevModeOnly(DevMode::isDevMode,
+                () -> MuSigOfferFixture.inject(applicationService.getServiceProvider(), request)));
+    }
+
+    // The made-up maker and offer are for dev-mode scenarios only, as all fixture scenarios run in dev mode
+    static void injectInDevModeOnly(BooleanSupplier isDevMode, Runnable inject) {
+        if (!isDevMode.getAsBoolean()) {
+            log.warn("Harness fixture: the MuSig offer needs application.devMode=true and is not added");
+            return;
+        }
+        try {
+            inject.run();
+        } catch (RuntimeException e) {
+            log.error("Harness fixture: the MuSig offer could not be added", e);
+        }
+    }
+
+    // The observer runs at once with the current state, and the state can be set to APP_INITIALIZED again
+    static void runOnceWhenInitialized(ReadOnlyObservable<State> applicationState, Runnable task) {
+        AtomicBoolean done = new AtomicBoolean();
+        applicationState.addObserver(state -> {
+            if (state == State.APP_INITIALIZED && done.compareAndSet(false, true)) {
+                task.run();
+            }
+        });
     }
 
     private void onShutdown() {

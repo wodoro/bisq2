@@ -90,9 +90,12 @@ class MuSigCreateOfferReviewModel implements Model {
     @Setter
     private boolean isCrypto;
     private final BooleanProperty showCreateOfferSuccess = new SimpleBooleanProperty();
+    @Setter
+    private boolean publishInFlight;
 
     void reset() {
         offer = null;
+        publishInFlight = false;
         takersSelectedPaymentMethod = null;
         minBaseSideAmount = null;
         maxBaseSideAmount = null;

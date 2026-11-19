@@ -25,7 +25,6 @@ import javafx.geometry.Insets;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.layout.GridPane;
-import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import lombok.extern.slf4j.Slf4j;
 
@@ -34,9 +33,7 @@ public class MuSigDashboardView extends View<VBox, MuSigDashboardModel, MuSigDas
     private static final int PADDING = 20;
     private final Button tradeGuide, amountLimitsButton;
 
-    public MuSigDashboardView(MuSigDashboardModel model,
-                              MuSigDashboardController controller,
-                              HBox muSigDashboardTopPanel) {
+    public MuSigDashboardView(MuSigDashboardModel model, MuSigDashboardController controller) {
         super(new VBox(20), model, controller);
 
         root.setPadding(new Insets(0, 40, 40, 40));

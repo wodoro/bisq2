@@ -125,10 +125,17 @@ public class WalletService implements Service {
     public static class Config {
         private final boolean enabled;
         private final boolean mock;
+        // The mock opens without a completed sync, so the syncing popups and hints can be shown without musigd
+        private final boolean mockSyncing;
 
         public Config(boolean enabled, boolean mock) {
+            this(enabled, mock, false);
+        }
+
+        public Config(boolean enabled, boolean mock, boolean mockSyncing) {
             this.enabled = enabled;
             this.mock = mock;
+            this.mockSyncing = mock && mockSyncing;
         }
 
         public static Config from(com.typesafe.config.Config config) {
@@ -149,7 +156,8 @@ public class WalletService implements Service {
             }
             return new Config(
                     config.getBoolean("enabled"),
-                    mockRequested && devMode
+                    mockRequested && devMode,
+                    config.hasPath("mockSyncing") && config.getBoolean("mockSyncing")
             );
         }
     }

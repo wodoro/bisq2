@@ -36,7 +36,8 @@ contract.
 6. A trade is identified by its trade ID. Two trade objects with the same trade ID are the same trade, and the hash
    code of a trade depends only on its trade ID. The other data of a trade, for example its state and its protocol
    version, change while the trade runs.
-7. A closed Bisq Easy trade is no longer an open trade. A store of an earlier version can contain a trade both as an
+7. A closed Bisq Easy or MuSig trade is no longer an open trade. A store of an earlier version (Bisq Easy) or a store
+   written during the close (MuSig, see [closed MuSig trades](mu-sig/closed-trades.md)) can contain a trade both as an
    open and as a closed trade. When the node loads such a store, it keeps only the closed trade, and the trade gets no
    protocol. Only the closing of a trade adds a closed trade, and a node creates no second trade with a known trade ID
    (see [take offer request validation](take-offer-request-validation.md)), so the open trade is a copy.

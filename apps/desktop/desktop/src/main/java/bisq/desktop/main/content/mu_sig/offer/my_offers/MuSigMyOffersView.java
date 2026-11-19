@@ -22,6 +22,7 @@ import bisq.desktop.components.controls.BisqMenuItem;
 import bisq.desktop.components.table.BisqTableColumn;
 import bisq.desktop.components.table.RichTableView;
 import bisq.desktop.main.content.components.MarketImageComposition;
+import bisq.desktop.main.content.mu_sig.MuSigSecurityDepositDisplay;
 import bisq.desktop.main.content.mu_sig.offer.MuSigOfferListItem;
 import bisq.desktop.main.content.mu_sig.offer.MuSigOfferUtil;
 import bisq.i18n.Res;
@@ -202,6 +203,7 @@ public class MuSigMyOffersView extends View<VBox, MuSigMyOffersModel, MuSigMyOff
                 .minWidth(80)
                 .comparator(Comparator.comparing(MuSigOfferListItem::getDeposit))
                 .valueSupplier(MuSigOfferListItem::getDeposit)
+                .tooltipSupplier(item -> MuSigSecurityDepositDisplay.percentageTooltip())
                 .build());
 
         muSigMyOffersListView.getColumns().add(new BisqTableColumn.Builder<MuSigOfferListItem>()

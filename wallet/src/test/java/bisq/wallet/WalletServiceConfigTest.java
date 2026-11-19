@@ -65,4 +65,30 @@ class WalletServiceConfigTest {
         assertTrue(config.isEnabled());
         assertFalse(config.isMock());
     }
+
+    @Test
+    void theMockReportsACompletedSyncByDefault() {
+        WalletService.Config config = WalletService.Config.from(ConfigFactory.parseString("enabled=true, mock=true"),
+                true);
+
+        assertFalse(config.isMockSyncing());
+    }
+
+    // UI work on the syncing popups needs a wallet which never completes its sync
+    @Test
+    void theMockCanKeepSyncingInDevMode() {
+        WalletService.Config config = WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSyncing=true"), true);
+
+        assertTrue(config.isMockSyncing());
+    }
+
+    // Without the mock the sync report comes from musigd, never from the config
+    @Test
+    void mockSyncingIsIgnoredWithoutTheMock() {
+        assertFalse(WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mockSyncing=true"), true).isMockSyncing());
+        assertFalse(WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSyncing=true"), false).isMockSyncing());
+    }
 }

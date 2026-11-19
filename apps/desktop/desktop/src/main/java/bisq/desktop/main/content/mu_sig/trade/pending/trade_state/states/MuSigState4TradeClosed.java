@@ -27,6 +27,7 @@ import bisq.desktop.common.utils.ClipboardUtil;
 import bisq.desktop.common.view.Navigation;
 import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.main.content.components.UserProfileDisplay;
+import bisq.desktop.main.content.mu_sig.MuSigTradeFeeDisplay;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_details.MuSigTradeDetailsController;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.MuSigPendingTTradesUtils;
 import bisq.desktop.navigation.NavigationTarget;
@@ -89,8 +90,8 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
         public void onActivate() {
             super.onActivate();
 
+            // The trade domain sets the completed date when the trade completes (BT-39)
             MuSigTrade trade = model.getTrade();
-            trade.setTradeCompletedDate(System.currentTimeMillis());
 
             MuSigContract contract = trade.getContract();
             model.setPaymentProofDescription(Res.get("muSig.trade.state.phase4.txId"));
@@ -104,6 +105,9 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
             model.setQuoteCurrency(trade.getOffer().getMarket().getQuoteCurrencyCode());
             model.setPaymentMethod(contract.getNonBtcSidePaymentMethodSpec().getShortDisplayString());
             model.setTradeId(trade.getShortId());
+            // My own trade fee, from the rule the DepositTx pays, as in the trade details
+            model.setTradeFee(MuSigTradeFeeDisplay.formatFee(contract.getOffer(), contract.getBtcSideAmount(),
+                    trade.isMaker()));
             long takeOfferDate = contract.getTakeOfferDate();
             model.setTradeDate(DateFormatter.formatDateTime(takeOfferDate));
 
@@ -183,6 +187,7 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
         protected String quoteCurrency;
         protected String paymentMethod;
         protected String tradeId;
+        protected String tradeFee;
         protected String tradeDate;
         protected String tradeDuration;
         protected String price;
@@ -237,6 +242,7 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
                     model.getNonBtcAmount(),
                     model.getPaymentMethod(),
                     model.getTradeId(),
+                    model.getTradeFee(),
                     model.getTradeDate(),
                     model.getTradeDuration(),
                     model.getPrice(),

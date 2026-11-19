@@ -388,7 +388,7 @@ public class MuSigService extends LifecycleService {
 
     public void closeTrade(MuSigTrade muSigTrade, MuSigOpenTradeChannel channel) {
         checkArgument(isActivated());
-        muSigTradeService.closeTrade(muSigTrade);
+        muSigTradeService.closeTrade(muSigTrade, channel.getMyUserIdentity().getUserProfile(), channel.getPeer());
         leavePrivateChatManager.leaveChannel(channel);
     }
 

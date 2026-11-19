@@ -1,0 +1,204 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package bisq.desktop_ui_harness_app;
+
+import bisq.account.payment_method.fiat.FiatPaymentMethod;
+import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.common.encoding.Hex;
+import bisq.common.market.Market;
+import bisq.common.network.Address;
+import bisq.common.network.AddressByTransportTypeMap;
+import bisq.common.util.StringUtils;
+import bisq.desktop.ServiceProvider;
+import bisq.desktop.components.cathash.CatHash;
+import bisq.network.identity.NetworkId;
+import bisq.network.p2p.services.data.storage.auth.DefaultAuthenticatedData;
+import bisq.offer.Direction;
+import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
+import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferMessage;
+import bisq.offer.options.AccountOption;
+import bisq.offer.options.CollateralOption;
+import bisq.offer.options.OfferOption;
+import bisq.offer.price.spec.MarketPriceSpec;
+import bisq.security.DigestUtil;
+import bisq.security.keys.KeyGeneration;
+import bisq.security.keys.PubKey;
+import bisq.security.pow.ProofOfWork;
+import bisq.trade.mu_sig.protocol.MuSigProtocol;
+import bisq.user.profile.UserProfile;
+import lombok.extern.slf4j.Slf4j;
+
+import java.security.KeyPair;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+
+/**
+ * Puts a MuSig offer of a made-up maker into the offerbook, so that a scenario can take an offer without a second
+ * node. Only the harness uses it, and only when the system property names the maker's direction. The maker's
+ * address is a local port where nothing listens, so a take request never reaches a peer.
+ */
+@Slf4j
+final class MuSigOfferFixture {
+    static final String DIRECTION_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer";
+    static final String USD_AMOUNT_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.usd";
+    // true leaves out the maker's AccountOption, so the take validation refuses the offer as not valid
+    static final String MALFORMED_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.malformed";
+    // Milliseconds after the offer at which the maker's profile arrives; 0 (default) sends the profile first
+    static final String PROFILE_DELAY_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.profileDelayMs";
+    static final long DEFAULT_USD_AMOUNT = 100;
+    static final Market BTC_USD = new Market("BTC", "USD", "Bitcoin", "US Dollar");
+    private static final int UNUSED_LOCAL_PORT = 9;
+    private static final long FIAT_PRECISION_FACTOR = 10_000;
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    record Request(Direction makerDirection, long usdAmount, boolean malformed, long profileDelayMs) {
+    }
+
+    private MuSigOfferFixture() {
+    }
+
+    static Optional<Request> fromProperties(Function<String, String> propertyReader) {
+        String direction = propertyReader.apply(DIRECTION_PROPERTY);
+        if (direction == null || direction.isBlank()) {
+            return Optional.empty();
+        }
+        Direction makerDirection;
+        try {
+            makerDirection = Direction.valueOf(direction.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("Invalid system property: " + DIRECTION_PROPERTY + " (BUY or SELL)", e);
+        }
+        String usdAmount = propertyReader.apply(USD_AMOUNT_PROPERTY);
+        long amount;
+        try {
+            amount = usdAmount == null || usdAmount.isBlank() ? DEFAULT_USD_AMOUNT : Long.parseLong(usdAmount.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException("Invalid system property: " + USD_AMOUNT_PROPERTY, e);
+        }
+        if (amount <= 0) {
+            throw new IllegalStateException("Invalid system property: " + USD_AMOUNT_PROPERTY);
+        }
+        boolean malformed = Boolean.parseBoolean(propertyReader.apply(MALFORMED_PROPERTY));
+        String profileDelay = propertyReader.apply(PROFILE_DELAY_PROPERTY);
+        long profileDelayMs;
+        try {
+            profileDelayMs = profileDelay == null || profileDelay.isBlank() ? 0 : Long.parseLong(profileDelay.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException("Invalid system property: " + PROFILE_DELAY_PROPERTY, e);
+        }
+        if (profileDelayMs < 0) {
+            throw new IllegalStateException("Invalid system property: " + PROFILE_DELAY_PROPERTY);
+        }
+        return Optional.of(new Request(makerDirection, amount, malformed, profileDelayMs));
+    }
+
+    // A fixed USD amount at the market price, paid with Zelle: the only account a scenario can create today. The
+    // AccountOption stands for an account of the maker which does not exist: its salted ID and hash are random.
+    static MuSigOffer createOffer(NetworkId makerNetworkId, Request request) {
+        FiatPaymentMethod zelle = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE);
+        List<OfferOption> offerOptions = new ArrayList<>();
+        if (!request.malformed()) {
+            offerOptions.add(new AccountOption(zelle,
+                    Hex.encode(randomHash()),
+                    Optional.of("US"),
+                    List.of(),
+                    Optional.empty(),
+                    List.of(),
+                    randomHash()));
+        }
+        offerOptions.add(new CollateralOption(MuSigOffer.DEFAULT_BUYER_SECURITY_DEPOSIT,
+                MuSigOffer.DEFAULT_SELLER_SECURITY_DEPOSIT));
+        return new MuSigOffer(StringUtils.createUid(),
+                makerNetworkId,
+                request.makerDirection(),
+                BTC_USD,
+                new QuoteSideFixedAmountSpec(Math.multiplyExact(request.usdAmount(), FIAT_PRECISION_FACTOR)),
+                new MarketPriceSpec(),
+                List.of(zelle),
+                offerOptions,
+                MuSigProtocol.VERSION);
+    }
+
+    private static byte[] randomHash() {
+        byte[] seed = new byte[32];
+        RANDOM.nextBytes(seed);
+        return DigestUtil.hash(seed);
+    }
+
+    static NetworkId createMakerNetworkId() {
+        KeyPair keyPair = KeyGeneration.generateDefaultEcKeyPair();
+        Address address = Address.from("127.0.0.1", UNUSED_LOCAL_PORT);
+        return new NetworkId(new AddressByTransportTypeMap(Map.of(address.getTransportType(), address)),
+                new PubKey(keyPair.getPublic(), "harness-maker"));
+    }
+
+    // The data arrives as if from the network, through the listeners which the data service calls
+    static void inject(ServiceProvider serviceProvider, Request request) {
+        NetworkId makerNetworkId = createMakerNetworkId();
+        ProofOfWork proofOfWork = serviceProvider.getUserService().getUserIdentityService()
+                .mintNymProofOfWork(makerNetworkId.getPubKeyHash());
+        UserProfile maker = UserProfile.createNew("HarnessMaker",
+                proofOfWork,
+                CatHash.currentAvatarsVersion(),
+                makerNetworkId,
+                "",
+                "");
+        MuSigOffer offer = createOffer(makerNetworkId, request);
+        Runnable addProfile = () -> {
+            serviceProvider.getUserService().getUserProfileService()
+                    .onAuthenticatedDataAdded(new DefaultAuthenticatedData(maker));
+            log.info("Harness fixture: the profile of maker {} arrived", maker.getUserName());
+        };
+        Runnable addOffer = () -> {
+            serviceProvider.getOfferService().getMuSigOfferService().getMuSigOfferbookService()
+                    .onAuthenticatedDataAdded(new DefaultAuthenticatedData(new MuSigOfferMessage(offer)));
+            log.info("Harness fixture: MuSig offer {} of maker {} ({} BTC, {} USD, malformed={}) arrived",
+                    offer.getShortId(), maker.getUserName(), request.makerDirection(), request.usdAmount(),
+                    request.malformed());
+        };
+        addInOrder(request.profileDelayMs(), addProfile, addOffer,
+                CompletableFuture.delayedExecutor(request.profileDelayMs(), TimeUnit.MILLISECONDS));
+    }
+
+    // Offer and profile are separate network data. Usually the profile is known first; with a delay the offer arrives
+    // first, as it can after a start, and the profile follows on the later executor.
+    static void addInOrder(long profileDelayMs, Runnable addProfile, Runnable addOffer, Executor later) {
+        if (profileDelayMs == 0) {
+            addProfile.run();
+            addOffer.run();
+            return;
+        }
+        addOffer.run();
+        later.execute(() -> {
+            try {
+                addProfile.run();
+            } catch (RuntimeException e) {
+                log.error("Harness fixture: the profile of the maker could not be added", e);
+            }
+        });
+    }
+}

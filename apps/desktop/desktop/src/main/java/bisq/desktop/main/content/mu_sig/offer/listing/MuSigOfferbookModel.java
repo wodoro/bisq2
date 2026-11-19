@@ -38,8 +38,6 @@ import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.HashSet;
-import java.util.Set;
 import java.util.function.Predicate;
 
 @Slf4j
@@ -56,7 +54,6 @@ public class MuSigOfferbookModel implements Model {
 
     private final ObjectProperty<MuSigOfferListItem> selectedMuSigOfferListItem = new SimpleObjectProperty<>();
     private final ObjectProperty<Market> selectedMarket = new SimpleObjectProperty<>();
-    private final Set<String> muSigOfferIds = new HashSet<>();
     private final ObservableList<MuSigOfferListItem> muSigOfferListItems = FXCollections.observableArrayList();
     private final FilteredList<MuSigOfferListItem> filteredMuSigOfferListItems = new FilteredList<>(muSigOfferListItems);
     private final SortedList<MuSigOfferListItem> sortedMuSigOfferListItems = new SortedList<>(filteredMuSigOfferListItems);
@@ -64,6 +61,8 @@ public class MuSigOfferbookModel implements Model {
     private final ObservableList<FiatPaymentMethod> availablePaymentMethods = FXCollections.observableArrayList();
     private final ObservableSet<FiatPaymentMethod> selectedPaymentMethods = FXCollections.observableSet();
     private final StringProperty paymentFilterTitle = new SimpleStringProperty("");
+    // Empty for the default placeholder of the table
+    private final StringProperty offersPlaceholderText = new SimpleStringProperty("");
     private final IntegerProperty activeMarketPaymentsCount = new SimpleIntegerProperty();
 
     private final Predicate<MuSigOfferListItem> muSigOfferListItemsPredicate = item ->

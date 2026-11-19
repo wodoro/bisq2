@@ -1,0 +1,163 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package bisq.desktop_ui_harness_app;
+
+import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.common.network.Address;
+import bisq.network.identity.NetworkId;
+import bisq.offer.Direction;
+import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
+import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.options.AccountOption;
+import bisq.offer.options.CollateralOption;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class MuSigOfferFixtureTest {
+    @Test
+    void noOfferWithoutTheProperty() {
+        assertThat(MuSigOfferFixture.fromProperties(Map.<String, String>of()::get)).isEmpty();
+        assertThat(MuSigOfferFixture.fromProperties(Map.of(MuSigOfferFixture.DIRECTION_PROPERTY, " ")::get)).isEmpty();
+    }
+
+    @Test
+    void theDirectionIsTheMakersWithADefaultAmount() {
+        MuSigOfferFixture.Request request = MuSigOfferFixture.fromProperties(
+                Map.of(MuSigOfferFixture.DIRECTION_PROPERTY, "sell")::get).orElseThrow();
+
+        assertThat(request.makerDirection()).isEqualTo(Direction.SELL);
+        assertThat(request.usdAmount()).isEqualTo(MuSigOfferFixture.DEFAULT_USD_AMOUNT);
+        assertThat(request.malformed()).isFalse();
+        assertThat(request.profileDelayMs()).isZero();
+    }
+
+    @Test
+    void theAmountCanBeChosen() {
+        MuSigOfferFixture.Request request = MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "BUY",
+                MuSigOfferFixture.USD_AMOUNT_PROPERTY, "3000")::get).orElseThrow();
+
+        assertThat(request.makerDirection()).isEqualTo(Direction.BUY);
+        assertThat(request.usdAmount()).isEqualTo(3000);
+    }
+
+    // A typo must stop the harness instead of starting it without the offer the scenario expects
+    @Test
+    void anInvalidValueStopsTheStart() {
+        assertThatThrownBy(() -> MuSigOfferFixture.fromProperties(
+                Map.of(MuSigOfferFixture.DIRECTION_PROPERTY, "SEL")::get))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.USD_AMOUNT_PROPERTY, "0")::get))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.USD_AMOUNT_PROPERTY, "ten")::get))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void theOfferIsAFixedUsdAmountPaidWithZelle() {
+        NetworkId maker = MuSigOfferFixture.createMakerNetworkId();
+
+        MuSigOffer offer = MuSigOfferFixture.createOffer(maker,
+                new MuSigOfferFixture.Request(Direction.SELL, 100, false, 0));
+
+        assertThat(offer.getMakerNetworkId()).isEqualTo(maker);
+        assertThat(offer.getDirection()).isEqualTo(Direction.SELL);
+        assertThat(offer.getMarket()).isEqualTo(MuSigOfferFixture.BTC_USD);
+        assertThat(offer.getAmountSpec()).isEqualTo(new QuoteSideFixedAmountSpec(1_000_000));
+        assertThat(offer.getQuoteSidePaymentMethodSpecs())
+                .singleElement()
+                .satisfies(spec -> assertThat(spec.getPaymentMethod().getPaymentRail()).isEqualTo(FiatPaymentRail.ZELLE));
+        assertThat(offer.getOfferOptions()).hasSize(2);
+        assertThat(offer.getOfferOptions()).filteredOn(AccountOption.class::isInstance)
+                .singleElement()
+                .satisfies(option -> assertThat(((AccountOption) option).getPaymentMethod().getPaymentRail())
+                        .isEqualTo(FiatPaymentRail.ZELLE));
+        assertThat(offer.getOfferOptions()).filteredOn(CollateralOption.class::isInstance).hasSize(1);
+    }
+
+    // The take validation requires one AccountOption per offered payment method
+    @Test
+    void aMalformedOfferLacksTheAccountOption() {
+        MuSigOfferFixture.Request request = MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.MALFORMED_PROPERTY, "true")::get).orElseThrow();
+
+        MuSigOffer offer = MuSigOfferFixture.createOffer(MuSigOfferFixture.createMakerNetworkId(), request);
+
+        assertThat(offer.getOfferOptions()).hasOnlyElementsOfType(CollateralOption.class).hasSize(1);
+    }
+
+    // Nothing listens there, so a take request never leaves the machine
+    @Test
+    void theMakerAddressIsLocal() {
+        NetworkId maker = MuSigOfferFixture.createMakerNetworkId();
+
+        assertThat(maker.getAddressByTransportTypeMap().values())
+                .singleElement()
+                .extracting(Address::getHost)
+                .isEqualTo("127.0.0.1");
+    }
+
+    // Usually the maker's profile is known before the offer
+    @Test
+    void withoutADelayTheProfileComesFirst() {
+        List<String> added = new ArrayList<>();
+
+        MuSigOfferFixture.addInOrder(0, () -> added.add("profile"), () -> added.add("offer"), task -> {
+            throw new IllegalStateException("no later step without a delay");
+        });
+
+        assertThat(added).containsExactly("profile", "offer");
+    }
+
+    // With a delay the offer arrives first, as it can after a start; the profile follows on the later executor
+    @Test
+    void withADelayTheProfileFollowsTheOffer() {
+        List<String> added = new ArrayList<>();
+        List<Runnable> later = new ArrayList<>();
+
+        MuSigOfferFixture.addInOrder(40_000, () -> added.add("profile"), () -> added.add("offer"), later::add);
+
+        assertThat(added).containsExactly("offer");
+        later.forEach(Runnable::run);
+        assertThat(added).containsExactly("offer", "profile");
+    }
+
+    @Test
+    void theProfileDelayIsRead() {
+        MuSigOfferFixture.Request request = MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.PROFILE_DELAY_PROPERTY, "40000")::get).orElseThrow();
+
+        assertThat(request.profileDelayMs()).isEqualTo(40_000);
+        assertThatThrownBy(() -> MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.PROFILE_DELAY_PROPERTY, "-1")::get))
+                .isInstanceOf(IllegalStateException.class);
+    }
+}

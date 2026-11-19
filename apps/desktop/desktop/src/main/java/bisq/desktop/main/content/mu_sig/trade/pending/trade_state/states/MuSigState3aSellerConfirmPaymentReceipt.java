@@ -26,8 +26,12 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.components.controls.MaterialTextArea;
 import bisq.desktop.components.controls.WrappingText;
+import bisq.desktop.components.controls.validator.SettableErrorValidator;
 import bisq.i18n.Res;
 import bisq.trade.mu_sig.MuSigTrade;
+import com.google.common.annotations.VisibleForTesting;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
 import javafx.scene.layout.VBox;
@@ -51,7 +55,13 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         return controller.getView().getRoot();
     }
 
-    private static class Controller extends MuSigBaseState.Controller<Model, View> {
+    @VisibleForTesting
+    Controller getController() {
+        return controller;
+    }
+
+    @VisibleForTesting
+    static class Controller extends MuSigBaseState.Controller<Model, View> {
         private Controller(ServiceProvider serviceProvider, MuSigTrade trade, MuSigOpenTradeChannel channel) {
             super(serviceProvider, trade, channel);
         }
@@ -71,10 +81,18 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             super.onActivate();
             MuSigTrade trade = model.getTrade();
 
-            Optional<AccountPayload<?>> accountPayload = trade.getMyself().getAccountPayload();
-            Optional<Account<? extends PaymentMethod<?>, ?>> account = accountService.findAccount(accountPayload.orElseThrow());
-
-            AccountPayload<?> peersAccountPayload = trade.getPeer().getAccountPayload().orElseThrow();
+            Optional<Account<? extends PaymentMethod<?>, ?>> account = trade.getMyself().getAccountPayload()
+                    .flatMap(accountService::findAccount);
+            AccountPayload<?> peersAccountPayload = trade.getPeer().getAccountPayload().orElse(null);
+            // The payloads arrive with the deposit messages, before this state. Without the buyer's account data the
+            // seller cannot check who paid, and the confirmation releases the seller's side for good, so it stays
+            // disabled, as on the buyer's side.
+            boolean peersAccountDataMissing = peersAccountPayload == null;
+            if (peersAccountDataMissing) {
+                log.error("The peer's account data of trade {} is missing", trade.getShortId());
+            }
+            model.getAccountDataMissingValidator().setIsInvalid(peersAccountDataMissing);
+            model.getConfirmPaymentReceiptButtonDisabled().set(peersAccountDataMissing);
             if (peersAccountPayload instanceof CryptoAssetAccountPayload cryptoAssetAccountPayload) {
                 model.setVerifyReceiptInfo(Res.get("muSig.trade.state.phase3a.verifyReceipt.account.crypto",
                         model.getNonBtcCurrencyCode(), cryptoAssetAccountPayload.getAddress()));
@@ -87,7 +105,9 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
                         .orElse(Res.get("data.na"));
                 model.setVerifyReceiptInfo(Res.get("muSig.trade.state.phase3a.verifyReceipt.account.fiat", accountName));
                 model.setPeersAccountDataDescription(Res.get("muSig.trade.state.phase3a.buyersAccount.fiat"));
-                model.setBuyersAccountData(peersAccountPayload.getAccountDataDisplayString());
+                model.setBuyersAccountData(peersAccountPayload == null
+                        ? Res.get("data.na")
+                        : peersAccountPayload.getAccountDataDisplayString());
                 model.setFiatAccount(true);
             }
         }
@@ -97,7 +117,22 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             super.onDeactivate();
         }
 
-        private void onPaymentReceiptConfirmed() {
+        void onPaymentReceiptConfirmed() {
+            // The disabled button is not the only way into this handler (the Enter key of a default button, a harness
+            // or a later shortcut), so the handler checks the same state
+            if (model.getConfirmPaymentReceiptButtonDisabled().get()) {
+                log.warn("The receipt of trade {} cannot be confirmed: the buyer's account data is missing",
+                        model.getTrade().getShortId());
+                return;
+            }
+            MuSigTradeActionConfirmation.create(
+                            Res.get("muSig.trade.state.phase3a.confirmPaymentReceipt.popup",
+                                    model.getFormattedNonBtcAmount()),
+                            this::confirmPaymentReceipt)
+                    .show();
+        }
+
+        private void confirmPaymentReceipt() {
             if (TradeExceptionHandler.run(() -> muSigTradeService.paymentReceiptConfirmed(model.getTrade()))) {
                 sendTradeLogMessage(Res.encode("muSig.trade.state.phase3a.logMessage",
                         model.getChannel().getMyUserIdentity().getUserName(), model.getFormattedNonBtcAmount()));
@@ -106,7 +141,8 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
     }
 
     @Getter
-    private static class Model extends MuSigBaseState.Model {
+    @VisibleForTesting
+    static class Model extends MuSigBaseState.Model {
         @Setter
         private String verifyReceiptInfo;
         @Setter
@@ -115,6 +151,8 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         private String peersAccountDataDescription;
         @Setter
         private boolean isFiatAccount;
+        private final BooleanProperty confirmPaymentReceiptButtonDisabled = new SimpleBooleanProperty();
+        private final SettableErrorValidator accountDataMissingValidator = new SettableErrorValidator(Res.get("muSig.trade.state.phase3a.buyersAccountMissing.seller"));
 
         protected Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
             super(trade, channel);
@@ -134,6 +172,7 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             verifyBuyersAccountInfo = MuSigFormUtils.getInfo(Res.get("muSig.trade.state.phase3a.verifyBuyersAccount.fiat"));
             verifyReceiptInfo = MuSigFormUtils.getInfo();
             buyersAccountData = MuSigFormUtils.addTextArea("", "", false);
+            buyersAccountData.setValidator(model.getAccountDataMissingValidator());
 
             confirmPaymentReceiptButton = new Button();
             confirmPaymentReceiptButton.setDefaultButton(true);
@@ -158,14 +197,41 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             verifyReceiptInfo.setText(model.getVerifyReceiptInfo());
             buyersAccountData.setText(model.getBuyersAccountData());
             buyersAccountData.setDescription(model.getPeersAccountDataDescription());
+            buyersAccountData.validate();
+            // Without the buyer's data there is nothing to copy, and the question would contradict the error line
+            boolean accountDataMissing = model.getAccountDataMissingValidator().getIsInvalid();
+            if (accountDataMissing) {
+                buyersAccountData.hideIcon();
+            } else {
+                buyersAccountData.showIcon();
+            }
+            verifyReceiptInfo.setVisible(!accountDataMissing);
+            verifyReceiptInfo.setManaged(!accountDataMissing);
             confirmPaymentReceiptButton.setText(Res.get("muSig.trade.state.phase3a.fiatReceivedButton"));
             confirmPaymentReceiptButton.setOnAction(e -> controller.onPaymentReceiptConfirmed());
+            confirmPaymentReceiptButton.disableProperty().bind(model.getConfirmPaymentReceiptButtonDisabled());
+        }
+
+        @VisibleForTesting
+        Button confirmPaymentReceiptButton() {
+            return confirmPaymentReceiptButton;
+        }
+
+        @VisibleForTesting
+        MaterialTextArea buyersAccountData() {
+            return buyersAccountData;
+        }
+
+        @VisibleForTesting
+        WrappingText verifyReceiptInfo() {
+            return verifyReceiptInfo;
         }
 
         @Override
         protected void onViewDetached() {
             super.onViewDetached();
 
+            confirmPaymentReceiptButton.disableProperty().unbind();
             confirmPaymentReceiptButton.setOnAction(null);
         }
     }

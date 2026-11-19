@@ -291,3 +291,8 @@
     -fx-background-radius: 8;
     -fx-border-color: transparent;
 }
+
+/* Review header with amount ranges: two numbers per box (MuSigReviewDataDisplay) */
+.bisq-easy-trade-wizard-review-header-value.mu-sig-review-header-range {
+    -fx-font-size: 1.4em;
+}

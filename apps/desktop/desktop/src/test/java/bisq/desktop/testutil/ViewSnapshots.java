@@ -75,6 +75,19 @@ public final class ViewSnapshots {
         return labeled.lookup(".text") instanceof Text text && text.getText().equals(labeled.getText());
     }
 
+    // A popup window of a test has no style sheets, as the app adds them to the primary scene only
+    public static void writePopupIfRequested(Scene popupScene, String name) {
+        if (System.getenv(SNAPSHOT_DIR_ENV) == null) {
+            return;
+        }
+        CssConfig.addAllCss(popupScene);
+        layout(popupScene);
+        // The window was sized for the default style
+        popupScene.getWindow().sizeToScene();
+        layout(popupScene);
+        writeIfRequested(popupScene, name);
+    }
+
     public static void writeIfRequested(Scene scene, String name) {
         String dir = System.getenv(SNAPSHOT_DIR_ENV);
         if (dir == null || dir.isBlank()) {

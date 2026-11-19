@@ -18,6 +18,8 @@
 package bisq.desktop.main.content.mu_sig.offer.listing;
 
 import bisq.desktop_ui_harness_app.DesktopAutomationBinderTestSupport;
+import javafx.scene.control.Button;
+import javafx.scene.layout.VBox;
 import org.junit.jupiter.api.Test;
 
 import static org.mockito.Mockito.mock;
@@ -34,5 +36,40 @@ class MuSigOfferbookAutomationBinderTest extends DesktopAutomationBinderTestSupp
 
         assertScope(view.getRoot(), "mu-sig-offerbook");
         assertId(view.createOfferAction(), "create-offer");
+    }
+
+    // The offer table reuses its cells, so the selector follows the first visible take button
+    @Test
+    void theFirstVisibleTakeButtonCarriesTheSelector() {
+        Button first = takeButton();
+        Button second = takeButton();
+        VBox table = new VBox(first, second);
+
+        MuSigOfferbookAutomationBinder.tagFirstTakeOfferButton(table);
+
+        assertId(first, "take-offer");
+        assertNoId(second);
+
+        first.setVisible(false);
+        MuSigOfferbookAutomationBinder.tagFirstTakeOfferButton(table);
+
+        assertNoId(first);
+        assertId(second, "take-offer");
+    }
+
+    @Test
+    void aTableWithoutOffersHasNoTakeSelector() {
+        Button other = new Button();
+        VBox table = new VBox(other);
+
+        MuSigOfferbookAutomationBinder.tagFirstTakeOfferButton(table);
+
+        assertNoId(other);
+    }
+
+    private static Button takeButton() {
+        Button button = new Button();
+        button.getStyleClass().add(MuSigOfferbookView.TAKE_OFFER_BUTTON_STYLE_CLASS);
+        return button;
     }
 }

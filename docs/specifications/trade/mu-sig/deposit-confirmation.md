@@ -57,11 +57,18 @@ specification defines how bisq2 learns the confirmation and what it shows.
    closed: the buyer can confirm the payment only while the chain watch of this run of the app has a snapshot of the
    DepositTx with a confirmation and without a conflicted input, and the daemon can watch the chain
    (`MuSigTrade.findDepositPaymentBlocker`). Right after a restart, before the first snapshot, the buyer is asked to
-   wait.
+   wait. The payment step checks this before it asks the buyer whether they sent the payment, and shows the reason
+   instead of the question. The account data of the peer arrives with the deposit messages (rule 3), so it is
+   missing at the payment steps only after a defect. Then the steps fail closed as well: the buyer cannot confirm the
+   payment, the seller cannot confirm the receipt, because they cannot check who paid, and both are told to use the
+   "Request mediation" button, which the trade view shows in every state that is not final. The handlers of both steps check this themselves, not only through the disabled button, so
+   another way into a handler (the Enter key, a harness, a later shortcut) does not confirm either.
 10. The trade view shows the txid and the confirmations of the daemon's snapshot. A block explorer lookup of the txid
     only informs the user and never moves the trade; its text names the explorer as its source and says that the
-    trade follows the wallet. A failed lookup, also for a txid which the explorer does not know yet, is retried after
-    10 s, doubling to 120 s, while the view is open (BU-41). A new opening of the view starts the lookup again.
+    trade follows the wallet. The view asks the explorer only after the user started the lookup with "Ask block
+    explorer"; until then it says which explorer would learn the txid. The choice holds for the txid until the app
+    stops, so a new opening of the view continues a started lookup. A failed lookup, also for a txid which the
+    explorer does not know yet, is retried after 10 s, doubling to 120 s, while the view is open (BU-41).
 11. There is no way to skip the confirmation, also not in dev mode.
 
 ## Deposit not confirmed
@@ -81,10 +88,11 @@ specification defines how bisq2 learns the confirmation and what it shows.
   publish it. Why it is not removed now: the maker's request needs the deposit PSBT which the taker sends, and the
   change belongs to the next protocol change of the setup. What removes it: the maker calls `PublishDepositTx` when it
   commits `SendAccountPayloadAndDepositTxMessage`. Who decides: the developers, with ADR-0005.
-- **The explorer lookup tells the explorer the txid.** The lookup uses the explorer which the user selected, as the
-  other screens do, and the explorer operator learns that this user asks for the DepositTx. Why it is not removed
-  now: the lookup existed before this work and is the same in Bisq Easy. What removes it: a setting to turn the lookup
-  off, or no lookup when the daemon's chain watch works. Who decides: the developers.
+- **A started explorer lookup tells the explorer the txid.** The lookup uses the explorer which the user selected, as
+  the other screens do, and the explorer operator learns that this user asks for the DepositTx. The lookup is off
+  until the user starts it for the trade (rule 10), and the view says which explorer learns the txid. Why it is not
+  removed: the lookup is the user's own check of the wallet's report. Who decides about a persisted setting or the
+  removal of the lookup: the developers.
 - **A withheld DepositTx has no exit in bisq2.** The taker holds the only fully signed DepositTx and can withhold the
   broadcast, or publish it later, after the price moved. The maker sees `DEPOSIT_NOT_CONFIRMED` (rule 12), but its
   trade cannot end: a committed trade ends only through the deposit timeout and the reclaim of ADR-0005 D7, which have
@@ -96,3 +104,9 @@ specification defines how bisq2 learns the confirmation and what it shows.
   spend (rule 5), but it does not move the trade to `FAILED`: a committed trade ends only through the deposit timeout
   and the reclaim of ADR-0005 D7, which have no bisq2 event yet. What removes it: a deposit timeout event in the trade
   protocol. Who decides: the developers, with ADR-0005.
+- **The domain does not refuse a payment step without the peer's account data.** `MuSigTradeService.paymentInitiated`
+  refuses an unconfirmed deposit, but neither it nor `paymentReceiptConfirmed` checks that the peer's account data is
+  present; only the desktop steps do (rule 9). Today the desktop is the only caller. Why it is not removed now: the
+  check belongs to the trade domain together with a refusal type which the UI can show, and the account data rule is
+  part of the open ratification of this specification. What removes it: the trade service refuses both events while
+  `trade.getPeer().getAccountPayload()` is empty. Who decides: the developers.
