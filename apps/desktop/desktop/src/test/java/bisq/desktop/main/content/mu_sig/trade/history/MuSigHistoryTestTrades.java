@@ -44,7 +44,7 @@ final class MuSigHistoryTestTrades {
         // The trade's state machine is driven by the protocol only; the history reads the state
         MuSigTrade closedTrade = spy(trade);
         doReturn(state).when(closedTrade).getTradeState();
-        return new MuSigClosedTrade(closedTrade,
+        return MuSigClosedTrade.of(closedTrade,
                 userProfile(trade.getMyself().getNetworkId(), "me"),
                 userProfile(trade.getPeer().getNetworkId(), peerNickname));
     }

@@ -49,6 +49,7 @@ import org.fxmisc.easybind.Subscription;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
 
 @Slf4j
 public class LeftNavView extends View<AnchorPane, LeftNavModel, LeftNavController> {
@@ -70,7 +71,7 @@ public class LeftNavView extends View<AnchorPane, LeftNavModel, LeftNavControlle
             selectedNavigationButtonPin, newVersionAvailablePin, isMuSigActivatedPin;
 
     public LeftNavView(LeftNavModel model, LeftNavController controller, VBox networkInfoRoot) {
-        super(new AnchorPane(), model, controller);
+        super(new Root(), model, controller);
 
         this.networkInfoRoot = networkInfoRoot;
 
@@ -181,8 +182,11 @@ public class LeftNavView extends View<AnchorPane, LeftNavModel, LeftNavControlle
         Pane logoAndVersion = new Pane(logoExpanded, logoCollapsed, version);
 
         Layout.pinToAnchorPane(mainMenuItems, menuTop, 0, 0, MARKER_WIDTH);
-        Layout.pinToAnchorPane(networkInfoRoot, null, null, 40, 0);
-        root.getChildren().addAll(logoAndVersion, selectionMarker, mainMenuItems, horizontalExpandIcon, horizontalCollapseIcon, networkInfoRoot);
+        // The expand and collapse animation shows and hides the network info, the layout of the root its wrapper
+        VBox footer = new VBox(networkInfoRoot);
+        Layout.pinToAnchorPane(footer, null, null, LeftNavFooterLayout.BOTTOM_INSET, 0);
+        ((Root) root).setMenuAndFooter(mainMenuItems, footer);
+        root.getChildren().addAll(logoAndVersion, selectionMarker, mainMenuItems, horizontalExpandIcon, horizontalCollapseIcon, footer);
     }
 
     @Override
@@ -448,6 +452,33 @@ public class LeftNavView extends View<AnchorPane, LeftNavModel, LeftNavControlle
                 int targetHeight = parentMenuItem.getIsSubMenuExpanded().get() ?
                         (LeftNavSubButton.HEIGHT + 2) * submenu.getChildren().size() : 0;
                 Transitions.animatePrefHeight(submenu, targetHeight);
+            }
+        }
+    }
+
+    // The place of the footer depends on the height of the menu, so it is set after the anchors are applied
+    private static final class Root extends AnchorPane {
+        private Region menu;
+        private Region footer;
+
+        private void setMenuAndFooter(Region menu, Region footer) {
+            this.menu = menu;
+            this.footer = footer;
+        }
+
+        @Override
+        protected void layoutChildren() {
+            super.layoutChildren();
+            if (menu == null || footer == null) {
+                return;
+            }
+            double menuBottom = menu.getLayoutY() + menu.prefHeight(menu.getWidth());
+            OptionalDouble footerY = LeftNavFooterLayout.findFooterY(getHeight(), menuBottom,
+                    footer.prefHeight(footer.getWidth()));
+            footerY.ifPresent(y -> footer.setLayoutY(y));
+            boolean isFooterVisible = footerY.isPresent();
+            if (footer.isVisible() != isFooterVisible) {
+                footer.setVisible(isFooterVisible);
             }
         }
     }

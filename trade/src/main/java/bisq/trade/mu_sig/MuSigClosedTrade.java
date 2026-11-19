@@ -17,23 +17,109 @@
 
 package bisq.trade.mu_sig;
 
+import bisq.common.market.Market;
 import bisq.common.proto.PersistableProto;
+import bisq.common.proto.ProtobufUtils;
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.contract.mu_sig.MuSigContract;
+import bisq.offer.Direction;
+import bisq.trade.TradeRole;
+import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.user.profile.UserProfile;
+import lombok.AccessLevel;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
+
+import java.util.Optional;
 
 /**
- * A MuSig trade which the user closed, for the trade history. The profiles are kept, as the profile of the trade peer
- * can leave the network after the trade.
+ * A MuSig trade which the user closed, for the trade history (docs/specifications/trade/mu-sig/closed-trades.md).
+ * <p>
+ * It holds only what the history shows: the trade ID, role, contract, state and completed date, and both profiles. The
+ * profiles are kept, as the profile of the trade peer can leave the network after the trade. The key and signature
+ * material of the protocol, the trade's identity and the account data are not kept (rule 13). Only a failed trade with
+ * the write-ahead marker keeps the full trade, because its DepositTx may be on chain and unspent, and the trade is then
+ * the evidence of a dispute.
  */
-public record MuSigClosedTrade(MuSigTrade trade, UserProfile myUserProfile,
-                               UserProfile peerUserProfile) implements PersistableProto {
+@Getter
+@ToString(onlyExplicitlyIncluded = true)
+@EqualsAndHashCode(onlyExplicitlyIncluded = true)
+public final class MuSigClosedTrade implements PersistableProto {
+    @ToString.Include
+    @EqualsAndHashCode.Include
+    private final String tradeId;
+    private final TradeRole tradeRole;
+    private final MuSigContract contract;
+    @ToString.Include
+    private final MuSigTradeState tradeState;
+    private final Optional<Long> tradeCompletedDate;
+    private final UserProfile myUserProfile;
+    private final UserProfile peerUserProfile;
+    @Getter(AccessLevel.NONE)
+    private final Optional<MuSigTrade> disputeEvidence;
+
+    /**
+     * The closed trade of a trade in a final state. The trade is kept in full only while it is dispute evidence
+     * ({@link #isDisputeEvidence(MuSigTrade)}); otherwise the closed trade does not reference it.
+     */
+    public static MuSigClosedTrade of(MuSigTrade trade, UserProfile myUserProfile, UserProfile peerUserProfile) {
+        return new MuSigClosedTrade(trade.getId(),
+                trade.getTradeRole(),
+                trade.getContract(),
+                trade.getTradeState(),
+                trade.getTradeCompletedDate(),
+                myUserProfile,
+                peerUserProfile,
+                isDisputeEvidence(trade) ? Optional.of(trade) : Optional.empty());
+    }
+
+    /**
+     * A failed trade with the write-ahead marker may have a DepositTx on chain which no payout spent. A completed
+     * trade's DepositTx is spent by its payout, and before the marker no DepositTx was signed.
+     */
+    static boolean isDisputeEvidence(MuSigTrade trade) {
+        MuSigTradeState state = trade.getTradeState();
+        boolean failed = state == MuSigTradeState.FAILED || state == MuSigTradeState.FAILED_AT_PEER;
+        return failed && trade.isCommitted();
+    }
+
+    private MuSigClosedTrade(String tradeId,
+                             TradeRole tradeRole,
+                             MuSigContract contract,
+                             MuSigTradeState tradeState,
+                             Optional<Long> tradeCompletedDate,
+                             UserProfile myUserProfile,
+                             UserProfile peerUserProfile,
+                             Optional<MuSigTrade> disputeEvidence) {
+        this.tradeId = tradeId;
+        this.tradeRole = tradeRole;
+        this.contract = contract;
+        this.tradeState = tradeState;
+        this.tradeCompletedDate = tradeCompletedDate;
+        this.myUserProfile = myUserProfile;
+        this.peerUserProfile = peerUserProfile;
+        this.disputeEvidence = disputeEvidence;
+    }
 
     @Override
     public bisq.trade.protobuf.MuSigClosedTrade.Builder getBuilder(boolean serializeForHash) {
-        return bisq.trade.protobuf.MuSigClosedTrade.newBuilder()
-                .setTrade(trade.toProto(serializeForHash))
+        bisq.trade.protobuf.MuSigClosedTrade.Builder builder = bisq.trade.protobuf.MuSigClosedTrade.newBuilder()
                 .setMyUserProfile(myUserProfile.toProto(serializeForHash))
                 .setPeerUserProfile(peerUserProfile.toProto(serializeForHash));
+        disputeEvidence.ifPresentOrElse(trade -> builder.setTrade(trade.toProto(serializeForHash)),
+                () -> builder.setReducedTrade(toReducedTradeProto(serializeForHash)));
+        return builder;
+    }
+
+    private bisq.trade.protobuf.MuSigReducedTrade toReducedTradeProto(boolean serializeForHash) {
+        bisq.trade.protobuf.MuSigReducedTrade.Builder builder = bisq.trade.protobuf.MuSigReducedTrade.newBuilder()
+                .setId(tradeId)
+                .setTradeRole(tradeRole.toProtoEnum())
+                .setContract(contract.toProto(serializeForHash))
+                .setState(tradeState.name());
+        tradeCompletedDate.ifPresent(builder::setTradeCompletedDate);
+        return builder.build();
     }
 
     @Override
@@ -41,16 +127,74 @@ public record MuSigClosedTrade(MuSigTrade trade, UserProfile myUserProfile,
         return unsafeToProto(serializeForHash);
     }
 
+    /**
+     * A stored full trade which is no dispute evidence is reduced here, so that a store of an earlier build loses its
+     * key and signature material at the next write (see {@link #isReducedFromStoredFullTrade}).
+     */
     public static MuSigClosedTrade fromProto(bisq.trade.protobuf.MuSigClosedTrade proto)
             throws UnresolvableProtobufException {
         try {
-            return new MuSigClosedTrade(MuSigTrade.fromProto(proto.getTrade()),
-                    UserProfile.fromProto(proto.getMyUserProfile()),
-                    UserProfile.fromProto(proto.getPeerUserProfile()));
+            UserProfile myUserProfile = UserProfile.fromProto(proto.getMyUserProfile());
+            UserProfile peerUserProfile = UserProfile.fromProto(proto.getPeerUserProfile());
+            return switch (proto.getRecordCase()) {
+                case TRADE -> of(MuSigTrade.fromProto(proto.getTrade()), myUserProfile, peerUserProfile);
+                case REDUCEDTRADE -> {
+                    bisq.trade.protobuf.MuSigReducedTrade reduced = proto.getReducedTrade();
+                    yield new MuSigClosedTrade(reduced.getId(),
+                            TradeRole.fromProto(reduced.getTradeRole()),
+                            MuSigContract.fromProto(reduced.getContract()),
+                            ProtobufUtils.enumFromProto(MuSigTradeState.class, reduced.getState(),
+                                    MuSigTradeState.UNSPECIFIED),
+                            reduced.hasTradeCompletedDate()
+                                    ? Optional.of(reduced.getTradeCompletedDate())
+                                    : Optional.empty(),
+                            myUserProfile,
+                            peerUserProfile,
+                            Optional.empty());
+                }
+                case RECORD_NOT_SET -> throw new IllegalArgumentException("The closed trade has no record");
+            };
         } catch (UnresolvableProtobufException e) {
             throw e;
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }
+    }
+
+    /**
+     * Whether the stored form of this closed trade still holds the full trade, which this build does not keep.
+     */
+    static boolean isReducedFromStoredFullTrade(bisq.trade.protobuf.MuSigClosedTrade proto,
+                                                MuSigClosedTrade closedTrade) {
+        return proto.hasTrade() && closedTrade.findDisputeEvidence().isEmpty();
+    }
+
+    /**
+     * The full trade, only for a failed trade whose DepositTx may be unspent (rule 13 of closed-trades.md).
+     */
+    public Optional<MuSigTrade> findDisputeEvidence() {
+        return disputeEvidence;
+    }
+
+    public String getShortTradeId() {
+        return tradeId.substring(0, 8);
+    }
+
+    public Market getMarket() {
+        return contract.getOffer().getMarket();
+    }
+
+    public long getTakeOfferDate() {
+        return contract.getTakeOfferDate();
+    }
+
+    public boolean isMaker() {
+        return tradeRole.isMaker();
+    }
+
+    // As Trade.getDisplayOfferDirection, which needs the full trade
+    public Direction getDisplayOfferDirection() {
+        Direction direction = tradeRole.isBuyer() ? Direction.BUY : Direction.SELL;
+        return getMarket().isBaseCurrencyBitcoin() ? direction : direction.mirror();
     }
 }

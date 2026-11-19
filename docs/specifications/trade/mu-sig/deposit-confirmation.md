@@ -62,7 +62,10 @@ specification defines how bisq2 learns the confirmation and what it shows.
    missing at the payment steps only after a defect. Then the steps fail closed as well: the buyer cannot confirm the
    payment, the seller cannot confirm the receipt, because they cannot check who paid, and both are told to use the
    "Request mediation" button, which the trade view shows in every state that is not final. The handlers of both steps check this themselves, not only through the disabled button, so
-   another way into a handler (the Enter key, a harness, a later shortcut) does not confirm either.
+   another way into a handler (the Enter key, a harness, a later shortcut) does not confirm either. The trade service
+   refuses both events as well while the peer's account data is missing (`MuSigTradeService.paymentInitiated` and
+   `paymentReceiptConfirmed` throw `MuSigPeerAccountDataMissingException`), so that a caller other than the desktop
+   steps cannot confirm either.
 10. The trade view shows the txid and the confirmations of the daemon's snapshot. A block explorer lookup of the txid
     only informs the user and never moves the trade; its text names the explorer as its source and says that the
     trade follows the wallet. The view asks the explorer only after the user started the lookup with "Ask block
@@ -104,9 +107,3 @@ specification defines how bisq2 learns the confirmation and what it shows.
   spend (rule 5), but it does not move the trade to `FAILED`: a committed trade ends only through the deposit timeout
   and the reclaim of ADR-0005 D7, which have no bisq2 event yet. What removes it: a deposit timeout event in the trade
   protocol. Who decides: the developers, with ADR-0005.
-- **The domain does not refuse a payment step without the peer's account data.** `MuSigTradeService.paymentInitiated`
-  refuses an unconfirmed deposit, but neither it nor `paymentReceiptConfirmed` checks that the peer's account data is
-  present; only the desktop steps do (rule 9). Today the desktop is the only caller. Why it is not removed now: the
-  check belongs to the trade domain together with a refusal type which the UI can show, and the account data rule is
-  part of the open ratification of this specification. What removes it: the trade service refuses both events while
-  `trade.getPeer().getAccountPayload()` is empty. Who decides: the developers.

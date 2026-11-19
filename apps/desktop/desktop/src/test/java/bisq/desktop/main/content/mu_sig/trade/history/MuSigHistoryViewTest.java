@@ -26,7 +26,9 @@ import bisq.desktop.testutil.ViewSnapshots;
 import bisq.i18n.Res;
 import bisq.trade.mu_sig.MuSigClosedTrade;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import javafx.geometry.Orientation;
 import javafx.scene.control.Labeled;
+import javafx.scene.control.ScrollBar;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.stage.Stage;
@@ -102,6 +104,35 @@ class MuSigHistoryViewTest {
                 }
             }
             assertThat(table.getColumns().stream().map(MuSigHistoryViewTest::columnTitle)).containsAll(titles);
+            stage.hide();
+            controller.onDeactivate();
+        });
+    }
+
+    // D10b: the columns after the amounts were cut at the right at the smallest window and could not be reached
+    @Test
+    void theTableScrollsToTheColumnsWhichDoNotFitAtTheSmallestWindow() throws Exception {
+        ObservableSet<MuSigClosedTrade> closedTrades = new ObservableSet<>();
+        closedTrades.add(MuSigHistoryTestTrades.closedTrade("offer-1", MuSigTradeState.BUYER_CLOSED_TRADE,
+                Optional.of(1_800_000_000_000L), "alice"));
+        double contentWidth = DesktopModel.MIN_WIDTH - LeftNavView.EXPANDED_WIDTH;
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigHistoryController controller = new MuSigHistoryController(closedTrades);
+            controller.onActivate();
+            MuSigHistoryView view = controller.getView();
+            Stage stage = ViewSnapshots.show(view.getRoot(), "bisq-content-bg", contentWidth, 500);
+
+            TableView<MuSigTradeHistoryListItem> table = view.getTableView().getTableView();
+            assertThat(ViewSnapshots.isInside(table, stage.getScene())).isTrue();
+            assertThat(table.getColumns()).allSatisfy(column ->
+                    assertThat(column.getWidth()).isGreaterThanOrEqualTo(column.getMinWidth()));
+            assertThat(table.lookupAll(".scroll-bar").stream()
+                    .filter(ScrollBar.class::isInstance)
+                    .map(ScrollBar.class::cast)
+                    .anyMatch(scrollBar -> scrollBar.getOrientation() == Orientation.HORIZONTAL
+                            && scrollBar.isVisible() && scrollBar.getMax() > scrollBar.getMin()))
+                    .isTrue();
             stage.hide();
             controller.onDeactivate();
         });

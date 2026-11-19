@@ -27,7 +27,9 @@ import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.components.controls.MaterialTextArea;
 import bisq.desktop.components.controls.WrappingText;
 import bisq.desktop.components.controls.validator.SettableErrorValidator;
+import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
+import bisq.trade.mu_sig.MuSigPeerAccountDataMissingException;
 import bisq.trade.mu_sig.MuSigTrade;
 import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.property.BooleanProperty;
@@ -133,9 +135,14 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         }
 
         private void confirmPaymentReceipt() {
-            if (TradeExceptionHandler.run(() -> muSigTradeService.paymentReceiptConfirmed(model.getTrade()))) {
-                sendTradeLogMessage(Res.encode("muSig.trade.state.phase3a.logMessage",
-                        model.getChannel().getMyUserIdentity().getUserName(), model.getFormattedNonBtcAmount()));
+            try {
+                if (TradeExceptionHandler.run(() -> muSigTradeService.paymentReceiptConfirmed(model.getTrade()))) {
+                    sendTradeLogMessage(Res.encode("muSig.trade.state.phase3a.logMessage",
+                            model.getChannel().getMyUserIdentity().getUserName(), model.getFormattedNonBtcAmount()));
+                }
+            } catch (MuSigPeerAccountDataMissingException e) {
+                // The step checks it before the question; the domain refuses it as well
+                new Popup().warning(Res.get("muSig.trade.state.phase3a.buyersAccountMissing.seller")).show();
             }
         }
     }

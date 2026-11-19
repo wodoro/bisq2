@@ -850,6 +850,8 @@ class MuSigTradeServicePendingMessageHandoffTest {
         MuSigProtocol protocol = spy(service.findProtocol(trade.getId()).orElseThrow());
         service.getTradeProtocolById().put(trade.getId(), protocol);
         service.setNewTradesAllowed(false);
+        // The service refuses the receipt without the buyer's account data, which a real trade has at this step
+        trade.getPeer().setAccountPayload(mock(AccountPayload.class));
 
         service.paymentReceiptConfirmed(trade);
         awaitIdleExecutor();
@@ -949,7 +951,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         assertThat(service.findOpenTrade(trade.getId())).isEmpty();
         assertThat(service.findProtocol(trade.getId())).isEmpty();
         assertThat(service.getClosedTrades()).singleElement()
-                .satisfies(closedTrade -> assertThat(closedTrade.trade().getId()).isEqualTo(trade.getId()));
+                .satisfies(closedTrade -> assertThat(closedTrade.getTradeId()).isEqualTo(trade.getId()));
 
         service.onMessage(paymentInitiatedMessage("late-message"));
         awaitIdleExecutor();
@@ -986,7 +988,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
                 userProfile(trade.getPeer().getNetworkId(), "peer with a new name"));
 
         assertThat(service.getClosedTrades()).singleElement()
-                .satisfies(closedTrade -> assertThat(closedTrade.peerUserProfile().getNickName()).isEqualTo("peer"));
+                .satisfies(closedTrade -> assertThat(closedTrade.getPeerUserProfile().getNickName()).isEqualTo("peer"));
     }
 
     // A store written between the two steps of the close holds the trade as open and as closed. The start keeps it
@@ -996,7 +998,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         endTrade();
         MuSigTradeStore persisted = new MuSigTradeStore();
         persisted.addTrade(trade);
-        persisted.addClosedTrade(new MuSigClosedTrade(trade, userProfile(trade.getMyself().getNetworkId(), "me"),
+        persisted.addClosedTrade(MuSigClosedTrade.of(trade, userProfile(trade.getMyself().getNetworkId(), "me"),
                 userProfile(trade.getPeer().getNetworkId(), "peer")));
         when(persistence.read()).thenReturn(Optional.of(persisted));
 
@@ -1025,7 +1027,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         MuSigTradeStore lastWrite = written.getValue();
         assertThat(lastWrite.findOpenTrade(trade.getId())).isEmpty();
         assertThat(lastWrite.getClosedTrades()).singleElement()
-                .satisfies(closedTrade -> assertThat(closedTrade.trade().getId()).isEqualTo(trade.getId()));
+                .satisfies(closedTrade -> assertThat(closedTrade.getTradeId()).isEqualTo(trade.getId()));
 
         MuSigTradeStore reloaded = MuSigTradeStore.fromProto(lastWrite.toProto(false));
         when(persistence.read()).thenReturn(Optional.of(reloaded));
@@ -1039,11 +1041,56 @@ class MuSigTradeServicePendingMessageHandoffTest {
             assertThat(restarted.findOpenTrade(trade.getId())).isEmpty();
             assertThat(restarted.findProtocol(trade.getId())).isEmpty();
             assertThat(restarted.getClosedTrades()).singleElement()
-                    .satisfies(closedTrade -> assertThat(closedTrade.trade().getId()).isEqualTo(trade.getId()));
+                    .satisfies(closedTrade -> assertThat(closedTrade.getTradeId()).isEqualTo(trade.getId()));
             assertThat(restarted.wasTradeIdUsed(trade.getId())).isTrue();
         } finally {
             restarted.shutdown().get(5, SECONDS);
         }
+    }
+
+    // A store of a build before the reduced closed trade holds the full trade of a completed close. The start writes the
+    // store at once without it, so that its key and signature material does not wait for the next change of the store
+    // (rule 13 of docs/specifications/trade/mu-sig/closed-trades.md)
+    @Test
+    void aStoredFullClosedTradeIsWrittenReducedAtTheStart() throws Exception {
+        bisq.trade.protobuf.MuSigTradeStore storedByAnEarlierBuild = bisq.trade.protobuf.MuSigTradeStore.newBuilder()
+                .addTradeIds(trade.getId())
+                .addClosedTrades(bisq.trade.protobuf.MuSigClosedTrade.newBuilder()
+                        .setTrade(trade.toProto(false).toBuilder()
+                                .setState(MuSigTradeState.SELLER_CLOSED_TRADE.name()))
+                        .setMyUserProfile(userProfile(trade.getMyself().getNetworkId(), "me").toProto(false))
+                        .setPeerUserProfile(userProfile(trade.getPeer().getNetworkId(), "peer").toProto(false)))
+                .build();
+        when(persistence.read()).thenReturn(Optional.of(MuSigTradeStore.fromProto(storedByAnEarlierBuild)));
+        clearInvocations(persistence);
+
+        // The write happens in the load, before the service starts
+        service.readPersisted();
+
+        ArgumentCaptor<MuSigTradeStore> written = ArgumentCaptor.forClass(MuSigTradeStore.class);
+        verify(persistence).persistAsync(written.capture());
+        bisq.trade.protobuf.MuSigTradeStore writtenProto = written.getValue().toProto(false);
+        assertThat(writtenProto.getClosedTradesList()).singleElement().satisfies(closedTrade -> {
+            assertThat(closedTrade.hasTrade()).isFalse();
+            assertThat(closedTrade.getReducedTrade().getId()).isEqualTo(trade.getId());
+        });
+        service.initialize().get(5, SECONDS);
+    }
+
+    // A store which holds only reduced closed trades is not written at the start
+    @Test
+    void aStoreWithReducedClosedTradesIsNotWrittenAtTheStart() throws Exception {
+        endTrade();
+        MuSigTradeStore persisted = new MuSigTradeStore();
+        persisted.addClosedTrade(MuSigClosedTrade.of(trade, userProfile(trade.getMyself().getNetworkId(), "me"),
+                userProfile(trade.getPeer().getNetworkId(), "peer")));
+        when(persistence.read()).thenReturn(Optional.of(MuSigTradeStore.fromProto(persisted.toProto(false))));
+        clearInvocations(persistence);
+
+        service.readPersisted();
+
+        verify(persistence, never()).persistAsync(any());
+        service.initialize().get(5, SECONDS);
     }
 
     // The protocol of this test does not run to a final state; the close checks the state of the trade only

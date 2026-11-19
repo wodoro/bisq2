@@ -29,6 +29,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 // BU-43: the history tab lists the closed MuSig trades
 @ExtendWith(JavaFxToolkitExtension.class)
@@ -90,10 +91,9 @@ class MuSigHistoryControllerTest {
     void aTradeWhichCannotBeShownDoesNotHideTheOthers() throws Exception {
         MuSigClosedTrade good = MuSigHistoryTestTrades.closedTrade("offer-1", MuSigTradeState.BUYER_CLOSED_TRADE,
                 Optional.of(1_800_000_000_000L), "alice");
-        // The trade of a test closed trade is a spy already
-        MuSigClosedTrade unreadable = MuSigHistoryTestTrades.closedTrade("offer-2", MuSigTradeState.FAILED,
-                Optional.empty(), "bob");
-        doThrow(new IllegalStateException("broken contract")).when(unreadable.trade()).getContract();
+        MuSigClosedTrade unreadable = spy(MuSigHistoryTestTrades.closedTrade("offer-2", MuSigTradeState.FAILED,
+                Optional.empty(), "bob"));
+        doThrow(new IllegalStateException("broken contract")).when(unreadable).getContract();
         ObservableSet<MuSigClosedTrade> closedTrades = new ObservableSet<>();
         closedTrades.add(unreadable);
         closedTrades.add(good);

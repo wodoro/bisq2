@@ -80,6 +80,28 @@ public class BisqTableView<T> extends TableView<T> {
         setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
     }
 
+    /**
+     * The constrained resize policy shows no horizontal scroll bar, so the columns which do not fit are cut off and
+     * cannot be reached. With this, the table uses the unconstrained policy, which shows the scroll bar, while the min
+     * widths of its visible columns exceed its width. The table then no longer takes the sum of the min widths as its
+     * own min width, so it stays inside its parent.
+     */
+    public void scrollHorizontallyWhenColumnsDoNotFit() {
+        deriveMinWidthFromColumns = false;
+        widthProperty().addListener((observable, oldValue, newValue) -> applyResizePolicyForWidth());
+        applyResizePolicyForWidth();
+    }
+
+    private void applyResizePolicyForWidth() {
+        double width = getWidth() - snappedLeftInset() - snappedRightInset() - TABLE_V_SCROLLBAR_WIDTH;
+        Callback<ResizeFeatures, Boolean> policy = sumOfColumns() <= width
+                ? TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN
+                : TableView.UNCONSTRAINED_RESIZE_POLICY;
+        if (getColumnResizePolicy() != policy) {
+            setColumnResizePolicy(policy);
+        }
+    }
+
     public void initialize() {
         if (useComparatorBinding) {
             sortedList.comparatorProperty().unbind();

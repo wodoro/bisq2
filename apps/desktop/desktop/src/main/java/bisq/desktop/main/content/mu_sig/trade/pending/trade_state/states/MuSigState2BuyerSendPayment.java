@@ -35,6 +35,7 @@ import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
 import bisq.support.moderator.ModerationRequestService;
 import bisq.trade.mu_sig.MuSigDepositTxNotConfirmedException;
+import bisq.trade.mu_sig.MuSigPeerAccountDataMissingException;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.user.profile.UserProfile;
 import com.google.common.annotations.VisibleForTesting;
@@ -204,6 +205,9 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             } catch (MuSigDepositTxNotConfirmedException e) {
                 // The chain status changed while the question was shown
                 showDepositNotConfirmedWarning(e.getReason());
+            } catch (MuSigPeerAccountDataMissingException e) {
+                // The step checks it before the question; the domain refuses it as well
+                new Popup().warning(Res.get("muSig.trade.state.phase2a.sellersAccountMissing.buyer")).show();
             }
         }
 

@@ -17,6 +17,7 @@
 
 package bisq.trade.mu_sig;
 
+import bisq.account.accounts.fiat.NationalBankAccountPayload;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
@@ -1899,6 +1900,50 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // The buyer cannot check whom to pay without the seller's account data, so the domain refuses the payment also when
+    // a caller passes the desktop step (deposit-confirmation.md rule 9)
+    @Test
+    void thePaymentIsRefusedWithoutTheSellersAccountData() throws Exception {
+        MuSigTrade trade = withoutPeersAccountData(createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED));
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.trade.setDepositTxStatus(new MuSigDepositTxStatus("ab".repeat(32), 1, 100));
+
+            assertThatThrownBy(() -> fixture.service.paymentInitiated(fixture.trade))
+                    .isInstanceOf(MuSigPeerAccountDataMissingException.class);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        }
+    }
+
+    // The seller cannot check who paid without the buyer's account data
+    @Test
+    void theReceiptIsRefusedWithoutTheBuyersAccountData() throws Exception {
+        MuSigTrade trade = withoutPeersAccountData(createMediatedTrade(false,
+                MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE));
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade))
+                    .isInstanceOf(MuSigPeerAccountDataMissingException.class);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
+            assertThat(fixture.rpc.swapSigning).isNotDone();
+        }
+    }
+
+    private static MuSigTrade withoutPeersAccountData(MuSigTrade trade) throws Exception {
+        bisq.trade.protobuf.Trade proto = trade.toProto(false);
+        bisq.trade.protobuf.TradeParty.Builder peer = (trade.isTaker() ? proto.getMaker() : proto.getTaker()).toBuilder();
+        peer.getMuSigTradePartyBuilder().clearAccountPayload();
+        bisq.trade.protobuf.Trade.Builder builder = proto.toBuilder();
+        if (trade.isTaker()) {
+            builder.setMaker(peer);
+        } else {
+            builder.setTaker(peer);
+        }
+        MuSigTrade withoutPeersAccountData = MuSigTrade.fromProto(builder.build());
+        withoutPeersAccountData.setProtocolVersion(MuSigProtocol.VERSION);
+        return withoutPeersAccountData;
+    }
+
     // A failed GetTradeStatus (daemon down) and a closure which the buyer does not handle check again later
     @Test
     void buyersCloseTimeoutChecksAgainAfterAFailedStatusCallOrAnotherClosure() throws Exception {
@@ -2445,6 +2490,10 @@ class MuSigTradeServiceTest {
         MuSigTrade initialTrade = new MuSigTrade(contract, isBuyer, false, identity, offer, peerNetworkId, myNetworkId);
         MuSigTrade trade = MuSigTrade.fromProto(initialTrade.toProto(false).toBuilder().setState(state.name()).build());
         trade.setProtocolVersion(MuSigProtocol.VERSION);
+        // The peer's account data arrives with the deposit messages, before the payment states of these tests
+        trade.getPeer().setAccountPayload(new NationalBankAccountPayload("peer-account", "DE", "EUR",
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), "DE902",
+                Optional.empty(), Optional.empty()));
         MuSigMediationResult result = new MuSigMediationResult(ContractService.getContractHash(trade.getContract()),
                 MediationResultReason.OTHER, MediationPayoutDistributionType.CUSTOM_PAYOUT,
                 // The deposits are at the 50,000 sat floor, so the pot is 200,000 sat.

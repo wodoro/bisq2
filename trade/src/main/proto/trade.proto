@@ -310,9 +310,25 @@ message MuSigDaemonProblem {
 }
 
 message MuSigClosedTrade {
-  Trade trade = 1;
+  // Exactly one is set (closed-trades.md rule 13). Builds before the reduced record stored every closed trade in
+  // field 1, as a oneof member it keeps its number and stays readable.
+  oneof record {
+    // The full trade, kept only as dispute evidence of a failed trade whose DepositTx may be unspent
+    Trade trade = 1;
+    // Every other closed trade, without key and signature material and without account data
+    MuSigReducedTrade reducedTrade = 4;
+  }
   user.UserProfile myUserProfile = 2;
   user.UserProfile peerUserProfile = 3;
+}
+
+// What the trade history of a closed trade needs. It holds no Identity and no trade party.
+message MuSigReducedTrade {
+  string id = 1;
+  TradeRole tradeRole = 2;
+  contract.Contract contract = 3;
+  string state = 4;
+  optional sint64 tradeCompletedDate = 5;
 }
 
 message MuSigTradeStore {
@@ -320,7 +336,7 @@ message MuSigTradeStore {
   // The ID of every trade which the node had, also of closed trades (BT-09)
   repeated string tradeIds = 2;
   // The trades which the user closed, for the trade history. Not in v2.1.13, which drops it when it writes the store
-  // (closed-trades.md rule 13).
+  // (closed-trades.md rule 13d).
   repeated MuSigClosedTrade closedTrades = 3;
 }
 

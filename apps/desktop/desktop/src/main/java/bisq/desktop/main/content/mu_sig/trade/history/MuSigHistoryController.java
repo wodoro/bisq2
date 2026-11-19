@@ -68,7 +68,7 @@ public class MuSigHistoryController implements Controller {
             public void onRemoved(Object element) {
                 if (element instanceof MuSigClosedTrade closedTrade) {
                     UIThread.run(() -> {
-                        model.getListItems().removeIf(item -> item.getTradeId().equals(closedTrade.trade().getId()));
+                        model.getListItems().removeIf(item -> item.getTradeId().equals(closedTrade.getTradeId()));
                         updatePlaceholderText();
                     });
                 }
@@ -103,7 +103,7 @@ public class MuSigHistoryController implements Controller {
     }
 
     private void addItem(MuSigClosedTrade closedTrade) {
-        String tradeId = closedTrade.trade().getId();
+        String tradeId = closedTrade.getTradeId();
         if (model.getListItems().stream().anyMatch(item -> item.getTradeId().equals(tradeId))) {
             return;
         }
@@ -111,7 +111,7 @@ public class MuSigHistoryController implements Controller {
             model.getListItems().add(new MuSigTradeHistoryListItem(closedTrade));
         } catch (RuntimeException e) {
             // One unreadable trade must not hide the others
-            log.error("The closed MuSig trade {} cannot be shown", closedTrade.trade().getShortId(), e);
+            log.error("The closed MuSig trade {} cannot be shown", closedTrade.getShortTradeId(), e);
         }
         updatePlaceholderText();
     }

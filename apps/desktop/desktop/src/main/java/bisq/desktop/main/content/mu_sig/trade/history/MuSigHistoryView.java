@@ -41,6 +41,7 @@ public class MuSigHistoryView extends View<VBox, MuSigHistoryModel, MuSigHistory
                 controller::applySearchPredicate);
         tableView.getTableView().setPlaceholder(placeholderLabel);
         configTableView();
+        tableView.getTableView().scrollHorizontallyWhenColumnsDoNotFit();
 
         root.setPadding(new Insets(0, 40, 0, 40));
         root.getChildren().add(tableView);
@@ -63,8 +64,8 @@ public class MuSigHistoryView extends View<VBox, MuSigHistoryModel, MuSigHistory
     }
 
     private void configTableView() {
-        // At the smallest window (DesktopModel.MIN_WIDTH) the table is about 720 px wide and cuts the columns which do
-        // not fit. The columns which tell what happened in a trade come first; the CSV export has all columns.
+        // At the smallest window (DesktopModel.MIN_WIDTH) the table is about 720 px wide and scrolls to the columns
+        // which do not fit. The columns which tell what happened in a trade come first; the CSV export has all columns.
         tableView.getColumns().add(DateColumnUtil.getDateColumn(Res.get("muSig.trade.history.table.date"),
                 tableView.getSortOrder()));
         tableView.getColumns().add(new BisqTableColumn.Builder<MuSigTradeHistoryListItem>()

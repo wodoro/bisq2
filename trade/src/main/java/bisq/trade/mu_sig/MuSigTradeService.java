@@ -187,6 +187,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
 
     @Getter
     private final MuSigTradeStore persistableStore = new MuSigTradeStore();
+    private volatile boolean persistAfterLoad;
     @Getter
     private final Persistence<MuSigTradeStore> persistence;
     @Getter
@@ -877,10 +878,12 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     }
 
     /**
-     * @throws MuSigDepositTxNotConfirmedException while the chain watch of this run does not show the DepositTx
-     *                                             confirmed, for example after a reorg or before the first snapshot
+     * @throws MuSigPeerAccountDataMissingException without the seller's account data, as the buyer cannot know whom to pay
+     * @throws MuSigDepositTxNotConfirmedException  while the chain watch of this run does not show the DepositTx
+     *                                              confirmed, for example after a reorg or before the first snapshot
      */
     public void paymentInitiated(MuSigTrade trade) {
+        checkPeersAccountData(trade);
         Optional<MuSigDepositTxNotConfirmedException.Reason> blocker = trade.findDepositPaymentBlocker();
         if (blocker.isPresent()) {
             throw new MuSigDepositTxNotConfirmedException(blocker.get(), "The chain watch does not show the DepositTx "
@@ -889,8 +892,21 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         handleMuSigTradeEvent(trade, new PaymentInitiatedEvent());
     }
 
+    /**
+     * @throws MuSigPeerAccountDataMissingException without the buyer's account data, as the seller cannot check who paid
+     */
     public void paymentReceiptConfirmed(MuSigTrade trade) {
+        checkPeersAccountData(trade);
         handleMuSigTradeEvent(trade, new PaymentReceiptConfirmedEvent());
+    }
+
+    // Both payment steps are irreversible, so they fail closed in the domain and not only in the desktop steps
+    // (deposit-confirmation.md rule 9)
+    private static void checkPeersAccountData(MuSigTrade trade) {
+        if (trade.getPeer().getAccountPayload().isEmpty()) {
+            throw new MuSigPeerAccountDataMissingException("The peer's account data of trade " + trade.getId()
+                    + " is missing. The payment step is refused.");
+        }
     }
 
     /**
@@ -915,7 +931,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         checkArgument(state != null && state.isFinalState(),
                 "Only a trade in a final state can be closed. tradeId=%s, state=%s", trade.getId(), state);
         findProtocol(trade.getId()).ifPresent(MuSigProtocol::clearEventQueue);
-        persistableStore.addClosedTrade(new MuSigClosedTrade(trade, myUserProfile, peerUserProfile));
+        persistableStore.addClosedTrade(MuSigClosedTrade.of(trade, myUserProfile, peerUserProfile));
         removeTrade(trade);
     }
 
@@ -926,7 +942,19 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     // A store written between the two steps of closeTrade contains the trade also as an open trade
     @Override
     public MuSigTradeStore prunePersisted(MuSigTradeStore persisted) {
+        persistAfterLoad = persisted.hasClosedTradesReducedAtLoad();
         return persisted.withoutOpenCopiesOfClosedTrades();
+    }
+
+    // A store of an earlier build holds full closed trades, which the load reduced. The file is written at once, so
+    // that it does not keep their key and signature material until the next change (closed-trades.md rule 13).
+    @Override
+    public void onPersistedApplied(MuSigTradeStore persisted) {
+        if (persistAfterLoad) {
+            persistAfterLoad = false;
+            log.info("We write the MuSig trade store without the key and signature material of closed trades");
+            persist();
+        }
     }
 
     public void requestMediation(MuSigTrade trade) {

@@ -37,6 +37,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 @NoArgsConstructor(access = AccessLevel.PACKAGE)
@@ -48,14 +49,24 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
     private final Set<String> tradeIds = new HashSet<>();
     @Getter(AccessLevel.PACKAGE)
     private final ObservableSet<MuSigClosedTrade> closedTrades = new ObservableSet<>();
+    // True if the load reduced a stored full closed trade (closed-trades.md rule 13); its file still holds the secrets
+    private transient boolean closedTradesReducedAtLoad;
 
     private MuSigTradeStore(Map<String, MuSigTrade> tradeById, Set<String> tradeIds, Set<MuSigClosedTrade> closedTrades) {
+        this(tradeById, tradeIds, closedTrades, false);
+    }
+
+    private MuSigTradeStore(Map<String, MuSigTrade> tradeById,
+                            Set<String> tradeIds,
+                            Set<MuSigClosedTrade> closedTrades,
+                            boolean closedTradesReducedAtLoad) {
+        this.closedTradesReducedAtLoad = closedTradesReducedAtLoad;
         this.tradeById.putAll(tradeById);
         this.tradeIds.addAll(tradeIds);
         // A store of a build without the field knows its open trades only
         this.tradeIds.addAll(tradeById.keySet());
         this.closedTrades.addAll(closedTrades);
-        closedTrades.forEach(closedTrade -> this.tradeIds.add(closedTrade.trade().getId()));
+        closedTrades.forEach(closedTrade -> this.tradeIds.add(closedTrade.getTradeId()));
     }
 
     @Override
@@ -84,7 +95,7 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
                 // Sorted, so that the same store gives the same bytes
                 .addAllTradeIds(copyOfTradeIds().stream().sorted().toList())
                 .addAllClosedTrades(closedTrades.stream()
-                        .sorted(Comparator.comparing(closedTrade -> closedTrade.trade().getId()))
+                        .sorted(Comparator.comparing(MuSigClosedTrade::getTradeId))
                         .map(closedTrade -> closedTrade.toProto(serializeForHash))
                         .toList());
     }
@@ -107,11 +118,18 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
             // The ID of a skipped trade stays known as well
             Set<String> tradeIds = new HashSet<>(proto.getTradeIdsList());
             tradeIds.addAll(proto.getTradeByIdMap().keySet());
+            AtomicBoolean closedTradesReducedAtLoad = new AtomicBoolean();
             Set<MuSigClosedTrade> closedTrades = ProtobufUtils.fromProtoStreamSkippingInvalid(proto.getClosedTradesList(),
-                            MuSigClosedTrade::fromProto,
+                            closedTradeProto -> {
+                                MuSigClosedTrade closedTrade = MuSigClosedTrade.fromProto(closedTradeProto);
+                                if (MuSigClosedTrade.isReducedFromStoredFullTrade(closedTradeProto, closedTrade)) {
+                                    closedTradesReducedAtLoad.set(true);
+                                }
+                                return closedTrade;
+                            },
                             skipped -> log.warn("A stored closed MuSig trade cannot be read and is not loaded"))
                     .collect(Collectors.toSet());
-            return new MuSigTradeStore(tradeById, tradeIds, closedTrades);
+            return new MuSigTradeStore(tradeById, tradeIds, closedTrades, closedTradesReducedAtLoad.get());
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }
@@ -164,7 +182,7 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
     // of a closed trade is such a copy
     MuSigTradeStore withoutOpenCopiesOfClosedTrades() {
         Set<String> closedTradeIds = closedTrades.stream()
-                .map(closedTrade -> closedTrade.trade().getId())
+                .map(MuSigClosedTrade::getTradeId)
                 .collect(Collectors.toSet());
         Map<String, MuSigTrade> openTrades = tradeById.entrySet().stream()
                 .filter(entry -> !closedTradeIds.contains(entry.getKey()))
@@ -173,7 +191,12 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
             return this;
         }
         log.info("We remove {} open MuSig trades which are copies of closed trades", tradeById.size() - openTrades.size());
-        return new MuSigTradeStore(openTrades, copyOfTradeIds(), Set.copyOf(closedTrades));
+        return new MuSigTradeStore(openTrades, copyOfTradeIds(), Set.copyOf(closedTrades), closedTradesReducedAtLoad);
+    }
+
+    // Read by MuSigTradeService after the load, so that the reduced store is written at once
+    boolean hasClosedTradesReducedAtLoad() {
+        return closedTradesReducedAtLoad;
     }
 
     // Closing a trade removes it from tradeById, so only an open trade is found

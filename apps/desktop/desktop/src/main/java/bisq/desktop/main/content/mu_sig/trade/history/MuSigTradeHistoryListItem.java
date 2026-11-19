@@ -18,6 +18,7 @@
 package bisq.desktop.main.content.mu_sig.trade.history;
 
 import bisq.common.market.Market;
+import bisq.contract.mu_sig.MuSigContract;
 import bisq.desktop.components.table.DateTableItem;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.AmountFormatter;
@@ -38,7 +39,6 @@ import java.util.Locale;
 public class MuSigTradeHistoryListItem implements DateTableItem {
     @EqualsAndHashCode.Include
     private final String tradeId;
-    private final MuSigTrade trade;
     private final String shortTradeId, dateString, timeString, directionalTitle, peersUserName, myUserName,
             btcAmountString, nonBtcAmountString, priceString, paymentMethodString, myRole, outcome;
     private final long date, btcAmount, nonBtcAmount, price;
@@ -46,28 +46,28 @@ public class MuSigTradeHistoryListItem implements DateTableItem {
     private final UserProfile myUserProfile, peersUserProfile;
 
     public MuSigTradeHistoryListItem(MuSigClosedTrade closedTrade) {
-        trade = closedTrade.trade();
-        tradeId = trade.getId();
-        shortTradeId = trade.getShortId();
-        market = trade.getMarket();
+        MuSigContract contract = closedTrade.getContract();
+        tradeId = closedTrade.getTradeId();
+        shortTradeId = closedTrade.getShortTradeId();
+        market = closedTrade.getMarket();
         // A trade which did not complete has no completed date; its take offer date orders it
-        date = trade.getTradeCompletedDate().orElse(trade.getTakeOfferDate());
+        date = closedTrade.getTradeCompletedDate().orElse(closedTrade.getTakeOfferDate());
         dateString = DateFormatter.formatDate(date);
         timeString = DateFormatter.formatTime(date);
-        myUserProfile = closedTrade.myUserProfile();
+        myUserProfile = closedTrade.getMyUserProfile();
         myUserName = myUserProfile.getUserName();
-        peersUserProfile = closedTrade.peerUserProfile();
+        peersUserProfile = closedTrade.getPeerUserProfile();
         peersUserName = peersUserProfile.getUserName();
-        directionalTitle = MuSigTradeFormatter.getDirectionalTitle(trade);
-        btcAmount = MuSigTradeUtils.getBtcSideMonetary(trade).getValue();
-        btcAmountString = MuSigTradeFormatter.formatBtcSideAmount(trade);
-        nonBtcAmount = MuSigTradeUtils.getNonBtcSideMonetary(trade).getValue();
-        nonBtcAmountString = AmountFormatter.formatAmountWithCode(MuSigTradeUtils.getNonBtcSideMonetary(trade), true);
-        price = MuSigTradeUtils.getPriceQuote(trade).getValue();
-        priceString = MuSigTradeFormatter.formatPriceWithCode(trade);
-        paymentMethodString = trade.getContract().getNonBtcSidePaymentMethodSpec().getShortDisplayString();
-        myRole = MuSigTradeFormatter.getMakerTakerRole(trade);
-        outcome = outcomeOf(trade.getTradeState());
+        directionalTitle = MuSigTradeFormatter.getDirectionalTitle(closedTrade.getDisplayOfferDirection());
+        btcAmount = MuSigTradeUtils.getBtcSideMonetary(contract).getValue();
+        btcAmountString = MuSigTradeFormatter.formatBtcSideAmount(contract);
+        nonBtcAmount = MuSigTradeUtils.getNonBtcSideMonetary(contract).getValue();
+        nonBtcAmountString = AmountFormatter.formatAmountWithCode(MuSigTradeUtils.getNonBtcSideMonetary(contract), true);
+        price = MuSigTradeUtils.getPriceQuote(contract).getValue();
+        priceString = MuSigTradeFormatter.formatPriceWithCode(contract);
+        paymentMethodString = contract.getNonBtcSidePaymentMethodSpec().getShortDisplayString();
+        myRole = MuSigTradeFormatter.getMakerTakerRole(closedTrade.isMaker());
+        outcome = outcomeOf(closedTrade.getTradeState());
     }
 
     // Only a trade in a final state is closed, and each final state is completed or failed. "Closed" is the fallback for

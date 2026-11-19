@@ -154,8 +154,8 @@ class MuSigTradeStoreTest {
 
         assertThat(restored.getClosedTrades()).singleElement()
                 .satisfies(closedTrade -> {
-                    assertThat(closedTrade.trade().getId()).isEqualTo(trade.getId());
-                    assertThat(closedTrade.peerUserProfile().getNickName()).isEqualTo("peer");
+                    assertThat(closedTrade.getTradeId()).isEqualTo(trade.getId());
+                    assertThat(closedTrade.getPeerUserProfile().getNickName()).isEqualTo("peer");
                 });
         assertThat(restored.findOpenTrade(trade.getId())).isEmpty();
         assertThat(restored.wasTradeIdUsed(trade.getId())).isTrue();
@@ -192,11 +192,11 @@ class MuSigTradeStoreTest {
         MuSigTradeStore store = MuSigTradeStore.fromProto(proto);
 
         assertThat(store.getClosedTrades()).singleElement()
-                .satisfies(closedTrade -> assertThat(closedTrade.trade().getId()).isEqualTo(trade.getId()));
+                .satisfies(closedTrade -> assertThat(closedTrade.getTradeId()).isEqualTo(trade.getId()));
     }
 
     private static MuSigClosedTrade closedTrade(MuSigTrade trade) {
-        return new MuSigClosedTrade(trade,
+        return MuSigClosedTrade.of(trade,
                 userProfile(trade.getMyself().getNetworkId(), "me"),
                 userProfile(trade.getPeer().getNetworkId(), "peer"));
     }
