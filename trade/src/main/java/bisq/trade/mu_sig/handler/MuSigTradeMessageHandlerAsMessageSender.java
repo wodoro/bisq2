@@ -34,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 public abstract class MuSigTradeMessageHandlerAsMessageSender<T extends MuSigTrade, M extends TradeMessage> extends TradeMessageHandlerAsMessageSender<T, M> {
     protected final MuSigTradeService tradeService;
     protected final MusigGrpc.MusigBlockingStub blockingStub;
+    private final MuSigDaemonStepRun step = new MuSigDaemonStepRun();
 
     protected MuSigTradeMessageHandlerAsMessageSender(ServiceProvider serviceProvider, T trade) {
         super(serviceProvider, trade);
@@ -43,9 +44,29 @@ public abstract class MuSigTradeMessageHandlerAsMessageSender<T extends MuSigTra
     }
 
     public final void handle(M message) {
-        super.handle(message);
+        if (step.isPrepared()) {
+            // The daemon calls ran outside of the monitor (MuSigDaemonStep)
+            step.throwFailure();
+            commit();
+            sendMessage();
+        } else {
+            super.handle(message);
+        }
 
         sendLogMessage();
+    }
+
+    // Of MuSigDaemonStep, which a subclass implements to run its daemon calls outside of the monitor of the protocol
+    public void prepare(M message) {
+        step.prepare(() -> verifyMessage(message));
+    }
+
+    public void callDaemon(M message, MuSigStepGuard guard) {
+        step.callDaemon(guard, () -> process(message));
+    }
+
+    protected MuSigStepGuard stepGuard() {
+        return step.getGuard();
     }
 
     // A refused message changed nothing, so past the commit point the trade drops it instead of failing

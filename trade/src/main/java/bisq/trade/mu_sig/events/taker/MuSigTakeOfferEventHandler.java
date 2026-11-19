@@ -26,6 +26,7 @@ import bisq.offer.mu_sig.MuSigOffer;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeParty;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.grpc.PubKeySharesResponse;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
@@ -40,7 +41,8 @@ import java.security.GeneralSecurityException;
 import java.util.Optional;
 
 @Slf4j
-public final class MuSigTakeOfferEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, MuSigTakeOfferEvent> {
+public final class MuSigTakeOfferEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, MuSigTakeOfferEvent>
+        implements MuSigDaemonStep<MuSigTakeOfferEvent> {
     private PubKeySharesResponse myPubKeySharesResponse;
     private ContractSignatureData myContractSignatureData;
     private MuSigContract contract;

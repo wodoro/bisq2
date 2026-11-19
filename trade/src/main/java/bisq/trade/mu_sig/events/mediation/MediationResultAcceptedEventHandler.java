@@ -29,6 +29,7 @@ import bisq.trade.mu_sig.MuSigCustomPayoutValidation;
 import bisq.trade.mu_sig.MuSigFeeRateProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
+import bisq.trade.mu_sig.handler.MuSigDaemonCallUnderMonitor;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbtRequest;
@@ -38,9 +39,12 @@ import lombok.extern.slf4j.Slf4j;
 
 import static com.google.common.base.Preconditions.checkState;
 
+// TODO(WP-14): SignCustomPayoutTx still runs under the monitor of the trade (BI-22 residual, step-failures.md); split
+//  this handler into a MuSigDaemonStep
 @Slf4j
 public final class MediationResultAcceptedEventHandler
-        extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, MediationResultAcceptedEvent> {
+        extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, MediationResultAcceptedEvent>
+        implements MuSigDaemonCallUnderMonitor {
     private CustomPayoutPsbt customPayoutPsbt;
 
     public MediationResultAcceptedEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {

@@ -16,7 +16,8 @@ errors in `musigd-client.md` (rules 18 to 20).
    marker which this attempt set is taken back in memory after a failed write, so the trade stays before the commit
    point and `SETUP_TTL` (rule 5) can still end it. After a timeout or an interrupt of the wait the queued write may
    still reach the disk, so the marker stays in memory: memory and disk then agree that the trade may be committed,
-   and the retry writes it again. A marker of an earlier attempt, whose write completed, stays.
+   and the retry writes it again. A marker of an earlier attempt, whose write completed, stays. The write runs outside
+   of the monitor of the trade (rule 24).
 2. A trade has one of three commit positions (`MuSigTrade.getCommitPosition()`):
    - before the commit point: no marker, and the state is before the commit point;
    - marker written: the marker exists, and the state is still before the commit point;
@@ -43,7 +44,12 @@ errors in `musigd-client.md` (rules 18 to 20).
    | any other local failure | FAIL | ALERT | ALERT |
 
 5. Before the commit point, a step that would be retried or reconciled fails instead once the trade is older than
-   `SETUP_TTL` (24 h after the take offer date, ADR-0002 D2).
+   `SETUP_TTL` (24 h after the take offer date, ADR-0002 D2). The policy decides it when a step fails. The trade
+   service also checks it before it runs a kept step of a setup again (at the retry timer and at a resume), so a step
+   which does not fail again, for example one held by rule 16, ends its setup there instead of running. The taker
+   chooses the take offer date, but the contract does not parse with a date more than two hours after the clock of
+   the receiver (`Contract.verify`, `NetworkDataValidation.validateDate`). So a setup of the maker reaches
+   `SETUP_TTL` at most 26 h after the maker received the request.
 6. A step fails its checks when the verification of a peer message (`verify` and the trade ID and sender checks) or
    the preconditions of a local event (`verifyIntegrity`) throw. The handler has then changed nothing and called no
    daemon; the MuSig handler bases mark it with `MuSigStepRefusedException`. Before the commit point such a step fails
@@ -80,7 +86,9 @@ errors in `musigd-client.md` (rules 18 to 20).
     request of a completed step from its stored response (ADR-0009 D4).
 13. After a start, the trade service continues every open trade once: it reconciles or retries a kept step and fires
     the automatic step of the stored state. A trade without a kept step first asks the daemon for its trade status
-    (`GetTradeStatus`, outside of the monitor of the trade), and `MuSigStepFailurePolicy.decideOnResume` decides:
+    (`GetTradeStatus`, outside of the monitor of the trade), and `MuSigStepFailurePolicy.decideOnResume` decides.
+    If the state or the commit position of the trade changed while the call waited, for example because a step
+    wrote the marker meanwhile (rule 22), the status belongs to an older state and decides nothing; the trade goes on:
     - Before the commit point: `aborted` fails the trade (the daemon ended the setup); any other answer, also
       `TRADE_NOT_FOUND`, lets it go on, and the next step decides by rule 4.
     - From the marker on: as rule 11 for a step that was not refused. A trade which the daemon does not know, cannot
@@ -97,7 +105,7 @@ errors in `musigd-client.md` (rules 18 to 20).
     allows trades (`MuSigDaemonInfo.readyForTrades`). The trade service resumes the open trades
     (`MuSigTradeService.resumeTrades`): at its start if musigd is ready, on each change from not ready to ready, when
     a ready daemon reports a new instance ID (`GetInfo` `instanceId`, so a daemon restart which kept it ready), when
-    the wallet opens, and when a trade restriction (an emergency halt or a minimum version) is lifted. Resuming opens
+    the wallet opens, when the open wallet completes its sync (rule 16), and when a trade restriction (an emergency halt or a minimum version) is lifted. Resuming opens
     the chain status stream of each committed trade (`deposit-confirmation.md` rule 4), also while trading is
     restricted, and then runs rule 13 unless trading is restricted. A resume can follow another one
     closely, for example at start and when the wallet opens; a repeated step gets the stored response of musigd
@@ -107,8 +115,41 @@ errors in `musigd-client.md` (rules 18 to 20).
     message starts still runs, and a daemon error keeps it by rule 8.
 16. A step which needs the open wallet fails with `WALLET_NOT_OPEN`, a retryable error. It is kept by rule 8 and runs
     again when the wallet opens. The trade service does not ask for the wallet state itself; the application passes
-    the open wallet to it. While the open wallet syncs (`wallet-state.md` rule 8), the open trade view says that the
-    steps which need the wallet wait for the sync, unless it shows an alert of rule 20.
+    the open wallet and whether the wallet reported its sync as complete (`getWalletSynced`, `wallet-state.md` rule 9)
+    to it. Until the application passed it, the trade service counts the wallet as not synced, so an application
+    which misses the wiring holds the trades instead of funding from an unknown wallet. An application without a
+    wallet service passes "synced" itself, as musigd then refuses an unfunded deposit on its own. While the open wallet syncs, the wallet may still count a coin which a block that it has not scanned yet
+    spent, and a step which funds or signs from it could use that coin. So until the wallet reports the completed sync
+    (BI-24), also while the sync state is unknown, for example after a failed `IsWalletReady` call:
+    - the resume of rule 14 runs no step of a trade before the commit point (a setup); it resumes the committed
+      trades;
+    - a kept step of a setup does not run when its retry timer fires (rule 8); the resume at the end of the sync runs
+      it;
+    - the maker rejects a take offer request with `OFFER_NOT_AVAILABLE` before it creates the trade. It checks the
+      sync after the protocol version, the identity and contract signature of the taker and that it knows the
+      taker's user profile, so only the taker of the signed contract learns that the maker's wallet syncs. The other
+      checks come after it. Unlike the short drop of rule 19, a sync can take long, so the taker gets the answer:
+      its trade ends, and it can take the offer again later;
+    - the taker cannot confirm a take (`take-offer.md`, wallet affordability check);
+    - the setup steps of message A (maker), message B (taker) and message C (maker) call no daemon RPC
+      (`MuSigTradeService.verifyWalletSyncedForSetup`, `MuSigWalletNotSyncedException`). musigd selects the inputs
+      of the own half deposit at `GetNonceShares` (A and B), and `SignDepositTx` later signs exactly these inputs,
+      so a later gate cannot keep a spent input out. These steps start with a peer message, so no other gate of
+      this rule covers them. The step is kept by rule 8 like a failed write of the marker;
+    - a step which would sign the DepositTx of a trade before the commit point does not write the marker of rule 24
+      and does not call `SignDepositTx` (`MuSigWalletNotSyncedException`). This second check covers a wallet which
+      stopped reporting the sync after the start of the step (message C) and message D of the taker, whose first
+      call is the signing. A call before it (`GetPartialSignatures` of the maker) musigd answers again from its
+      stored response (rule 12). It is kept by rule 8 like a failed write of the marker, so it runs again, or ends
+      with its setup at `SETUP_TTL` (rule 5). The retry timer of a held step stays armed at the longest delay of
+      rule 8 for this check.
+    No gate of this rule holds a committed trade. Its steps (`SignDepositTx` after the marker, `PublishDepositTx`,
+    `GetPartialSignatures` and `SignSwapTx` for the release, `CloseTrade`) sign or publish what the trade committed to,
+    and musigd selects no wallet coin for them (`CloseTrade` imports the payout key into the wallet). A step of a
+    committed trade which needs the open wallet fails and runs again as the first sentence of this rule says.
+    The report of the completed sync of the open wallet resumes the open trades. Other steps which a peer message or
+    the user starts still run. The open trade view (by the hint of `wallet-state.md` rule 8) says that the steps which need the wallet wait for the sync, unless it shows an
+    alert of rule 20.
 
 ## Rejected tasks (BT-08)
 
@@ -145,6 +186,54 @@ errors in `musigd-client.md` (rules 18 to 20).
     A final trade shows no alert. The view recomputes it when the daemon problem, the daemon status alert, the
     deposit status, the overdue deposit confirmation, the close delay or the trade state changes.
 
+## Daemon calls (BI-22)
+
+21. The trade service runs the tasks of one trade one after the other, in the order in which it submitted them (the
+    lane of the trade, `MuSigTradeTaskLanes`). The lanes of all trades share 8 workers. A task which waits for musigd
+    holds its worker, but not the tasks of other trades. A task of the same trade which waits for that step (rule 25)
+    holds one more worker, so one trade holds at most two workers while its call waits. The tasks of other trades run
+    while a worker is free. A daemon which does not answer at all holds the calls of all trades until their deadline;
+    once all 8 workers wait, the tasks of every trade wait for a free worker. At most 100 tasks wait in the lanes. A task
+    above that bound is rejected as by rule 17 or 18, and a take offer request is dropped by rule 19. A step releases
+    the lane of its trade for its daemon calls (rule 22): the next tasks of the trade then run on other workers, and
+    the rest of the releasing task runs at the same time as them. Each of them changes the trade only under the
+    monitor of the protocol.
+22. A step whose handler calls musigd (`MuSigDaemonStep`: the take offer, the setup messages A to D, the publish of
+    the DepositTx, the payment, the payment receipt, the close timeout and the closing messages) runs in three parts:
+    1. Under the monitor of the protocol, the protocol finds the transition of the event and runs the checks of the
+       handler. A failed check goes to the failure policy (rule 4), as before.
+    2. The protocol releases the monitor and the lane of the trade, and the handler calls musigd. In this part the
+       handler changes the trade only through the guard of the step (rule 24).
+    3. Under the monitor again, the protocol commits the step and sends its messages, but only if the trade is still
+       in the state in which the step started and the trade service has not removed the trade. A failure of the
+       calls goes to the failure policy here, as before.
+23. If the state changed or the trade service removed the trade during the calls, the protocol discards their result
+    and sends nothing. It handles the event again from the new state: the event may have another transition, wait in
+    the event queue, or be dropped, for example in a final state. For a removed trade no step starts. musigd keeps
+    what it did, and a repeated call gets its stored response (rule 12).
+24. The write-ahead marker of rule 1 is set in memory under the monitor, and only while the step is current. The write
+    of the store and its wait run outside of the monitor; the copy of the store which is written is taken under the
+    monitor, so it does not mix fields of the trade from before and after a concurrent change. A marker which a failed write takes back is taken back under
+    the monitor. After the write the deposit observation starts under the monitor, again only while the step is
+    current. A step which is not current anymore after the write does not sign. Its marker stays on disk and in
+    memory, so the trade counts as committed, which is the safe side. As the marker is set before the write, a peer's
+    error report which arrives during the write or the signing finds it and does not end the trade
+    (`peer-error-reports.md`).
+25. One step of a trade has its daemon calls in flight at a time. A step which arrives meanwhile waits and runs after
+    it, from the state then, in the order of arrival. So does a step which arrives while a caller holds the monitor,
+    such as a queued message after a transition or the publish of rule 3. At most one step of an event type waits or
+    is in flight: a daemon step changes the state, so a further one of its type would run from the new state and be
+    dropped; it is dropped when it arrives. This bounds what copies of a peer message with other message IDs can
+    defer, as the one-event-per-type rule of the `Fsm` event queue does. A deferred step is kept in memory only: a
+    queued message among them stays in the event queue, and the publish is fired again when the trade continues after
+    a start. Other events, such as a peer's error report, a chain event or a timeout, run at once. The mediation
+    handlers, which still call musigd under the monitor (`MuSigDaemonCallUnderMonitor`), wait for a step in flight as
+    a step does. The tasks of the trade service which check the trade under its monitor and then act on it (the
+    mediation and dispute tasks, the resume of rule 13 and the reconciliation of rule 11) wait until no step is in
+    flight, so that they see its result. A mediation settlement message (the custom payout PSBT or the rejection of
+    the mediation result) whose sender is not the peer of the trade is dropped before this wait, so that only the
+    peer can make a task of its trade wait for a step (and hold the second worker of rule 21).
+
 ## Residual risks
 
 - **The requests are rebuilt, not stored.** ADR-0009 D4 asks bisq2 to store the bytes of each mutating request
@@ -152,16 +241,11 @@ errors in `musigd-client.md` (rules 18 to 20).
   message instead. This sends the same bytes only while every input is stored or constant; the fee rates are constant
   today (`MuSigFeeRateProvider`). What removes it: the stored requests of ADR-0009 D4, needed before the fee rates
   follow an estimate (BT-21). Who decides: the bisq2 developers.
-- **Blocking calls under the monitor of the trade (deviation from BI-22).** The BI-22 acceptance asks for no
-  blocking calls under the FSM lock. The deadlines are in force (60 s per daemon call, 10 s for the marker write),
-  but `MuSigProtocol.handle` still holds the monitor of the trade across the daemon calls of the handlers and the
-  marker write, and all trades share one bounded executor with the timers and the chain events. A hung daemon can
-  thus delay the steps, the close timeouts and the chain events of other trades by up to the deadlines, and a full
-  queue refuses new take offer requests (rule 19). A peer gains little: a message that fails its checks returns
-  before any call. Writing the marker before `Fsm.handle` is not the fix: it would mark a trade committed before
-  the peer's message passed its checks. What removes it: handlers split into verify, the call outside the monitor
-  and the commit, or a separate executor for daemon calls (`TODO(BI-22)` in the code). Who decides: the bisq2
-  developers, before release.
+- **The mediation handlers call musigd under the monitor of the trade.** `MediationResultAcceptedEventHandler` and
+  `CustomPayoutFinalizationEventHandler` are not split by rule 22 yet. While their call waits, up to its deadline of
+  60 s, the other tasks and events of the same trade wait; other trades go on (rule 21). A peer gains little: these
+  steps start from the user's or the mediator's action. What removes it: the split of both handlers into a
+  `MuSigDaemonStep`, with the mediation work of WP-14. Who decides: the bisq2 developers.
 - **A user event is retried without a bound.** A kept user action, such as the seller's payment receipt
   confirmation, runs again on the retry timer until it completes; the user cannot cancel it. What removes it: a
   bound on the retry of a user event, after which the user confirms again. Who decides: the bisq2 developers.

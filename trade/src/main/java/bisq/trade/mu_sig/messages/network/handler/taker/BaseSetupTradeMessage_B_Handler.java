@@ -25,6 +25,7 @@ import bisq.contract.mu_sig.MuSigContract;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeParty;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeMessageHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.grpc.NonceSharesMessage;
 import bisq.trade.mu_sig.messages.grpc.PartialSignaturesMessage;
@@ -45,7 +46,8 @@ import lombok.extern.slf4j.Slf4j;
 import static com.google.common.base.Preconditions.checkArgument;
 
 @Slf4j
-public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageHandlerAsMessageSender<MuSigTrade, SetupTradeMessage_B> {
+public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageHandlerAsMessageSender<MuSigTrade, SetupTradeMessage_B>
+        implements MuSigDaemonStep<SetupTradeMessage_B> {
     protected ContractSignatureData peersContractSignatureData;
     protected NonceSharesMessage myNonceSharesMessage;
     protected PubKeyShares peersPubKeyShares;
@@ -75,6 +77,8 @@ public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageH
 
     @Override
     protected void process(SetupTradeMessage_B message) {
+        // GetNonceShares selects the inputs of the own half deposit (BI-24)
+        tradeService.verifyWalletSyncedForSetup(trade);
         try {
             peersNonceShares = message.getNonceShares();
             peersPubKeyShares = message.getPubKeyShares();

@@ -113,7 +113,7 @@ public class MuSigCreateOfferAmountView extends View<VBox, MuSigCreateOfferAmoun
 
         overlay = new WizardOverlay(root)
                 .warning()
-                .headlineFromI18nKey("muSig.offer.wizard.amount.limitInfo.overlay.headline")
+                .headlineFromI18nKey("muSig.offer.create.amount.limitInfo.overlay.headline")
                 .description(createAndGetOverlayContent(amountLimitInfoOverlayInfo, linkToWikiText, linkToWiki, learnHowToBuildReputationBox))
                 .buttons(closeOverlayButton)
                 .build();
@@ -137,6 +137,10 @@ public class MuSigCreateOfferAmountView extends View<VBox, MuSigCreateOfferAmoun
         learnMore.managedProperty().bind(model.getLearnMoreVisible());
         learnHowToBuildReputationBox.visibleProperty().bind(model.getShouldShowHowToBuildReputationButton());
         learnHowToBuildReputationBox.managedProperty().bind(model.getShouldShowHowToBuildReputationButton());
+        linkToWikiText.visibleProperty().bind(model.getShouldShowLinkToWiki());
+        linkToWikiText.managedProperty().bind(model.getShouldShowLinkToWiki());
+        linkToWiki.visibleProperty().bind(model.getShouldShowLinkToWiki());
+        linkToWiki.managedProperty().bind(model.getShouldShowLinkToWiki());
         warningIcon.visibleProperty().bind(model.getShouldShowWarningIcon());
         warningIcon.managedProperty().bind(model.getShouldShowWarningIcon());
 
@@ -171,6 +175,10 @@ public class MuSigCreateOfferAmountView extends View<VBox, MuSigCreateOfferAmoun
         amountLimitInfoHBox.managedProperty().unbind();
         learnHowToBuildReputationBox.visibleProperty().unbind();
         learnHowToBuildReputationBox.managedProperty().unbind();
+        linkToWikiText.visibleProperty().unbind();
+        linkToWikiText.managedProperty().unbind();
+        linkToWiki.visibleProperty().unbind();
+        linkToWiki.managedProperty().unbind();
         warningIcon.visibleProperty().unbind();
         warningIcon.managedProperty().unbind();
 
@@ -211,5 +219,9 @@ public class MuSigCreateOfferAmountView extends View<VBox, MuSigCreateOfferAmoun
         VBox vBox = new VBox(40, amountLimitInfo, learnHowToBuildReputationBox, linkBox);
         vBox.setPadding(WizardOverlay.TEXT_CONTENT_PADDING);
         return vBox;
+    }
+
+    Hyperlink learnMoreAction() {
+        return learnMore;
     }
 }

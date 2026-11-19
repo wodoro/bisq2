@@ -25,6 +25,7 @@ import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
+import bisq.trade.mu_sig.handler.MuSigDaemonCallUnderMonitor;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandler;
 import bisq.trade.mu_sig.messages.grpc.CustomCloseTradeRequest;
 import bisq.trade.mu_sig.messages.grpc.CustomCloseTradeResponse;
@@ -34,8 +35,11 @@ import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
+// TODO(WP-14): CustomCloseTrade still runs under the monitor of the trade (BI-22 residual, step-failures.md); split
+//  this handler into a MuSigDaemonStep
 public final class CustomPayoutFinalizationEventHandler
-        extends MuSigTradeEventHandler<MuSigTrade, CustomPayoutFinalizationEvent> {
+        extends MuSigTradeEventHandler<MuSigTrade, CustomPayoutFinalizationEvent>
+        implements MuSigDaemonCallUnderMonitor {
     private CustomCloseTradeResponse customCloseTradeResponse;
 
     public CustomPayoutFinalizationEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {

@@ -77,9 +77,9 @@ class MuSigTakerFundingTest {
                 .isEqualTo(new MuSigTakerFunding.Check(MuSigTakerFunding.Refusal.INSUFFICIENT_FUNDS, required));
         assertThat(MuSigTakerFunding.check(true, Optional.of(required - 1), true, offer, AMOUNT))
                 .isEqualTo(new MuSigTakerFunding.Check(MuSigTakerFunding.Refusal.WALLET_SYNCING, required));
-        // A syncing wallet with enough funds is no reason to refuse
-        assertThat(MuSigTakerFunding.check(true, Optional.of(required), true, offer, AMOUNT).refusal())
-                .isEqualTo(MuSigTakerFunding.Refusal.NONE);
+        // BI-24: a syncing wallet is refused also with enough funds, as it may count a coin which is spent already
+        assertThat(MuSigTakerFunding.check(true, Optional.of(required), true, offer, AMOUNT))
+                .isEqualTo(new MuSigTakerFunding.Check(MuSigTakerFunding.Refusal.WALLET_SYNCING, required));
     }
 
     @Test

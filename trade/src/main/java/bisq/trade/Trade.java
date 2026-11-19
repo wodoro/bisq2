@@ -125,6 +125,8 @@ public abstract class Trade<T extends Offer<?, ?>, C extends Contract<T>, P exte
     }
 
     protected bisq.trade.protobuf.Trade.Builder getTradeBuilder(boolean serializeForHash) {
+        // TODO(BT-13): the store copy reads the live trade without a lock, so a change during the copy can write a
+        //  state, queue and processed types of two moments (the consistent snapshot of #4931, not merged).
         // The state machine sets the new state before it records the type of the event as processed. So we read the
         // processed event types before the state, and we never write a type without the state which its event produced
         // (docs/specifications/trade/queued-trade-messages.md).
@@ -261,6 +263,13 @@ public abstract class Trade<T extends Offer<?, ?>, C extends Contract<T>, P exte
 
     public ReadOnlyObservable<TradeProtocolFailure> peersTradeProtocolFailureObservable() {
         return peersTradeProtocolFailure;
+    }
+
+    // Whether the trade recorded an error report of the peer: a report sets at least one of the three fields
+    public boolean hasPeersErrorReport() {
+        return getPeersTradeProtocolFailure() != null
+                || getPeersErrorMessage() != null
+                || getPeersErrorStackTrace() != null;
     }
 
 

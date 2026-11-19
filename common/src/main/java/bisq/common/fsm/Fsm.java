@@ -194,6 +194,23 @@ public abstract class Fsm<M extends FsmModel> {
     protected abstract void persist();
 
     /**
+     * The handler class of the transition which the event would take from the current state, without handling the
+     * event. Empty if the current state is final, if no transition from the current state matches, or if the matching
+     * transition has no handler. A subclass uses it to run a handler in steps of its own before it hands the event to
+     * {@link #handle}.
+     */
+    protected Optional<Class<? extends EventHandler<? extends Event>>> findEventHandlerClass(Event event) {
+        synchronized (this) {
+            State currentState = model.getState();
+            if (event == null || currentState == null || currentState.isFinalState()) {
+                return Optional.empty();
+            }
+            return findTransition(currentState, findTransitionMapEntriesForEvent(event.getClass()))
+                    .flatMap(Transition::getEventHandlerClass);
+        }
+    }
+
+    /**
      * Decides what a failed event does. FAIL is the error transition. KEEP and DROP keep the current state, fire no
      * {@link FsmErrorEvent} and throw no exception: KEEP puts the event into the event queue, and the owner applies it
      * later with {@link #handleQueuedEvents()}; DROP discards it, also from the queue. The default is FAIL for every

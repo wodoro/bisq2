@@ -46,9 +46,7 @@ public final class MuSigReportErrorMessageHandler extends MuSigTradeMessageHandl
 
     @Override
     protected void process(MuSigReportErrorMessage message) {
-        alreadyRecorded = trade.getPeersTradeProtocolFailure() != null
-                || trade.getPeersErrorMessage() != null
-                || trade.getPeersErrorStackTrace() != null;
+        alreadyRecorded = trade.hasPeersErrorReport();
         if (alreadyRecorded) {
             log.debug("We ignore a further error report from our peer. tradeId={}", trade.getId());
             return;

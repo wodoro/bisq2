@@ -187,9 +187,10 @@ it keeps them in step with musigd, and which fields it must carry between the tr
 31. `PublishDepositTx` is a server stream. bisq2 reads its first message or its terminal status, then cancels the
    stream, so an error of the broadcast reaches the handler before it commits (INV-0009-32). A stream that ends
    without a message fails as UNKNOWN without a detail, which rule 20 makes MAYBE_APPLIED.
-32. A trade step calls musigd inside the state machine of its trade, so the call holds the monitor of that trade only
-   while the deadline allows. A deadline that expires without a detail is MAYBE_APPLIED for a step that changes state
-   (rule 20). No handler waits or loops for a retry under the monitor.
+32. A trade step calls musigd outside of the monitor of its trade and outside of the lane of its trade
+   (`step-failures.md` rules 21 to 25); only the mediation handlers still call it under the monitor. A deadline that
+   expires without a detail is MAYBE_APPLIED for a step that changes state (rule 20). No handler waits or loops for a
+   retry under the monitor.
 
 ## Known limitations
 

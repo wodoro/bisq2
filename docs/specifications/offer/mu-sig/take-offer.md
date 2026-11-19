@@ -439,17 +439,28 @@ created (BT-26):
    blocked with a popup which asks the user to open the wallet.
 3. The spendable balance (`BalanceBreakdown.spendable`) must be at least the required
    funds. Otherwise confirmation is blocked with a popup which names both amounts and
-   links to the wallet receive screen. While the wallet still syncs
-   (`WalletService.getWalletSyncing`, see `wallet-state.md` rule 8), the popup says instead
-   that the balance may not be complete yet and asks the user to wait for the sync.
-4. Without a wallet service (wallet disabled) the check is skipped, and musigd refuses an
+   links to the wallet receive screen.
+4. Until the wallet reports that it completed its sync (`WalletService.getWalletSynced`,
+   see `wallet-state.md` rule 9), confirmation is blocked also when the balance is enough
+   (BI-24). A wallet which
+   has not scanned the chain to its end may still count a coin which a later block spent;
+   musigd could fund the deposit with it, and the DepositTx would never confirm. The popup
+   says that the balance may not be complete and that some coins may be spent already,
+   names both amounts and asks the user to wait for the sync. The trade service holds the
+   same rule itself: `MuSigTradeService.takerCreatesProtocol` refuses the take with
+   `MuSigTakeOfferRefusedException` reason `WALLET_NOT_SYNCED` before any trade exists, so
+   no other caller can take from a wallet which has not completed its sync. The review
+   reaches that refusal only when the wallet changed after its check (it closed or was
+   opened again), and shows the popup of rule 2.
+5. Without a wallet service (wallet disabled) the check is skipped, and musigd refuses an
    unfunded deposit.
-5. An amount whose funds cannot be computed (not positive, or an overflow) is refused with
-   the amount limits popup. `MuSigTakerFunding.check` decides rules 2, 3 and 5; the review
+6. An amount whose funds cannot be computed (not positive, or an overflow) is refused with
+   the amount limits popup. `MuSigTakerFunding.check` decides rules 2, 3, 4 and 6; the review
    controller only maps its refusal to a popup.
 
-Residual: the check uses the balance which the wallet reported last. A sync which an
-older daemon does not report (it sends no `open` field) shows the funds popup of rule 3.
+Residual: the check uses the balance which the wallet reported last. An older daemon (it
+sends no `open` field) reports the sync only through `ready`, so its `ready` false refuses
+the take by rule 4 (`wallet-state.md` rule 9).
 
 ---
 

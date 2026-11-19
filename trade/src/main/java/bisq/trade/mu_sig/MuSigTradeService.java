@@ -39,6 +39,7 @@ import bisq.common.mu_sig.MusigdReason;
 import bisq.common.observable.Pin;
 import bisq.common.observable.map.ObservableHashMap;
 import bisq.common.platform.Version;
+import bisq.common.threading.AbortPolicyWithLogging;
 import bisq.common.threading.ExecutorFactory;
 import bisq.common.util.StringUtils;
 import bisq.common.timer.Scheduler;
@@ -84,6 +85,7 @@ import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
 import bisq.trade.mu_sig.grpc.MuSigDaemonInfoProvider;
 import bisq.trade.mu_sig.grpc.MusigGrpcClient;
 import bisq.trade.mu_sig.grpc.TradeChainStatusSubscription;
+import bisq.trade.mu_sig.handler.MuSigStepGuard;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
@@ -131,6 +133,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -220,10 +223,28 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     private final AtomicReference<String> readyDaemonInstanceId = new AtomicReference<>();
     // A memory bound against a peer who makes the executor reject its messages, not derived from a load figure
     static final int MAX_RESUBMISSIONS = 1000;
+    // A daemon call holds its worker for up to its deadline, so the workers bound the trades which wait for musigd at
+    // the same time; the trades above wait in the executor queue (step-failures.md rule 21). One trade holds at most two
+    // workers while its call waits: the call, and one task of the trade which waits for the step (awaitNoStepInFlight).
+    // So four trades with a call to a daemon which does not answer hold every worker until their deadline, and then
+    // every trade waits. Not derived from a load figure; a pool of its own for the daemon calls would remove the bound
+    // and needs a commit which runs after the call without a worker (a decision of the bisq2 developers).
+    static final int TRADE_TASK_WORKERS = 8;
+    // The waiting tasks of all lanes, as the queue of the former single-worker executor
+    static final int TRADE_TASK_CAPACITY = 100;
     private final AtomicInteger waitingResubmissions = new AtomicInteger();
     private volatile boolean isShutDown;
+    // The wallet reported that it completed its sync (WalletService.getWalletSynced); the application passes it. False
+    // until the application passed it, so an application which forgets the wiring holds the trades instead of funding
+    // from an unknown wallet. An application without a wallet service passes true itself, as musigd then refuses an
+    // unfunded deposit on its own (step-failures.md rule 16).
+    private final AtomicBoolean walletSynced = new AtomicBoolean(false);
     private Pin daemonInfoPin;
     private final Map<String, Pin> tradeStatePinByTradeId = new ConcurrentHashMap<>();
+    // The maker's own clock for the bound of pending setups (mu-sig-pending-setups.md rule 4): the take offer date is
+    // chosen by the taker. Memory only; a stored setup counts from the start of the service
+    private final Map<String, Long> setupAdmissionDateByTradeId = new ConcurrentHashMap<>();
+    private volatile long startDate;
     // Coordinates early-message buffering with protocol registration: the decision "no protocol, so the
     // message is pending" and the registration of a protocol are one step, for trade, dispute and
     // settlement messages. Never acquire a protocol monitor or process messages while holding this lock;
@@ -234,10 +255,15 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     // offer and a taker sees every trade created before it. It also makes a change of newTradesAllowed and the
     // registration of a new trade (maker and taker) one step each: a trade registered after the flag was cleared would
     // not be counted by the activation gate, which counts the open trades after it cleared the flag. The gate waits for
-    // this lock while it holds its own, so no daemon call or other blocking call may run inside it.
+    // this lock while it holds its own, so no daemon call or other blocking call may run inside it. The validation of a
+    // take offer request runs inside (#5124: a copy of a handled request must find its trade before it is validated).
+    // It only reads memory (the cached daemon report, market prices, burningman lists, own offers) and checks the
+    // contract signature, so its time is bounded CPU work per request.
     private final Object tradeCreationLock = new Object();
 
-    private ExecutorService executor;
+    private volatile ExecutorService executor;
+    // The tasks of a trade run in order in its lane; the lanes of the trades share the workers of the executor
+    private volatile MuSigTradeTaskLanes tradeTaskLanes;
 
     // A completed write of the trade store before a call that needs it on disk (ADR-0009 D4). Not derived: far above a
     // normal write, and short enough that a stuck disk fails the step instead of holding the monitor of the trade
@@ -293,8 +319,18 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
 
     public CompletableFuture<Boolean> initialize() {
         log.info("initialize");
+        startDate = System.currentTimeMillis();
 
-        executor = ExecutorFactory.boundedCachedPool("MuSigTradeService");
+        ExecutorService workers = ExecutorFactory.boundedCachedPool("MuSigTradeService",
+                TRADE_TASK_WORKERS,
+                TRADE_TASK_WORKERS,
+                30,
+                TRADE_TASK_CAPACITY,
+                new AbortPolicyWithLogging("MuSigTradeService", TRADE_TASK_CAPACITY, TRADE_TASK_WORKERS));
+        ((ThreadPoolExecutor) workers).allowCoreThreadTimeOut(true);
+        // The lanes first: a caller on another thread which sees the executor (resumeTrades) also sees its lanes
+        tradeTaskLanes = new MuSigTradeTaskLanes(workers, TRADE_TASK_CAPACITY);
+        executor = workers;
 
         return musigGrpcClient.initialize()
                 .thenApply(result -> {
@@ -394,6 +430,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
 
         ExecutorFactory.shutdownAndAwaitTermination(executor, 100);
         executor = null;
+        tradeTaskLanes = null;
 
         return musigGrpcClient.shutdown();
     }
@@ -517,6 +554,19 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             MuSigTakeOfferRequestValidator.validateProtocolVersion(message);
             MuSigTakeOfferRequestValidator.validateIdentity(serviceProvider.getContractService(), message);
             MuSigTakeOfferRequestValidator.validateTakerProfileKnown(userProfileService, message);
+            // BI-24: the maker funds the DepositTx at GetNonceShares, from a wallet which may still count a spent coin
+            // while it syncs. A sync can take long, so the taker gets an answer: its trade ends, and it can take the
+            // offer again later, instead of waiting for an answer which never comes (step-failures.md rule 16). Only
+            // after the sender proved that it is the taker of the signed contract, so that the answer does not tell
+            // any peer that the maker's wallet syncs
+            if (!walletSynced.get()) {
+                log.warn("Rejecting a MuSig take offer request as the wallet has not completed its sync. tradeId={}",
+                        StringUtils.sanitizeForLog(message.getTradeId()));
+                throw new TradeProtocolException(
+                        "The maker has rejected the take offer request because the maker cannot accept trades at the "
+                                + "moment. Try again later.",
+                        TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+            }
             MuSigTakeOfferRequestValidator.validateEconomics(
                     serviceProvider.getBondedRolesService().getMarketPriceService(),
                     settingsService,
@@ -668,10 +718,31 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                     + "the restriction is lifted.", reason, e.getMessage());
             return;
         }
-        log.info("We resume the open trades ({})", reason);
+        // A setup step funds or signs from the wallet and could use a coin which a block that the wallet has not
+        // scanned yet spent, so a setup resumes at the end of the sync. The steps of a committed trade select no
+        // wallet coin (step-failures.md rule 16)
+        boolean synced = walletSynced.get();
+        if (synced) {
+            log.info("We resume the open trades ({})", reason);
+        } else {
+            log.info("We resume the committed trades ({}); the setups resume once the wallet has completed its sync",
+                    reason);
+        }
         StartupReplay.forEach(tradeProtocolById.values().stream()
-                        .filter(protocol -> !protocol.getTrade().getTradeState().isFinalState()),
+                        .filter(protocol -> !protocol.getTrade().getTradeState().isFinalState())
+                        .filter(protocol -> synced || protocol.getTrade().isCommitted()),
                 protocol -> submitTradeTaskOrResubmit(protocol.getTrade().getId(), () -> resumeTrade(protocol)));
+    }
+
+    /**
+     * The application passes WalletService.getWalletSynced (wallet-state.md rule 9). The report that the open wallet
+     * completed its sync resumes the open trades (step-failures.md rule 16).
+     */
+    public void onWalletSyncedChanged(boolean synced, boolean walletOpen) {
+        boolean wasSynced = walletSynced.getAndSet(synced);
+        if (!wasSynced && synced && walletOpen) {
+            resumeTrades("wallet synced");
+        }
     }
 
     // Runs on the thread of the GetInfo poll, and once at registration
@@ -698,8 +769,13 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
 
     private void handleMuSigTradeMessage(MuSigTradeMessage message, MuSigProtocol protocol) {
         submitTradeTaskOrResubmit(message.getTradeId(), () -> {
-            if (isMediationSettlementMessage(message)) {
+            if (isMediationSettlementMessage(message) && !isMessageOfTradePeer(message, protocol)) {
+                // Before the wait for a step in flight, so that the message of another sender does not hold a worker
+                // for up to the deadline of the step's daemon call. The peer of the trade is fixed with the trade
+                muSigMediationCustomPayoutService.removePendingMessage(message);
+            } else if (isMediationSettlementMessage(message)) {
                 synchronized (protocol) {
+                    protocol.awaitNoStepInFlight();
                     processPendingDisputeAndSettlementMessages(protocol);
                     handleMediationSettlementMessage(protocol, message);
                 }
@@ -769,6 +845,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     public void requestMediation(MuSigTrade trade) {
         submitTradeTask(trade.getId(), () -> findProtocol(trade.getId()).ifPresent(protocol -> {
             synchronized (protocol) {
+                protocol.awaitNoStepInFlight();
                 processPendingDisputeAndSettlementMessages(protocol);
                 muSigTradeDisputeService.requestMediation(protocol.getTrade());
             }
@@ -787,6 +864,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             }
             MuSigProtocol protocol = optionalProtocol.orElseThrow();
             synchronized (protocol) {
+                protocol.awaitNoStepInFlight();
                 processPendingDisputeAndSettlementMessages(protocol);
                 MuSigTrade protocolTrade = protocol.getTrade();
                 if (!muSigMediationCustomPayoutService.canSignCustomPayout(protocolTrade)) {
@@ -819,6 +897,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             }
             MuSigProtocol muSigProtocol = protocol.orElseThrow();
             synchronized (muSigProtocol) {
+                muSigProtocol.awaitNoStepInFlight();
                 processPendingDisputeAndSettlementMessages(muSigProtocol);
                 muSigProtocol.handle(new MediationResultRejectedEvent());
                 // Keep rejection and the arbitration request in the same task and critical section.
@@ -835,24 +914,29 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         stopCloseTradeTimeout(trade);
         Optional.ofNullable(tradeStatePinByTradeId.remove(trade.getId())).ifPresent(Pin::unbind);
         persistableStore.removeTrade(trade.getId());
-        tradeProtocolById.remove(trade.getId());
+        setupAdmissionDateByTradeId.remove(trade.getId());
+        Optional.ofNullable(tradeProtocolById.remove(trade.getId())).ifPresent(MuSigProtocol::retire);
         muSigMediationCustomPayoutService.clearTrade(trade.getId());
         persist();
     }
 
-    // Callers must never wait for a protocol lock held by a blocking RPC.
+    // The tasks of a trade run one after the other in its lane, in the order of submission, and the lanes of the trades
+    // share the workers. A protocol step which a task starts runs its daemon calls after it released the lane
+    // (MuSigProtocol.handle). A step which a task deferred while it held the monitor of the protocol runs at the end of
+    // the task. Callers must never wait for a protocol lock held by a blocking RPC.
     private void submitTradeTask(String tradeId, Runnable task) {
-        ExecutorService executorService = executor;
-        if (executorService == null) {
+        MuSigTradeTaskLanes lanes = tradeTaskLanes;
+        if (lanes == null) {
             throw new IllegalStateException("MuSig trade service is not initialized");
         }
         try {
-            CompletableFuture.runAsync(task, executorService)
-                    .whenComplete((ignored, throwable) -> {
-                        if (throwable != null) {
-                            log.error("Error handling task for trade {}", tradeId, throwable);
-                        }
-                    });
+            lanes.submit(tradeId, () -> {
+                try {
+                    task.run();
+                } finally {
+                    findProtocol(tradeId).ifPresent(MuSigProtocol::runDeferredSteps);
+                }
+            });
         } catch (RejectedExecutionException e) {
             log.error("Executor rejected task for trade {}", tradeId, e);
             throw e;
@@ -906,7 +990,23 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     private boolean canRunTaskNow() {
         // Read once: shutDown sets the field to null
         ExecutorService current = executor;
-        return current != null && canRunTaskNow(current);
+        MuSigTradeTaskLanes lanes = tradeTaskLanes;
+        return current != null && lanes != null && canRunTaskNow(current) && lanes.hasCapacity();
+    }
+
+    @VisibleForTesting
+    int countWaitingTradeTasks(String tradeId) {
+        MuSigTradeTaskLanes lanes = tradeTaskLanes;
+        return lanes == null ? 0 : lanes.countWaitingTasks(tradeId);
+    }
+
+    // For tests, which check the results of the tasks of the trades
+    @VisibleForTesting
+    void awaitTradeTasks(Duration timeout) throws InterruptedException {
+        MuSigTradeTaskLanes lanes = tradeTaskLanes;
+        if (lanes != null && !lanes.awaitIdle(timeout.toMillis())) {
+            throw new IllegalStateException("The trade tasks did not finish within " + timeout);
+        }
     }
 
     // Only the executor's own queue counts: tasks of other trades which wait for a new submission must not make the
@@ -962,6 +1062,11 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         verifyTradingNotOnHalt();
         verifyMinVersionForTrading();
         verifyNewTradesAllowed();
+        // BI-24: the fund-safety rule lives here; the take offer review checks it first only to explain it
+        if (!walletSynced.get()) {
+            throw new MuSigTakeOfferRefusedException(MuSigTakeOfferRefusedException.Reason.WALLET_NOT_SYNCED,
+                    "The wallet has not completed its sync");
+        }
         if (!MuSigProtocol.VERSION.equals(muSigOffer.getTradeProtocolVersion())) {
             throw new MuSigTakeOfferRefusedException(MuSigTakeOfferRefusedException.Reason.PROTOCOL_VERSION_NOT_SUPPORTED,
                     "The offer uses another MuSig trade protocol version");
@@ -1300,36 +1405,93 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     /* --------------------------------------------------------------------- */
 
     /**
+     * BI-24: a setup step calls it before its first daemon call. musigd selects the inputs of the own half deposit at
+     * GetNonceShares, and SignDepositTx later signs exactly these, so the inputs must come from a wallet which has
+     * completed its sync. A step which a peer message starts passes no other gate (step-failures.md rule 16).
+     *
+     * @throws MuSigWalletNotSyncedException if the wallet has not completed its sync; the step is kept
+     */
+    public void verifyWalletSyncedForSetup(MuSigTrade trade) {
+        if (!walletSynced.get()) {
+            throw new MuSigWalletNotSyncedException("The setup step of trade " + trade.getId()
+                    + " waits until the wallet has completed its sync");
+        }
+    }
+
+    /**
      * Writes the write-ahead marker of ADR-0009 R1 and waits until the store is on disk. A handler calls it right before
-     * SignDepositTx, so from then on the trade counts as committed, also after a restart.
+     * SignDepositTx, so from then on the trade counts as committed, also after a restart. It runs outside of the
+     * monitor of the protocol and changes the trade only under it, through the guard of the step
+     * (step-failures.md rule 24).
      *
      * @throws MuSigTradePersistenceException if the write failed; the handler then does not call the daemon
+     * @throws MuSigWalletNotSyncedException   if the trade is not committed and the wallet has not completed its sync;
+     *                                        the handler then does not call the daemon, and the step is kept
+     * @throws IllegalStateException          if the step is not current anymore; the handler then does not call the
+     *                                        daemon, and the protocol discards the step
      */
-    public void persistDepositSigningMarker(MuSigTrade trade) {
-        boolean newMarker = trade.markDepositSigningStarted(System.currentTimeMillis());
+    public void persistDepositSigningMarker(MuSigTrade trade, MuSigStepGuard guard) {
+        // Set under the monitor before the write, so that a peer's error report during the write and the signing
+        // finds the marker (peer-error-reports.md) and the failure policy sees the commit position of the write
+        AtomicBoolean newMarker = new AtomicBoolean();
+        AtomicBoolean heldForSync = new AtomicBoolean();
+        if (!guard.runIfCurrent(() -> {
+            // BI-24: the first signature of the DepositTx is the last point before the commit at which an input which
+            // an unscanned block spent can be kept out. A step which a peer message starts passes no other gate, and
+            // a committed trade signs what it committed to (step-failures.md rule 16)
+            if (!trade.isCommitted() && !walletSynced.get()) {
+                heldForSync.set(true);
+                return;
+            }
+            newMarker.set(trade.markDepositSigningStarted(System.currentTimeMillis()));
+        })) {
+            throw new IllegalStateException("The deposit signing step of trade " + trade.getId() + " is not current anymore");
+        }
+        if (heldForSync.get()) {
+            throw new MuSigWalletNotSyncedException("The deposit signing step of trade " + trade.getId()
+                    + " waits until the wallet has completed its sync");
+        }
         try {
-            persistNow();
+            persistNow(guard);
         } catch (MuSigTradePersistenceException e) {
             // Nothing signed yet, so after a failed write the trade stays before the commit point and SETUP_TTL can
             // still end it. A write which only timed out may still reach the disk, so its marker stays: memory and disk
             // then agree that the trade may be committed, and the retry writes it again. A marker of an earlier
             // attempt was written and stays, as the daemon may have signed then
-            if (newMarker && !e.isWriteInDoubt()) {
-                trade.clearDepositSigningMarker();
+            if (newMarker.get() && !e.isWriteInDoubt()) {
+                AtomicBoolean peerReported = new AtomicBoolean();
+                guard.runUnderMonitor(() -> {
+                    trade.clearDepositSigningMarker();
+                    peerReported.set(trade.hasPeersErrorReport());
+                });
+                if (peerReported.get()) {
+                    // The peer's report arrived after the marker was set, so it was kept as one past the commit point
+                    // (peer-error-reports.md). Without the marker it ends the setup, as it would have before the
+                    // marker. Not a write failure, so that the policy does not retry the signing
+                    IllegalStateException peerFailed = new IllegalStateException("The peer reported an error while "
+                            + "the deposit signing marker of trade " + trade.getId() + " was written, and the write "
+                            + "failed");
+                    peerFailed.addSuppressed(e);
+                    throw peerFailed;
+                }
             }
             throw e;
         }
         // From the marker on the daemon may sign, and a kept signing step changes no state (deposit-confirmation.md
-        // rule 4)
-        startDepositObservation(trade);
+        // rule 4). A step which is not current anymore does not sign; its marker is on disk and stays.
+        if (!guard.runIfCurrent(() -> startDepositObservation(trade))) {
+            throw new IllegalStateException("The deposit signing step of trade " + trade.getId() + " is not current anymore");
+        }
     }
 
     // A completed write, unlike persist(), which drops a call within its rate limit (ADR-0009 D4 "bisq2 durability").
-    // TODO(BI-22) The marker write runs under the monitor of the trade; see MuSigProtocol.handle
-    @VisibleForTesting
-    void persistNow() {
+    // The copy of the store is taken under the monitor of the trade, so it does not mix the trade's fields from before
+    // and after a concurrent change, such as a peer's report; the write runs outside of the monitor.
+    private void persistNow(MuSigStepGuard guard) {
         try {
-            persistence.persistAsync(persistableStore.getClone())
+            AtomicReference<MuSigTradeStore> clone = new AtomicReference<>();
+            guard.runUnderMonitor(() -> clone.set(persistableStore.getClone()));
+            persistence.persistAsync(clone.get())
                     .get(COMPLETED_WRITE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -1400,6 +1562,12 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     private boolean checkDaemonTradeStatus(MuSigProtocol protocol) {
         MuSigTrade trade = protocol.getTrade();
         String tradeId = trade.getId();
+        MuSigTradeState stateOfStatus;
+        MuSigCommitPosition positionOfStatus;
+        synchronized (protocol) {
+            stateOfStatus = trade.getTradeState();
+            positionOfStatus = trade.getCommitPosition();
+        }
         Optional<MuSigDaemonTradeStatus> status;
         try {
             status = requestDaemonTradeStatus(tradeId);
@@ -1409,7 +1577,15 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             return true;
         }
         synchronized (protocol) {
+            protocol.awaitNoStepInFlight();
             if (trade.getTradeState().isFinalState() || trade.findDaemonProblem().isPresent()) {
+                return true;
+            }
+            // A step which ran meanwhile changed the trade, so the status belongs to an older state. The marker moves
+            // the commit position without a new state
+            if (trade.getTradeState() != stateOfStatus || trade.getCommitPosition() != positionOfStatus) {
+                log.info("Trade {} went on while its daemon status was requested. We go on without the status.",
+                        tradeId);
                 return true;
             }
             String statusText = status.map(MuSigDaemonTradeStatus::toString).orElse("TRADE_NOT_FOUND");
@@ -1456,6 +1632,18 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             log.info("We do not run the kept step of trade {} as musigd is not ready for trades", tradeId);
             return;
         }
+        if (endExpiredKeptSetup(protocol)) {
+            return;
+        }
+        // As in resumeTrades: the retry timer reaches this without the resume, and the end of the sync resumes the
+        // setup, which runs the kept step then (step-failures.md rule 16). The timer stays armed, so that a setup
+        // still ends at SETUP_TTL during a long sync
+        if (!trade.isCommitted() && !walletSynced.get()) {
+            log.info("We do not run the kept step of trade {} as the wallet has not completed its sync", tradeId);
+            trade.findDaemonProblem().ifPresent(problem -> scheduleStepRetry(tradeId,
+                    MuSigStepFailurePolicy.retryDelay(Integer.MAX_VALUE)));
+            return;
+        }
         Optional<MuSigDaemonProblem> problemToReconcile = trade.findDaemonProblem()
                 .filter(problem -> problem.getDecision() == MuSigStepDecision.RECONCILE);
         if (problemToReconcile.isPresent() && !reconcileKeptStep(protocol, problemToReconcile.get())) {
@@ -1464,6 +1652,26 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         // The pending messages of the trade wait for the next message of the peer, as before (rule 1 of
         // docs/specifications/trade/pending-trade-messages.md)
         protocol.continueTrade();
+    }
+
+    // ADR-0002 D2: retries before the commit point end at SETUP_TTL. The failure policy checks it when a step fails; a
+    // step held for the sync does not fail again, so the retry checks it too and does not let the step sign for a
+    // peer which ended its side. Under the monitor, so that a marker which a step in flight writes is seen
+    private boolean endExpiredKeptSetup(MuSigProtocol protocol) {
+        MuSigTrade trade = protocol.getTrade();
+        synchronized (protocol) {
+            protocol.awaitNoStepInFlight();
+            Optional<MuSigDaemonProblem> problem = trade.findDaemonProblem();
+            if (problem.isEmpty() || trade.isCommitted() || trade.getTradeState().isFinalState()
+                    || !MuSigStepFailurePolicy.isSetupExpired(trade.getTakeOfferDate(), System.currentTimeMillis())) {
+                return false;
+            }
+            log.info("The setup of trade {} passed SETUP_TTL while its step {} was kept. We end it.", trade.getId(),
+                    problem.get().getStep());
+            protocol.failAfterReconciliation("The setup passed SETUP_TTL while its step " + problem.get().getStep()
+                    + " was kept");
+            return true;
+        }
     }
 
     // Returns whether the step is to run again
@@ -1480,6 +1688,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             return false;
         }
         synchronized (protocol) {
+            protocol.awaitNoStepInFlight();
             if (!trade.findDaemonProblem().filter(problem::equals).isPresent()) {
                 // The trade went on meanwhile, so the status belongs to an older step
                 return true;
@@ -1565,14 +1774,25 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         );
     }
 
-    // Taker trades share the store but never count: the bound is a maker-side admission rule.
+    // Taker trades share the store but never count: the bound is a maker-side admission rule. A setup which waits for
+    // the taker without a failure has no end yet (TODO(BT-04): setup expiry, a maintainer decision; the expiry should
+    // then store the admission date in the maker trade and replace setupAdmissionDateByTradeId and its start date
+    // fallback), so it counts only for SETUP_TTL after its admission and cannot lock its taker out of the offer for good.
     private Optional<MuSigTrade> findPendingSetup(String offerId, String takerId) {
+        long now = System.currentTimeMillis();
         return List.copyOf(getTrades()).stream()
                 .filter(trade -> !trade.isTaker())
                 .filter(trade -> trade.getOffer().getId().equals(offerId))
                 .filter(trade -> trade.getTaker().getNetworkId().getId().equals(takerId))
                 .filter(trade -> trade.getTradeState().isMakerSetupPhase())
+                .filter(trade -> now - setupAdmissionDateByTradeId.getOrDefault(trade.getId(), startDate)
+                        < MuSigStepFailurePolicy.SETUP_TTL.toMillis())
                 .findAny();
+    }
+
+    @VisibleForTesting
+    void setSetupAdmissionDate(String tradeId, long date) {
+        setupAdmissionDateByTradeId.put(tradeId, date);
     }
 
     public Collection<MuSigTrade> getTrades() {
@@ -1681,6 +1901,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             trade.getMyself().setAccountPayload(myAccount.get().getAccountPayload());
 
             persistableStore.addTrade(trade);
+            setupAdmissionDateByTradeId.put(tradeId, System.currentTimeMillis());
             persist();
             // The contact-list add is done by the handler after it verifies and processes the request.
             return Optional.of(createAndAddTradeProtocol(trade));
@@ -1749,6 +1970,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         MuSigProtocol protocol = optionalProtocol.orElseThrow();
         submitTradeTaskOrResubmit(tradeId, () -> {
             synchronized (protocol) {
+                protocol.awaitNoStepInFlight();
                 processPendingDisputeAndSettlementMessages(protocol);
                 muSigTradeDisputeService.onDisputeMessage(message);
                 processPendingMediationSettlementMessages(protocol);
@@ -1759,6 +1981,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     private void processPendingDisputeAndSettlementMessages(String tradeId) {
         findProtocol(tradeId).ifPresent(protocol -> submitTradeTaskOrResubmit(tradeId, () -> {
             synchronized (protocol) {
+                protocol.awaitNoStepInFlight();
                 processPendingDisputeAndSettlementMessages(protocol);
             }
         }));

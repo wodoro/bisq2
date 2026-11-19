@@ -31,7 +31,9 @@ public class MuSigTakeOfferRefusedException extends RuntimeException {
         // the seller deposit (ADR-0007 D2, ADR-0008 D2).
         TRADE_AMOUNTS_NOT_SUPPORTED,
         // The offer is of another trade protocol version than this node runs (ADR-0008 D5).
-        PROTOCOL_VERSION_NOT_SUPPORTED
+        PROTOCOL_VERSION_NOT_SUPPORTED,
+        // The wallet has not reported a completed sync, so it could fund the deposit with a spent coin (BI-24).
+        WALLET_NOT_SYNCED
     }
 
     private final Reason reason;

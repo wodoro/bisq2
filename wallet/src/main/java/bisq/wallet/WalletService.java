@@ -81,7 +81,11 @@ public class WalletService implements Service {
     private final Observable<State> state = new Observable<>(State.NOT_SET_UP);
     protected final Observable<Boolean> seedBackupVerified = new Observable<>(false);
     private final Observable<Boolean> walletDatabaseRemoved = new Observable<>(false);
+    // TODO(BI-24): the hint and the gate are one fact with three values (synced, syncing, unknown) held in two flags.
+    //  After a failed report the view hides its hint while the gate holds the trades (wallet-state.md rules 8, 9);
+    //  one three-valued state needs a view change with a screenshot (ChrisSon15-r1-3)
     private final Observable<Boolean> walletSyncing = new Observable<>(false);
+    protected final Observable<Boolean> walletSynced = new Observable<>(false);
     private final Duration refreshInterval;
     private final LongSupplier nanoClock;
     private final AtomicBoolean restoreRunning = new AtomicBoolean();
@@ -278,6 +282,15 @@ public class WalletService implements Service {
         return walletSyncing;
     }
 
+    // True only after an IsWalletReady answer said that the open wallet has completed its sync, or came from an older
+    // daemon which does not report it. Unlike getWalletSyncing, an unknown value counts as not synced: a failed call,
+    // leaving OPEN and a direct open set it to false until the next answer. musigd reports the first sync of its
+    // process only (ready never turns false again), so a wallet which falls behind the chain later stays synced here.
+    // Steps which fund or sign from the wallet wait for it (BI-24): a wallet which syncs may still count a spent coin.
+    public ReadOnlyObservable<Boolean> getWalletSynced() {
+        return walletSynced;
+    }
+
     public void markSeedBackupVerified() {
         walletStoreService.setSeedBackupVerified();
         seedBackupVerified.set(true);
@@ -396,6 +409,7 @@ public class WalletService implements Service {
         if (sequence > appliedWalletReportSequence) {
             appliedWalletReportSequence = sequence;
             walletSyncing.set(false);
+            walletSynced.set(false);
         }
     }
 
@@ -404,7 +418,13 @@ public class WalletService implements Service {
             appliedWalletReportSequence = sequence;
             walletDatabaseRemoved.set(isWalletDatabaseRemoved(response));
             walletSyncing.set(isWalletSyncing(response));
+            walletSynced.set(isWalletSynced(response));
         }
+    }
+
+    // An older daemon reports only ready, so ready false from it counts as not synced too (wallet-state.md rule 9)
+    static boolean isWalletSynced(IsWalletReadyResponse response) {
+        return response.getReady() && (!response.hasOpen() || response.getOpen());
     }
 
     static boolean isWalletSyncing(IsWalletReadyResponse response) {
@@ -436,9 +456,13 @@ public class WalletService implements Service {
                 .whenComplete((response, throwable) -> {
                     if (throwable == null) {
                         walletStoreService.setWalletExists();
+                        // The state may still be OPEN from a wallet which the daemon lost, for example at a restart
+                        walletSynced.set(false);
                         applyState(State.OPEN);
                         // The screens bound to the balance may already be attached, so give them a value right away
                         fetchBalance();
+                        // The answer tells whether the opened wallet syncs
+                        fetchWalletReport();
                     } else if (findState(throwable).isPresent()) {
                         refreshState();
                     }
@@ -503,8 +527,10 @@ public class WalletService implements Service {
                     if (throwable == null) {
                         walletStoreService.setWalletExists();
                         markSeedBackupVerified();
+                        walletSynced.set(false);
                         applyState(State.OPEN);
                         fetchBalance();
+                        fetchWalletReport();
                     } else {
                         // The daemon may hold a wallet which this install does not know: one that existed before, or
                         // the restored one if the answer was lost. The probe shows it as LOCKED.
@@ -807,6 +833,7 @@ public class WalletService implements Service {
     private void setState(State newState) {
         if (newState != State.OPEN) {
             walletSyncing.set(false);
+            walletSynced.set(false);
         }
         state.set(newState);
     }

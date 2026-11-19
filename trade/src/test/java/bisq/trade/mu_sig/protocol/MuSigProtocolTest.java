@@ -64,6 +64,7 @@ import bisq.trade.mu_sig.MuSigTestPsbts;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.MuSigTradePersistenceException;
+import bisq.trade.mu_sig.MuSigWalletNotSyncedException;
 import bisq.trade.mu_sig.MusigdTestFailures;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
@@ -73,6 +74,7 @@ import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultRejectedEvent;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
 import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
+import bisq.trade.mu_sig.handler.MuSigStepGuard;
 import bisq.trade.mu_sig.messages.grpc.CloseTradeResponse;
 import bisq.trade.mu_sig.messages.grpc.CustomCloseTradeResponse;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
@@ -112,11 +114,13 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.stream.Stream;
 
@@ -1231,7 +1235,7 @@ class MuSigProtocolTest {
         // The service fails to write the marker and takes it back (MuSigTradeServiceTest)
         doAnswer(invocation -> {
             throw new MuSigTradePersistenceException("write failed", new IOException("disk full"));
-        }).when(tradeService).persistDepositSigningMarker(trade);
+        }).when(tradeService).persistDepositSigningMarker(eq(trade), any());
 
         protocol.handle(message);
 
@@ -1255,7 +1259,7 @@ class MuSigProtocolTest {
         }).doAnswer(invocation -> {
             trade.markDepositSigningStarted(1);
             return null;
-        }).when(tradeService).persistDepositSigningMarker(trade);
+        }).when(tradeService).persistDepositSigningMarker(eq(trade), any());
 
         protocol.handle(message);
 
@@ -1270,8 +1274,59 @@ class MuSigProtocolTest {
         assertThat(trade.getTradeState()).isEqualTo(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
         assertThat(trade.isCommitted()).isTrue();
         assertThat(trade.findDaemonProblem()).isEmpty();
-        verify(tradeService, times(2)).persistDepositSigningMarker(trade);
+        verify(tradeService, times(2)).persistDepositSigningMarker(eq(trade), any());
         verify(blockingStub, times(1)).signDepositTx(any(DepositTxSignatureRequest.class));
+    }
+
+    // BI-24: message D while the wallet syncs. The marker step holds the signing back, the protocol keeps the step as
+    // one that signed nothing, and the next attempt after the sync signs once
+    @Test
+    void givenWalletNotSynced_whenMessageDArrives_thenTheStepIsKeptWithoutSigningAndRunsAgain()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD(System.currentTimeMillis());
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        stubDepositSigningAndPublishing();
+        SetupTradeMessage_D message = createSetupTradeMessageD(trade);
+        doAnswer(invocation -> {
+            throw new MuSigWalletNotSyncedException("wallet syncs");
+        }).doAnswer(invocation -> {
+            trade.markDepositSigningStarted(1);
+            return null;
+        }).when(tradeService).persistDepositSigningMarker(eq(trade), any());
+
+        protocol.handle(message);
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+        assertThat(trade.isCommitted()).isFalse();
+        assertThat(trade.getEventQueue()).containsExactly(message);
+        assertThat(trade.findDaemonProblem().orElseThrow().getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+        verify(blockingStub, never()).signDepositTx(any(DepositTxSignatureRequest.class));
+
+        protocol.continueTrade();
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        verify(blockingStub, times(1)).signDepositTx(any(DepositTxSignatureRequest.class));
+    }
+
+    // The service ends the setup when a peer's report arrived during a failed first marker write: its
+    // IllegalStateException fails the trade, which is still in the state of the step, instead of a discard
+    @Test
+    void givenPeersReportDuringAFailedMarkerWrite_whenMessageDArrives_thenTheTradeFails()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD(System.currentTimeMillis());
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        stubDepositSigningAndPublishing();
+        doAnswer(invocation -> {
+            IllegalStateException peerFailed = new IllegalStateException("The peer reported an error");
+            peerFailed.addSuppressed(new MuSigTradePersistenceException("write failed", new IOException("disk full")));
+            throw peerFailed;
+        }).when(tradeService).persistDepositSigningMarker(eq(trade), any());
+
+        protocol.handle(createSetupTradeMessageD(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.isCommitted()).isFalse();
+        verify(blockingStub, never()).signDepositTx(any(DepositTxSignatureRequest.class));
     }
 
     // ADR-0009 R3: musigd replays a retried request only if it is identical, so a kept SignDepositTx step sends the
@@ -1311,7 +1366,7 @@ class MuSigProtocolTest {
         protocol.handle(createSetupTradeMessageD(trade));
 
         assertThat(trade.getTradeState()).isEqualTo(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
-        verify(tradeService).persistDepositSigningMarker(trade);
+        verify(tradeService).persistDepositSigningMarker(eq(trade), any());
         verify(blockingStub).signDepositTx(any(DepositTxSignatureRequest.class));
         verify(blockingStub).publishDepositTx(any(PublishDepositTxRequest.class));
         verify(networkService).confidentialSend(any(SendAccountPayloadAndDepositTxMessage.class), any(), any());
@@ -1407,11 +1462,213 @@ class MuSigProtocolTest {
         assertThat(trade.getErrorMessage()).contains("ABORTED");
     }
 
+    // BI-22: the daemon calls and the marker write of a step run outside of the monitor of the protocol
+    @Test
+    void givenMessageD_whenTheTakerSignsAndPublishes_thenNoDaemonCallAndNoMarkerWriteRunsUnderTheMonitor()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        List<String> callsUnderTheMonitor = new CopyOnWriteArrayList<>();
+        doAnswer(invocation -> {
+            recordIfUnderMonitor(protocol, "persistDepositSigningMarker", callsUnderTheMonitor);
+            MuSigStepGuard guard = invocation.getArgument(1);
+            assertThat(guard.runIfCurrent(() -> trade.markDepositSigningStarted(1))).isTrue();
+            return null;
+        }).when(tradeService).persistDepositSigningMarker(eq(trade), any());
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenAnswer(invocation -> {
+            recordIfUnderMonitor(protocol, "signDepositTx", callsUnderTheMonitor);
+            return depositPsbtProto();
+        });
+        when(blockingStub.publishDepositTx(any(PublishDepositTxRequest.class))).thenAnswer(invocation -> {
+            recordIfUnderMonitor(protocol, "publishDepositTx", callsUnderTheMonitor);
+            return List.of(TxConfirmationStatus.getDefaultInstance()).iterator();
+        });
+
+        protocol.handle(createSetupTradeMessageD(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        assertThat(callsUnderTheMonitor).isEmpty();
+    }
+
+    // BI-22: a peer's error report which arrives while the daemon signs is handled meanwhile. After the marker it
+    // records the report and the trade goes on (ADR-0009 D3 R4).
+    @Test
+    void givenPeerErrorReportDuringTheSigning_whenItArrives_thenItIsHandledMeanwhileAndTheTradeGoesOn()
+            throws Exception {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubDepositSigningAndPublishing();
+        ExecutorService peer = Executors.newSingleThreadExecutor();
+        try {
+            when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenAnswer(invocation -> {
+                peer.submit(() -> protocol.handle(createReportErrorMessage(trade, "report", "peer failed")))
+                        .get(5, SECONDS);
+                return depositPsbtProto();
+            });
+
+            protocol.handle(createSetupTradeMessageD(trade));
+
+            assertThat(trade.getPeersErrorMessage()).isEqualTo("peer failed");
+            assertThat(trade.getTradeState()).isEqualTo(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        } finally {
+            peer.shutdownNow();
+        }
+    }
+
+    // BI-22: the state changes between the daemon call and the commit. The step is discarded: no marker, no
+    // signature, and nothing is sent.
+    @Test
+    void givenPeerErrorReportBeforeTheMarker_whenItArrivesDuringTheStep_thenTheStepIsDiscarded() throws Exception {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD(System.currentTimeMillis());
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        stubDepositSigningAndPublishing();
+        ExecutorService peer = Executors.newSingleThreadExecutor();
+        try {
+            // As MuSigTradeService.persistDepositSigningMarker, which sets the marker only for a current step
+            doAnswer(invocation -> {
+                peer.submit(() -> protocol.handle(createReportErrorMessage(trade, "report", "peer failed")))
+                        .get(5, SECONDS);
+                MuSigStepGuard guard = invocation.getArgument(1);
+                if (!guard.runIfCurrent(() -> trade.markDepositSigningStarted(1))) {
+                    throw new IllegalStateException("The step is not current anymore");
+                }
+                return null;
+            }).when(tradeService).persistDepositSigningMarker(eq(trade), any());
+
+            protocol.handle(createSetupTradeMessageD(trade));
+
+            assertThat(trade.getTradeState()).isEqualTo(FAILED_AT_PEER);
+            assertThat(trade.isCommitted()).isFalse();
+            assertThat(trade.getMyself().getMyDepositPsbt()).isEmpty();
+            verify(blockingStub, never()).signDepositTx(any(DepositTxSignatureRequest.class));
+            verify(networkService, never()).confidentialSend(any(SendAccountPayloadAndDepositTxMessage.class),
+                    any(), any());
+        } finally {
+            peer.shutdownNow();
+        }
+    }
+
+    // BI-22: the trade service removed the trade during the daemon call, so its result is discarded
+    @Test
+    void givenRetiredProtocol_whenTheDaemonCallOfAStepReturns_thenTheResultIsDiscarded()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubDepositSigningAndPublishing();
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenAnswer(invocation -> {
+            protocol.retire();
+            return depositPsbtProto();
+        });
+
+        protocol.handle(createSetupTradeMessageD(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+        assertThat(trade.getMyself().getMyDepositPsbt()).isEmpty();
+        verify(blockingStub, never()).publishDepositTx(any(PublishDepositTxRequest.class));
+        verify(networkService, never()).confidentialSend(any(SendAccountPayloadAndDepositTxMessage.class),
+                any(), any());
+    }
+
+    // BI-22: one step of a trade calls the daemon at a time. A copy of the message which arrives meanwhile does not
+    // wait for the call. It is dropped, as a step of its type is in flight; from the new state it would be dropped too.
+    @Test
+    void givenCopyOfMessageDDuringTheSigning_whenItArrives_thenItIsDroppedAndTheDaemonSignsOnce()
+            throws Exception {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubDepositSigningAndPublishing();
+        SetupTradeMessage_D message = createSetupTradeMessageD(trade);
+        ExecutorService peer = Executors.newSingleThreadExecutor();
+        try {
+            when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenAnswer(invocation -> {
+                peer.submit(() -> protocol.handle(message)).get(5, SECONDS);
+                return depositPsbtProto();
+            });
+
+            protocol.handle(message);
+
+            assertThat(trade.getTradeState()).isEqualTo(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+            assertThat(trade.getEventQueue()).isEmpty();
+            verify(blockingStub, times(1)).signDepositTx(any(DepositTxSignatureRequest.class));
+            verify(blockingStub, times(1)).publishDepositTx(any(PublishDepositTxRequest.class));
+        } finally {
+            peer.shutdownNow();
+        }
+    }
+
+    // Copies of a peer message with other message IDs do not pile up while a step of their type is in flight
+    @Test
+    void givenCopiesOfMessageDWithOtherIdsDuringTheSigning_whenTheyArrive_thenNoneWaitsAndTheDaemonSignsOnce()
+            throws Exception {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubDepositSigningAndPublishing();
+        ExecutorService peer = Executors.newSingleThreadExecutor();
+        AtomicInteger deferredDuringTheSigning = new AtomicInteger(-1);
+        try {
+            when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenAnswer(invocation -> {
+                peer.submit(() -> {
+                    for (int i = 0; i < 50; i++) {
+                        protocol.handle(createSetupTradeMessageD(trade, "message-d-copy-" + i));
+                    }
+                    return null;
+                }).get(5, SECONDS);
+                deferredDuringTheSigning.set(protocol.countDeferredSteps());
+                return depositPsbtProto();
+            });
+
+            protocol.handle(createSetupTradeMessageD(trade));
+
+            assertThat(deferredDuringTheSigning.get()).isZero();
+            assertThat(trade.getTradeState()).isEqualTo(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+            verify(blockingStub, times(1)).signDepositTx(any(DepositTxSignatureRequest.class));
+        } finally {
+            peer.shutdownNow();
+        }
+    }
+
+    // A step which arrives under the monitor waits once per type, and the retire of the protocol drops it
+    @Test
+    void givenADeferredStep_whenTheProtocolIsRetired_thenItIsDroppedAndCallsNothing() throws Exception {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubDepositSigningAndPublishing();
+
+        synchronized (protocol) {
+            protocol.handle(createSetupTradeMessageD(trade, "message-d-1"));
+            protocol.handle(createSetupTradeMessageD(trade, "message-d-2"));
+            assertThat(protocol.countDeferredSteps()).isEqualTo(1);
+            protocol.retire();
+            assertThat(protocol.countDeferredSteps()).isZero();
+        }
+        protocol.runDeferredSteps();
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+        verify(blockingStub, never()).signDepositTx(any(DepositTxSignatureRequest.class));
+    }
+
+    private static void recordIfUnderMonitor(Object monitor, String call, List<String> callsUnderTheMonitor) {
+        if (Thread.holdsLock(monitor)) {
+            callsUnderTheMonitor.add(call);
+        }
+    }
+
+    private static bisq.trade.protobuf.DepositPsbt depositPsbtProto() {
+        return bisq.trade.protobuf.DepositPsbt.newBuilder()
+                .setDepositPsbt(ByteString.copyFrom(MuSigTestPsbts.psbt()))
+                .build();
+    }
+
     private void writeMarkerOnPersist(MuSigTrade trade) {
         doAnswer(invocation -> {
             trade.markDepositSigningStarted(1);
             return null;
-        }).when(tradeService).persistDepositSigningMarker(trade);
+        }).when(tradeService).persistDepositSigningMarker(eq(trade), any());
     }
 
     private void stubDepositSigningAndPublishing() {
@@ -1439,6 +1696,11 @@ class MuSigProtocolTest {
 
     // The maker as buyer sends the seller (taker) its signatures with the Swap Tx signature redacted
     private static SetupTradeMessage_D createSetupTradeMessageD(MuSigTrade trade) throws UnresolvableProtobufException {
+        return createSetupTradeMessageD(trade, "message-d");
+    }
+
+    private static SetupTradeMessage_D createSetupTradeMessageD(MuSigTrade trade, String messageId)
+            throws UnresolvableProtobufException {
         ByteString scalar = ByteString.copyFrom(MuSigTestKeys.scalar(1));
         PartialSignatures partialSignatures = PartialSignatures.fromProto(bisq.trade.protobuf.PartialSignatures.newBuilder()
                 .setPeersWarningTxBuyerInputPartialSignature(scalar)
@@ -1446,7 +1708,7 @@ class MuSigProtocolTest {
                 .setPeersRedirectTxInputPartialSignature(scalar)
                 .setPeersClaimTxInputPartialSignature(scalar)
                 .build());
-        return new SetupTradeMessage_D("message-d",
+        return new SetupTradeMessage_D(messageId,
                 trade.getId(),
                 MuSigProtocol.VERSION,
                 trade.getPeer().getNetworkId(),

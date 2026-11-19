@@ -27,7 +27,9 @@ A trader whose trade fails sends its peer a `MuSigReportErrorMessage` with an er
    a later report changes no data, writes no trade chat line and is logged at debug level only. Reason: the peer can
    send any number of reports past the commit point, while an honest peer whose trade failed sends one, so a later
    report must not replace it. The trader logs the peer's texts with line breaks and other control characters
-   replaced.
+   replaced. If the first write of the marker fails (not only times out), the marker is taken back
+   (`step-failures.md` rule 24); a report which was recorded meanwhile then ends the setup as by rule 3, in `FAILED`
+   through the failure policy, instead of a retry which would sign for a peer whose trade failed.
 5. The same rules apply to all four MuSig protocols (buyer or seller, maker or taker).
 6. Only the trade peer can deliver a report: the trade message handler requires the trade ID and the peer's network ID.
 

@@ -22,6 +22,7 @@ import bisq.common.util.StringUtils;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeParty;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeMessageHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.grpc.DepositPsbt;
 import bisq.trade.mu_sig.messages.grpc.NonceSharesMessage;
@@ -38,7 +39,8 @@ import bisq.trade.protobuf.PartialSignaturesRequest;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
-public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageHandlerAsMessageSender<MuSigTrade, SetupTradeMessage_C> {
+public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageHandlerAsMessageSender<MuSigTrade, SetupTradeMessage_C>
+        implements MuSigDaemonStep<SetupTradeMessage_C> {
     protected NonceShares peersNonceShares;
     protected PartialSignaturesMessage myPartialSignaturesMessage;
     protected PartialSignatures peersPartialSignatures;
@@ -55,6 +57,8 @@ public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageH
 
     @Override
     protected void process(SetupTradeMessage_C message) {
+        // Before GetPartialSignatures, so that a hold sends nothing; the marker step checks again (BI-24)
+        tradeService.verifyWalletSyncedForSetup(trade);
         try {
             peersNonceShares = message.getNonceShares();
             peersPartialSignatures = message.getPartialSignatures();
@@ -78,7 +82,7 @@ public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageH
 
             // The write-ahead marker is on disk before the daemon can sign (ADR-0009 R1, INV-0009-31). A retry of this
             // step sends GetPartialSignatures again, which musigd answers from the stored response.
-            tradeService.persistDepositSigningMarker(trade);
+            tradeService.persistDepositSigningMarker(trade, stepGuard());
             myDepositPsbt = DepositPsbt.fromProto(blockingStub.signDepositTx(depositTxSignatureRequest));
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);

@@ -412,6 +412,15 @@ public class MuSigService extends LifecycleService {
     }
 
     /**
+     * Until the wallet reports its sync, the setups do not resume, their steps call no daemon RPC, the maker rejects
+     * take offer requests (OFFER_NOT_AVAILABLE) and no take starts; the end of the sync resumes the trades (BI-24,
+     * step-failures.md rule 16).
+     */
+    public void onWalletSyncedChanged(boolean synced, boolean walletOpen) {
+        muSigTradeService.onWalletSyncedChanged(synced, walletOpen);
+    }
+
+    /**
      * Trades without dispute agents and test network addresses are allowed only in dev mode with a daemon on a test
      * network (ADR-0008 D5).
      */

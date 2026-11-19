@@ -202,7 +202,7 @@ Depending on the payment method, the maximum may be reduced by up to **50%** (i.
 
 ##### User-specific trade amount limit
 
-For **Bitcoin buyers in Bitcoin-Fiat markets**, an additional limit based on reputation data is applied.
+For **Bitcoin buyers in Bitcoin-Fiat markets**, an additional limit based on the account age is applied (see "User-specific trade amount limit" above: without an attested account age it is the new-user tier).
 
 * Not applied to Altcoin-Bitcoin markets
 * Not applied to Bitcoin-Fiat sell offers
@@ -228,4 +228,6 @@ UI behavior:
 Additionally:
 
 * Contextual information is shown in the UI
-* A detailed explanation can be opened in an overlay view
+* A detailed explanation can be opened in an overlay view. It names the limit and that it follows the account age
+  and the selected payment methods. It offers no reputation button and no link to the reputation wiki page, as the
+  reputation does not change this limit.

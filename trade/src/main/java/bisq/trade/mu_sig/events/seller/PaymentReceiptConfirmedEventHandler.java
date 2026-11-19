@@ -21,6 +21,7 @@ import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.util.StringUtils;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.grpc.SwapTxSignatureResponse;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
@@ -30,7 +31,8 @@ import bisq.trade.protobuf.SwapTxSignatureRequest;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
-public final class PaymentReceiptConfirmedEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, PaymentReceiptConfirmedEvent> {
+public final class PaymentReceiptConfirmedEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, PaymentReceiptConfirmedEvent>
+        implements MuSigDaemonStep<PaymentReceiptConfirmedEvent> {
     private SwapTxSignatureResponse mySwapTxSignatureResponse;
     private SwapTxSignature swapTxSignature;
 

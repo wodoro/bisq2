@@ -24,6 +24,7 @@ import bisq.trade.mu_sig.MuSigCommitPosition;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTradePersistenceException;
+import bisq.trade.mu_sig.MuSigWalletNotSyncedException;
 import bisq.trade.mu_sig.handler.MuSigStepRefusedException;
 import bisq.wallet.musigd.MusigdErrors;
 import com.google.common.base.Throwables;
@@ -59,7 +60,7 @@ public final class MuSigStepFailurePolicy {
             // so a refusal must not end the trade (ADR-0009 R2); the peer can still send a valid message
             return committed ? MuSigStepDecision.DROP : MuSigStepDecision.FAIL;
         }
-        if (isLocalWriteFailure(failure)) {
+        if (isLocalWriteFailure(failure) || isHeldForWalletSync(failure)) {
             // Nothing was sent to the daemon (INV-0009-31), so the step can run again; a setup still ends at its TTL
             return position == MuSigCommitPosition.BEFORE_COMMIT_POINT && setupExpired
                     ? MuSigStepDecision.FAIL
@@ -182,6 +183,10 @@ public final class MuSigStepFailurePolicy {
 
     private static boolean isRefusedStep(Throwable failure) {
         return Throwables.getCausalChain(failure).stream().anyMatch(MuSigStepRefusedException.class::isInstance);
+    }
+
+    private static boolean isHeldForWalletSync(Throwable failure) {
+        return Throwables.getCausalChain(failure).stream().anyMatch(MuSigWalletNotSyncedException.class::isInstance);
     }
 
     private static boolean isLocalWriteFailure(Throwable failure) {

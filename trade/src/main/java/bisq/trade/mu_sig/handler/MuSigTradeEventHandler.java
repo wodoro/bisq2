@@ -34,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 public abstract class MuSigTradeEventHandler<T extends MuSigTrade, E extends Event> extends TradeEventHandler<T, E> {
     protected final MuSigTradeService tradeService;
     protected final MusigGrpc.MusigBlockingStub blockingStub;
+    private final MuSigDaemonStepRun step = new MuSigDaemonStepRun();
 
     protected MuSigTradeEventHandler(ServiceProvider serviceProvider, T trade) {
         super(serviceProvider, trade);
@@ -43,9 +44,28 @@ public abstract class MuSigTradeEventHandler<T extends MuSigTrade, E extends Eve
     }
 
     public final void handle(E event) {
-        super.handle(event);
+        if (step.isPrepared()) {
+            // The daemon calls ran outside of the monitor (MuSigDaemonStep)
+            step.throwFailure();
+            commit();
+        } else {
+            super.handle(event);
+        }
 
         sendLogMessage();
+    }
+
+    // Of MuSigDaemonStep, which a subclass implements to run its daemon calls outside of the monitor of the protocol
+    public void prepare(E event) {
+        step.prepare(() -> verifyEvent(event));
+    }
+
+    public void callDaemon(E event, MuSigStepGuard guard) {
+        step.callDaemon(guard, () -> process(event));
+    }
+
+    protected MuSigStepGuard stepGuard() {
+        return step.getGuard();
     }
 
     // An event refused by its preconditions changed nothing, so past the commit point the trade drops it instead of

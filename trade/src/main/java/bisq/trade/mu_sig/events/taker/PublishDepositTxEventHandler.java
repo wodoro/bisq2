@@ -23,6 +23,7 @@ import bisq.common.util.StringUtils;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.grpc.MusigdStreams;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.grpc.DepositPsbt;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
@@ -35,7 +36,8 @@ import lombok.extern.slf4j.Slf4j;
  * replays it (ADR-0009 D4).
  */
 @Slf4j
-public final class PublishDepositTxEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, PublishDepositTxEvent> {
+public final class PublishDepositTxEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, PublishDepositTxEvent>
+        implements MuSigDaemonStep<PublishDepositTxEvent> {
     private DepositPsbt myDepositPsbt;
     private AccountPayload<?> accountPayload;
 

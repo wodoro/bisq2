@@ -21,6 +21,7 @@ import lombok.Getter;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -104,6 +105,42 @@ public class FsmTest {
         fsm.handle(new MockEvent2(model, "test3"));
         assertEquals(MockState.S3, fsm.getModel().getState());
         assertEquals("test3", fsm.getModel().data);
+    }
+
+    @Test
+    void findEventHandlerClassNamesTheHandlerOfTheTransitionFromTheCurrentState() {
+        MockModel model = new MockModel(MockState.INIT);
+        SimpleFsm<MockModel> fsm = new SimpleFsm<>(model);
+        fsm.addTransition()
+                .from(MockState.INIT)
+                .on(MockEvent1.class)
+                .run(MockEventHandler.class)
+                .to(MockState.S1);
+        fsm.addTransition()
+                .from(MockState.S1)
+                .on(MockEvent1.class)
+                .to(MockState.COMPLETED);
+        fsm.addTransition()
+                .from(MockState.S1)
+                .on(MockEvent2.class)
+                .run(MockEventHandler.class)
+                .to(MockState.S2);
+
+        assertEquals(Optional.of(MockEventHandler.class), fsm.findEventHandlerClass(new MockEvent1(model, "test")));
+        assertEquals(Optional.empty(), fsm.findEventHandlerClass(new MockEvent2(model, "test")));
+        // The lookup handles nothing
+        assertEquals(MockState.INIT, model.getState());
+        assertNull(model.data);
+
+        fsm.handle(new MockEvent1(model, "test"));
+
+        assertEquals(Optional.empty(), fsm.findEventHandlerClass(new MockEvent1(model, "test")));
+        assertEquals(Optional.of(MockEventHandler.class), fsm.findEventHandlerClass(new MockEvent2(model, "test")));
+
+        fsm.handle(new MockEvent1(model, "test"));
+
+        assertEquals(MockState.COMPLETED, model.getState());
+        assertEquals(Optional.empty(), fsm.findEventHandlerClass(new MockEvent2(model, "test")));
     }
 
     @Test

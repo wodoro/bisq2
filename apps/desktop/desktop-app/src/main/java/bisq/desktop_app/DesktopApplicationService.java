@@ -119,7 +119,7 @@ public class DesktopApplicationService extends JavaSeApplicationService {
     private final MuSigService muSigService;
     private final BurningmanService burningmanService;
     @Nullable
-    private Pin walletPollingPin, walletStatePin;
+    private Pin walletPollingPin, walletStatePin, walletSyncedPin;
     public DesktopApplicationService(String[] args, ShutDownHandler shutDownHandler) {
         super("desktop", args);
 
@@ -312,10 +312,19 @@ public class DesktopApplicationService extends JavaSeApplicationService {
                                         lastWalletState.set(state);
                                     }
                                 });
+                                // The trades wait until the open wallet reports its sync as complete (BI-24)
+                                walletSyncedPin = walletService.getWalletSynced().addObserver(synced ->
+                                        muSigService.onWalletSyncedChanged(Boolean.TRUE.equals(synced),
+                                                walletService.getState().get() == WalletService.State.OPEN));
                                 return initialized;
                             });
                         })
-                        .orElseGet(() -> CompletableFuture.completedFuture(true)))
+                        .orElseGet(() -> {
+                            // Without a wallet service nothing reports the sync; musigd refuses an unfunded deposit
+                            // on its own. The trade service holds the trades until it is told (BI-24)
+                            muSigService.onWalletSyncedChanged(true, true);
+                            return CompletableFuture.completedFuture(true);
+                        }))
                 .thenCompose(result -> {
                     setState(State.INITIALIZE_SERVICES);
                     return identityService.initialize();
@@ -399,6 +408,10 @@ public class DesktopApplicationService extends JavaSeApplicationService {
                     if (walletStatePin != null) {
                         walletStatePin.unbind();
                         walletStatePin = null;
+                    }
+                    if (walletSyncedPin != null) {
+                        walletSyncedPin.unbind();
+                        walletSyncedPin = null;
                     }
                     return walletService.map(service -> service.shutdown().exceptionally(this::logError))
                             .orElse(CompletableFuture.completedFuture(true));

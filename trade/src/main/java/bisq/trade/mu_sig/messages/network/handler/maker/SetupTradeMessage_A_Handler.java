@@ -28,6 +28,7 @@ import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeParty;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeMessageHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.grpc.NonceSharesMessage;
 import bisq.trade.mu_sig.messages.grpc.PubKeySharesResponse;
@@ -48,7 +49,8 @@ import lombok.extern.slf4j.Slf4j;
 import java.security.GeneralSecurityException;
 
 @Slf4j
-public final class SetupTradeMessage_A_Handler extends MuSigTradeMessageHandlerAsMessageSender<MuSigTrade, SetupTradeMessage_A> {
+public final class SetupTradeMessage_A_Handler extends MuSigTradeMessageHandlerAsMessageSender<MuSigTrade, SetupTradeMessage_A>
+        implements MuSigDaemonStep<SetupTradeMessage_A> {
     private PubKeySharesResponse myPubKeySharesResponse;
     private PubKeyShares peersPubKeyShares;
     private NonceSharesMessage myNonceSharesMessage;
@@ -90,6 +92,8 @@ public final class SetupTradeMessage_A_Handler extends MuSigTradeMessageHandlerA
 
     @Override
     protected void process(SetupTradeMessage_A message) {
+        // GetNonceShares selects the inputs of the own half deposit (BI-24)
+        tradeService.verifyWalletSyncedForSetup(trade);
         try {
             peersPubKeyShares = message.getPubKeyShares();
 

@@ -20,6 +20,7 @@ package bisq.trade.mu_sig.messages.network.handler.seller;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeParty;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeMessageHandler;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
@@ -28,7 +29,8 @@ import com.google.protobuf.ByteString;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
-public final class PaymentInitiatedMessage_E_Handler extends MuSigTradeMessageHandler<MuSigTrade, PaymentInitiatedMessage_E> {
+public final class PaymentInitiatedMessage_E_Handler extends MuSigTradeMessageHandler<MuSigTrade, PaymentInitiatedMessage_E>
+        implements MuSigDaemonStep<PaymentInitiatedMessage_E> {
     private PartialSignatures peersUnRedactedPartialSignatures;
 
     public PaymentInitiatedMessage_E_Handler(ServiceProvider serviceProvider, MuSigTrade model) {

@@ -24,6 +24,7 @@ import bisq.desktop.main.content.mu_sig.MuSigController;
 import bisq.desktop.main.content.mu_sig.MuSigModel;
 import bisq.desktop.main.content.mu_sig.MuSigView;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.MuSigCreateOfferAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.amount.MuSigCreateOfferAmountAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.price.MuSigCreateOfferPriceAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.direction_and_market.MuSigCreateOfferDirectionAndMarketAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.payment.MuSigCreateOfferPaymentAutomationBinder;
@@ -96,6 +97,7 @@ class DesktopAutomationViewObserverRegistrationTest extends DesktopAutomationBin
                         MuSigCreateOfferAutomationBinder.class,
                         MuSigCreateOfferDirectionAndMarketAutomationBinder.class,
                         MuSigCreateOfferPaymentAutomationBinder.class,
+                        MuSigCreateOfferAmountAutomationBinder.class,
                         MuSigCreateOfferPriceAutomationBinder.class,
                         MuSigOfferbookAutomationBinder.class,
                         PaymentMethodSelectionAutomationBinder.class,

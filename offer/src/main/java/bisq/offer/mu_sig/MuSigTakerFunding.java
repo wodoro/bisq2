@@ -30,7 +30,7 @@ public final class MuSigTakerFunding {
         NONE,
         WALLET_NOT_READY,
         AMOUNT_INVALID,
-        // The wallet still scans the chain, so the balance can grow
+        // The wallet still scans the chain, so its balance can grow and a coin it holds may be spent already
         WALLET_SYNCING,
         INSUFFICIENT_FUNDS
     }
@@ -48,6 +48,7 @@ public final class MuSigTakerFunding {
      * The affordability check of a take offer (take-offer.md).
      *
      * @param spendableSats empty while the wallet has not reported a balance
+     * @param walletSyncing  true unless the wallet reported that it completed its sync (WalletService.getWalletSynced)
      */
     public static Check check(boolean walletOpen,
                               Optional<Long> spendableSats,
@@ -63,10 +64,15 @@ public final class MuSigTakerFunding {
         } catch (IllegalArgumentException | ArithmeticException e) {
             return new Check(Refusal.AMOUNT_INVALID, 0);
         }
+        // A wallet which has not scanned the chain to its end may still count a coin which a later block spent. musigd
+        // would fund the deposit with it, and the DepositTx could never confirm.
+        if (walletSyncing) {
+            return new Check(Refusal.WALLET_SYNCING, required);
+        }
         if (isAffordable(spendableSats.get(), required)) {
             return new Check(Refusal.NONE, required);
         }
-        return new Check(walletSyncing ? Refusal.WALLET_SYNCING : Refusal.INSUFFICIENT_FUNDS, required);
+        return new Check(Refusal.INSUFFICIENT_FUNDS, required);
     }
 
     /**

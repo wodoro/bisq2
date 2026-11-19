@@ -28,15 +28,28 @@ import bisq.trade.mu_sig.MuSigCommitPosition;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.MuSigTradeTaskLanes;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEvent;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEventHandler;
 import bisq.trade.mu_sig.events.MuSigReportErrorMessageHandler;
 import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
+import bisq.trade.mu_sig.handler.MuSigDaemonCallUnderMonitor;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
+import bisq.trade.mu_sig.handler.MuSigStepGuard;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.protocol.TradeProtocol;
+import com.google.common.annotations.VisibleForTesting;
 import lombok.extern.slf4j.Slf4j;
 
+import javax.annotation.Nullable;
+
 import java.lang.reflect.InvocationTargetException;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.Optional;
+import java.util.Set;
+
+import static com.google.common.base.Preconditions.checkState;
 
 @Slf4j
 public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
@@ -56,6 +69,17 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                     + StringUtils.sanitizeForLog(peersVersion));
         }
     }
+
+    // Guarded by this. The step whose daemon calls run outside of the monitor, null if none
+    @Nullable
+    private PreparedStep stepInFlight;
+    // Guarded by this. The daemon steps which arrived under the monitor or while a step was in flight, in their order
+    private final Set<Event> deferredSteps = new LinkedHashSet<>();
+    // Guarded by this. The handler which Fsm.handle uses for the transition of the event in applyEvent
+    @Nullable
+    private EventHandler<? extends Event> preparedHandler;
+    // Guarded by this
+    private boolean retired;
 
     public MuSigProtocol(ServiceProvider serviceProvider, MuSigTrade model) {
         super(VERSION, serviceProvider, model);
@@ -85,6 +109,13 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
 
     @Override
     protected <E extends Event> EventHandler<E> newEventHandlerFromClass(Class<? extends EventHandler<E>> handlerClass) {
+        if (preparedHandler != null) {
+            // The handler of a step whose daemon calls ran outside of the monitor (applyEvent)
+            @SuppressWarnings("unchecked")
+            EventHandler<E> handler = (EventHandler<E>) preparedHandler;
+            preparedHandler = null;
+            return handler;
+        }
         try {
             return handlerClass.getDeclaredConstructor(ServiceProvider.class, MuSigTrade.class).newInstance(serviceProvider, model);
         } catch (InstantiationException | IllegalAccessException | InvocationTargetException |
@@ -93,24 +124,203 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         }
     }
 
-    // TODO(BI-22) The monitor is held across the daemon calls of the handlers (60 s deadline each) and the marker write
-    //  (10 s); step-failures.md residual risks. A handler split into verify, call outside the monitor and commit
-    //  removes it.
+    /**
+     * Handles the event. The handler of a {@link MuSigDaemonStep} runs in three parts (step-failures.md rules 22 to
+     * 25): its checks under the monitor, its daemon calls after the monitor and the lane of the trade are released,
+     * and its commit under the monitor again, only if the trade is still in the state in which the step started.
+     * Otherwise the result of the calls is discarded and the event is handled again from the new state. One step of a
+     * trade runs its calls at a time; a step which arrives meanwhile, or under the monitor, waits and runs after it.
+     */
     @Override
     public void handle(Event event) {
+        if (Thread.holdsLock(this)) {
+            // From the queued events or the automatic step of a transition, or from a caller which holds the monitor
+            handleOrPrepare(event, true);
+            return;
+        }
+        Optional<PreparedStep> step;
         synchronized (this) {
-            MuSigTradeState previousState = getModel().getTradeState();
-            try {
-                super.handle(toEventOfCommitPosition(event));
-            } catch (FsmException fsmException) {
-                // We ignore the exception as we handle FsmExceptions in the base class as an error state.
-                // The client need to listen for that state for error handling.
+            step = handleOrPrepare(event, false);
+        }
+        step.ifPresent(this::runStep);
+        runDeferredSteps();
+    }
+
+    /**
+     * Runs the steps which waited for the monitor or for the step in flight. The trade service calls it at the end of
+     * each task of the trade, after a monitor which it held is released. Does nothing under the monitor.
+     */
+    public void runDeferredSteps() {
+        if (Thread.holdsLock(this)) {
+            return;
+        }
+        while (true) {
+            Optional<PreparedStep> step;
+            synchronized (this) {
+                if (stepInFlight != null || deferredSteps.isEmpty()) {
+                    return;
+                }
+                Iterator<Event> iterator = deferredSteps.iterator();
+                Event next = iterator.next();
+                iterator.remove();
+                step = handleOrPrepare(next, false);
             }
-            // Only the transition into the state fires its automatic step; continueTrade fires it for a restored trade
-            if (getModel().getTradeState() != previousState) {
-                fireAutomaticStep();
+            step.ifPresent(this::runStep);
+        }
+    }
+
+    /**
+     * The trade service removed the trade. A step in flight discards its result, and no deferred or new step calls
+     * the daemon.
+     */
+    public void retire() {
+        synchronized (this) {
+            retired = true;
+            deferredSteps.clear();
+        }
+    }
+
+    /**
+     * Waits until no step has its daemon calls in flight, so that the caller, which then checks the trade and acts on
+     * it, sees the result of the step. For the trade service, which holds the monitor once and runs no handler of the
+     * protocol meanwhile, as the wait releases the monitor. The thread of the step in flight does not wait.
+     */
+    public void awaitNoStepInFlight() {
+        checkState(Thread.holdsLock(this), "The caller must hold the monitor of the protocol");
+        while (stepInFlight != null && stepInFlight.thread() != Thread.currentThread()) {
+            try {
+                wait();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while trade " + getModel().getId() +
+                        " waited for its step in flight", e);
             }
         }
+    }
+
+    @Override
+    public void handleQueuedEvents() {
+        super.handleQueuedEvents();
+        runDeferredSteps();
+    }
+
+    // Under the monitor. Handles the event, defers it, or returns the step whose daemon calls the caller runs next.
+    private Optional<PreparedStep> handleOrPrepare(Event event, boolean nested) {
+        Event routedEvent = toEventOfCommitPosition(event);
+        Optional<Class<? extends EventHandler<? extends Event>>> handlerClass = findEventHandlerClass(routedEvent);
+        boolean isDaemonStep = handlerClass.filter(MuSigDaemonStep.class::isAssignableFrom).isPresent();
+        boolean callsDaemonUnderMonitor = handlerClass.filter(MuSigDaemonCallUnderMonitor.class::isAssignableFrom)
+                .isPresent();
+        if (!isDaemonStep && !(callsDaemonUnderMonitor && stepInFlight != null)) {
+            applyEvent(routedEvent, null);
+            return Optional.empty();
+        }
+        MuSigTrade trade = getModel();
+        if (retired) {
+            log.info("We do not start the step {} of trade {}, which was removed.", describe(event), trade.getId());
+            return Optional.empty();
+        }
+        if (stepInFlight != null || nested) {
+            // The raw event, so that it is routed by the commit position when it runs
+            if (!isWaitingOrInFlight(event, isDaemonStep)) {
+                deferredSteps.add(event);
+            }
+            return Optional.empty();
+        }
+        @SuppressWarnings("unchecked")
+        MuSigDaemonStep<Event> handler = (MuSigDaemonStep<Event>) (MuSigDaemonStep<?>)
+                newEventHandlerFromClass((Class<? extends EventHandler<Event>>) handlerClass.get());
+        try {
+            handler.prepare(routedEvent);
+        } catch (RuntimeException e) {
+            // The failure policy decides on failed checks as on any failed handler
+            applyEvent(routedEvent, failedEvent -> {
+                throw e;
+            });
+            return Optional.empty();
+        }
+        PreparedStep step = new PreparedStep(event, routedEvent, handler, trade.getTradeState(), Thread.currentThread());
+        stepInFlight = step;
+        return Optional.of(step);
+    }
+
+    // Under the monitor. A daemon step changes the state, so a second one of its type which waits for it would run
+    // from the new state and be dropped. Keeping one per type, as the event queue of Fsm does, bounds the steps which
+    // copies of a peer message with other message IDs can defer. The steps of MuSigDaemonCallUnderMonitor handlers keep
+    // their own equality.
+    private boolean isWaitingOrInFlight(Event event, boolean isDaemonStep) {
+        if (!isDaemonStep) {
+            return stepInFlight != null && stepInFlight.event().equals(event);
+        }
+        Class<? extends Event> type = event.getClass();
+        return (stepInFlight != null && stepInFlight.event().getClass() == type)
+                || deferredSteps.stream().anyMatch(deferred -> deferred.getClass() == type);
+    }
+
+    @VisibleForTesting
+    synchronized int countDeferredSteps() {
+        return deferredSteps.size();
+    }
+
+    // Without the monitor
+    private void runStep(PreparedStep step) {
+        boolean applied = false;
+        try {
+            // The later tasks of the trade, such as a peer's error report, run meanwhile on another worker
+            MuSigTradeTaskLanes.releaseCurrentLane();
+            step.handler().callDaemon(step.routedEvent(), new StepGuard(step));
+            synchronized (this) {
+                stepInFlight = null;
+                notifyAll();
+                if (isCurrent(step)) {
+                    applyEvent(step.routedEvent(), step.handler());
+                    applied = true;
+                }
+            }
+        } finally {
+            if (!applied) {
+                synchronized (this) {
+                    if (stepInFlight == step) {
+                        stepInFlight = null;
+                        notifyAll();
+                    }
+                }
+            }
+        }
+        if (!applied) {
+            MuSigTrade trade = getModel();
+            log.info("Trade {} left the state {} during the daemon calls of {}. We discard their result.",
+                    trade.getId(), step.state(), describe(step.event()));
+            // From the new state the event may have another transition, wait in the queue, or be dropped
+            handle(step.event());
+        }
+    }
+
+    // Under the monitor
+    private void applyEvent(Event event, @Nullable EventHandler<? extends Event> handler) {
+        MuSigTradeState previousState = getModel().getTradeState();
+        preparedHandler = handler;
+        try {
+            super.handle(event);
+        } catch (FsmException fsmException) {
+            // We ignore the exception as we handle FsmExceptions in the base class as an error state.
+            // The client need to listen for that state for error handling.
+        } finally {
+            preparedHandler = null;
+        }
+        // Only the transition into the state fires its automatic step; continueTrade fires it for a restored trade
+        if (getModel().getTradeState() != previousState) {
+            fireAutomaticStep();
+        }
+    }
+
+    // Under the monitor. The state only moves forward, so a step which is not current never becomes current again.
+    private boolean isCurrent(PreparedStep step) {
+        return !retired && getModel().getTradeState() == step.state();
+    }
+
+    private static String describe(Event event) {
+        return event.getClass().getSimpleName();
     }
 
     private Event toEventOfCommitPosition(Event event) {
@@ -131,6 +341,7 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
             handleQueuedEvents();
             fireAutomaticStep();
         }
+        runDeferredSteps();
     }
 
     // The taker publishes in a step of its own after signing (ADR-0009 R1). A kept PublishDepositTxEvent waits in the
@@ -139,7 +350,9 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         MuSigTrade trade = getModel();
         if (trade.isTaker()
                 && trade.getTradeState() == MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX
-                && trade.getEventQueue().stream().noneMatch(PublishDepositTxEvent.class::isInstance)) {
+                && trade.getEventQueue().stream().noneMatch(PublishDepositTxEvent.class::isInstance)
+                && deferredSteps.stream().noneMatch(PublishDepositTxEvent.class::isInstance)
+                && (stepInFlight == null || !(stepInFlight.event() instanceof PublishDepositTxEvent))) {
             handle(new PublishDepositTxEvent());
         }
     }
@@ -219,5 +432,38 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
 
     public MuSigTrade getTrade() {
         return getModel();
+    }
+
+    private record PreparedStep(Event event,
+                                Event routedEvent,
+                                MuSigDaemonStep<Event> handler,
+                                MuSigTradeState state,
+                                Thread thread) {
+    }
+
+    private final class StepGuard implements MuSigStepGuard {
+        private final PreparedStep step;
+
+        private StepGuard(PreparedStep step) {
+            this.step = step;
+        }
+
+        @Override
+        public boolean runIfCurrent(Runnable action) {
+            synchronized (MuSigProtocol.this) {
+                if (!isCurrent(step)) {
+                    return false;
+                }
+                action.run();
+                return true;
+            }
+        }
+
+        @Override
+        public void runUnderMonitor(Runnable action) {
+            synchronized (MuSigProtocol.this) {
+                action.run();
+            }
+        }
     }
 }

@@ -22,6 +22,7 @@ import bisq.desktop.common.view.View;
 import bisq.desktop.common.view.ViewLifecycleObserver;
 import bisq.desktop.main.content.chat.message_container.ChatMessageContainerAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.MuSigCreateOfferAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.amount.MuSigCreateOfferAmountAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.price.MuSigCreateOfferPriceAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.direction_and_market.MuSigCreateOfferDirectionAndMarketAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.payment.MuSigCreateOfferPaymentAutomationBinder;
@@ -61,6 +62,7 @@ final class DesktopAutomationViewObserver implements ViewLifecycleObserver {
                 new MuSigOfferbookAutomationBinder(),
                 new MuSigCreateOfferAutomationBinder(),
                 new MuSigCreateOfferDirectionAndMarketAutomationBinder(),
+                new MuSigCreateOfferAmountAutomationBinder(),
                 new MuSigCreateOfferPriceAutomationBinder(),
                 new SplashAutomationBinder(),
                 new TacAutomationBinder(),

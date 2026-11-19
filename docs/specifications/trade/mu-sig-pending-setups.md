@@ -27,6 +27,10 @@ It applies to the maker of a MuSig trade.
    trade (see [take offer request validation](take-offer-request-validation.md)). It handles two requests which
    arrive at the same time one after the other, so two requests of one taker with different trade IDs cannot both
    pass rule 1. A request with a used trade ID is dropped before rule 1 and gets no report.
+4. A pending setup counts for rule 1 only for `SETUP_TTL` (24 h, [step failures](mu-sig/step-failures.md)) after the
+   maker admitted it, measured by the clock of the maker: the take offer date is chosen by the taker. The time of
+   admission is kept in memory only; a setup stored before the start of the trade service counts from that start.
+   An older pending setup does not end by this rule; it only no longer blocks a new request of its taker.
 
 ## Reasons
 
@@ -37,6 +41,10 @@ It applies to the maker of a MuSig trade.
 - Rule 2: a taker can take the same offer several times, so the limit is not one trade for an offer and a taker. It
   holds only as long as the earlier setup is pending.
 - Rule 3: without one step, two requests of one taker with different trade IDs could both pass rule 1.
+- Rule 4: a setup which waits for the taker has no end yet (first limitation). Without rule 4 a taker whose earlier
+  setup stalled could not take the offer again until the maker removed the trade, which the bound itself would have
+  caused. `SETUP_TTL` is the time after which a failed setup step ends the setup, so after it the pending setup is
+  unlikely to complete. A taker can so hold at most one pending setup per offer in each `SETUP_TTL`.
 
 ## Compatibility
 
@@ -49,7 +57,11 @@ It applies to the maker of a MuSig trade.
 ## Limitations
 
 - **A pending setup has no time limit.** A trade of the maker which stays in one of the two states blocks its offer
-  for its taker: the taker gets `SETUP_ALREADY_PENDING` for every new request for this offer.
+  for its taker for `SETUP_TTL` (rule 4): the taker gets `SETUP_ALREADY_PENDING` for every new request for this offer
+  in that time. The trade itself, and in the MuSig daemon the coins which `GetNonceShares` reserved for the half
+  deposit, stay until the trade is removed. So rule 1 limits a rate, not a total: one taker can leave one stalled
+  setup per offer in each `SETUP_TTL`, and each one keeps its coins reserved. Several offers or several user
+  profiles of the taker multiply it.
   - The trade stays in `INIT` when the trade service shuts down, or the node stops, after the maker stored the trade
     and before its protocol handled the request. After the restart nothing passes the request to the protocol again,
     and the maker drops a new delivery of the request, as its trade ID is used (rule 3). The stored trade is also in `INIT` when the node stops after the
@@ -62,11 +74,12 @@ It applies to the maker of a MuSig trade.
     of the open trades, because the list shows a trade only together with its channel. For a trade in the list, the
     desktop offers the closing only after the trade failed or was completed.
   - The maker can publish the offer again. The new offer has another ID, so the taker can take it.
-  - The setup time limit of [step failures](mu-sig/step-failures.md) (`SETUP_TTL`) applies only when a step of the
-    setup fails. A setup which waits for a message of the taker does not fail by it.
-  - What would remove it: a time limit for the two states which the maker measures, and at startup the removal or the
-    failure of a maker trade which is still in `INIT`.
-  - Who decides: the developers.
+  - The setup time limit of [step failures](mu-sig/step-failures.md) (`SETUP_TTL`) applies only to a setup with a
+    kept step (rule 5 there). A setup which waits for a message of the taker does not fail by it.
+  - What would remove it: a time limit for the two states which the maker measures and which ends the setup, and at
+    startup the removal or the failure of a maker trade which is still in `INIT`; in the daemon, the release of the
+    reserved coins of an ended setup.
+  - Who decides: the developers (BT-04, with ADR-0005 D7 and the coin release of the daemon).
 - **The rule limits the setups at the same time, not their number.** A taker can end its pending setup with a failure
   report, which fails the trade of the maker in any state, and then take the offer again. Each of these trades stays
   a stored, failed trade of the maker.

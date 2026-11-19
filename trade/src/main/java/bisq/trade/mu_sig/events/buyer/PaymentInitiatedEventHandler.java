@@ -22,6 +22,7 @@ import bisq.common.util.StringUtils;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeParty;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.grpc.PartialSignaturesMessage;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
@@ -29,7 +30,8 @@ import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
 import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import bisq.trade.protobuf.PartialSignaturesRequest;
 
-public class PaymentInitiatedEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, PaymentInitiatedEvent> {
+public class PaymentInitiatedEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, PaymentInitiatedEvent>
+        implements MuSigDaemonStep<PaymentInitiatedEvent> {
     private PartialSignaturesMessage myPartialSignaturesMessage;
 
     public PaymentInitiatedEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {

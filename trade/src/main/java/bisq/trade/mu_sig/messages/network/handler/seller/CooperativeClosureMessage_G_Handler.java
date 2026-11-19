@@ -22,6 +22,7 @@ import bisq.common.proto.UnresolvableProtobufException;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeParty;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeMessageHandler;
 import bisq.trade.mu_sig.messages.grpc.CloseTradeResponse;
 import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
@@ -31,7 +32,8 @@ import com.google.protobuf.ByteString;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
-public final class CooperativeClosureMessage_G_Handler extends MuSigTradeMessageHandler<MuSigTrade, CooperativeClosureMessage_G> {
+public final class CooperativeClosureMessage_G_Handler extends MuSigTradeMessageHandler<MuSigTrade, CooperativeClosureMessage_G>
+        implements MuSigDaemonStep<CooperativeClosureMessage_G> {
     private ByteArray peersOutputPrvKeyShare;
     private CloseTradeResponse myCloseTradeResponse;
 

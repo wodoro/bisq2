@@ -429,6 +429,8 @@ public class MuSigTakeOfferReviewController implements Controller {
                 case NO_BURNINGMAN_SNAPSHOT -> "muSig.offer.taker.noBurningmanSnapshot.warning";
                 case TRADE_AMOUNTS_NOT_SUPPORTED -> "muSig.offer.taker.tradeAmountsNotSupported.warning";
                 case PROTOCOL_VERSION_NOT_SUPPORTED -> "muSig.offer.taker.protocolVersionNotSupported.warning";
+                // isAffordable refused a syncing wallet already, so the wallet closed or reopened since then
+                case WALLET_NOT_SYNCED -> "muSig.offer.taker.wallet.notReady.warning";
             };
             UIThread.run(() -> new Popup().warning(Res.get(key)).show());
         } catch (RuntimeException e) {
@@ -474,7 +476,7 @@ public class MuSigTakeOfferReviewController implements Controller {
         BalanceBreakdown balance = wallet.getBalanceBreakdown().get();
         MuSigTakerFunding.Check check = MuSigTakerFunding.check(wallet.getState().get() == WalletService.State.OPEN,
                 Optional.ofNullable(balance).map(BalanceBreakdown::getSpendable),
-                Boolean.TRUE.equals(wallet.getWalletSyncing().get()),
+                !Boolean.TRUE.equals(wallet.getWalletSynced().get()),
                 muSigOffer,
                 btcSideAmount);
         switch (check.refusal()) {

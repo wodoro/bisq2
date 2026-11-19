@@ -89,6 +89,13 @@ public class MockWalletService extends WalletService {
         return CompletableFuture.completedFuture(new RestoreResult(false));
     }
 
+    // The mock has no chain to scan
+    @Override
+    protected synchronized void applyState(State newState) {
+        super.applyState(newState);
+        walletSynced.set(newState == State.OPEN);
+    }
+
     @Override
     public void markSeedBackupVerified() {
         seedBackupVerified.set(true);

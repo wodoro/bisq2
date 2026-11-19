@@ -598,6 +598,147 @@ class WalletServiceGrpcTest {
         assertFalse(walletService.getWalletSyncing().get());
     }
 
+    // BI-24: the trades wait for a report that the wallet completed its sync, and an unknown value is no such report
+    @Test
+    void aFailedReportKeepsTheWalletNotSynced() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.ready = false;
+        walletService.refreshState().get();
+        assertFalse(walletService.getWalletSynced().get());
+
+        daemon.failure = Status.UNAVAILABLE;
+        walletService.refreshState().get();
+
+        assertFalse(walletService.getWalletSynced().get());
+    }
+
+    // BI-24: a failed call is an unknown value, also after a report of the completed sync, for example while musigd
+    // restarts and may have lost its wallet (wallet-state.md rule 9)
+    @Test
+    void aFailedReportMakesASyncedWalletNotSynced() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.ready = true;
+        walletService.refreshState().get();
+        assertTrue(walletService.getWalletSynced().get());
+
+        daemon.failure = Status.UNAVAILABLE;
+        walletService.refreshState().get();
+
+        assertFalse(walletService.getWalletSynced().get());
+    }
+
+    @Test
+    void aReportOfTheCompletedSyncMarksTheOpenWalletSynced() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.ready = true;
+
+        walletService.refreshState().get();
+
+        assertEquals(WalletService.State.OPEN, walletService.getState().get());
+        assertTrue(walletService.getWalletSynced().get());
+    }
+
+    // The open asks for the report itself, so a synced wallet does not wait for the next poll
+    @Test
+    void theOpenOfAWalletAsksWhetherItIsSynced() throws Exception {
+        daemon.reportsWalletDirectory = true;
+        daemon.walletOnDisk = false;
+        daemon.walletOpen = false;
+        walletService.initialize().get();
+        assertEquals(WalletService.State.NOT_SET_UP, walletService.getState().get());
+        assertFalse(walletService.getWalletSynced().get());
+
+        walletService.openOrCreateWallet("Wallet-Pa55!").get();
+
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (!walletService.getWalletSynced().get() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertEquals(WalletService.State.OPEN, walletService.getState().get());
+        assertTrue(walletService.getWalletSynced().get());
+    }
+
+    // The state can still be OPEN and synced from a wallet which the daemon lost at a restart. The restored wallet
+    // starts to scan, so it is not synced until the daemon says so.
+    @Test
+    void aRestoredWalletIsNotSyncedUntilTheDaemonReportsIt() throws Exception {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.ready = true;
+        walletService.refreshState().get();
+        assertTrue(walletService.getWalletSynced().get());
+        daemon.walletOpen = false;
+        daemon.ready = false;
+        daemon.holdWalletReadyReply = true;
+
+        walletService.restoreWallet(Collections.nCopies(12, "zoo"), "Wallet-Pa55!").get();
+
+        assertEquals(WalletService.State.OPEN, walletService.getState().get());
+        assertFalse(walletService.getWalletSynced().get());
+        awaitHeldWalletReadyReply();
+        daemon.heldWalletReadyReply.onNext(IsWalletReadyResponse.newBuilder().setOpen(true).setReady(false).build());
+        daemon.heldWalletReadyReply.onCompleted();
+        // The answer is applied asynchronously; the syncing hint shows when it was
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (!walletService.getWalletSyncing().get() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertTrue(walletService.getWalletSyncing().get());
+        assertFalse(walletService.getWalletSynced().get());
+
+        // The end of the scan
+        daemon.holdWalletReadyReply = false;
+        daemon.ready = true;
+        walletService.refreshState().get();
+
+        assertTrue(walletService.getWalletSynced().get());
+        assertFalse(walletService.getWalletSyncing().get());
+    }
+
+    @Test
+    void aWalletWhichIsNoLongerOpenIsNotSynced() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.ready = true;
+        walletService.refreshState().get();
+        assertTrue(walletService.getWalletSynced().get());
+
+        daemon.walletOpen = false;
+        walletService.refreshState().get();
+
+        assertEquals(WalletService.State.LOCKED, walletService.getState().get());
+        assertFalse(walletService.getWalletSynced().get());
+    }
+
+    // An older daemon cannot report the sync, and the trades must not wait for it forever
+    @Test
+    void aWalletOfAnOlderDaemonCountsAsSynced() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = false;
+
+        walletService.refreshState().get();
+
+        assertTrue(walletService.getWalletSynced().get());
+    }
+
+    // Unknown must block: an older daemon which says that its wallet is not ready does not open the gate
+    @Test
+    void aWalletOfAnOlderDaemonWhichIsNotReadyIsNotSynced() throws ExecutionException, InterruptedException {
+        openWallet();
+        daemon.reportsWalletDirectory = false;
+        daemon.ready = true;
+        walletService.refreshState().get();
+        assertTrue(walletService.getWalletSynced().get());
+
+        daemon.ready = false;
+        walletService.refreshState().get();
+
+        assertFalse(walletService.getWalletSynced().get());
+    }
+
     // An older daemon does not report whether its wallet is open, so it is never shown as syncing
     @Test
     void aWalletOfAnOlderDaemonIsNotShownAsSyncing() throws ExecutionException, InterruptedException {

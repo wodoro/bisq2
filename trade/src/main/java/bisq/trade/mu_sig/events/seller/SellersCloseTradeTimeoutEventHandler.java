@@ -20,12 +20,14 @@ package bisq.trade.mu_sig.events.seller;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandler;
 import bisq.trade.mu_sig.messages.grpc.CloseTradeResponse;
 import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import bisq.trade.protobuf.CloseTradeRequest;
 
-public final class SellersCloseTradeTimeoutEventHandler extends MuSigTradeEventHandler<MuSigTrade, SellersCloseTradeTimeoutEvent> {
+public final class SellersCloseTradeTimeoutEventHandler extends MuSigTradeEventHandler<MuSigTrade, SellersCloseTradeTimeoutEvent>
+        implements MuSigDaemonStep<SellersCloseTradeTimeoutEvent> {
     private CloseTradeResponse myCloseTradeResponse;
 
     public SellersCloseTradeTimeoutEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {

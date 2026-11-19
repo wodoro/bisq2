@@ -21,6 +21,7 @@ import bisq.common.proto.UnresolvableProtobufException;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeParty;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeMessageHandler;
 import bisq.trade.mu_sig.messages.grpc.DepositPsbt;
 import bisq.trade.mu_sig.messages.grpc.PartialSignaturesMessage;
@@ -36,7 +37,8 @@ import lombok.extern.slf4j.Slf4j;
  * (PublishDepositTxEvent), so that a failed publish is retried without signing again (ADR-0009 R1).
  */
 @Slf4j
-public abstract class BaseSetupTradeMessage_D_Handler extends MuSigTradeMessageHandler<MuSigTrade, SetupTradeMessage_D> {
+public abstract class BaseSetupTradeMessage_D_Handler extends MuSigTradeMessageHandler<MuSigTrade, SetupTradeMessage_D>
+        implements MuSigDaemonStep<SetupTradeMessage_D> {
     protected PartialSignatures peersPartialSignatures;
     protected DepositPsbt peersDepositPsbt;
     protected DepositPsbt myDepositPsbt;
@@ -62,7 +64,7 @@ public abstract class BaseSetupTradeMessage_D_Handler extends MuSigTradeMessageH
                     .setPeersPartialSignatures(peersPartialSignaturesMessage.toProto(true))
                     .build();
             // The write-ahead marker is on disk before the daemon can sign (ADR-0009 R1, INV-0009-31)
-            tradeService.persistDepositSigningMarker(trade);
+            tradeService.persistDepositSigningMarker(trade, stepGuard());
             myDepositPsbt = DepositPsbt.fromProto(blockingStub.signDepositTx(depositTxSignatureRequest));
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);

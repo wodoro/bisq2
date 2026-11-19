@@ -125,7 +125,8 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
   types, so after the update the protocol can queue a copy of a message which it processed before, as before. An
   earlier version which loads a store of this version ignores the field.
 - A stored name of a class which a later version renames or moves matches no event. For such a type, the protocol can
-  then queue a copy of a processed message, as before.
+  then queue a copy of a processed message, as before. So a rename or move of an event class needs a migration of the
+  stored names of field 34 to keep rule 1 for the stored trades.
 - The rules change no network message.
 
 ## Known limitations
@@ -205,6 +206,15 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
     which are in progress is a decision of its own.
   - What would remove it: one rule for the messages of a trade peer which arrived before a ban, which applies to new
     and to queued messages.
+  - Who decides: the developers.
+- **Queued messages after a close.** Rule 8 removes the queued messages of a closed or final trade in memory. The
+  trade services write the store with the rate-limited write of "Not covered", which can drop the write of the close.
+  Until the next accepted write the last written store keeps the queued messages, which can contain the payment
+  account data of the trade peer. If the node stops in that time, they stay on disk until the next write. This is a
+  matter of privacy, not of funds.
+  - Why it remains: the unthrottled write at a final state of bisq2 PRs #4921 and #4931 was not merged (BT-13); MuSig
+    writes unthrottled only for the deposit signing marker.
+  - What would remove it: a completed write of the store when a trade reaches a final state or is closed.
   - Who decides: the developers.
 - **Queued event without a transition.** A later version can remove all transitions of a message type. A store of an
   earlier version can then hold a queued trade message of this type. The state machine treats an event without a

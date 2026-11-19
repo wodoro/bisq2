@@ -21,6 +21,7 @@ import bisq.trade.mu_sig.MuSigCommitPosition;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTradePersistenceException;
+import bisq.trade.mu_sig.MuSigWalletNotSyncedException;
 import bisq.trade.mu_sig.MusigdTestFailures;
 import bisq.trade.mu_sig.handler.MuSigStepRefusedException;
 import io.grpc.Status;
@@ -130,6 +131,14 @@ class MuSigStepFailurePolicyTest {
         // A fresh setup whose marker was taken back after the failed write runs the step again
         assertThat(MuSigStepFailurePolicy.decide(BEFORE_COMMIT_POINT, writeFailure, false)).isEqualTo(RETRY);
         assertThat(MuSigStepFailurePolicy.decide(BEFORE_COMMIT_POINT, writeFailure, true)).isEqualTo(FAIL);
+    }
+
+    // BI-24: a signing step held back for the wallet sync called nothing, so it runs again until its setup expires
+    @Test
+    void aSigningStepHeldForTheWalletSyncIsRetried() {
+        Exception held = new MuSigProtocolException(new MuSigWalletNotSyncedException("wallet syncs"));
+        assertThat(MuSigStepFailurePolicy.decide(BEFORE_COMMIT_POINT, held, false)).isEqualTo(RETRY);
+        assertThat(MuSigStepFailurePolicy.decide(BEFORE_COMMIT_POINT, held, true)).isEqualTo(FAIL);
     }
 
     @Test

@@ -157,7 +157,10 @@ public class MuSigCreateOfferAmountController implements Controller {
                 .map(monetary -> AmountFormatter.formatAmountWithCode(monetary, true));
         model.getShouldShowAmountLimitInfo().set(formattedLimit.isPresent());
         model.getLearnMoreVisible().set(formattedLimit.isPresent());
-        model.getShouldShowHowToBuildReputationButton().set(formattedLimit.isPresent());
+        // The limit of a buyer follows the account age, not the reputation (ADR-0008 D4), so the overlay offers
+        // neither the reputation button nor the reputation wiki page
+        model.getShouldShowHowToBuildReputationButton().set(false);
+        model.getShouldShowLinkToWiki().set(false);
         model.getAmountLimitInfo().set(formattedLimit
                 .map(formatted -> Res.get("muSig.offer.create.amount.limitInfo.buyer", formatted))
                 .orElse(""));
