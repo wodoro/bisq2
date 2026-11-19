@@ -447,27 +447,28 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         }
         String tradeId = message.getTradeId();
         Optional<MuSigProtocol> protocol;
-        try {
-            // The check, the validation and the creation of the trade are one step, because the maker can process two
-            // copies of a request at the same time. The check comes first: a rejection of a copy of a request which we
-            // have handled would fail the trade at the taker, for example when the offer was closed when it was taken
-            // (docs/specifications/trade/take-offer-request-validation.md).
-            synchronized (tradeCreationLock) {
-                // A request of a trade that exists is a resend or a replay at startup. It is dropped before the check
-                // of newTradesAllowed and before the validation, so that the peer's open trade never receives an
-                // error report.
-                if (isExistingTrade(tradeId)) {
-                    log.warn("Dropping a copy of the MuSig take offer request of an existing trade. tradeId={}",
-                            StringUtils.sanitizeForLog(tradeId));
-                    return;
-                }
-                // BT-08: a trade whose take offer request could not be handled now would stay in INIT. Nothing is
-                // created, and the taker gets no report: its take times out, and it can take again.
-                if (!canRunTaskNow()) {
-                    log.warn("Dropping a MuSig take offer request as the trade executor is busy or not running. "
-                            + "tradeId={}", StringUtils.sanitizeForLog(tradeId));
-                    return;
-                }
+        TradeProtocolException rejection = null;
+        // The check, the validation and the creation of the trade are one step, because the maker can process two
+        // copies of a request at the same time. The check comes first: a rejection of a copy of a request which we
+        // have handled would fail the trade at the taker, for example when the offer was closed when it was taken
+        // (docs/specifications/trade/take-offer-request-validation.md).
+        synchronized (tradeCreationLock) {
+            // A request of a trade that exists is a resend or a replay at startup. It is dropped before the check of
+            // newTradesAllowed and before the validation, so that the peer's open trade never receives an error
+            // report.
+            if (isExistingTrade(tradeId)) {
+                log.warn("Dropping a copy of the MuSig take offer request of an existing trade. tradeId={}",
+                        StringUtils.sanitizeForLog(tradeId));
+                return;
+            }
+            // BT-08: a trade whose take offer request could not be handled now would stay in INIT. Nothing is created,
+            // and the taker gets no report: its take times out, and it can take again.
+            if (!canRunTaskNow()) {
+                log.warn("Dropping a MuSig take offer request as the trade executor is busy or not running. tradeId={}",
+                        StringUtils.sanitizeForLog(tradeId));
+                return;
+            }
+            try {
                 // The request is validated before any trade is created or persisted; a rejected
                 // request must not leave a failed trade, a protocol entry or a contact-list entry.
                 ValidatedTakeOfferRequest validated = validateTakeOfferRequest(message);
@@ -477,23 +478,22 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                         tradeId,
                         message.getSender(),
                         message.getReceiver());
-            }
-        } catch (TradeProtocolException e) {
-            // The report goes over the network, so it is sent after the lock was released
-            log.warn("Dropping an invalid MuSig take offer request. tradeId={}", StringUtils.sanitizeForLog(tradeId));
-            reportTakeOfferRejection(networkService, identityService, message, e);
-            // The trade of the request gets no protocol, so nothing would pass its pending messages to a protocol
-            // (rule 7 of docs/specifications/trade/pending-trade-messages.md). The validation runs before the check for
-            // an existing trade, so the request can also be a copy of the request of a trade which has a protocol. The
-            // pending messages of that trade wait for its protocol. A copy which is accepted at the same time can
-            // register its protocol after the check. We do not prevent that: the taker gets our report and fails the
-            // trade from any state (limitation "Copies of a take offer request with different results" of that
-            // specification).
-            if (findProtocol(tradeId).isEmpty()) {
+            } catch (TradeProtocolException e) {
+                // The trade of a rejected request has no protocol, as the check above found none under this lock,
+                // and gets none. So nothing would pass its pending messages to a protocol (rule 7 of
+                // docs/specifications/trade/pending-trade-messages.md). They are dropped under the lock, so a later
+                // copy of the request is checked after the drop.
                 pendingTradeMessages.removeMessagesOfTrade(tradeId).forEach(pendingMessage ->
                         log.info("We drop the pending message of type {} of trade {}, whose request we rejected.",
                                 pendingMessage.getClass().getSimpleName(), StringUtils.sanitizeForLog(tradeId)));
+                rejection = e;
+                protocol = Optional.empty();
             }
+        }
+        if (rejection != null) {
+            // The report goes over the network, so it is sent after the lock was released
+            log.warn("Dropping an invalid MuSig take offer request. tradeId={}", StringUtils.sanitizeForLog(tradeId));
+            reportTakeOfferRejection(networkService, identityService, message, rejection);
             return;
         }
         protocol.ifPresent(muSigProtocol -> handleMuSigTradeMessage(message, muSigProtocol));
@@ -595,6 +595,14 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         synchronized (pendingMessagesLock) {
             protocol = findProtocol(tradeId);
             if (protocol.isEmpty()) {
+                if (isClosedTrade(tradeId)) {
+                    // A closed trade never gets a protocol again, so nothing would pass the message to one (rule 7 of
+                    // docs/specifications/trade/pending-trade-messages.md). A late message of a trade is normal, for
+                    // example one which the peer sent before it learned that the trade ended.
+                    log.info("We drop the message of type {} of the closed trade {}.",
+                            message.getClass().getSimpleName(), StringUtils.sanitizeForLog(tradeId));
+                    return;
+                }
                 pendingTradeMessages.add(message);
             }
         }
@@ -1535,6 +1543,12 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     // Also a closed trade: a late copy of its take offer request must not create a second trade with its ID
     private boolean isExistingTrade(String tradeId) {
         return findProtocol(tradeId).isPresent() || persistableStore.wasTradeIdUsed(tradeId);
+    }
+
+    // The store adds an open trade before its ID, so a used ID without an open trade is a closed trade, also while the
+    // maker creates a trade (MuSigTradeStore.addTrade). The order of the two reads matters.
+    private boolean isClosedTrade(String tradeId) {
+        return persistableStore.wasTradeIdUsed(tradeId) && persistableStore.findOpenTrade(tradeId).isEmpty();
     }
 
     @VisibleForTesting

@@ -50,9 +50,9 @@ which the protocol of the trade cannot process yet is a queued trade message (se
    Otherwise the message is a pending chat message (rule 4). When the node creates a trade, or loads it at startup, it
    processes the pending chat messages of that trade again.
 7. A node drops a trade message of a trade which it created and which is no longer open, for example a closed trade,
-   instead of keeping it as a pending message. When a maker rejects a take offer request whose trade has no protocol,
-   it drops the pending messages of that trade. MuSig keeps no closed trades yet: closing a MuSig trade removes it, so
-   the first part applies to Bisq Easy.
+   instead of keeping it as a pending message. When a maker rejects a take offer request, it drops the pending
+   messages of the trade of that request. The maker checks for an existing trade before it validates a request, so the
+   trade of a rejected request has no protocol. MuSig knows its closed trades by the trade IDs which its store keeps.
 
 ## Reasons
 
@@ -103,9 +103,13 @@ which the protocol of the trade cannot process yet is a queued trade message (se
   bound of rule 2 until they are pushed out or the node restarts. A late message of a trade is normal, for example a
   message which the peer sent before it learned that the trade ended. A message which becomes pending after the
   rejection of a request stays until the bound pushes it out, as the node keeps no list of rejected trade IDs.
-- Rule 7, no protocol: the condition matters for a maker which validates a request before it checks for an existing
-  trade, as the MuSig maker does. Such a maker can reject a copy of the request of an existing trade. The pending
-  messages of that trade wait for its protocol (rule 1).
+- Rule 7, existing trade: a copy of the request of an existing trade is dropped before its validation (see
+  [take offer request validation](take-offer-request-validation.md)), so it is never rejected and keeps the pending
+  messages of that trade, which wait for its protocol (rule 1). The MuSig maker drops the pending messages under the
+  lock of the trade creation, so a later copy of the request is checked after the drop.
+- Rule 7, closed MuSig trade: the MuSig store adds an open trade before its trade ID. So a used trade ID without an
+  open trade is a closed trade, also while the maker creates a trade, and a message of a trade in creation stays
+  pending (rule 1).
 - Rule 3: trade messages carry private data of the traders: the payment account data of the seller, the Bitcoin
   address of the buyer, a transaction ID, or a payment proof. Users share their log files with support. A log file
   must not reveal the trade data of a trade peer.
@@ -138,14 +142,15 @@ which the protocol of the trade cannot process yet is a queued trade message (se
   [Processed confidential messages](../network/processed-confidential-messages.md)). So copies which the maker handles
   at the same time differ in their content or message ID, and only the taker can send them. When the maker rejects
   one copy and accepts the other, it can drop the pending messages of the trade (rule 7) before or after the accepted
-  copy registers the protocol. The protocol then does not get these messages.
+  copy registers the protocol. The protocol then does not get these messages. The MuSig maker checks, validates and
+  drops under the lock of the trade creation, so there the drop always comes before the check of a later copy, and the
+  protocol of an accepted later copy misses only the messages which arrived before the drop.
   - Why it remains: the maker sends a report for the rejected copy. The protocol of every Bisq Easy and MuSig taker
     moves from any state to `FAILED_AT_PEER` when it receives a report. So the trade fails at the taker in every order
     of the steps, and the dropped messages could not let it complete. Coordinating only the drop with the creation of
     the protocol would not change that.
-  - What would remove it: the maker gives every copy of a request the same result. For example, it keeps a bounded
-    list of the trade IDs of rejected requests, and the MuSig maker checks for an existing trade before it validates a
-    request.
+  - What would remove it: the maker gives every copy of a request the same result, for example with a bounded list of
+    the trade IDs of rejected requests.
   - Who decides: the developers.
 
 ## Compatibility

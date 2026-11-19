@@ -113,13 +113,15 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
         };
     }
 
+    // The open trade is added before its ID, so that a used ID without an open trade means a closed trade
+    // (MuSigTradeService.isClosedTrade). A copy for a write between the two steps gets the ID from the open trades.
     void addTrade(MuSigTrade trade) {
         String tradeId = trade.getId();
-        synchronized (this) {
-            tradeIds.add(tradeId);
-        }
         if (!tradeById.containsKey(tradeId)) {
             tradeById.put(tradeId, trade);
+        }
+        synchronized (this) {
+            tradeIds.add(tradeId);
         }
     }
 

@@ -148,6 +148,10 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
   the trade.
   - Why it remains: an open trade could still continue and need the message. Removing it from an open trade needs a
     rule for that case. The write of the store and the state machine share no lock.
+  - MuSig: the MuSig trade service does not redact trade data yet (its redaction pass selects trades and changes
+    nothing). An open MuSig trade keeps its queued trade messages for as long as it is open, also after the date for
+    the redaction: its funds stay in the 2-of-2 output of the DepositTx until a close, and a queued message of the peer
+    can be the step which closes the trade. Proposed (needs maintainer ratification).
   - What would remove it: the redaction also removes the queued trade messages with payment account data of an open
     trade whose date for the redaction has passed, with a rule for a trade which continues later. For the write, a
     consistent copy of the state and the event queue (see "State and event queue of one write").

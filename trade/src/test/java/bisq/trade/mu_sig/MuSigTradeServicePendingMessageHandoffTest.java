@@ -827,13 +827,11 @@ class MuSigTradeServicePendingMessageHandoffTest {
                 .isTrue();
     }
 
-    // A rejected take offer request drops the pending messages of its trade only when the trade has no protocol
-    // (rule 7 of docs/specifications/trade/pending-trade-messages.md). The maker validates a request before it checks
-    // for an existing trade. So it can reject a copy of the request of an existing trade, for example because the offer
-    // was closed when it was taken. In the test, the message became pending before the protocol of the trade existed,
-    // and the protocol has not handled a message since.
+    // A copy of the take offer request of an existing trade is dropped before its validation, so it keeps the pending
+    // messages of that trade (rule 7 of docs/specifications/trade/pending-trade-messages.md). In the test, the message
+    // became pending before the protocol of the trade existed, and the protocol has not handled a message since.
     @Test
-    void rejectedCopyKeepsThePendingMessagesOfTheExistingTrade() throws Exception {
+    void droppedCopyKeepsThePendingMessagesOfTheExistingTrade() throws Exception {
         PaymentInitiatedMessage_E pendingMessage = paymentInitiatedMessage("pending-message");
         service.onMessage(pendingMessage);
         service.initialize().get(5, SECONDS);
@@ -853,9 +851,28 @@ class MuSigTradeServicePendingMessageHandoffTest {
             service.onMessage(copy);
         }
 
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
         assertThat(service.getPendingTradeMessages().getMessagesInArrivalOrder())
                 .as("the pending message waits for the protocol of its trade")
                 .containsExactly(pendingMessage);
+    }
+
+    // A closed trade never gets a protocol again, so its late message is dropped instead of kept as pending (rule 7 of
+    // docs/specifications/trade/pending-trade-messages.md). The store keeps the ID of the closed trade (BT-09).
+    @Test
+    void messageOfAClosedTradeIsDroppedInsteadOfKeptAsPending() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        service.closeTrade(trade);
+        assertThat(service.wasTradeIdUsed(trade.getId())).isTrue();
+
+        service.onMessage(paymentInitiatedMessage("late-message"));
+        awaitIdleExecutor();
+
+        assertThat(service.findProtocol(trade.getId())).isEmpty();
+        assertThat(service.getPendingTradeMessages().isEmpty())
+                .as("the node dropped the message of the closed trade")
+                .isTrue();
     }
 
     // The executor of the service has one thread and a queue, so it runs the tasks one after the other, in the order of
