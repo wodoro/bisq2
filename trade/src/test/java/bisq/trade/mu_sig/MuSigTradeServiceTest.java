@@ -114,6 +114,7 @@ import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -143,6 +144,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static java.util.concurrent.TimeUnit.MINUTES;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -1384,6 +1386,39 @@ class MuSigTradeServiceTest {
 
             assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
             assertThat(trade.daemonStatusAlertObservable().get()).isFalse();
+        }
+    }
+
+    // The open trade fixture of the desktop UI harness stores such a trade to show the fee alerts: a RETRY problem of
+    // a fee reason, the step of a real event and no queued event. The resume runs the kept step, which changes nothing
+    // with an empty event queue, so the problem and its alert stay (review WP-15c r2, test-engineer r2-3). The path
+    // up to MuSigProtocol.continueTrade does not depend on the role; the trades of this test are makers.
+    @ParameterizedTest
+    @CsvSource({
+            "true, TAKER_INITIALIZED_TRADE, MuSigTakeOfferEvent, FEE_ESTIMATE_STALE, false",
+            "true, DEPOSIT_TX_CONFIRMED, DepositTxConfirmedEvent, FEES_TOO_HIGH, true",
+            "false, SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE, DepositTxConfirmedEvent, FEES_TOO_HIGH, true"
+    })
+    void aRetryProblemOfAFeeReasonWithoutQueuedEventSurvivesTheResume(boolean isBuyer,
+                                                                      MuSigTradeState state,
+                                                                      String step,
+                                                                      MusigdReason reason,
+                                                                      boolean committed) throws Exception {
+        MuSigTrade trade = createMediatedTrade(isBuyer, state);
+        long now = System.currentTimeMillis();
+        if (committed) {
+            trade.markDepositSigningStarted(now - MINUTES.toMillis(55));
+        }
+        MuSigDaemonProblem problem = new MuSigDaemonProblem(step, reason, MusigdOutcome.NOT_APPLIED_RETRYABLE,
+                MuSigStepDecision.RETRY, 3, now - MINUTES.toMillis(2), now, Optional.empty());
+        trade.setDaemonProblem(problem);
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            fixture.initialize();
+
+            assertThat(trade.getTradeState()).isEqualTo(state);
+            assertThat(trade.getEventQueue()).isEmpty();
+            assertThat(trade.findDaemonProblem()).contains(problem);
+            assertThat(MuSigTradeAlert.find(trade)).contains(MuSigTradeAlert.valueOf(reason.name()));
         }
     }
 

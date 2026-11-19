@@ -34,6 +34,7 @@ import javafx.animation.FadeTransition;
 import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
@@ -248,5 +249,17 @@ public class TradeWizardView extends NavigationView<VBox, TradeWizardModel, Trad
                 label.setOpacity(1);
             }
         }
+    }
+
+    Node nextAction() {
+        return nextButton;
+    }
+
+    Node backAction() {
+        return backButton;
+    }
+
+    Node closeAction() {
+        return closeButton;
     }
 }

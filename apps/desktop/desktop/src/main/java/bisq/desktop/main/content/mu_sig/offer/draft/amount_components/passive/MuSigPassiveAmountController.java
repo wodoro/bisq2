@@ -18,8 +18,8 @@
 package bisq.desktop.main.content.mu_sig.offer.draft.amount_components.passive;
 
 import bisq.common.asset.Asset;
-import bisq.common.monetary.Fiat;
 import bisq.common.monetary.Monetary;
+import bisq.desktop.main.content.mu_sig.offer.draft.amount_components.MuSigAmountDisplayPrecision;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.AmountFormatter;
 import lombok.Getter;
@@ -52,8 +52,7 @@ public class MuSigPassiveAmountController implements bisq.desktop.common.view.Co
                 String code = amount.getCode();
                 model.getCode().set(code);
                 model.getUseBitcoinDisplay().set(Asset.isBtc(code));
-                // XMR has precision of 12, but we only show 8 decimal places
-                int precision = amount instanceof Fiat ? amount.getLowPrecision() : 8;
+                int precision = MuSigAmountDisplayPrecision.of(amount);
                 model.getFormattedAmount().set(AmountFormatter.formatAmount(amount, precision));
                 model.getTooltip().set(Res.get("muSig.offer.wizard.amount.display.tooltip.conversionInfo", model.getCode().get()));
             } else {

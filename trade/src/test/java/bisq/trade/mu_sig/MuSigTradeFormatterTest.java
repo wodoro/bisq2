@@ -111,7 +111,15 @@ class MuSigTradeFormatterTest {
     void formatPriceWithCodeForCryptoBtcMarket() {
         MuSigContract contract = createContract(createCryptoBtcMarket(), 12_345_000_000L, 100_000_000L);
 
-        assertEquals("81.0045 XMR/BTC", MuSigTradeFormatter.formatPriceWithCode(contract));
+        assertEquals("81.00445525 XMR/BTC", MuSigTradeFormatter.formatPriceWithCode(contract));
+    }
+
+    // 1 XMR for 0.002406 BTC: the 4 decimals of a BTC amount would show 0.0024 (#4440)
+    @Test
+    void formatPriceWithCodeKeepsTheDigitsOfAUsualXmrPrice() {
+        MuSigContract contract = createContract(createCryptoBtcMarket(), 1_000_000_000_000L, 240_600L);
+
+        assertEquals("0.00240600 XMR/BTC", MuSigTradeFormatter.formatPriceWithCode(contract));
     }
 
     private MuSigContract createContract(Market market, long baseSideAmount, long quoteSideAmount) {

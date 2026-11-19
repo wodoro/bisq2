@@ -24,6 +24,7 @@ import bisq.desktop.main.content.mu_sig.offer.draft.amount_components.MuSigAmoun
 import bisq.i18n.Res;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Pane;
 import javafx.scene.layout.VBox;
@@ -83,5 +84,10 @@ public class MuSigRangeAmountView extends View<VBox, MuSigRangeAmountModel, MuSi
     protected void onViewDetached() {
         layoutHelper.onViewDetached();
         inputModeToggle.setOnAction(null);
+    }
+
+    // Switches the input between the two currencies of the market
+    Node inputModeAction() {
+        return inputModeToggle;
     }
 }

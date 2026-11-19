@@ -57,5 +57,7 @@ class MuSigCreateOfferAmountAutomationBinderTest extends DesktopAutomationBinder
 
         assertScope(view.getRoot(), "mu-sig-create-offer-amount");
         assertId(view.learnMoreAction(), "learn-more");
+        assertId(view.fixedAmountAction(), "fixed-amount");
+        assertId(view.rangeAmountAction(), "range-amount");
     }
 }

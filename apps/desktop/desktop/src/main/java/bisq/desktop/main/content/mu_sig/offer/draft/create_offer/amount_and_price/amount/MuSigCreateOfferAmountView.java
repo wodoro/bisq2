@@ -26,6 +26,7 @@ import bisq.i18n.Res;
 import de.jensd.fx.fontawesome.AwesomeIcon;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
@@ -223,5 +224,13 @@ public class MuSigCreateOfferAmountView extends View<VBox, MuSigCreateOfferAmoun
 
     Hyperlink learnMoreAction() {
         return learnMore;
+    }
+
+    Node fixedAmountAction() {
+        return fixedAmountButton;
+    }
+
+    Node rangeAmountAction() {
+        return rangeAmountButton;
     }
 }

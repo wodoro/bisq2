@@ -19,18 +19,29 @@ package bisq.desktop_ui_harness_app;
 
 import bisq.desktop.common.view.TabViewAutomationBinder;
 import bisq.desktop.common.view.ViewTestSupport;
+import bisq.desktop.main.content.bisq_easy.onboarding.BisqEasyOnboardingAutomationBinder;
+import bisq.desktop.main.content.bisq_easy.trade_wizard.TradeWizardAutomationBinder;
+import bisq.desktop.main.content.bisq_easy.trade_wizard.direction_and_market.TradeWizardDirectionAndMarketAutomationBinder;
 import bisq.desktop.main.content.chat.message_container.ChatMessageContainerAutomationBinder;
 import bisq.desktop.main.content.mu_sig.MuSigController;
 import bisq.desktop.main.content.mu_sig.MuSigModel;
 import bisq.desktop.main.content.mu_sig.MuSigView;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.MuSigCreateOfferAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.amount.MuSigCreateOfferAmountAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.amount.container.fix.MuSigFixAmountAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.amount.container.range.MuSigRangeAmountAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.price.MuSigCreateOfferPriceAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.direction_and_market.MuSigCreateOfferDirectionAndMarketAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.payment.MuSigCreateOfferPaymentAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.MuSigTakeOfferAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.amount.container.fix.MuSigTakeOfferFixAmountAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.listing.MuSigOfferbookAutomationBinder;
 import bisq.desktop.main.content.trade_apps.overview.TradeOverviewAutomationBinder;
+import bisq.desktop.main.content.user.accounts.crypto_accounts.CryptoAssetAccountsAutomationBinder;
+import bisq.desktop.main.content.user.accounts.crypto_accounts.create.CreateCryptoAssetAccountAutomationBinder;
+import bisq.desktop.main.content.user.accounts.crypto_accounts.create.currency.CryptoAssetSelectionAutomationBinder;
+import bisq.desktop.main.content.user.accounts.crypto_accounts.create.data.form.MoneroFormAutomationBinder;
+import bisq.desktop.main.content.user.accounts.crypto_accounts.create.summary.CryptoAssetPaymentSummaryAutomationBinder;
 import bisq.desktop.main.content.user.accounts.fiat_accounts.FiatPaymentAccountsAutomationBinder;
 import bisq.desktop.main.content.user.accounts.fiat_accounts.create.CreatePaymentAccountAutomationBinder;
 import bisq.desktop.main.content.user.accounts.fiat_accounts.create.data.form.ZelleFormAutomationBinder;
@@ -91,14 +102,25 @@ class DesktopAutomationViewObserverRegistrationTest extends DesktopAutomationBin
                 .doesNotHaveDuplicates()
                 .containsExactlyInAnyOrder(
                         ChatMessageContainerAutomationBinder.class,
+                        CreateCryptoAssetAccountAutomationBinder.class,
                         CreatePaymentAccountAutomationBinder.class,
                         CreateProfileAutomationBinder.class,
+                        CryptoAssetAccountsAutomationBinder.class,
+                        CryptoAssetPaymentSummaryAutomationBinder.class,
+                        CryptoAssetSelectionAutomationBinder.class,
                         FiatPaymentAccountsAutomationBinder.class,
                         LeftNavAutomationBinder.class,
+                        MoneroFormAutomationBinder.class,
                         MuSigCreateOfferAutomationBinder.class,
                         MuSigCreateOfferDirectionAndMarketAutomationBinder.class,
                         MuSigCreateOfferPaymentAutomationBinder.class,
+                        BisqEasyOnboardingAutomationBinder.class,
+                        TradeWizardAutomationBinder.class,
+                        TradeWizardDirectionAndMarketAutomationBinder.class,
                         MuSigCreateOfferAmountAutomationBinder.class,
+                        MuSigFixAmountAutomationBinder.class,
+                        MuSigRangeAmountAutomationBinder.class,
+                        MuSigTakeOfferFixAmountAutomationBinder.class,
                         MuSigCreateOfferPriceAutomationBinder.class,
                         MuSigOfferbookAutomationBinder.class,
                         MuSigTakeOfferAutomationBinder.class,

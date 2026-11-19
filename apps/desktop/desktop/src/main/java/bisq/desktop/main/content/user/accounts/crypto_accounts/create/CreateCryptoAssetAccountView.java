@@ -33,6 +33,7 @@ import javafx.animation.FadeTransition;
 import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
@@ -237,5 +238,21 @@ public class CreateCryptoAssetAccountView extends NavigationView<VBox, CreateCry
                 label.setOpacity(1);
             }
         }
+    }
+
+    Node nextAction() {
+        return nextButton;
+    }
+
+    Node backAction() {
+        return backButton;
+    }
+
+    Node closeAction() {
+        return closeButton;
+    }
+
+    Node createAccountAction() {
+        return createAccountButton;
     }
 }

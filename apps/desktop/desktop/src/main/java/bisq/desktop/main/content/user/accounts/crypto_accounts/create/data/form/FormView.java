@@ -25,6 +25,7 @@ import bisq.desktop.components.controls.Switch;
 import bisq.i18n.Res;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.control.TextInputControl;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
@@ -149,5 +150,9 @@ public abstract class FormView<M extends FormModel, C extends FormController<?, 
         isAutoConfSwitch.setOnAction(null);
 
         runValidationPin.unsubscribe();
+    }
+
+    TextInputControl addressInput() {
+        return address.getTextInputControl();
     }
 }

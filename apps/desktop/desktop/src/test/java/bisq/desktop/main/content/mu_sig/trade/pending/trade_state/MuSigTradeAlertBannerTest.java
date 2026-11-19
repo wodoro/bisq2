@@ -92,6 +92,33 @@ class MuSigTradeAlertBannerTest {
                 "mu-sig-trade-alert-banner-deposit-reorged");
     }
 
+    // The harness capture of WP-15c (macOS) showed the warning icon of the alert banner cut to an ellipsis next to a
+    // text of two lines: the box shrinks a child down to its minimum width, and the minimum width of a label is the
+    // width of the ellipsis, which is below the width of the icon. The test stage does not shrink the icon, so the
+    // invariant is checked on the minimum width of the icon of each banner.
+    @Test
+    void theWarningIconOfEachBannerIsNeverNarrowerThanItsGlyph() {
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigTradeStateModel model = new MuSigTradeStateModel();
+            MuSigTradeStateView view = new MuSigTradeStateView(model, mock(MuSigTradeStateController.class),
+                    new VBox(), new HBox());
+            Stage stage = ViewSnapshots.show(new StackPane(), "bisq-content-bg", 1100, 200);
+            ((StackPane) stage.getScene().getRoot()).getChildren().add(view.getRoot());
+            ViewSnapshots.layout(stage.getScene());
+
+            List<Labeled> icons = new ArrayList<>();
+            for (String bannerStyleClass : List.of("mu-sig-trade-alert-bg", "bisq-easy-trade-isInMediation-bg")) {
+                view.getRoot().lookupAll("." + bannerStyleClass).forEach(banner ->
+                        icons.add((Labeled) ((Parent) banner).getChildrenUnmodifiable().getFirst()));
+            }
+
+            // The trade alert, mediation and arbitration banners
+            assertThat(icons).hasSize(3).allSatisfy(icon ->
+                    assertThat(icon.minWidth(-1)).as("minimum width of the icon").isEqualTo(icon.prefWidth(-1)));
+            stage.hide();
+        });
+    }
+
     @Test
     void theBannerShowsThatTheWalletSyncs() {
         assertBannerShows(Res.get("muSig.trade.pending.walletSyncing"), "mu-sig-trade-wallet-syncing-banner");

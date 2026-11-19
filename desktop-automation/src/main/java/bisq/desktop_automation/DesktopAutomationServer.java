@@ -25,6 +25,8 @@ import com.sun.net.httpserver.HttpServer;
 import lombok.extern.slf4j.Slf4j;
 import javafx.application.Platform;
 import javafx.embed.swing.SwingFXUtils;
+import javafx.geometry.Bounds;
+import javafx.geometry.Point2D;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.ButtonBase;
@@ -502,21 +504,30 @@ public final class DesktopAutomationServer {
         if (node instanceof ButtonBase buttonBase) {
             // fire() triggers onAction; MOUSE_CLICKED covers views that use setOnMouseClicked instead
             buttonBase.fire();
-            buttonBase.fireEvent(createMouseEvent(MouseEvent.MOUSE_CLICKED, false));
+            buttonBase.fireEvent(createMouseEvent(MouseEvent.MOUSE_CLICKED, false, node));
             return true;
         }
         node.requestFocus();
-        node.fireEvent(createMouseEvent(MouseEvent.MOUSE_PRESSED, true));
-        node.fireEvent(createMouseEvent(MouseEvent.MOUSE_RELEASED, false));
-        node.fireEvent(createMouseEvent(MouseEvent.MOUSE_CLICKED, false));
+        node.fireEvent(createMouseEvent(MouseEvent.MOUSE_PRESSED, true, node));
+        node.fireEvent(createMouseEvent(MouseEvent.MOUSE_RELEASED, false, node));
+        node.fireEvent(createMouseEvent(MouseEvent.MOUSE_CLICKED, false, node));
         return true;
     }
 
+    // At the centre of the node, as a user clicks: controls such as a table cell act only on a press inside them
     private static MouseEvent createMouseEvent(javafx.event.EventType<MouseEvent> eventType,
-                                               boolean primaryButtonDown) {
+                                               boolean primaryButtonDown,
+                                               Node node) {
+        Bounds bounds = node.getLayoutBounds();
+        Point2D centre = new Point2D(bounds.getCenterX(), bounds.getCenterY());
+        Point2D sceneCentre = node.localToScene(centre);
+        Point2D screenCentre = node.localToScreen(centre);
+        if (screenCentre == null) {
+            screenCentre = sceneCentre;
+        }
         return new MouseEvent(eventType,
-                0, 0,
-                0, 0,
+                sceneCentre.getX(), sceneCentre.getY(),
+                screenCentre.getX(), screenCentre.getY(),
                 MouseButton.PRIMARY,
                 1,
                 false, false, false, false,

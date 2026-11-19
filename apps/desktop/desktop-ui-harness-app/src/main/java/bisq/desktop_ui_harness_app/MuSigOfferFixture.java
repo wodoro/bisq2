@@ -17,10 +17,14 @@
 
 package bisq.desktop_ui_harness_app;
 
+import bisq.account.payment_method.PaymentMethod;
+import bisq.account.payment_method.PaymentRail;
+import bisq.account.payment_method.crypto.CryptoPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.encoding.Hex;
 import bisq.common.market.Market;
+import bisq.common.market.MarketRepository;
 import bisq.common.network.Address;
 import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.util.StringUtils;
@@ -29,7 +33,9 @@ import bisq.desktop.components.cathash.CatHash;
 import bisq.network.identity.NetworkId;
 import bisq.network.p2p.services.data.storage.auth.DefaultAuthenticatedData;
 import bisq.offer.Direction;
+import bisq.offer.amount.spec.QuoteSideAmountSpec;
 import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
+import bisq.offer.amount.spec.QuoteSideRangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigOfferMessage;
 import bisq.offer.options.AccountOption;
@@ -69,13 +75,31 @@ final class MuSigOfferFixture {
     static final String MALFORMED_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.malformed";
     // Milliseconds after the offer at which the maker's profile arrives; 0 (default) sends the profile first
     static final String PROFILE_DELAY_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.profileDelayMs";
+    // USD (default) or XMR
+    static final String MARKET_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.market";
+    // true makes the amount a range, so that the take flow shows its amount step
+    static final String RANGE_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.range";
     static final long DEFAULT_USD_AMOUNT = 100;
     static final Market BTC_USD = new Market("BTC", "USD", "Bitcoin", "US Dollar");
+    // Bitcoin amounts of an XMR offer, a few hundred USD at a market price around 100,000 USD
+    static final long XMR_OFFER_SATS = 500_000;
+    static final long XMR_OFFER_MIN_SATS = 200_000;
+    static final long XMR_OFFER_MAX_SATS = 800_000;
     private static final int UNUSED_LOCAL_PORT = 9;
     private static final long FIAT_PRECISION_FACTOR = 10_000;
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    record Request(Direction makerDirection, long usdAmount, boolean malformed, long profileDelayMs) {
+    enum MarketChoice {
+        USD,
+        XMR
+    }
+
+    record Request(Direction makerDirection,
+                   long usdAmount,
+                   boolean malformed,
+                   long profileDelayMs,
+                   MarketChoice market,
+                   boolean range) {
     }
 
     private MuSigOfferFixture() {
@@ -113,18 +137,32 @@ final class MuSigOfferFixture {
         if (profileDelayMs < 0) {
             throw new IllegalStateException("Invalid system property: " + PROFILE_DELAY_PROPERTY);
         }
-        return Optional.of(new Request(makerDirection, amount, malformed, profileDelayMs));
+        String market = propertyReader.apply(MARKET_PROPERTY);
+        MarketChoice marketChoice;
+        try {
+            marketChoice = market == null || market.isBlank()
+                    ? MarketChoice.USD
+                    : MarketChoice.valueOf(market.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("Invalid system property: " + MARKET_PROPERTY + " (USD or XMR)", e);
+        }
+        boolean range = Boolean.parseBoolean(propertyReader.apply(RANGE_PROPERTY));
+        return Optional.of(new Request(makerDirection, amount, malformed, profileDelayMs, marketChoice, range));
     }
 
-    // A fixed USD amount at the market price, paid with Zelle: the only account a scenario can create today. The
+    // At the market price. USD: a USD amount paid with Zelle. XMR: a Bitcoin amount paid in XMR, as the create offer
+    // screen makes it (the amount of a crypto market is on its Bitcoin side, the quote side of XMR/BTC). The
     // AccountOption stands for an account of the maker which does not exist: its salted ID and hash are random.
     static MuSigOffer createOffer(NetworkId makerNetworkId, Request request) {
-        FiatPaymentMethod zelle = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE);
+        boolean isXmr = request.market() == MarketChoice.XMR;
+        PaymentMethod<? extends PaymentRail> paymentMethod = isXmr
+                ? new CryptoPaymentMethod("XMR")
+                : FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE);
         List<OfferOption> offerOptions = new ArrayList<>();
         if (!request.malformed()) {
-            offerOptions.add(new AccountOption(zelle,
+            offerOptions.add(new AccountOption(paymentMethod,
                     Hex.encode(randomHash()),
-                    Optional.of("US"),
+                    isXmr ? Optional.empty() : Optional.of("US"),
                     List.of(),
                     Optional.empty(),
                     List.of(),
@@ -135,12 +173,24 @@ final class MuSigOfferFixture {
         return new MuSigOffer(StringUtils.createUid(),
                 makerNetworkId,
                 request.makerDirection(),
-                BTC_USD,
-                new QuoteSideFixedAmountSpec(Math.multiplyExact(request.usdAmount(), FIAT_PRECISION_FACTOR)),
+                isXmr ? MarketRepository.getXmrBtcMarket() : BTC_USD,
+                createAmountSpec(request),
                 new MarketPriceSpec(),
-                List.of(zelle),
+                List.of(paymentMethod),
                 offerOptions,
                 MuSigProtocol.VERSION);
+    }
+
+    private static QuoteSideAmountSpec createAmountSpec(Request request) {
+        if (request.market() == MarketChoice.XMR) {
+            return request.range()
+                    ? new QuoteSideRangeAmountSpec(XMR_OFFER_MIN_SATS, XMR_OFFER_MAX_SATS)
+                    : new QuoteSideFixedAmountSpec(XMR_OFFER_SATS);
+        }
+        long usdAmount = Math.multiplyExact(request.usdAmount(), FIAT_PRECISION_FACTOR);
+        return request.range()
+                ? new QuoteSideRangeAmountSpec(usdAmount / 2, usdAmount)
+                : new QuoteSideFixedAmountSpec(usdAmount);
     }
 
     private static byte[] randomHash() {
@@ -176,9 +226,9 @@ final class MuSigOfferFixture {
         Runnable addOffer = () -> {
             serviceProvider.getOfferService().getMuSigOfferService().getMuSigOfferbookService()
                     .onAuthenticatedDataAdded(new DefaultAuthenticatedData(new MuSigOfferMessage(offer)));
-            log.info("Harness fixture: MuSig offer {} of maker {} ({} BTC, {} USD, malformed={}) arrived",
-                    offer.getShortId(), maker.getUserName(), request.makerDirection(), request.usdAmount(),
-                    request.malformed());
+            log.info("Harness fixture: MuSig offer {} of maker {} ({} BTC, market {}, {}, malformed={}) arrived",
+                    offer.getShortId(), maker.getUserName(), request.makerDirection(), offer.getMarket().getMarketCodes(),
+                    offer.getAmountSpec(), request.malformed());
         };
         addInOrder(request.profileDelayMs(), addProfile, addOffer,
                 CompletableFuture.delayedExecutor(request.profileDelayMs(), TimeUnit.MILLISECONDS));

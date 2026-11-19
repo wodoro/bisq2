@@ -31,10 +31,11 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 @Slf4j
 public class DesktopUiHarnessApp {
@@ -61,11 +62,14 @@ public class DesktopUiHarnessApp {
         // As DesktopApp.main, which hides the executable that the fixtures need
         System.setProperty("javafx.sg.warn", "false");
         // The executable reads the stores when it is created
-        MuSigClosedTradeFixture.fromProperties(System::getProperty).ifPresent(count ->
-                writeClosedTradesInDevModeOnly(args, count));
+        Optional<MuSigOpenTradeFixture.OpenTrade> openTrade = writeTradesInDevModeOnly(args, System::getProperty,
+                System.currentTimeMillis());
         HarnessDesktopExecutable executable = new HarnessDesktopExecutable(args);
         MuSigOfferFixture.fromProperties(System::getProperty).ifPresent(request ->
                 injectWhenInitialized(executable.applicationService(), request));
+        openTrade.ifPresent(trade -> runOnceWhenInitialized(executable.applicationService().getState(), () ->
+                MuSigOpenTradeFixture.openTradeChatOnceAProfileExists(
+                        executable.applicationService().getServiceProvider(), trade)));
 
         Stage stage = new DesktopUiHarnessStageLocator(config.stageTimeoutMs(), config.fxTimeoutMs()).awaitStage();
         // Popups are no views; they are bound when their window shows
@@ -81,21 +85,38 @@ public class DesktopUiHarnessApp {
                 () -> MuSigOfferFixture.inject(applicationService.getServiceProvider(), request)));
     }
 
-    // DevMode is set by the application service, which does not exist yet; the scenarios set the system property
-    private static void writeClosedTradesInDevModeOnly(String[] args, int count) {
-        if (!Boolean.parseBoolean(System.getProperty("application.devMode"))) {
-            log.warn("Harness fixture: closed MuSig trades need -Dapplication.devMode=true and are not written");
-            return;
+    // DevMode is set by the application service, which does not exist yet; the scenarios set the system property.
+    // The closed and the open trade fixture share the trade store file, which is written once.
+    // The open trade is returned only when the store holding it was written, so that no chat opens for a missing trade
+    static Optional<MuSigOpenTradeFixture.OpenTrade> writeTradesInDevModeOnly(String[] args,
+                                                                              Function<String, String> propertyReader,
+                                                                              long now) {
+        OptionalInt closedTradeCount = MuSigClosedTradeFixture.fromProperties(propertyReader);
+        Optional<MuSigOpenTradeFixture.Request> openTradeRequest = MuSigOpenTradeFixture.fromProperties(propertyReader);
+        if (closedTradeCount.isEmpty() && openTradeRequest.isEmpty()) {
+            return Optional.empty();
+        }
+        if (!Boolean.parseBoolean(propertyReader.apply("application.devMode"))) {
+            log.warn("Harness fixture: MuSig trades need -Dapplication.devMode=true and are not written");
+            return Optional.empty();
         }
         Optional<Path> appDataDir = MuSigClosedTradeFixture.findAppDataDir(args);
         if (appDataDir.isEmpty()) {
-            log.warn("Harness fixture: closed MuSig trades need --data-dir and are not written");
-            return;
+            log.warn("Harness fixture: MuSig trades need --data-dir and are not written");
+            return Optional.empty();
         }
         try {
-            MuSigClosedTradeFixture.writeStoreIfAbsent(appDataDir.get(), count, System.currentTimeMillis());
+            bisq.trade.protobuf.MuSigTradeStore.Builder store = bisq.trade.protobuf.MuSigTradeStore.newBuilder();
+            closedTradeCount.ifPresent(count -> store.mergeFrom(MuSigClosedTradeFixture.createStore(count, now)));
+            Optional<MuSigOpenTradeFixture.OpenTrade> openTrade = openTradeRequest
+                    .map(request -> MuSigOpenTradeFixture.create(request, now));
+            openTrade.ifPresent(trade -> MuSigOpenTradeFixture.addTo(store, trade));
+            return MuSigClosedTradeFixture.writeStoreIfAbsent(appDataDir.get(), store.build())
+                    ? openTrade
+                    : Optional.empty();
         } catch (IOException | RuntimeException e) {
-            log.error("Harness fixture: the closed MuSig trades could not be written", e);
+            log.error("Harness fixture: the MuSig trades could not be written", e);
+            return Optional.empty();
         }
     }
 
@@ -114,12 +135,7 @@ public class DesktopUiHarnessApp {
 
     // The observer runs at once with the current state, and the state can be set to APP_INITIALIZED again
     static void runOnceWhenInitialized(ReadOnlyObservable<State> applicationState, Runnable task) {
-        AtomicBoolean done = new AtomicBoolean();
-        applicationState.addObserver(state -> {
-            if (state == State.APP_INITIALIZED && done.compareAndSet(false, true)) {
-                task.run();
-            }
-        });
+        ObserveOnce.runOnceWhen(applicationState, state -> state == State.APP_INITIALIZED, state -> task.run());
     }
 
     private void onShutdown() {

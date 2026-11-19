@@ -74,6 +74,7 @@ import java.util.Map;
 @Slf4j
 public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, MuSigOfferbookController> {
     static final String TAKE_OFFER_BUTTON_STYLE_CLASS = "mu-sig-offerbook-offerlist-take-offer-button";
+    static final String FAVOURITE_LABEL_STYLE_CLASS = "favourite-label";
     private static final double HEADER_HEIGHT = 61;
     private static final double LIST_CELL_HEIGHT = 53;
     private static final double MARKET_LIST_WIDTH = 210;
@@ -501,7 +502,7 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
                         ? "star-yellow"
                         : "star-grey-hollow");
                 favouritesLabel.setGraphic(star);
-                favouritesLabel.getStyleClass().add("favourite-label");
+                favouritesLabel.getStyleClass().add(FAVOURITE_LABEL_STYLE_CLASS);
                 Tooltip.install(favouritesLabel, favouritesTooltip);
 
                 container.setAlignment(Pos.CENTER_LEFT);
@@ -1036,5 +1037,31 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
     // The take buttons live in recycled table cells; a harness finds them in this node by their style class
     Node offerTable() {
         return muSigOfferListView.getTableView();
+    }
+
+    SearchBox marketSearchBox() {
+        return marketsSearchBox;
+    }
+
+    DropdownMenu marketTypeMenu() {
+        return baseCurrencySelectionMenu;
+    }
+
+    // The content of the menu items, which shows in the popup of the market type menu
+    Node fiatMarketsAction() {
+        return fiatMarketsMenuItem.getContent();
+    }
+
+    Node otherMarketsAction() {
+        return otherMarketsMenuItem.getContent();
+    }
+
+    // The market rows live in recycled table cells; a harness finds them by the favourite star in the market cell
+    Node marketList() {
+        return marketListView;
+    }
+
+    Node favouritesList() {
+        return favouritesListView;
     }
 }

@@ -325,4 +325,12 @@ public class TradeWizardDirectionAndMarketView extends View<StackPane, TradeWiza
             return market.toString();
         }
     }
+
+    Node buyAction() {
+        return buyButton;
+    }
+
+    Node sellAction() {
+        return sellButton;
+    }
 }

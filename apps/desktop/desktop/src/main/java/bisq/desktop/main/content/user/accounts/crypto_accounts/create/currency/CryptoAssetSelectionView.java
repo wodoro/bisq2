@@ -37,6 +37,7 @@ import javafx.scene.Node;
 import javafx.scene.control.Label;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
+import javafx.scene.control.TextInputControl;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.VBox;
 import javafx.util.Callback;
@@ -281,5 +282,13 @@ public class CryptoAssetSelectionView extends View<VBox, CryptoAssetSelectionMod
                     pegCurrency + ", " +
                     country;
         }
+    }
+
+    TextInputControl searchInput() {
+        return richTableView.getSearchBox().getSearchField();
+    }
+
+    Node assetTable() {
+        return richTableView.getTableView();
     }
 }

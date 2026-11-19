@@ -1,0 +1,218 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package bisq.desktop_ui_harness_app;
+
+import bisq.account.accounts.fiat.ZelleAccountPayload;
+import bisq.common.mu_sig.MusigdOutcome;
+import bisq.common.mu_sig.MusigdReason;
+import bisq.common.observable.ReadOnlyObservable;
+import bisq.common.util.StringUtils;
+import bisq.contract.mu_sig.MuSigContract;
+import bisq.desktop.ServiceProvider;
+import bisq.identity.Identity;
+import bisq.network.identity.NetworkId;
+import bisq.security.keys.I2PKeyGeneration;
+import bisq.security.keys.KeyBundle;
+import bisq.security.keys.KeyGeneration;
+import bisq.security.keys.TorKeyGeneration;
+import bisq.trade.mu_sig.MuSigDaemonProblem;
+import bisq.trade.mu_sig.MuSigStepDecision;
+import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.events.MuSigTradeEvent;
+import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
+import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
+import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.user.identity.UserIdentity;
+import bisq.user.profile.UserProfile;
+import lombok.extern.slf4j.Slf4j;
+
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+
+/**
+ * Writes an open MuSig trade of a made-up peer into the trade store before the application reads its stores, and
+ * opens its trade chat once the user has a profile, so that a scenario can show the open trade screen without musigd
+ * and without a peer. Only the harness uses it, only in dev mode. The trade is the user's take of a fixed BTC/USD
+ * Zelle offer. The stored daemon problem of an alert has the decision RETRY and an empty event queue, so the resume at
+ * the start keeps it (MuSigTradeService.runKeptStep has no step to run).
+ * <p>
+ * The trade is for display only. musigd does not know it, so the fixture assumes that no musigd answers, as in the
+ * harness scenarios. A ready musigd would be asked for the status of a trade without an alert at the start and could
+ * fail it or raise an alert (MuSigTradeService.resumeTrade). The trade's own identity is made up as well and is not the
+ * identity of the user's profile, which opens the trade chat; a scenario must not send a trade message or a chat
+ * message of this trade.
+ */
+@Slf4j
+final class MuSigOpenTradeFixture {
+    static final String STAGE_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOpenTrade";
+    static final String PEER_ACCOUNT_DATA_PROPERTY = STAGE_PROPERTY + ".peerAccountData";
+    static final String ALERT_PROPERTY = STAGE_PROPERTY + ".alert";
+    static final long USD_AMOUNT = 500;
+
+    // The step of the trade which the screen shows, with the user's side
+    enum Stage {
+        // The buyer waits for the setup of the deposit transaction; the stage of a stale fee estimate
+        SETUP(true, MuSigTradeState.TAKER_INITIALIZED_TRADE, MuSigTakeOfferEvent.class),
+        // The deposit is confirmed and the buyer sends the payment
+        BUYER(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED, DepositTxConfirmedEvent.class),
+        // The buyer reported the payment and the seller confirms its receipt
+        SELLER(false, MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE, DepositTxConfirmedEvent.class);
+
+        final boolean isBuyer;
+        final MuSigTradeState state;
+        // The step of a stored daemon problem: the class name of a trade event which a kept step of this stage could
+        // carry. At SELLER the stage is reached by the buyer's payment message, not by this event. No step after the
+        // deposit confirmation reports a fee problem in this build, so an alert at BUYER or SELLER is synthetic; it
+        // shows the banner, not a reachable path.
+        final String keptStep;
+
+        Stage(boolean isBuyer, MuSigTradeState state, Class<? extends MuSigTradeEvent> keptStep) {
+            this.isBuyer = isBuyer;
+            this.state = state;
+            this.keptStep = keptStep.getSimpleName();
+        }
+    }
+
+    record Request(Stage stage, boolean hasPeerAccountData, Optional<MusigdReason> alertReason) {
+    }
+
+    // The stored trade and what the trade chat needs at runtime
+    record OpenTrade(String tradeId, bisq.trade.protobuf.Trade trade, UserProfile peerUserProfile) {
+    }
+
+    private MuSigOpenTradeFixture() {
+    }
+
+    static Optional<Request> fromProperties(Function<String, String> propertyReader) {
+        String stage = propertyReader.apply(STAGE_PROPERTY);
+        if (stage == null || stage.isBlank()) {
+            return Optional.empty();
+        }
+        Stage parsedStage;
+        try {
+            parsedStage = Stage.valueOf(stage.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("Invalid system property: " + STAGE_PROPERTY + " (SETUP, BUYER or SELLER)", e);
+        }
+        String peerAccountData = propertyReader.apply(PEER_ACCOUNT_DATA_PROPERTY);
+        boolean hasPeerAccountData = peerAccountData == null || peerAccountData.isBlank()
+                || Boolean.parseBoolean(peerAccountData.trim());
+        String alert = propertyReader.apply(ALERT_PROPERTY);
+        Optional<MusigdReason> alertReason;
+        if (alert == null || alert.isBlank()) {
+            alertReason = Optional.empty();
+        } else {
+            String name = alert.trim().toUpperCase(Locale.ROOT);
+            if (!name.equals(MusigdReason.FEE_ESTIMATE_STALE.name()) && !name.equals(MusigdReason.FEES_TOO_HIGH.name())) {
+                throw new IllegalStateException("Invalid system property: " + ALERT_PROPERTY
+                        + " (FEE_ESTIMATE_STALE or FEES_TOO_HIGH)");
+            }
+            alertReason = Optional.of(MusigdReason.valueOf(name));
+        }
+        return Optional.of(new Request(parsedStage, hasPeerAccountData, alertReason));
+    }
+
+    // The user took the peer's offer an hour ago. The peer's account data arrives with the deposit messages; without it
+    // the payment steps show their missing data text (deposit-confirmation.md rule 9).
+    static OpenTrade create(Request request, long now) {
+        Stage stage = request.stage();
+        NetworkId myNetworkId = MuSigOfferFixture.createMakerNetworkId();
+        NetworkId peerNetworkId = MuSigOfferFixture.createMakerNetworkId();
+        UserProfile peerUserProfile = MuSigClosedTradeFixture.createUserProfile("HarnessPeer", peerNetworkId);
+        long takeOfferDate = now - TimeUnit.HOURS.toMillis(1);
+        MuSigContract contract = MuSigClosedTradeFixture.createContract(peerNetworkId, myNetworkId, stage.isBuyer,
+                USD_AMOUNT, takeOfferDate);
+        Identity myIdentity = new Identity(StringUtils.createUid(),
+                myNetworkId,
+                new KeyBundle(StringUtils.createUid(),
+                        KeyGeneration.generateDefaultEcKeyPair(),
+                        TorKeyGeneration.generateKeyPair(),
+                        I2PKeyGeneration.generateKeyPair()));
+        MuSigTrade trade = new MuSigTrade(contract,
+                stage.isBuyer,
+                true,
+                myIdentity,
+                contract.getOffer(),
+                myNetworkId,
+                peerNetworkId);
+        // The taker's account is part of the trade from the take on (MuSigTradeService, take offer)
+        trade.getMyself().setAccountPayload(new ZelleAccountPayload(StringUtils.createUid(),
+                "Harness User",
+                "harness.user@example.com"));
+        if (request.hasPeerAccountData()) {
+            trade.getPeer().setAccountPayload(new ZelleAccountPayload(StringUtils.createUid(),
+                    "Harness Peer",
+                    "harness.peer@example.com"));
+        }
+        request.alertReason().ifPresent(reason -> trade.setDaemonProblem(new MuSigDaemonProblem(
+                stage.keptStep,
+                reason,
+                MusigdOutcome.NOT_APPLIED_RETRYABLE,
+                MuSigStepDecision.RETRY,
+                3,
+                now - TimeUnit.MINUTES.toMillis(2),
+                now,
+                Optional.empty())));
+
+        bisq.trade.protobuf.Trade proto = trade.toProto(false);
+        bisq.trade.protobuf.MuSigTrade.Builder muSigTrade = proto.getMuSigTrade().toBuilder();
+        // A trade past the setup has written the marker before it signed the deposit (ADR-0009 R1)
+        if (stage != Stage.SETUP) {
+            muSigTrade.setDepositSigningStartedDate(takeOfferDate + TimeUnit.MINUTES.toMillis(5));
+        }
+        bisq.trade.protobuf.Trade stored = proto.toBuilder()
+                .setState(stage.state.name())
+                .setMuSigTrade(muSigTrade)
+                .build();
+        return new OpenTrade(trade.getId(), stored, peerUserProfile);
+    }
+
+    static void addTo(bisq.trade.protobuf.MuSigTradeStore.Builder store, OpenTrade openTrade) {
+        store.putTradeById(openTrade.tradeId(), openTrade.trade())
+                .addTradeIds(openTrade.tradeId());
+    }
+
+    // The trade chat needs the user's identity, which a fresh profile has once the onboarding created it. The user of a
+    // trade has confirmed the trade rules; without them the open trades screen selects no trade. The channel service
+    // takes calls from any thread (the maker opens the channel from a network message handler), so the observer opens
+    // it on the thread which selected the identity. One channel is enough, so the observer is removed after it.
+    static void openTradeChatOnceAProfileExists(ServiceProvider serviceProvider, OpenTrade openTrade) {
+        ReadOnlyObservable<UserIdentity> selectedUserIdentity =
+                serviceProvider.getUserService().getUserIdentityService().getSelectedUserIdentityObservable();
+        ObserveOnce.runOnceWhen(selectedUserIdentity, Objects::nonNull,
+                userIdentity -> openTradeChat(serviceProvider, openTrade, userIdentity));
+    }
+
+    private static void openTradeChat(ServiceProvider serviceProvider, OpenTrade openTrade, UserIdentity userIdentity) {
+        try {
+            serviceProvider.getSettingsService().setMuSigTradeRulesConfirmed(true);
+            serviceProvider.getChatService().getMuSigOpenTradeChannelService().traderFindOrCreatesChannel(
+                    openTrade.tradeId(),
+                    userIdentity,
+                    openTrade.peerUserProfile(),
+                    Optional.empty(),
+                    Optional.empty());
+            log.info("Harness fixture: opened the trade chat of open MuSig trade {}", openTrade.tradeId());
+        } catch (RuntimeException e) {
+            log.error("Harness fixture: the trade chat of the open MuSig trade could not be opened", e);
+        }
+    }
+}

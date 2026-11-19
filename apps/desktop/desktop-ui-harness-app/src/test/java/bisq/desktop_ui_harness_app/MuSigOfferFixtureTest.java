@@ -17,11 +17,14 @@
 
 package bisq.desktop_ui_harness_app;
 
+import bisq.account.payment_method.crypto.CryptoPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.common.market.MarketRepository;
 import bisq.common.network.Address;
 import bisq.network.identity.NetworkId;
 import bisq.offer.Direction;
 import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
+import bisq.offer.amount.spec.QuoteSideRangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
@@ -50,6 +53,53 @@ class MuSigOfferFixtureTest {
         assertThat(request.usdAmount()).isEqualTo(MuSigOfferFixture.DEFAULT_USD_AMOUNT);
         assertThat(request.malformed()).isFalse();
         assertThat(request.profileDelayMs()).isZero();
+        assertThat(request.market()).isEqualTo(MuSigOfferFixture.MarketChoice.USD);
+        assertThat(request.range()).isFalse();
+    }
+
+    @Test
+    void theMarketAndARangeCanBeChosen() {
+        MuSigOfferFixture.Request request = MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.MARKET_PROPERTY, "xmr",
+                MuSigOfferFixture.RANGE_PROPERTY, "true")::get).orElseThrow();
+
+        assertThat(request.market()).isEqualTo(MuSigOfferFixture.MarketChoice.XMR);
+        assertThat(request.range()).isTrue();
+        assertThatThrownBy(() -> MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.MARKET_PROPERTY, "LTC")::get))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    // As an offer of the create offer screen: a crypto market has its amount on the Bitcoin side (the quote side of
+    // XMR/BTC), and the crypto asset is the payment method of the base side
+    @Test
+    void anXmrOfferIsABitcoinAmountPaidInXmr() {
+        MuSigOffer fixed = MuSigOfferFixture.createOffer(MuSigOfferFixture.createMakerNetworkId(),
+                new MuSigOfferFixture.Request(Direction.SELL, 100, false, 0, MuSigOfferFixture.MarketChoice.XMR, false));
+        MuSigOffer range = MuSigOfferFixture.createOffer(MuSigOfferFixture.createMakerNetworkId(),
+                new MuSigOfferFixture.Request(Direction.SELL, 100, false, 0, MuSigOfferFixture.MarketChoice.XMR, true));
+
+        assertThat(fixed.getMarket()).isEqualTo(MarketRepository.getXmrBtcMarket());
+        assertThat(fixed.getAmountSpec()).isEqualTo(new QuoteSideFixedAmountSpec(MuSigOfferFixture.XMR_OFFER_SATS));
+        assertThat(range.getAmountSpec()).isEqualTo(new QuoteSideRangeAmountSpec(MuSigOfferFixture.XMR_OFFER_MIN_SATS,
+                MuSigOfferFixture.XMR_OFFER_MAX_SATS));
+        assertThat(fixed.getBaseSidePaymentMethodSpecs())
+                .singleElement()
+                .satisfies(spec -> assertThat(spec.getPaymentMethod()).isEqualTo(new CryptoPaymentMethod("XMR")));
+        assertThat(fixed.getOfferOptions()).filteredOn(AccountOption.class::isInstance)
+                .singleElement()
+                .satisfies(option -> assertThat(((AccountOption) option).getPaymentMethod())
+                        .isEqualTo(new CryptoPaymentMethod("XMR")));
+    }
+
+    @Test
+    void aUsdRangeReachesFromHalfTheAmountToTheAmount() {
+        MuSigOffer offer = MuSigOfferFixture.createOffer(MuSigOfferFixture.createMakerNetworkId(),
+                new MuSigOfferFixture.Request(Direction.SELL, 100, false, 0, MuSigOfferFixture.MarketChoice.USD, true));
+
+        assertThat(offer.getAmountSpec()).isEqualTo(new QuoteSideRangeAmountSpec(500_000, 1_000_000));
     }
 
     @Test
@@ -83,7 +133,7 @@ class MuSigOfferFixtureTest {
         NetworkId maker = MuSigOfferFixture.createMakerNetworkId();
 
         MuSigOffer offer = MuSigOfferFixture.createOffer(maker,
-                new MuSigOfferFixture.Request(Direction.SELL, 100, false, 0));
+                new MuSigOfferFixture.Request(Direction.SELL, 100, false, 0, MuSigOfferFixture.MarketChoice.USD, false));
 
         assertThat(offer.getMakerNetworkId()).isEqualTo(maker);
         assertThat(offer.getDirection()).isEqualTo(Direction.SELL);

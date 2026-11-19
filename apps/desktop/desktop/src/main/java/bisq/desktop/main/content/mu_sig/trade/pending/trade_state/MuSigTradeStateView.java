@@ -63,8 +63,11 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         tradeDataHeader.getChildren().addAll(Spacer.fillHBox(), tradeDetailsButton);
         tradeDataHeaderBox = new VBox(tradeDataHeader, Layout.hLine());
 
+        // The banners shrink their children next to a text of several lines; a label's minimum width is the width of
+        // the ellipsis, so the icons keep their own width
         Label isInMediationIcon = Icons.getIcon(AwesomeIcon.WARNING_SIGN);
         isInMediationIcon.getStyleClass().add("bisq-easy-trade-isInMediation-headline");
+        isInMediationIcon.setMinWidth(Region.USE_PREF_SIZE);
 
         mediationBannerLabel = new Label();
         mediationBannerLabel.getStyleClass().add("bisq-easy-trade-isInMediation-headline");
@@ -106,6 +109,7 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
 
         Label isInArbitrationIcon = Icons.getIcon(AwesomeIcon.WARNING_SIGN);
         isInArbitrationIcon.getStyleClass().add("bisq-easy-trade-isInMediation-headline");
+        isInArbitrationIcon.setMinWidth(Region.USE_PREF_SIZE);
 
         arbitrationBannerLabel = new Label();
         arbitrationBannerLabel.getStyleClass().add("bisq-easy-trade-isInMediation-headline");
@@ -121,6 +125,7 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
 
         Label tradeAlertIcon = Icons.getIcon(AwesomeIcon.WARNING_SIGN);
         tradeAlertIcon.getStyleClass().add("mu-sig-trade-alert-headline");
+        tradeAlertIcon.setMinWidth(Region.USE_PREF_SIZE);
 
         tradeAlertLabel = new Label();
         tradeAlertLabel.getStyleClass().add("mu-sig-trade-alert-headline");

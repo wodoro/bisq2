@@ -17,12 +17,36 @@
 
 package bisq.desktop.main.content.mu_sig.offer.listing;
 
+import bisq.desktop.automation.DesktopAutomationMetadata;
 import bisq.desktop_ui_harness_app.DesktopAutomationBinderTestSupport;
+import javafx.application.Platform;
+import javafx.beans.property.ReadOnlyObjectWrapper;
+import javafx.collections.FXCollections;
+import javafx.collections.transformation.FilteredList;
+import javafx.scene.Parent;
+import javafx.scene.Scene;
 import javafx.scene.control.Button;
+import javafx.scene.control.Label;
+import javafx.scene.control.TableCell;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableView;
+import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
+import javafx.stage.Stage;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Stream;
+
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class MuSigOfferbookAutomationBinderTest extends DesktopAutomationBinderTestSupport {
     @Test
@@ -36,6 +60,152 @@ class MuSigOfferbookAutomationBinderTest extends DesktopAutomationBinderTestSupp
 
         assertScope(view.getRoot(), "mu-sig-offerbook");
         assertId(view.createOfferAction(), "create-offer");
+        assertId(view.marketSearchBox().lookup(".text-field"), "market-search");
+        assertId(view.marketTypeMenu(), "market-type");
+        assertId(view.fiatMarketsAction(), "fiat");
+        assertId(view.otherMarketsAction(), "other");
+    }
+
+    // The market list reuses its cells, so the selectors follow the market which a cell shows
+    @Test
+    void theMarketCellAndItsStarCarryTheMarketCode() {
+        MarketCell eur = marketCell("EUR");
+        MarketCell usd = marketCell("USD");
+        MarketCell spareUsd = marketCell("USD");
+        MarketCell empty = new MarketCell();
+        VBox table = new VBox(eur, usd, spareUsd, empty);
+
+        MuSigOfferbookAutomationBinder.tagMarketCells(table, "market-", "add-favourite-");
+
+        assertId(eur, "market-eur");
+        assertId(eur.star, "add-favourite-eur");
+        assertThat(eur.star.getStyle()).isEqualTo(MuSigOfferbookAutomationBinder.HARNESS_STAR_STYLE);
+        assertId(usd, "market-usd");
+        assertNoId(spareUsd);
+        assertNoId(spareUsd.star);
+        assertNoId(empty);
+
+        eur.show(item("XMR"));
+        MuSigOfferbookAutomationBinder.tagMarketCells(table, "favourite-", "remove-favourite-");
+
+        assertId(eur, "favourite-xmr");
+        assertId(eur.star, "remove-favourite-xmr");
+        assertId(usd, "favourite-usd");
+    }
+
+    // Live capture of WP-15c: after the search narrowed the market list to EUR, the reused cells which turned empty
+    // kept the ids of their former markets, and EUR had no selector
+    @Test
+    void theMarketSelectorsFollowTheMarketsOfAFilteredTable() throws Exception {
+        FilteredList<MuSigMarketItem> markets = new FilteredList<>(FXCollections.observableArrayList(
+                Stream.of("AFN", "ALL", "DZD", "AOA", "ARS", "AMD", "AWG", "AUD", "AZN", "BSD", "BHD", "BDT", "EUR")
+                        .map(MuSigOfferbookAutomationBinderTest::item)
+                        .toList()));
+        AtomicReference<TableView<MuSigMarketItem>> table = new AtomicReference<>();
+        onFxThread(() -> {
+            table.set(marketTable(markets));
+            Stage stage = new Stage();
+            stage.setScene(new Scene(table.get(), 300, 300));
+            stage.show();
+            MuSigOfferbookAutomationBinder.tagAfterEveryLayout(table.get(),
+                    t -> MuSigOfferbookAutomationBinder.tagMarketCells(t, "market-", "add-favourite-"));
+        });
+        awaitOnFxThread(() -> idsOfCells(table.get()).contains("market-afn"), "the cell of AFN is tagged");
+
+        onFxThread(() -> markets.setPredicate(item -> item.getRelevantMarketCode().equals("EUR")));
+
+        awaitOnFxThread(() -> idsOfCells(table.get()).equals(List.of("market-eur")), "only the cell of EUR is tagged");
+        onFxThread(() -> {
+            assertThat(idsOfCells(table.get())).containsExactly("market-eur");
+            assertThat(table.get().lookupAll("." + MuSigOfferbookView.FAVOURITE_LABEL_STYLE_CLASS).stream()
+                    .map(DesktopAutomationMetadata::getId)
+                    .flatMap(Optional::stream)
+                    .toList()).containsExactly("add-favourite-eur");
+            table.get().getScene().getWindow().hide();
+        });
+    }
+
+    private static TableView<MuSigMarketItem> marketTable(FilteredList<MuSigMarketItem> markets) {
+        TableView<MuSigMarketItem> table = new TableView<>(markets);
+        TableColumn<MuSigMarketItem, MuSigMarketItem> column = new TableColumn<>();
+        column.setCellValueFactory(features -> new ReadOnlyObjectWrapper<>(features.getValue()));
+        // As the market cell of the view, which shows its star only with a market
+        column.setCellFactory(c -> new TableCell<>() {
+            private final Label star = new Label();
+            private final HBox content = new HBox(new Label(), star);
+
+            {
+                star.getStyleClass().add(MuSigOfferbookView.FAVOURITE_LABEL_STYLE_CLASS);
+            }
+
+            @Override
+            protected void updateItem(MuSigMarketItem item, boolean empty) {
+                super.updateItem(item, empty);
+                setGraphic(item != null && !empty ? content : null);
+            }
+        });
+        table.getColumns().add(column);
+        return table;
+    }
+
+    private static List<String> idsOfCells(Parent table) {
+        return table.lookupAll(".table-cell").stream()
+                .map(DesktopAutomationMetadata::getId)
+                .flatMap(Optional::stream)
+                .toList();
+    }
+
+    private static void onFxThread(Runnable runnable) throws Exception {
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        Platform.runLater(() -> {
+            try {
+                runnable.run();
+                done.complete(null);
+            } catch (Throwable e) {
+                done.completeExceptionally(e);
+            }
+        });
+        done.get(10, TimeUnit.SECONDS);
+    }
+
+    // The table lays out its cells in a later pulse. A condition which never holds fails here, with its description,
+    // and not later at an assertion about something else.
+    private static void awaitOnFxThread(BooleanSupplier condition, String description) throws Exception {
+        long deadline = System.currentTimeMillis() + 5000;
+        AtomicBoolean met = new AtomicBoolean();
+        while (System.currentTimeMillis() < deadline) {
+            onFxThread(() -> met.set(condition.getAsBoolean()));
+            if (met.get()) {
+                return;
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("Not met within 5000 ms: " + description);
+    }
+
+    private static MarketCell marketCell(String code) {
+        MarketCell cell = new MarketCell();
+        cell.show(item(code));
+        return cell;
+    }
+
+    private static MuSigMarketItem item(String code) {
+        MuSigMarketItem item = mock(MuSigMarketItem.class);
+        when(item.getRelevantMarketCode()).thenReturn(code);
+        return item;
+    }
+
+    private static final class MarketCell extends TableCell<MuSigMarketItem, MuSigMarketItem> {
+        private final Label star = new Label();
+
+        private MarketCell() {
+            star.getStyleClass().add(MuSigOfferbookView.FAVOURITE_LABEL_STYLE_CLASS);
+            getChildren().add(star);
+        }
+
+        private void show(MuSigMarketItem item) {
+            updateItem(item, false);
+        }
     }
 
     // The offer table reuses its cells, so the selector follows the first visible take button

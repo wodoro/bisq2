@@ -17,6 +17,7 @@
 
 package bisq.desktop.main.content.mu_sig.trade.history;
 
+import bisq.common.monetary.PriceQuote;
 import bisq.common.observable.collection.ObservableSet;
 import bisq.desktop.DesktopModel;
 import bisq.desktop.components.table.BisqTableColumn;
@@ -25,18 +26,24 @@ import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.desktop.testutil.TableScrolling;
 import bisq.desktop.testutil.ViewSnapshots;
 import bisq.i18n.Res;
+import bisq.presentation.formatters.PriceFormatter;
 import bisq.trade.mu_sig.MuSigClosedTrade;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import javafx.scene.control.Labeled;
+import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
+import javafx.scene.text.Text;
 import javafx.stage.Stage;
+import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -130,6 +137,103 @@ class MuSigHistoryViewTest {
             assertThat(TableScrolling.isLastColumnHeaderInside(table)).as("cut before the scroll").isFalse();
             TableScrolling.scrollToTheRightEnd(table);
             assertThat(TableScrolling.isLastColumnHeaderInside(table)).isTrue();
+            stage.hide();
+            controller.onDeactivate();
+        });
+    }
+
+    // ui-r2-6: in a window of 1440 px the headers "PEER PROFILE", "TRADE AMOUNT" and "MY ROLE" were cut with an
+    // ellipsis and the table scrolled a few pixels sideways. With a full list the vertical scroll bar takes its width too.
+    @Test
+    void allHeadersAreShownInFullWithoutSideScrollingInAWindowOf1440Px() throws Exception {
+        ObservableSet<MuSigClosedTrade> closedTrades = new ObservableSet<>();
+        for (int i = 0; i < 12; i++) {
+            closedTrades.add(MuSigHistoryTestTrades.closedTrade("offer-" + i, MuSigTradeState.BUYER_CLOSED_TRADE,
+                    Optional.of(1_800_000_000_000L - i), "HarnessPeer"));
+        }
+        double contentWidth = 1440 - LeftNavView.EXPANDED_WIDTH;
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigHistoryController controller = new MuSigHistoryController(closedTrades);
+            controller.onActivate();
+            MuSigHistoryView view = controller.getView();
+            Stage stage = ViewSnapshots.show(view.getRoot(), "bisq-content-bg", contentWidth, 500);
+            ViewSnapshots.writeIfRequested(stage.getScene(), "mu-sig-trade-history-1440");
+
+            TableView<MuSigTradeHistoryListItem> table = view.getTableView().getTableView();
+            List<Labeled> headers = table.lookupAll(".column-header .label").stream()
+                    .filter(Labeled.class::isInstance)
+                    .map(Labeled.class::cast)
+                    .filter(label -> label.getText() != null && !label.getText().isEmpty())
+                    .toList();
+            assertThat(headers).hasSize(table.getColumns().size() - 1);
+            assertThat(headers).allSatisfy(header ->
+                    assertThat(ViewSnapshots.isShownInFull(header)).as("Header %s", header.getText()).isTrue());
+            assertThat(TableScrolling.findHorizontalScrollBar(table)).isEmpty();
+            // Outcome, direction, amounts, price, trade ID and role have short texts of known length
+            Set<String> userNames = Set.of("HarnessPeer", "me");
+            List<Labeled> cells = table.lookupAll(".table-row-cell .table-cell").stream()
+                    .filter(Labeled.class::isInstance)
+                    .map(Labeled.class::cast)
+                    .filter(cell -> cell.getText() != null && !cell.getText().isEmpty())
+                    .filter(cell -> !userNames.contains(cell.getText()))
+                    .toList();
+            assertThat(cells).isNotEmpty();
+            assertThat(cells).allSatisfy(cell ->
+                    assertThat(ViewSnapshots.isShownInFull(cell)).as("Cell %s", cell.getText()).isTrue());
+            stage.hide();
+            controller.onDeactivate();
+        });
+    }
+
+    // The cells of the price, the trade ID and the profiles have texts of other lengths in real trades than in the test
+    // trades: a price of six digits before the point, a price in BTC with eight decimals (both from the formatter of
+    // the price column), the widest short trade IDs and a user name of eleven characters. The widths are measured with
+    // the font of the test platform and the English headers; translated headers are longer and are not covered.
+    @Test
+    void thePriceTradeIdAndProfileColumnsFitTheirLongestUsualTexts() throws Exception {
+        ObservableSet<MuSigClosedTrade> closedTrades = new ObservableSet<>();
+        closedTrades.add(MuSigHistoryTestTrades.closedTrade("offer-1", MuSigTradeState.BUYER_CLOSED_TRADE,
+                Optional.of(1_800_000_000_000L), "alice"));
+        Map<String, List<String>> textsByColumn = Map.of(
+                Res.get("muSig.trade.history.table.price"), List.of(
+                        PriceFormatter.formatWithCode(PriceQuote.fromFiatPrice(100000, "USD")),
+                        PriceFormatter.formatWithCode(PriceQuote.fromAltCoinPrice(0.002406, "XMR"))),
+                Res.get("muSig.trade.history.table.tradeId"), "0123456789abcdef".chars()
+                        .mapToObj(c -> String.valueOf((char) c).repeat(8))
+                        .toList(),
+                Res.get("muSig.trade.history.table.peerProfile"), List.of("HarnessPeer"),
+                Res.get("muSig.trade.history.table.myProfile"), List.of("HarnessUser"));
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigHistoryController controller = new MuSigHistoryController(closedTrades);
+            controller.onActivate();
+            MuSigHistoryView view = controller.getView();
+            Stage stage = ViewSnapshots.show(view.getRoot(), "bisq-content-bg", 1440 - LeftNavView.EXPANDED_WIDTH, 500);
+
+            TableView<MuSigTradeHistoryListItem> table = view.getTableView().getTableView();
+            List<TableCell<?, ?>> cells = table.lookupAll(".table-row-cell .table-cell").stream()
+                    .filter(TableCell.class::isInstance)
+                    .<TableCell<?, ?>>map(node -> (TableCell<?, ?>) node)
+                    .filter(cell -> cell.getTableColumn() != null && !cell.isEmpty())
+                    .toList();
+            SoftAssertions softly = new SoftAssertions();
+            textsByColumn.forEach((title, texts) -> {
+                TableCell<?, ?> cell = cells.stream()
+                        .filter(c -> columnTitle(c.getTableColumn()).equals(title.toUpperCase(Locale.ROOT)))
+                        .findFirst()
+                        .orElseThrow();
+                Text measure = new Text();
+                measure.setFont(cell.getFont());
+                double insets = cell.snappedLeftInset() + cell.snappedRightInset();
+                texts.forEach(text -> {
+                    measure.setText(text);
+                    softly.assertThat(measure.getLayoutBounds().getWidth() + insets)
+                            .as("%s in %s", text, title)
+                            .isLessThanOrEqualTo(cell.getTableColumn().getMinWidth());
+                });
+            });
+            softly.assertAll();
             stage.hide();
             controller.onDeactivate();
         });

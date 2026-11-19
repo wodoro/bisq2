@@ -22,6 +22,7 @@ import bisq.desktop.automation.DesktopAutomationMetadata;
 import bisq.desktop.common.Transitions;
 import bisq.i18n.Res;
 import bisq.settings.SettingsService;
+import javafx.application.Platform;
 import javafx.embed.swing.JFXPanel;
 import javafx.scene.Node;
 import org.junit.jupiter.api.BeforeAll;
@@ -39,6 +40,8 @@ public abstract class DesktopAutomationBinderTestSupport {
     protected static void initJavaFxToolkit() {
         if (JAVA_FX_INITIALIZED.compareAndSet(false, true)) {
             new JFXPanel();
+            // Tests of one fork share the toolkit; a test which closes its window must not end it for the others
+            Platform.setImplicitExit(false);
             SettingsService settingsService = mock(SettingsService.class);
             when(settingsService.getUseAnimations()).thenReturn(new Observable<>(false));
             Transitions.setSettingsService(settingsService);

@@ -22,13 +22,19 @@ dependencies {
     // HarnessDesktopExecutable reaches the services, and MuSigOfferFixture builds an offer and its maker
     implementation("bisq:account")
     implementation("bisq:application")
+    // MuSigOpenTradeFixture opens the trade chat of the open trade
+    implementation("bisq:chat")
     implementation("bisq:common")
     // MuSigClosedTradeFixture builds the contracts of the closed trades
     implementation("bisq:contract")
+    // MuSigOpenTradeFixture builds the trade identity of the open trade
+    implementation("bisq:identity")
     implementation("bisq:java-se")
     implementation("bisq:offer")
     implementation("bisq:persistence")
     implementation("bisq:security")
+    // MuSigOpenTradeFixture marks the trade rules as confirmed, as for a user with an open trade
+    implementation("bisq:settings")
     implementation("bisq:trade")
     implementation("bisq:user")
     implementation("network:network")
@@ -36,9 +42,7 @@ dependencies {
     // MuSigClosedTradeFixture writes the store file as the persistence module does (a delimited Any)
     implementation(libs.protobuf.java)
 
-    testImplementation("bisq:chat")
     testImplementation("bisq:i18n")
-    testImplementation("bisq:settings")
 }
 
 tasks {

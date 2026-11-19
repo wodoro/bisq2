@@ -29,5 +29,7 @@ public final class MuSigCreateOfferAmountAutomationBinder extends AbstractDeskto
     public void bind(MuSigCreateOfferAmountView view) {
         scope(view.getRoot(), "mu-sig-create-offer-amount");
         id(view.learnMoreAction(), "learn-more");
+        id(view.fixedAmountAction(), "fixed-amount");
+        id(view.rangeAmountAction(), "range-amount");
     }
 }

@@ -55,7 +55,10 @@ public class PriceFormatter {
     private static DecimalFormatter.Format getDecimalFormat(PriceQuote priceQuote,
                                                             Locale locale,
                                                             boolean useLowPrecision) {
-        int precision = useLowPrecision ? priceQuote.getLowPrecision() : priceQuote.getPrecision();
+        // The low precision of BTC (4 decimals) would cut the significant digits of a price in BTC, such as 0.0024 for
+        // 0.00240612 XMR/BTC, and a parsed copy of that text would change the price
+        boolean isPriceInBitcoin = priceQuote.getMarket().isCrypto();
+        int precision = useLowPrecision && !isPriceInBitcoin ? priceQuote.getLowPrecision() : priceQuote.getPrecision();
         return DecimalFormatter.getDecimalFormat(locale, precision);
     }
 }

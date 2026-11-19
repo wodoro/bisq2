@@ -28,6 +28,7 @@ import de.jensd.fx.fontawesome.AwesomeIcon;
 import javafx.geometry.HPos;
 import javafx.geometry.Insets;
 import javafx.scene.Cursor;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.Tooltip;
@@ -181,5 +182,9 @@ public class BisqEasyOnboardingView extends View<GridPane, BisqEasyOnboardingMod
         watchVideoButton.setTooltip(new BisqTooltip(Res.get("bisqEasy.onboarding.watchVideo.tooltip")));
         GridPane.setMargin(watchVideoButton, new Insets(10, 0, 0, 0));
         gridPane.add(watchVideoButton, 1, 2);
+    }
+
+    Node startTradeWizardAction() {
+        return startTradingButton;
     }
 }

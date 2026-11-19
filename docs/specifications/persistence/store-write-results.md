@@ -47,5 +47,20 @@ not on disk. Before this rule a failed write did not count as unsaved, so a chan
 user changed nothing else in that store, for example a new payment account, was lost at the next
 start when a write failed once, for example because a sync tool locked the file.
 
+## Skipped writes of the settings
+
+The settings write a state which their rate limit skipped one rate period later (one second), also
+when the user changes nothing else. A change within that period is part of the same write. If a write
+still runs at the end of the period, the settings try again one period later. After the settings
+service has shut down, only the write at shutdown writes a skipped state.
+
+Reason: the settings are user data, and one user action often changes two settings at once. A market
+selection of the MuSig offerbook sets the selected market and the last market of its type. The rate
+limit skipped the second write, and before this rule only the next change or the write at shutdown
+wrote it. A kill, a crash or a forced quit skips the write at shutdown, so the last market or a new
+favourite was missing at the next start (#4408). A kill within the rate period still loses the last
+change; a write without rate limit for each change would close this gap at the cost of one write of
+the store for each change, for example for each step of a slider.
+
 These rules do not change the persisted format. They describe completion of a write, not a
 guarantee of durability against loss of power or storage hardware failure.

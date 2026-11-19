@@ -55,6 +55,7 @@ import bisq.user.banned.UserProfileBannedException;
 import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfileService;
 import bisq.user.reputation.ReputationService;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -111,6 +112,11 @@ public class MuSigOfferbookController implements Controller {
                         accountService),
                 makerId -> userProfileService.findUserProfile(makerId).isPresent(),
                 this::onListingChanged);
+    }
+
+    @VisibleForTesting
+    MuSigOfferbookModel getModel() {
+        return model;
     }
 
     @Override

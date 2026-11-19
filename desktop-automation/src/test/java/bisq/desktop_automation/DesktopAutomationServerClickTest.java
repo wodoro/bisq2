@@ -18,12 +18,18 @@
 package bisq.desktop_automation;
 
 import javafx.application.Platform;
+import javafx.beans.property.ReadOnlyStringWrapper;
+import javafx.collections.FXCollections;
 import javafx.embed.swing.JFXPanel;
 import javafx.scene.Group;
 import javafx.scene.Scene;
 import javafx.scene.control.PasswordField;
+import javafx.scene.control.TableCell;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableView;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.Pane;
+import javafx.stage.Stage;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -39,6 +45,8 @@ class DesktopAutomationServerClickTest {
     @BeforeAll
     static void initJavaFxToolkit() {
         new JFXPanel();
+        // The table test closes its window; the toolkit must outlive it for the other tests
+        Platform.setImplicitExit(false);
     }
 
     @Test
@@ -72,6 +80,61 @@ class DesktopAutomationServerClickTest {
         assertThat(pressedCounter.get()).isEqualTo(1);
         assertThat(releasedCounter.get()).isEqualTo(1);
         assertThat(clickedCounter.get()).isEqualTo(1);
+    }
+
+    // A table selects the row of a pressed cell only when the press lies inside the cell. The click of WP-15c on a
+    // market cell pressed at its top left corner, which the cell does not contain, and selected nothing.
+    @Test
+    void dispatchClickOnATableCellSelectsItsRow() throws Exception {
+        AtomicReference<String> selected = new AtomicReference<>();
+        AtomicReference<Throwable> fxFailure = new AtomicReference<>();
+        CountDownLatch shown = new CountDownLatch(1);
+        AtomicReference<TableView<String>> table = new AtomicReference<>();
+        AtomicReference<Stage> stage = new AtomicReference<>();
+        Platform.runLater(() -> {
+            try {
+                TableView<String> tableView = new TableView<>(FXCollections.observableArrayList("EUR", "CHF", "USD"));
+                TableColumn<String, String> column = new TableColumn<>();
+                column.setCellValueFactory(features -> new ReadOnlyStringWrapper(features.getValue()));
+                tableView.getColumns().add(column);
+                tableView.getSelectionModel().selectedItemProperty().addListener((o, oldItem, item) -> selected.set(item));
+                table.set(tableView);
+                stage.set(new Stage());
+                stage.get().setScene(new Scene(tableView, 200, 200));
+                stage.get().show();
+            } catch (Throwable throwable) {
+                fxFailure.set(throwable);
+            } finally {
+                shown.countDown();
+            }
+        });
+        assertThat(shown.await(5, TimeUnit.SECONDS)).isTrue();
+
+        // The table lays out its cells in a later pulse
+        AtomicReference<Boolean> clicked = new AtomicReference<>();
+        long deadline = System.currentTimeMillis() + 5000;
+        while (clicked.get() == null && System.currentTimeMillis() < deadline) {
+            CountDownLatch done = new CountDownLatch(1);
+            Platform.runLater(() -> {
+                try {
+                    table.get().lookupAll(".table-cell").stream()
+                            .filter(node -> node instanceof TableCell<?, ?> cell && "CHF".equals(cell.getItem()))
+                            .findFirst()
+                            .ifPresent(cell -> clicked.set(DesktopAutomationServer.dispatchClick(cell)));
+                } catch (Throwable throwable) {
+                    fxFailure.set(throwable);
+                } finally {
+                    done.countDown();
+                }
+            });
+            assertThat(done.await(5, TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(50);
+        }
+        Platform.runLater(() -> stage.get().hide());
+
+        assertThat(fxFailure.get()).isNull();
+        assertThat(clicked.get()).isTrue();
+        assertThat(selected.get()).isEqualTo("CHF");
     }
 
     @Test

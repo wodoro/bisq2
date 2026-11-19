@@ -23,6 +23,8 @@ import bisq.desktop.components.controls.MaterialTextField;
 import bisq.desktop.components.controls.Switch;
 import bisq.i18n.Res;
 import javafx.geometry.Insets;
+import javafx.scene.Node;
+import javafx.scene.control.TextInputControl;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
@@ -151,5 +153,18 @@ public class MoneroFormView extends FormView<MoneroFormModel, MoneroFormControll
         initialSubAddressIndex.textProperty().unbindBidirectional(model.getInitialSubAddressIndex());
 
         useSubAddressesSwitch.setOnAction(null);
+    }
+
+    // The main address and the private view key show only with subaddresses; else the address of the form shows
+    TextInputControl mainAddressInput() {
+        return mainAddress.getTextInputControl();
+    }
+
+    TextInputControl privateViewKeyInput() {
+        return privateViewKey.getTextInputControl();
+    }
+
+    Node useSubAddressesAction() {
+        return useSubAddressesSwitch;
     }
 }

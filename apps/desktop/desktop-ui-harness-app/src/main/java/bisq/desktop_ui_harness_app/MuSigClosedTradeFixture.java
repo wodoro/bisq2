@@ -105,6 +105,11 @@ final class MuSigClosedTradeFixture {
      * @return whether the store was written
      */
     static boolean writeStoreIfAbsent(Path appDataDir, int count, long now) throws IOException {
+        return writeStoreIfAbsent(appDataDir, createStore(count, now));
+    }
+
+    // Also used for the open trade fixture, which shares the store file
+    static boolean writeStoreIfAbsent(Path appDataDir, bisq.trade.protobuf.MuSigTradeStore store) throws IOException {
         Path storeFile = storeFile(appDataDir);
         if (Files.exists(storeFile)) {
             log.warn("Harness fixture: {} exists and is not replaced", storeFile);
@@ -112,9 +117,10 @@ final class MuSigClosedTradeFixture {
         }
         Files.createDirectories(storeFile.getParent());
         try (OutputStream outputStream = Files.newOutputStream(storeFile, StandardOpenOption.CREATE_NEW)) {
-            Any.pack(createStore(count, now)).writeDelimitedTo(outputStream);
+            Any.pack(store).writeDelimitedTo(outputStream);
         }
-        log.info("Harness fixture: wrote {} closed MuSig trades to {}", count, storeFile);
+        log.info("Harness fixture: wrote {} open and {} closed MuSig trades to {}", store.getTradeByIdCount(),
+                store.getClosedTradesCount(), storeFile);
         return true;
     }
 
@@ -153,14 +159,15 @@ final class MuSigClosedTradeFixture {
     }
 
     // The peer is the maker of a fixed USD amount offer at 100 000 USD/BTC, paid with Zelle; the user took it
-    private static MuSigContract createContract(NetworkId makerNetworkId,
+    static MuSigContract createContract(NetworkId makerNetworkId,
                                                 NetworkId takerNetworkId,
                                                 boolean isTakerBuyer,
                                                 long usdAmount,
                                                 long takeOfferDate) {
         Direction makerDirection = isTakerBuyer ? Direction.SELL : Direction.BUY;
         MuSigOffer offer = MuSigOfferFixture.createOffer(makerNetworkId,
-                new MuSigOfferFixture.Request(makerDirection, usdAmount, false, 0));
+                new MuSigOfferFixture.Request(makerDirection, usdAmount, false, 0,
+                        MuSigOfferFixture.MarketChoice.USD, false));
         long quoteSideAmount = Math.multiplyExact(usdAmount, FIAT_PRECISION_FACTOR);
         long baseSideAmount = usdAmount * SATS_PER_BTC / PRICE_USD;
         return new MuSigContract(takeOfferDate,
@@ -180,7 +187,7 @@ final class MuSigClosedTradeFixture {
     }
 
     // The proof of work is not checked for a profile of a stored closed trade
-    private static UserProfile createUserProfile(String nickName, NetworkId networkId) {
+    static UserProfile createUserProfile(String nickName, NetworkId networkId) {
         ProofOfWork proofOfWork = new ProofOfWork(networkId.getPubKey().getHash(), 0, null, 1.0, new byte[72], 0);
         return new UserProfile(1, nickName, proofOfWork, 0, networkId, "", "", "1.0.0");
     }

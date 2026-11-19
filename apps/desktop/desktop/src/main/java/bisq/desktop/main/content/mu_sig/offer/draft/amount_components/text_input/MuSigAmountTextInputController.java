@@ -17,10 +17,10 @@
 
 package bisq.desktop.main.content.mu_sig.offer.draft.amount_components.text_input;
 
-import bisq.common.monetary.Fiat;
 import bisq.common.monetary.Monetary;
 import bisq.common.validation.NumberValidation;
 import bisq.desktop.common.view.Controller;
+import bisq.desktop.main.content.mu_sig.offer.draft.amount_components.MuSigAmountDisplayPrecision;
 import bisq.presentation.formatters.AmountFormatter;
 import bisq.presentation.parser.AmountParser;
 import javafx.beans.property.ReadOnlyBooleanProperty;
@@ -212,8 +212,7 @@ public class MuSigAmountTextInputController implements Controller {
 
     private String formatAmount(Monetary amount) {
         if (amount != null) {
-            // XMR has precision of 12, but we only show 8 decimal places
-            int precision = amount instanceof Fiat ? amount.getLowPrecision() : 8;
+            int precision = MuSigAmountDisplayPrecision.of(amount);
             return AmountFormatter.formatAmount(amount, precision);
         } else {
             return "";

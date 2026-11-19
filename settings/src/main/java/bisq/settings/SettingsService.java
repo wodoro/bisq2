@@ -29,6 +29,7 @@ import bisq.common.observable.Observable;
 import bisq.common.observable.Pin;
 import bisq.common.observable.ReadOnlyObservable;
 import bisq.common.observable.collection.ObservableSet;
+import bisq.common.timer.Scheduler;
 import bisq.common.util.StringUtils;
 import bisq.i18n.Res;
 import bisq.network.p2p.node.network_load.NetworkLoad;
@@ -44,8 +45,10 @@ import javax.annotation.Nullable;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Slf4j
 public class SettingsService extends RateLimitedPersistenceClient<SettingsStore> implements Service {
@@ -78,7 +81,9 @@ public class SettingsService extends RateLimitedPersistenceClient<SettingsStore>
     private final FavouriteMarketsService favouriteMarketsService;
     @Getter
     private final Observable<Boolean> cookieChanged = new Observable<>(false);
-    private boolean isInitialized;
+    private volatile boolean isInitialized;
+    private final AtomicBoolean trailingWriteScheduled = new AtomicBoolean();
+    private volatile Optional<Scheduler> trailingWrite = Optional.empty();
 
     private final Set<Pin> pins = new HashSet<>();
 
@@ -152,6 +157,10 @@ public class SettingsService extends RateLimitedPersistenceClient<SettingsStore>
         pins.clear();
 
         isInitialized = false;
+        // A state which is not on disk yet is written by the shutdown hook of the persistence client
+        trailingWrite.ifPresent(Scheduler::stop);
+        trailingWrite = Optional.empty();
+        trailingWriteScheduled.set(false);
         return favouriteMarketsService.shutdown();
     }
 
@@ -159,9 +168,30 @@ public class SettingsService extends RateLimitedPersistenceClient<SettingsStore>
     public CompletableFuture<Boolean> persist() {
         // We don't want to call persist from the addObserver calls at initialize
         if (isInitialized) {
-            return super.persist();
+            CompletableFuture<Boolean> result = super.persist();
+            if (isDropped()) {
+                scheduleTrailingWrite();
+            }
+            return result;
         } else {
             return CompletableFuture.completedFuture(true);
+        }
+    }
+
+    // The rate limited client skips a write within the rate period of the last write, or while a write runs, and leaves
+    // the skipped state to the next write or to the shutdown hook, which a kill or a crash does not run. The settings are
+    // user data and one user action often changes two of them (a market selection sets the selected market and the last
+    // market of its type), so a skipped state is written one rate period later. A later change in that period is part of
+    // the same write. See docs/specifications/persistence/store-write-results.md.
+    private void scheduleTrailingWrite() {
+        if (trailingWriteScheduled.compareAndSet(false, true)) {
+            trailingWrite = Optional.of(Scheduler.run(() -> {
+                        trailingWriteScheduled.set(false);
+                        persist();
+                    })
+                    .host(this)
+                    .runnableName("trailingWrite")
+                    .after(getMaxWriteRateInMs()));
         }
     }
 
