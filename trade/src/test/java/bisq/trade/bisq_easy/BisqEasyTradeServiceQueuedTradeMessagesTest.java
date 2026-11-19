@@ -27,6 +27,7 @@ import bisq.common.util.StringUtils;
 import bisq.identity.Identity;
 import bisq.network.identity.NetworkId;
 import bisq.offer.bisq_easy.BisqEasyOffer;
+import bisq.trade.LockWaits;
 import bisq.trade.ServiceProvider;
 import bisq.trade.bisq_easy.protocol.BisqEasyClosedTrade;
 import bisq.trade.bisq_easy.protocol.BisqEasyProtocol;
@@ -200,7 +201,7 @@ class BisqEasyTradeServiceQueuedTradeMessagesTest {
         Thread endOfHalt = new Thread(() -> alerts.remove(haltOfTrading), "end-of-halt");
         synchronized (protocol) {
             endOfHalt.start();
-            awaitBlocked(endOfHalt);
+            LockWaits.awaitWaitingForLockOf(endOfHalt, Thread.currentThread());
             alerts.add(haltOfTrading);
         }
         endOfHalt.join(5_000);
@@ -208,16 +209,6 @@ class BisqEasyTradeServiceQueuedTradeMessagesTest {
         assertEquals(MAKER_SENT_TAKE_OFFER_RESPONSE__SELLER_SENT_ACCOUNT_DATA__SELLER_RECEIVED_BTC_ADDRESS,
                 storedTrade.getState());
         assertEquals(1, storedTrade.getEventQueue().size());
-    }
-
-    private static void awaitBlocked(Thread thread) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + 5_000;
-        while (thread.getState() != Thread.State.BLOCKED) {
-            if (System.currentTimeMillis() > deadline) {
-                throw new AssertionError("The step at the end of the halt did not wait for the protocol");
-            }
-            Thread.sleep(10);
-        }
     }
 
     // A closed trade has no protocol, so it can never apply its queued trade messages, and they can carry private data

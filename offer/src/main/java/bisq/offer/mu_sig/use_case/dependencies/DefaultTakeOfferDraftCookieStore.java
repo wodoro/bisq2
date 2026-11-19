@@ -52,8 +52,4 @@ public class DefaultTakeOfferDraftCookieStore implements TakeOfferDraftCookieSto
                 .asBoolean(CookieKey.MU_SIG_OTHER_MARKET_IS_DEFAULT_AMOUNT_INPUT_BTC)
                 .orElse(true);
     }
-
-    private String geMarketSubKey(Market market) {
-        return market.getMarketCodes();
-    }
 }

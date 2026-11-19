@@ -7,9 +7,8 @@ The taken `MuSigOffer` is the root input of the take-offer process. It fixes:
 * the market
 * the `offerDirection`
 * the price specification (fixed price, floating price with its percentage, or market
-  price; the create-offer specification currently lists only fixed and floating —
-  `MarketPriceSpec` exists in the domain and must be handled here regardless, so the
-  create spec needs a corresponding update)
+  price; the create-offer process stores a floating price of 0% as a market price, see
+  [`create-offer.md`](create-offer.md))
 * the amount specification (fixed amount or amount range)
 * the payment method specifications for both sides: the Bitcoin side carries a single
   Bitcoin main-chain specification (created by the offer itself), the other side carries
@@ -233,7 +232,11 @@ A current market price is required for every take process, regardless of the pri
 specification kind: fixed price offers need no market price for quote *resolution*, but
 the USD-defined limit conversions and the trade handoff require one. If no market price
 is available, the take process cannot proceed and an error state is surfaced instead of
-a partially initialized flow.
+a partially initialized flow. The reason of that rejection is a missing market price
+only when a needed price is missing: the BTC/USD price of the USD-defined limits can be
+missing while the price of the offer market exists. An offer whose amounts cannot be
+computed for another reason (an unknown amount specification, or an overflow at the
+resolved price) is rejected as an invalid offer.
 
 The resolved price quote is used to calculate the **passive amount** from the active
 amount and to convert USD-defined limits.

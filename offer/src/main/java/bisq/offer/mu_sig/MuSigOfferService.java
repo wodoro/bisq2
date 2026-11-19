@@ -21,6 +21,7 @@ import bisq.common.application.Service;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.timer.Scheduler;
 import bisq.common.util.CompletableFutureUtils;
+import bisq.common.util.ExceptionUtil;
 import bisq.identity.IdentityService;
 import bisq.network.NetworkService;
 import bisq.network.p2p.services.data.BroadcastResult;
@@ -134,7 +135,17 @@ public class MuSigOfferService implements Service {
     }
 
     public void republishMyOffers() {
-        myMuSigOffersService.getActivatedOffers().forEach(this::publishAndAddOffer);
+        // No caller sees the result of the periodic republish, so a failure is logged here. A publish can throw before
+        // it returns its future, for example for a stored fixed price which is not canonical; thenCompose turns that
+        // into a failed future, so that the other offers are still published
+        myMuSigOffersService.getActivatedOffers().forEach(offer -> CompletableFuture.completedFuture(offer)
+                .thenCompose(this::publishAndAddOffer)
+                .whenComplete((result, throwable) -> {
+                    if (throwable != null) {
+                        log.warn("Republishing my MuSig offer failed. offerId={}, error={}",
+                                offer.getId(), ExceptionUtil.getRootCauseMessage(throwable));
+                    }
+                }));
     }
 
     /**

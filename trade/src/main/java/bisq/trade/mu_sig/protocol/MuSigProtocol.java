@@ -333,16 +333,16 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         return event;
     }
 
-    /**
-     * Runs the queued events and the step which the protocol fires itself. The trade service calls it for a retry, and
-     * after it restored the trade, as the automatic step is not stored.
-     */
-    public void continueTrade() {
+    // For tests which run the protocol without trade restrictions. A caller in production passes them, so that a halt
+    // is checked under the monitor
+    @VisibleForTesting
+    void continueTrade() {
         continueTrade(() -> false);
     }
 
     /**
-     * As {@link #continueTrade()}, but the trade service passes its trade restrictions. They are checked under the
+     * Runs the queued events and the step which the protocol fires itself. The trade service calls it for a retry, and
+     * after it restored the trade, as the automatic step is not stored. The trade restrictions are checked under the
      * monitor, right before the queued events run: a halt which began after the caller checked keeps them in the event
      * queue, and the end of that halt resumes the trade (rule 4 of docs/specifications/trade/queued-trade-messages.md).
      */

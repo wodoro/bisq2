@@ -86,6 +86,12 @@ The user can define the offer price using either:
 * a **floating price** (percentage based on market price), or
 * a **fixed price**
 
+The offer stores the price as one of three price specifications (`PriceSelection.createAndGetPriceSpec`):
+
+* a fixed price as `FixPriceSpec`,
+* a floating price of 0% as `MarketPriceSpec` (the current market price),
+* any other floating price as `FloatPriceSpec` with its percentage.
+
 Input can be done via:
 
 * text input

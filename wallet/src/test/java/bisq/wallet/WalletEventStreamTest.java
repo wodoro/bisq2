@@ -29,7 +29,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class WalletEventStreamTest {
@@ -37,11 +42,12 @@ class WalletEventStreamTest {
     private final List<Integer> cancelledStreams = new ArrayList<>();
     private final FakeTimer timer = new FakeTimer();
     private final List<WalletEvent> received = new ArrayList<>();
+    private final AtomicInteger lostStreams = new AtomicInteger();
     private final WalletEventStream stream = new WalletEventStream(listener -> {
         int index = listeners.size();
         listeners.add(listener);
         return () -> cancelledStreams.add(index);
-    }, timer, received::add);
+    }, timer, received::add, lostStreams::incrementAndGet);
 
     @Test
     void eventsOfTheStreamReachTheConsumer() {
@@ -167,6 +173,115 @@ class WalletEventStreamTest {
         assertThat(received).containsExactly(event(2));
     }
 
+    // BI-24: the stream of a daemon which stops drops at once, and a restarted daemon forgets its open wallet
+    // (wallet-state.md rule 9)
+    @Test
+    void aStreamWhichDeliveredAndThenFailsRunsTheActionForALostStreamOnce() {
+        stream.start();
+        listeners.get(0).onEvent(event(1));
+
+        listeners.get(0).onError(failure());
+
+        assertThat(lostStreams.get()).isEqualTo(1);
+        timer.runNext();
+        listeners.get(1).onError(failure());
+        assertThat(lostStreams.get()).isEqualTo(1);
+    }
+
+    // Two restarts of musigd in one run of the app: a stream which delivers again after its reconnect counts as lost
+    // again, so the second restart gets the early signal too
+    @Test
+    void aStreamWhichDeliversAgainAfterTheReconnectRunsTheActionForTheNextLoss() {
+        stream.start();
+        listeners.get(0).onEvent(event(1));
+        listeners.get(0).onError(failure());
+        assertThat(lostStreams.get()).isEqualTo(1);
+
+        timer.runNext();
+        listeners.get(1).onEvent(event(1));
+        listeners.get(1).onError(failure());
+
+        assertThat(lostStreams.get()).isEqualTo(2);
+    }
+
+    @Test
+    void aStreamWhichEndsAfterItDeliveredCountsAsLost() {
+        stream.start();
+        listeners.get(0).onEvent(event(1));
+
+        listeners.get(0).onCompleted();
+
+        assertThat(lostStreams.get()).isEqualTo(1);
+    }
+
+    // A daemon refuses the stream until the wallet is open, and an older daemon has none: the retries say nothing about
+    // the daemon, so they must not mark the wallet report unknown every minute
+    @Test
+    void aStreamWhichNeverDeliveredRunsNoActionForALostStream() {
+        stream.start();
+        for (int i = 0; i < 3; i++) {
+            listeners.get(i).onError(failure());
+            timer.runNext();
+        }
+
+        assertThat(lostStreams.get()).isZero();
+    }
+
+    @Test
+    void aStoppedStreamRunsNoActionForALostStream() {
+        stream.start();
+        listeners.get(0).onEvent(event(1));
+
+        stream.stop();
+        listeners.get(0).onError(failure());
+
+        assertThat(lostStreams.get()).isZero();
+    }
+
+    // The wallet service takes its own lock in the action, and it calls the stream while it holds that lock
+    @Test
+    void theActionForALostStreamRunsOutsideTheLockOfTheStream() {
+        AtomicReference<WalletEventStream> checked = new AtomicReference<>();
+        AtomicBoolean readOnAnotherThread = new AtomicBoolean();
+        checked.set(new WalletEventStream(listener -> {
+            listeners.add(listener);
+            return () -> {
+            };
+        }, timer, received::add, () -> {
+            try {
+                // Held by this thread, the lock would make the read on the other thread time out
+                boolean receiving = CompletableFuture.supplyAsync(checked.get()::isReceiving).get(5, SECONDS);
+                readOnAnotherThread.set(!receiving);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }));
+        checked.get().start();
+        listeners.get(0).onEvent(event(1));
+
+        listeners.get(0).onError(failure());
+
+        assertThat(readOnAnotherThread).isTrue();
+    }
+
+    @Test
+    void aFailingActionForALostStreamStillOpensTheStreamAgain() {
+        WalletEventStream failing = new WalletEventStream(listener -> {
+            listeners.add(listener);
+            return () -> {
+            };
+        }, timer, received::add, () -> {
+            throw new IllegalStateException("test");
+        });
+        failing.start();
+        listeners.get(0).onEvent(event(1));
+
+        listeners.get(0).onError(failure());
+        timer.runNext();
+
+        assertThat(listeners).hasSize(2);
+    }
+
     private static WalletEvent event(long sequence) {
         return WalletEvent.newBuilder().setSequence(sequence).build();
     }
@@ -188,7 +303,8 @@ class WalletEventStreamTest {
             task.run();
             return () -> {
             };
-        }, received::add);
+        }, received::add, () -> {
+        });
         immediate.start();
         opened.get(0).onError(failure());
         assertThat(opened).hasSize(2);

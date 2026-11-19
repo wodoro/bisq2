@@ -122,10 +122,15 @@ errors in `musigd-client.md` (rules 18 to 20).
     spent, and a step which funds or signs from it could use that coin. So until the wallet reports the completed sync
     (BI-24), also while the sync state is unknown, for example after a failed `IsWalletReady` call:
     - the resume of rule 14 runs no step of a trade before the commit point (a setup); it resumes the committed
-      trades. For a new ready daemon instance the trade service first runs the handler which the application set
-      (`MuSigTradeService.setNewDaemonInstanceHandler`). The desktop application resets the wallet report with it
-      (`wallet-state.md` rule 9), so the resume for a restarted musigd holds the setups until the new daemon reports
-      the sync. If the handler fails, the trade service counts the wallet as not synced itself;
+      trades. For a new ready daemon instance the trade service counts the wallet as not synced and then runs the
+      handler which the application set (`MuSigTradeService.setNewDaemonInstanceHandler`), so the resume for a
+      restarted musigd holds the setups whenever the handler resets the wallet report. The desktop application resets
+      the report with it and asks the new daemon (`wallet-state.md` rule 9); the first synced report of the new daemon
+      resumes the setups. A handler which fails before the wallet reset its report leaves them held until the report
+      changes to synced. So the handler resets first: `WalletService.onDaemonInstanceChanged` resets the report
+      before it asks, and the observers of the report cannot make the reset fail, as `Observable` logs their
+      exceptions. A failure after the reset leaves the report at "not synced", and the next answer resumes the
+      setups. An application which sets no handler keeps the report which it passed;
     - a kept step of a setup does not run when its retry timer fires (rule 8); the resume at the end of the sync runs
       it;
     - the maker rejects a take offer request with `OFFER_NOT_AVAILABLE` before it creates the trade. It checks the

@@ -18,6 +18,7 @@
 package bisq.wallet;
 
 import bisq.common.monetary.Coin;
+import bisq.common.observable.Pin;
 import bisq.persistence.PersistableStoreFileManager;
 import bisq.persistence.PersistenceService;
 import bisq.wallet.protobuf.GetBalanceRequest;
@@ -69,6 +70,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -671,7 +674,7 @@ class WalletServiceGrpcTest {
             Thread.sleep(20);
         }
         StreamObserver<IsWalletReadyResponse> replyOfNewDaemon = daemon.heldWalletReadyReply;
-        assertNotSame(replyOfOldDaemon, replyOfNewDaemon);
+        assertNotSame(replyOfOldDaemon, replyOfNewDaemon, "The new daemon was not asked within 5 s");
         // The answer of the old daemon process arrives first
         replyOfOldDaemon.onNext(IsWalletReadyResponse.newBuilder().setOpen(true).setExists(true).setReady(true).build());
         replyOfOldDaemon.onCompleted();
@@ -685,6 +688,176 @@ class WalletServiceGrpcTest {
 
         assertFalse(walletService.getWalletSynced().get());
         assertEquals(WalletService.State.LOCKED, walletService.getState().get());
+    }
+
+    // The other order: the new daemon process answered, and a late answer of the old one must not overwrite it
+    @Test
+    void aLateReportOfTheOldDaemonInstanceDoesNotOverwriteTheReportOfTheNewOne() throws Exception {
+        openWallet();
+        daemon.reportsWalletDirectory = true;
+        daemon.ready = true;
+        walletService.refreshState().get();
+        daemon.holdWalletReadyReply = true;
+        CompletableFuture<Void> reportOfOldDaemon = walletService.refreshState();
+        awaitHeldWalletReadyReply();
+        StreamObserver<IsWalletReadyResponse> replyOfOldDaemon = daemon.heldWalletReadyReply;
+        daemon.holdWalletReadyReply = false;
+        // The new daemon process has not opened the wallet
+        daemon.walletOpen = false;
+
+        walletService.onDaemonInstanceChanged().get(5, TimeUnit.SECONDS);
+        assertFalse(walletService.getWalletSynced().get());
+        assertEquals(WalletService.State.LOCKED, walletService.getState().get());
+        replyOfOldDaemon.onNext(IsWalletReadyResponse.newBuilder().setOpen(true).setExists(true).setReady(true).build());
+        replyOfOldDaemon.onCompleted();
+        reportOfOldDaemon.get(5, TimeUnit.SECONDS);
+
+        assertFalse(walletService.getWalletSynced().get());
+        assertEquals(WalletService.State.LOCKED, walletService.getState().get());
+    }
+
+    // The reset at a new daemon instance waits for the service lock while a poll answer is applied under it. The reset
+    // must still change the flag to false: the trade service resumes the setups only on a change back to synced, so a
+    // dropped reset would hold them without a log line. The answers are applied on the thread which completes them,
+    // and the service lock is reentrant, so the test thread applies the poll answer while it holds the lock
+    @Test
+    void aPollAnswerAppliedWhileTheResetWaitsForTheLockDoesNotDropTheReset() throws Exception {
+        List<CompletableFuture<IsWalletReadyResponse>> asked = new CopyOnWriteArrayList<>();
+        WalletGrpcClient answeredByTheTest = new WalletGrpcClient(channel) {
+            @Override
+            public CompletableFuture<IsWalletReadyResponse> isWalletReady() {
+                CompletableFuture<IsWalletReadyResponse> answer = new CompletableFuture<>();
+                asked.add(answer);
+                return answer;
+            }
+        };
+        WalletService service = new WalletService(new WalletService.Config(true, false), persistenceService,
+                answeredByTheTest);
+        IsWalletReadyResponse synced = IsWalletReadyResponse.newBuilder()
+                .setOpen(true).setExists(true).setReady(true).build();
+        CompletableFuture<Void> firstReport = service.refreshState();
+        asked.get(0).complete(synced);
+        firstReport.get(5, TimeUnit.SECONDS);
+        assertTrue(service.getWalletSynced().get());
+        List<Boolean> reported = new CopyOnWriteArrayList<>();
+        Pin reportedPin = service.getWalletSynced().addObserver(reported::add);
+
+        Thread reset = new Thread(service::onDaemonInstanceChanged, "reset");
+        synchronized (service) {
+            reset.start();
+            awaitWaitingForLockOf(reset, Thread.currentThread());
+            CompletableFuture<Void> poll = service.refreshState();
+            asked.get(1).complete(synced);
+            poll.get(5, TimeUnit.SECONDS);
+        }
+        reset.join(TimeUnit.SECONDS.toMillis(10));
+
+        assertFalse(reset.isAlive(), "The reset did not finish within 10 s");
+        assertEquals(3, asked.size(), "The reset did not ask the daemon again");
+        assertEquals(List.of(true, false), reported);
+        assertFalse(service.getWalletSynced().get());
+        reportedPin.unbind();
+    }
+
+    // A failed ask after a new daemon instance stays fail closed, and the poll asks again without a user action
+    @Test
+    void aFailedReportAfterANewDaemonInstanceKeepsTheWalletNotSyncedUntilThePollAsksAgain() throws Exception {
+        WalletService polling = pollingService(Duration.ofMillis(50));
+        polling.initialize().get();
+        polling.startPolling();
+        polling.openOrCreateWallet("Wallet-Pa55!").get();
+        daemon.reportsWalletDirectory = true;
+        awaitWalletSynced(polling, true);
+        daemon.failure = Status.UNAVAILABLE;
+
+        polling.onDaemonInstanceChanged().get(5, TimeUnit.SECONDS);
+        assertFalse(polling.getWalletSynced().get());
+        daemon.failure = null;
+
+        awaitWalletSynced(polling, true);
+        assertEquals(WalletService.State.OPEN, polling.getState().get());
+    }
+
+    // BI-24: the event stream of a daemon which stops drops at once, up to one GetInfo poll before the trade service sees
+    // a restarted instance. The report counts as unknown until the daemon answers again (wallet-state.md rule 9)
+    @Test
+    void aLostEventStreamMarksTheWalletNotSyncedUntilTheDaemonAnswersAgain() throws Exception {
+        WalletService streaming = openStreamingService(Duration.ofHours(1));
+        daemon.reportsWalletDirectory = true;
+        StreamObserver<WalletEvent> events = awaitEventSubscriber(1);
+        events.onNext(WalletEvent.newBuilder()
+                .setSequence(1)
+                .setBalanceChanged(true)
+                .setBalance(GetBalanceResponse.newBuilder().setBalance(4321))
+                .build());
+        awaitBalance(streaming, 4321);
+        streaming.refreshState().get(5, TimeUnit.SECONDS);
+        assertTrue(streaming.getWalletSynced().get());
+        daemon.holdWalletReadyReply = true;
+
+        events.onError(Status.UNAVAILABLE.asRuntimeException());
+
+        awaitHeldWalletReadyReply();
+        assertFalse(streaming.getWalletSynced().get());
+        daemon.heldWalletReadyReply.onNext(IsWalletReadyResponse.newBuilder()
+                .setOpen(true).setExists(true).setReady(true).build());
+        daemon.heldWalletReadyReply.onCompleted();
+        awaitWalletSynced(streaming, true);
+    }
+
+    // A restart of musigd usually fires both signals: the stream drops at once, and GetInfo reports the new instance up
+    // to one poll later. Each resets the report and asks again, also when the answer to the first probe said synced
+    // (wallet-state.md rule 9)
+    @Test
+    void aLostEventStreamAndThenANewDaemonInstanceEachResetTheReport() throws Exception {
+        WalletService streaming = openStreamingService(Duration.ofHours(1));
+        daemon.reportsWalletDirectory = true;
+        StreamObserver<WalletEvent> events = awaitEventSubscriber(1);
+        events.onNext(WalletEvent.newBuilder()
+                .setSequence(1)
+                .setBalanceChanged(true)
+                .setBalance(GetBalanceResponse.newBuilder().setBalance(4321))
+                .build());
+        awaitBalance(streaming, 4321);
+        streaming.refreshState().get(5, TimeUnit.SECONDS);
+        List<Boolean> reported = new CopyOnWriteArrayList<>();
+        Pin reportedPin = streaming.getWalletSynced().addObserver(reported::add);
+        assertEquals(List.of(true), reported);
+
+        events.onError(Status.UNAVAILABLE.asRuntimeException());
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (reported.size() < 3 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertEquals(List.of(true, false, true), reported, "The probe after the lost stream did not answer within 5 s");
+
+        streaming.onDaemonInstanceChanged().get(5, TimeUnit.SECONDS);
+
+        assertEquals(List.of(true, false, true, false, true), reported);
+        reportedPin.unbind();
+    }
+
+    // The daemon refuses the stream until the wallet is open, and an older daemon has none, so the failure of a stream
+    // which never delivered says nothing about the daemon
+    @Test
+    void aStreamWhichNeverDeliveredLeavesTheWalletReport() throws Exception {
+        WalletService streaming = openStreamingService(Duration.ofHours(1));
+        daemon.reportsWalletDirectory = true;
+        StreamObserver<WalletEvent> events = awaitEventSubscriber(1);
+        streaming.refreshState().get(5, TimeUnit.SECONDS);
+        assertTrue(streaming.getWalletSynced().get());
+        requests.clear();
+
+        events.onError(Status.FAILED_PRECONDITION.withDescription("wallet not open").asRuntimeException());
+
+        // The stream schedules its retry after it decided about the lost stream
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (reconnectTasks.isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertEquals(1, reconnectTasks.size());
+        assertTrue(streaming.getWalletSynced().get());
+        assertTrue(requests.stream().noneMatch(IsWalletReadyRequest.class::isInstance));
     }
 
     @Test
@@ -1761,6 +1934,33 @@ class WalletServiceGrpcTest {
             Thread.sleep(20);
         }
         assertTrue(requests.stream().anyMatch(requestType::isInstance), requestType.getSimpleName() + " was not requested");
+    }
+
+    // Returns when the waiter waits for a monitor which the owner holds. Thread.State.BLOCKED alone is not enough: the
+    // waiter can block for a moment on another monitor, for example of a logger. The same wait as LockWaits in the trade
+    // and offer tests and the inline one of MuSigOpenTradeChannelServiceTest, which the wallet module cannot use; a fix
+    // belongs in all
+    private static void awaitWaitingForLockOf(Thread waiter, Thread owner) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            if (!waiter.isAlive()) {
+                throw new AssertionError(waiter.getName() + " finished without waiting for " + owner.getName());
+            }
+            ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(waiter.threadId());
+            if (info != null && info.getLockOwnerId() == owner.threadId()) {
+                return;
+            }
+            Thread.sleep(5);
+        }
+        throw new AssertionError(waiter.getName() + " did not wait for a lock of " + owner.getName());
+    }
+
+    private static void awaitWalletSynced(WalletService service, boolean expected) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (service.getWalletSynced().get() != expected && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertEquals(expected, service.getWalletSynced().get());
     }
 
     private void awaitState(WalletService.State expected) throws InterruptedException {

@@ -38,7 +38,6 @@ import bisq.common.observable.collection.ReadOnlyObservableSet;
 import bisq.common.threading.ExecutorFactory;
 import bisq.common.util.CompletableFutureUtils;
 import bisq.contract.ContractService;
-import bisq.identity.Identity;
 import bisq.identity.IdentityService;
 import bisq.network.NetworkService;
 import bisq.network.identity.NetworkId;
@@ -537,21 +536,5 @@ public class MuSigService extends LifecycleService {
     public boolean isAccountDataBanned(AccountPayload<?> accountPayload) {
         // TODO: Implement account data validation logic to check against banned payment information
         return false;
-    }
-
-    //todo
-    private void validateUserProfile(MuSigOffer muSigOffer) {
-        Optional<Identity> activeIdentity = identityService.findActiveIdentity(muSigOffer.getMakerNetworkId());
-        if (activeIdentity.isEmpty()) {
-            throw new RuntimeException("No identity found for networkNodeId used in the muSigOffer");
-        }
-
-        String profileId = activeIdentity.get().getId();
-        if (bannedUserService.isRateLimitExceeding(profileId)) {
-            throw new RuntimeException("Rate limit was exceeding");
-        }
-        if (bannedUserService.isUserProfileBanned(profileId)) {
-            throw new RuntimeException("User profile is banned");
-        }
     }
 }

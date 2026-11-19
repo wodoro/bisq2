@@ -29,6 +29,9 @@ user of a two-party chat, or the traders and dispute agents of a trade, without 
    such a message creates no channel and no contact, and the node keeps neither such a message nor such a reaction as
    pending. Such a message or reaction already fails at parsing (`PrivateChatMessage.verify`,
    `PrivateChatMessageReaction.verify`, see `../network/validation-at-parsing.md`).
+8. A node has at most one channel for a trade in each open trade service. The calls which find or create the channel
+   of a trade look it up and add a new one in one step, under the lock of the service, so calls which overlap on
+   different threads get the same channel (`BisqEasyOpenTradeChannelService`, `MuSigOpenTradeChannelService`).
 
 ## Reason
 
@@ -44,6 +47,10 @@ responded to a request.
 The sender also chooses both receiver fields. Without rule 7, a sender could encrypt a message to one identity of a
 node and name another identity of the same node as receiver. The node would add the message to a conversation of the
 other identity, or open one. If the user answered, the sender would learn that both identities belong to one node.
+
+Without rule 8, two calls for one trade, for example the mediation requests of both traders, could each create a
+channel. The set of channels keeps only one of them, because channels of one trade are equal. The caller which got
+the other channel would add messages and the dispute agent to a channel which the node does not show or persist.
 
 ## Compatibility
 

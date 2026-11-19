@@ -23,6 +23,7 @@ import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
 import bisq.common.monetary.PriceQuote;
 import bisq.common.observable.map.ObservableHashMap;
+import bisq.offer.LockWaits;
 import bisq.offer.mu_sig.use_case.create_offer.market.MarketSelection;
 import bisq.offer.mu_sig.use_case.dependencies.CreateOfferDraftCookieStore;
 import bisq.offer.price.PriceUtil;
@@ -424,7 +425,7 @@ public class PriceSelectionTest {
 
         Thread inputThread = new Thread(() -> priceSelection.onSetPricePercentage(0.1));
         inputThread.start();
-        inputThread.join(300);
+        LockWaits.awaitWaitingForLockOf(inputThread, tickThread);
         assertTrue(inputThread.isAlive(), "user input must wait for the running market transition");
 
         releaseTick.countDown();

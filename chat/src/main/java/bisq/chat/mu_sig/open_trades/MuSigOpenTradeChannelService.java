@@ -46,6 +46,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -96,39 +97,36 @@ public class MuSigOpenTradeChannelService extends PrivateGroupChatChannelService
                                                             UserProfile peer,
                                                             Optional<UserProfile> mediator,
                                                             Optional<UserProfile> arbitrator) {
-        return findChannelByTradeId(tradeId)
-                .orElseGet(() -> createAndAddChannel(tradeId,
-                        myUserIdentity,
-                        Set.of(peer),
-                        mediator,
-                        arbitrator,
-                        MuSigDisputeAgentType.NONE));
+        return findOrCreateChannel(tradeId, () -> MuSigOpenTradeChannel.create(tradeId,
+                myUserIdentity,
+                Set.of(peer),
+                mediator,
+                arbitrator,
+                MuSigDisputeAgentType.NONE));
     }
 
     public MuSigOpenTradeChannel mediatorFindOrCreatesChannel(String tradeId,
                                                               UserIdentity myUserIdentity,
                                                               UserProfile requestingTrader,
                                                               UserProfile nonRequestingTrader) {
-        return findChannelByTradeId(tradeId)
-                .orElseGet(() -> createAndAddChannel(tradeId,
-                        myUserIdentity,
-                        Set.of(requestingTrader, nonRequestingTrader),
-                        Optional.of(myUserIdentity.getUserProfile()),
-                        Optional.empty(),
-                        MuSigDisputeAgentType.MEDIATOR));
+        return findOrCreateChannel(tradeId, () -> MuSigOpenTradeChannel.create(tradeId,
+                myUserIdentity,
+                Set.of(requestingTrader, nonRequestingTrader),
+                Optional.of(myUserIdentity.getUserProfile()),
+                Optional.empty(),
+                MuSigDisputeAgentType.MEDIATOR));
     }
 
     public MuSigOpenTradeChannel arbitratorFindOrCreatesChannel(String tradeId,
                                                               UserIdentity myUserIdentity,
                                                               UserProfile requestingTrader,
                                                               UserProfile nonRequestingTrader) {
-        return findChannelByTradeId(tradeId)
-                .orElseGet(() -> createAndAddChannel(tradeId,
-                        myUserIdentity,
-                        Set.of(requestingTrader, nonRequestingTrader),
-                        Optional.empty(),
-                        Optional.of(myUserIdentity.getUserProfile()),
-                        MuSigDisputeAgentType.ARBITRATOR));
+        return findOrCreateChannel(tradeId, () -> MuSigOpenTradeChannel.create(tradeId,
+                myUserIdentity,
+                Set.of(requestingTrader, nonRequestingTrader),
+                Optional.empty(),
+                Optional.of(myUserIdentity.getUserProfile()),
+                MuSigDisputeAgentType.ARBITRATOR));
     }
 
     public CompletableFuture<SendMessageResult> sendTradeLogMessage(String text,
@@ -366,19 +364,18 @@ public class MuSigOpenTradeChannelService extends PrivateGroupChatChannelService
         return Optional.empty();
     }
 
-    private MuSigOpenTradeChannel createAndAddChannel(String tradeId,
-                                                      UserIdentity myUserIdentity,
-                                                      Set<UserProfile> traders,
-                                                      Optional<UserProfile> mediator,
-                                                      Optional<UserProfile> arbitrator,
-                                                      MuSigDisputeAgentType disputeAgentType) {
-        MuSigOpenTradeChannel channel = MuSigOpenTradeChannel.create(tradeId,
-                myUserIdentity,
-                traders,
-                mediator,
-                arbitrator,
-                disputeAgentType);
-        getChannels().add(channel);
+    // Two calls for one trade can run at the same time on different threads, for example the mediation requests of
+    // both traders. The lookup and the add are one step, so both calls get the one channel of the trade.
+    private MuSigOpenTradeChannel findOrCreateChannel(String tradeId, Supplier<MuSigOpenTradeChannel> channelFactory) {
+        MuSigOpenTradeChannel channel;
+        synchronized (this) {
+            Optional<MuSigOpenTradeChannel> existingChannel = findChannelByTradeId(tradeId);
+            if (existingChannel.isPresent()) {
+                return existingChannel.get();
+            }
+            channel = channelFactory.get();
+            getChannels().add(channel);
+        }
         persist();
         processPendingMessages(tradeId);
         return channel;

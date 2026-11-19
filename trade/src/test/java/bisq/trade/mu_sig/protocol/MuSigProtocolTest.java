@@ -415,6 +415,41 @@ class MuSigProtocolTest {
         }
     }
 
+    // The race above covers one order per run; these two fix each order, so that both paths are checked on every run
+    @Test
+    void givenAcceptedMediationResultFirst_whenPaymentReceivedFollows_thenTheCustomPayoutWins() throws Exception {
+        MuSigTrade trade = copyTradeWithState(createTrade(true, false), BUYER_INITIATED_PAYMENT);
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+        PaymentReceivedMessage_F paymentReceivedMessage = createPaymentReceivedMessage(trade);
+        stubCustomPayoutSigning(trade);
+        stubNormalTradeClosure();
+
+        protocol.handle(new MediationResultAcceptedEvent());
+        protocol.handle(paymentReceivedMessage);
+
+        assertThat(trade.getTradeState()).isEqualTo(CUSTOM_PAYOUT_SIGNED);
+        assertThat(trade.getEventQueue()).isEmpty();
+        verify(blockingStub, times(1)).signCustomPayoutTx(any(CustomPayoutPsbtRequest.class));
+        verify(blockingStub, never()).closeTrade(any(CloseTradeRequest.class));
+    }
+
+    @Test
+    void givenPaymentReceivedFirst_whenTheMediationResultIsAcceptedAfterwards_thenTheNormalCloseWins() throws Exception {
+        MuSigTrade trade = copyTradeWithState(createTrade(true, false), BUYER_INITIATED_PAYMENT);
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+        PaymentReceivedMessage_F paymentReceivedMessage = createPaymentReceivedMessage(trade);
+        stubCustomPayoutSigning(trade);
+        stubNormalTradeClosure();
+
+        protocol.handle(paymentReceivedMessage);
+        protocol.handle(new MediationResultAcceptedEvent());
+
+        assertThat(trade.getTradeState()).isEqualTo(BUYER_CLOSED_TRADE);
+        assertThat(trade.getEventQueue()).isEmpty();
+        verify(blockingStub, times(1)).closeTrade(any(CloseTradeRequest.class));
+        verify(blockingStub, never()).signCustomPayoutTx(any(CustomPayoutPsbtRequest.class));
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("customPayoutAcceptanceTransitionCases")
     void givenEligibleTradeState_whenMediationResultAccepted_thenTransitionsToCustomPayoutSigned(

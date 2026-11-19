@@ -45,12 +45,14 @@ import bisq.network.identity.NetworkId;
 import bisq.identity.Identity;
 import bisq.identity.IdentityService;
 import bisq.offer.Direction;
+import bisq.offer.LockWaits;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.use_case.dependencies.TakeOfferDraftCookieStore;
 import bisq.offer.mu_sig.use_case.take_offer.TakeOfferValidationException.Reason;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.options.OfferOption;
+import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.amount.spec.BaseSideRangeAmountSpec;
 import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
@@ -672,8 +674,8 @@ public class TakeOfferUseCaseTest {
             assertTrue(mutatorStarted.await(5, TimeUnit.SECONDS));
             // The update still holds the monitor mid-publish; the mutator must not complete a
             // read-compute-publish against the half-updated price state.
-            assertFalse(mutatorCompleted.await(300, TimeUnit.MILLISECONDS),
-                    "mutator must wait for the in-flight market price update");
+            LockWaits.awaitWaitingForLockOf(mutatorThread, updateThread);
+            assertEquals(1, mutatorCompleted.getCount(), "mutator must wait for the in-flight market price update");
         } finally {
             release.countDown();
         }
@@ -997,6 +999,17 @@ public class TakeOfferUseCaseTest {
         when(offer.getPriceSpec()).thenReturn(new FixPriceSpec(PriceQuote.fromFiatPrice(800_000_000_000_000L, "USD")));
 
         assertRejected(useCase, offer, Reason.AMOUNT_OUTSIDE_LIMITS);
+    }
+
+    // An offer whose amounts the use case cannot read is an invalid offer, not a missing market price (BT-38)
+    @Test
+    public void unreadableAmountSpecIsRejectedAsInvalidOfferWhileTheMarketPriceExists() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        when(offer.getAmountSpec()).thenReturn(mock(AmountSpec.class));
+        when(offer.hasAmountRange()).thenReturn(true);
+
+        assertRejected(useCase, offer, Reason.INVALID_OFFER);
     }
 
     @Test

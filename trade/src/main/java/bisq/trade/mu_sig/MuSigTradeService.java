@@ -118,6 +118,7 @@ import io.grpc.StatusRuntimeException;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import javax.annotation.Nullable;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collection;
@@ -140,6 +141,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static bisq.offer.options.OfferOptionUtil.createSaltedAccountPayloadHash;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 
 @Slf4j
 @Getter
@@ -242,7 +244,15 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     // until the application passed it, so an application which forgets the wiring holds the trades instead of funding
     // from an unknown wallet. An application without a wallet service passes true itself, as musigd then refuses an
     // unfunded deposit on its own (step-failures.md rule 16).
+    // A mirror of the wallet report, which stays the source of truth; the trade module cannot read it. Its writers are
+    // onWalletSyncedChanged (the report) and markWalletReportUnknown (false at a new daemon instance). So it is true
+    // only while the last passed report was true. It is false while the report is true only before the first report
+    // and between a new instance and the next change of the report. Add no other writer.
     private final AtomicBoolean walletSynced = new AtomicBoolean(false);
+    // Set once by the application which passes the wallet sync report; null in an application without a wallet
+    // service, whose report a restart of musigd does not make stale
+    @Nullable
+    private volatile Runnable newDaemonInstanceHandler;
     private Pin daemonInfoPin;
     private final Map<String, Pin> tradeStatePinByTradeId = new ConcurrentHashMap<>();
     // The maker's own clock for the bound of pending setups (mu-sig-pending-setups.md rule 4): the take offer date is
@@ -740,7 +750,10 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
 
     /**
      * The application passes WalletService.getWalletSynced (wallet-state.md rule 9). The report that the open wallet
-     * completed its sync resumes the open trades (step-failures.md rule 16).
+     * completed its sync resumes the open trades (step-failures.md rule 16). In the desktop application it runs on the
+     * thread which applied the report, under the lock of the wallet service, also on a gRPC callback thread. So it
+     * must not block: it sets the flag, and the resume submits its steps to the trade executor and opens the chain
+     * observation streams without waiting for them.
      */
     public void onWalletSyncedChanged(boolean synced, boolean walletOpen) {
         boolean wasSynced = walletSynced.getAndSet(synced);
@@ -749,18 +762,19 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         }
     }
 
-    // Runs before the trades resume for a new ready daemon instance. musigd forgets its open wallet at a restart, so
-    // the application marks the wallet sync report as unknown with it and asks the new daemon (BI-24). An application
-    // without a wallet service sets none
-    private volatile Runnable newDaemonInstanceHandler = () -> {
-    };
-
     /**
-     * The handler must pass the reset of the wallet sync report through {@link #onWalletSyncedChanged} before it
-     * returns, so that the resume which follows holds the setups (step-failures.md rule 16).
+     * musigd forgets its open wallet at a restart (BI-24). For a new ready daemon instance the trade service counts the
+     * wallet as not synced, runs the handler and then resumes the committed trades. The handler makes the wallet ask
+     * the new daemon and reset its own report, so that the next synced report reaches {@link #onWalletSyncedChanged}
+     * as a change and resumes the setups (step-failures.md rule 16). The hold does not depend on when the handler
+     * resets. The handler resets the report before anything which can throw: a handler which fails before the reset
+     * leaves the report at synced, and the setups wait until the report changes for another reason. Set once; the
+     * application sets it before the service starts, so that the first resume holds the setups too.
      */
     public void setNewDaemonInstanceHandler(Runnable handler) {
-        newDaemonInstanceHandler = checkNotNull(handler, "handler must not be null");
+        checkNotNull(handler, "handler must not be null");
+        checkState(newDaemonInstanceHandler == null, "The handler of a new musigd instance is set already");
+        newDaemonInstanceHandler = handler;
     }
 
     // Runs on the thread of the GetInfo poll, and once at registration
@@ -777,14 +791,23 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         if (isNewReadyDaemon(previous, readyInstanceId)) {
             // The daemon was unknown or not ready before, or restarted: in each case the wallet report may come from
             // another daemon process
-            try {
-                newDaemonInstanceHandler.run();
-            } catch (RuntimeException e) {
-                // Fail closed: without a reset the setups would resume on the report of the old daemon process
-                log.error("The handler of a new musigd instance failed. The setups wait for the next wallet report", e);
-                walletSynced.set(false);
-            }
+            markWalletReportUnknown();
             resumeTrades(previous.isEmpty() ? "musigd is ready for trades" : "musigd restarted");
+        }
+    }
+
+    private void markWalletReportUnknown() {
+        Runnable handler = newDaemonInstanceHandler;
+        if (handler == null) {
+            return;
+        }
+        walletSynced.set(false);
+        try {
+            handler.run();
+        } catch (RuntimeException e) {
+            // Still closed: a wallet report which the handler did not reset reaches this service only once it changes
+            log.error("The handler of a new musigd instance failed. The setups resume once the wallet report changes "
+                    + "to synced", e);
         }
     }
 

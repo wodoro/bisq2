@@ -17,22 +17,76 @@
 
 package bisq.desktop_app;
 
+import bisq.common.observable.Observable;
+import bisq.common.observable.Pin;
 import bisq.common.platform.PlatformUtils;
 import bisq.i18n.Res;
+import bisq.mu_sig.MuSigService;
+import bisq.wallet.WalletService;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 class DesktopApplicationServiceTest {
     @BeforeAll
     static void setUp() {
         Res.setAndApplyLanguageTag("en");
+    }
+
+    // BI-24: the wiring which the trade and the wallet tests each replace with a stand-in (wallet-state.md rule 9)
+    @Test
+    void theWalletSyncReportAndANewMusigdInstanceReachTheMuSigTrades() {
+        WalletService walletService = mock(WalletService.class);
+        Observable<Boolean> walletSynced = new Observable<>(false);
+        when(walletService.getWalletSynced()).thenReturn(walletSynced);
+        when(walletService.getState()).thenReturn(new Observable<>(WalletService.State.OPEN));
+        when(walletService.onDaemonInstanceChanged()).thenReturn(CompletableFuture.completedFuture(null));
+        MuSigService muSigService = mock(MuSigService.class);
+
+        Pin walletSyncedPin = DesktopApplicationService.passWalletSyncReport(walletService, muSigService);
+        walletSynced.set(true);
+
+        verify(muSigService).onWalletSyncedChanged(false, true);
+        verify(muSigService).onWalletSyncedChanged(true, true);
+        ArgumentCaptor<Runnable> handler = ArgumentCaptor.forClass(Runnable.class);
+        verify(muSigService).setNewDaemonInstanceHandler(handler.capture());
+        handler.getValue().run();
+        verify(walletService).onDaemonInstanceChanged();
+
+        walletSyncedPin.unbind();
+        walletSynced.set(false);
+        verifyNoMoreInteractions(muSigService);
+    }
+
+    // The second argument says whether the wallet is open; a synced report of a wallet which is not open resumes nothing
+    @Test
+    void theWalletSyncReportOfAWalletWhichIsNotOpenReachesTheMuSigTradesAsNotOpen() {
+        WalletService walletService = mock(WalletService.class);
+        Observable<Boolean> walletSynced = new Observable<>(false);
+        when(walletService.getWalletSynced()).thenReturn(walletSynced);
+        Observable<WalletService.State> state = new Observable<>(WalletService.State.OPEN);
+        when(walletService.getState()).thenReturn(state);
+        MuSigService muSigService = mock(MuSigService.class);
+
+        Pin walletSyncedPin = DesktopApplicationService.passWalletSyncReport(walletService, muSigService);
+        state.set(WalletService.State.LOCKED);
+        walletSynced.set(true);
+
+        verify(muSigService).onWalletSyncedChanged(false, true);
+        verify(muSigService).onWalletSyncedChanged(true, false);
+        walletSyncedPin.unbind();
     }
 
     // The popup adds a period after the message in every language, so a message which ends with one would end with two.

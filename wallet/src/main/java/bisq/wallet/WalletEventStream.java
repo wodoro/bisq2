@@ -30,7 +30,9 @@ import java.util.function.Consumer;
  * which starts at {@link #MIN_RECONNECT_DELAY} and doubles up to {@link #MAX_RECONNECT_DELAY}; the first event of a
  * stream resets it. While no stream delivers events the wallet service polls as before.
  * <p>
- * Events reach the consumer outside the lock of this class, so the consumer may take its own locks.
+ * Events reach the consumer outside the lock of this class, so the consumer may take its own locks. The same holds for
+ * the action which runs when a stream that delivered events fails or ends: the stream of a daemon which stops drops at
+ * once, while a refused stream (wallet not open, older daemon) never delivered and says nothing about the daemon.
  */
 @Slf4j
 class WalletEventStream {
@@ -50,6 +52,7 @@ class WalletEventStream {
     private final Subscriber subscriber;
     private final Timer timer;
     private final Consumer<WalletEvent> consumer;
+    private final Runnable onDeliveringStreamLost;
 
     private boolean started;
     // Every subscription and every stop gets a new generation, so callbacks of an older stream are ignored
@@ -61,10 +64,14 @@ class WalletEventStream {
     private boolean receiving;
     private Duration nextDelay = MIN_RECONNECT_DELAY;
 
-    WalletEventStream(Subscriber subscriber, Timer timer, Consumer<WalletEvent> consumer) {
+    WalletEventStream(Subscriber subscriber,
+                      Timer timer,
+                      Consumer<WalletEvent> consumer,
+                      Runnable onDeliveringStreamLost) {
         this.subscriber = subscriber;
         this.timer = timer;
         this.consumer = consumer;
+        this.onDeliveringStreamLost = onDeliveringStreamLost;
     }
 
     void start() {
@@ -167,11 +174,13 @@ class WalletEventStream {
     private void onStreamEnded(long subscription) {
         Duration delay;
         boolean firstFailure;
+        boolean wasReceiving;
         long next;
         synchronized (this) {
             if (subscription != generation || !started) {
                 return;
             }
+            wasReceiving = receiving;
             receiving = false;
             cancelStream = null;
             delay = nextDelay;
@@ -182,6 +191,14 @@ class WalletEventStream {
             // The generation of the retry is reserved now, so that a stop or a reconnectNowIfDown before the timer
             // fires makes the timer task a no-op
             next = nextSubscription();
+        }
+        if (wasReceiving) {
+            // A failure of the action must not keep the stream down
+            try {
+                onDeliveringStreamLost.run();
+            } catch (RuntimeException e) {
+                log.error("The action for a lost wallet event stream failed", e);
+            }
         }
         // Each failure after the stream delivered, or after the start, is logged once; the retries at the capped delay,
         // for example against a daemon without the stream, would repeat the line every minute

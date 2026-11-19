@@ -36,13 +36,19 @@ import bisq.user.profile.UserProfileService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -116,6 +122,36 @@ class MuSigOpenTradeChannelServiceTest {
 
         assertEquals(Set.of(message), channel.getChatMessages());
         assertEquals(0, spiedService.getNumPendingMessages());
+    }
+
+    // Two calls for one trade can overlap on different threads, for example two mediation requests of the traders. The
+    // second call must get the channel of the first one, not a second channel which the set of channels does not keep
+    // (BT-36).
+    @Test
+    void overlappingCallsForOneTradeGetTheSameChannel() throws Exception {
+        MuSigOpenTradeChannelService spiedService = spy(service);
+        AtomicReference<MuSigOpenTradeChannel> secondChannel = new AtomicReference<>();
+        Thread second = new Thread(() -> secondChannel.set(spiedService.traderFindOrCreatesChannel(TRADE_ID,
+                makerIdentity, taker, Optional.empty(), Optional.empty())), "second-call");
+        AtomicBoolean firstLookup = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            Object result = invocation.callRealMethod();
+            if (firstLookup.getAndSet(false)) {
+                // The first call found no channel. The second call runs now, before the first one creates its channel.
+                second.start();
+                awaitFinishedOrWaitingFor(second, Thread.currentThread());
+            }
+            return result;
+        }).when(spiedService).findChannelByTradeId(TRADE_ID);
+
+        MuSigOpenTradeChannel firstChannel = spiedService.traderFindOrCreatesChannel(TRADE_ID,
+                makerIdentity, taker, Optional.empty(), Optional.empty());
+        second.join(10_000);
+
+        assertFalse(second.isAlive());
+        assertSame(firstChannel, secondChannel.get());
+        assertEquals(Set.of(firstChannel), spiedService.getChannels().getUnmodifiableSet());
+        assertSame(firstChannel, spiedService.findChannelByTradeId(TRADE_ID).orElseThrow());
     }
 
     @Test
@@ -199,6 +235,24 @@ class MuSigOpenTradeChannelServiceTest {
 
     private MuSigOpenTradeChannel createChannel() {
         return service.traderFindOrCreatesChannel(TRADE_ID, makerIdentity, taker, Optional.empty(), Optional.empty());
+    }
+
+    // Returns when the thread has finished, or when it waits for a monitor which the owner thread holds
+    // The same wait as LockWaits in the trade and offer tests and the inline one of WalletServiceGrpcTest, which the
+    // chat module cannot use; a fix belongs in all
+    private static void awaitFinishedOrWaitingFor(Thread thread, Thread owner) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            if (!thread.isAlive()) {
+                return;
+            }
+            ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(thread.threadId());
+            if (info != null && info.getLockOwnerId() == owner.threadId()) {
+                return;
+            }
+            Thread.sleep(5);
+        }
+        throw new AssertionError(thread.getName() + " neither finished nor waited for " + owner.getName());
     }
 
     private static UserProfile userProfile(String id) {

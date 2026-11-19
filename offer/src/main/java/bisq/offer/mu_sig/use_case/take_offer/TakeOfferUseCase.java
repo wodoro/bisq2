@@ -518,10 +518,10 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             throw new TakeOfferValidationException(Reason.INVALID_OFFER,
                     "The amounts or limits of offer " + offer.getId() + " overflow when converted at the resolved price");
         } catch (RuntimeException e) {
-            // The USD-defined limits need the BTC/USD market price, which can be missing while
-            // the offer market's price is present; surfaced like any other missing price.
-            throw new TakeOfferValidationException(Reason.NO_MARKET_PRICE,
-                    "The amount limits for offer " + offer.getId() + " cannot be computed: " + e.getMessage());
+            // A missing price is reported by computeAmountConstraints itself; any other failure
+            // comes from the offer data, so the take fails closed as an invalid offer.
+            throw new TakeOfferValidationException(Reason.INVALID_OFFER,
+                    "The amounts of offer " + offer.getId() + " cannot be computed: " + e.getMessage());
         }
     }
 
@@ -732,8 +732,10 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
         // captured rate snapshot serves every limit of this computation, so no limit mixes two
         // reads of a map the poller writes concurrently.
         TradeAmountLimitUtils.Rates rates = TradeAmountLimitUtils.findRates(marketPriceService, market)
-                .orElseThrow(() -> new IllegalStateException("The market prices needed for the amount limits of "
-                        + market.getMarketCodes() + " are missing"));
+                // The USD-defined limits need the BTC/USD market price, which can be missing while
+                // the offer market's price is present
+                .orElseThrow(() -> new TakeOfferValidationException(Reason.NO_MARKET_PRICE,
+                        "The market prices needed for the amount limits of " + market.getMarketCodes() + " are missing"));
         TradeAmount absoluteMin = TradeAmountLimitUtils.toTradeAmountLimit(rates, market, resolvedQuote,
                 AbsoluteAmountLimitsProvider.MIN_TRADE_AMOUNT_IN_USD);
         TradeAmount absoluteMax = TradeAmountLimitUtils.toTradeAmountLimit(rates, market, resolvedQuote,

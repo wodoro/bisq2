@@ -190,7 +190,8 @@ public class WalletService implements Service {
                   LongSupplier nanoClock) {
         this.nanoClock = nanoClock;
         this.lastFullPollNanos = nanoClock.getAsLong();
-        this.eventStream = new WalletEventStream(client::subscribeWalletEvents, reconnectTimer, this::applyWalletEvent);
+        this.eventStream = new WalletEventStream(client::subscribeWalletEvents, reconnectTimer, this::applyWalletEvent,
+                this::onWalletEventStreamLost);
         this.config = config;
         this.client = client;
         this.refreshInterval = refreshInterval;
@@ -284,9 +285,9 @@ public class WalletService implements Service {
 
     // True only after an IsWalletReady answer said that the open wallet has completed its sync, or came from an older
     // daemon which does not report it. Unlike getWalletSyncing, an unknown value counts as not synced: a failed call,
-    // leaving OPEN, a direct open and a new daemon instance set it to false until the next answer. musigd reports the
-    // first sync of its process only (ready never turns false again), so a wallet which falls behind the chain later
-    // stays synced here.
+    // leaving OPEN, a direct open, a lost event stream and a new daemon instance set it to false until the next answer.
+    // musigd reports the first sync of its process only (ready never turns false again), so a wallet which falls behind
+    // the chain later stays synced here.
     // Steps which fund or sign from the wallet wait for it (BI-24): a wallet which syncs may still count a spent coin.
     public ReadOnlyObservable<Boolean> getWalletSynced() {
         return walletSynced;
@@ -395,11 +396,31 @@ public class WalletService implements Service {
      * The application calls it when musigd answers GetInfo with a new instance ID, before the trades resume (BI-24).
      * musigd forgets its open wallet at a restart, so the last report came from the old daemon process: the wallet
      * counts as not synced at once, answers to requests sent before are dropped, and the new daemon is asked. The
-     * probe also corrects an OPEN state which the old daemon reported (wallet-state.md rule 9).
+     * probe also corrects an OPEN state which the old daemon reported (wallet-state.md rule 9). The reset comes first
+     * and cannot throw (Observable logs the exceptions of its observers), so a caller which sees an exception still
+     * sees the reset. The returned future cannot fail.
      */
     public CompletableFuture<Void> onDaemonInstanceChanged() {
-        applyFailedWalletReport(walletReportSequence.incrementAndGet());
+        return markWalletReportUnknownAndAskAgain();
+    }
+
+    // The stream of a daemon which stops drops at once, up to one GetInfo poll before the new instance is seen. A
+    // network error of a running daemon costs one more IsWalletReady call (wallet-state.md rule 9). The future is
+    // dropped: it cannot fail, as refreshState ends in handle.
+    private void onWalletEventStreamLost() {
+        markWalletReportUnknownAndAskAgain();
+    }
+
+    private CompletableFuture<Void> markWalletReportUnknownAndAskAgain() {
+        markWalletReportUnknown();
         return refreshState();
+    }
+
+    // The number is taken under the lock which applies the answers. Taken outside, an answer to a request sent after
+    // it could be applied first and turn this reset into a no-op; the trade service, which counts the wallet as not
+    // synced at a new daemon instance, would then never see the change back to synced
+    private synchronized void markWalletReportUnknown() {
+        applyFailedWalletReport(walletReportSequence.incrementAndGet());
     }
 
     // The poll and the state probe both ask, so an answer older than the last applied one is dropped
@@ -417,7 +438,7 @@ public class WalletService implements Service {
                 });
     }
 
-    // Also the reset at a new daemon instance: an unknown report counts as not synced
+    // Also the reset at a new daemon instance and a lost event stream: an unknown report counts as not synced
     private synchronized void applyFailedWalletReport(int sequence) {
         if (sequence > appliedWalletReportSequence) {
             appliedWalletReportSequence = sequence;

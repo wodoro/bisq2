@@ -66,6 +66,7 @@ import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.security.keys.TorKeyGeneration;
 import bisq.settings.SettingsService;
+import bisq.trade.LockWaits;
 import bisq.trade.ServiceProvider;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
@@ -1040,11 +1041,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
             assertThat(firstValidates.await(10, SECONDS)).isTrue();
             secondDelivery.start();
             // The second request waits for the creation lock, which the first one holds while it is validated
-            long deadline = System.nanoTime() + SECONDS.toNanos(10);
-            while (secondDelivery.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
-                Thread.sleep(5);
-            }
-            assertThat(secondDelivery.getState()).isEqualTo(Thread.State.BLOCKED);
+            LockWaits.awaitWaitingForLockOf(secondDelivery, firstDelivery);
             releaseFirst.countDown();
             firstDelivery.join(10_000);
             secondDelivery.join(10_000);

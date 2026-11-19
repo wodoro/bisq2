@@ -312,12 +312,7 @@ public class DesktopApplicationService extends JavaSeApplicationService {
                                         lastWalletState.set(state);
                                     }
                                 });
-                                // The trades wait until the open wallet reports its sync as complete (BI-24)
-                                walletSyncedPin = walletService.getWalletSynced().addObserver(synced ->
-                                        muSigService.onWalletSyncedChanged(Boolean.TRUE.equals(synced),
-                                                walletService.getState().get() == WalletService.State.OPEN));
-                                // The report of the old daemon process says nothing about a restarted one (BI-24)
-                                muSigService.setNewDaemonInstanceHandler(walletService::onDaemonInstanceChanged);
+                                walletSyncedPin = passWalletSyncReport(walletService, muSigService);
                                 return initialized;
                             });
                         })
@@ -466,6 +461,18 @@ public class DesktopApplicationService extends JavaSeApplicationService {
     private boolean logError(Throwable throwable) {
         log.error("Exception at shutdown", throwable);
         return false;
+    }
+
+    // The trades wait until the open wallet reports its sync as complete (BI-24). The report of the old daemon process
+    // says nothing about a restarted one. The future of onDaemonInstanceChanged is dropped: it cannot fail, as the
+    // wallet applies a failed ask as a failed report (wallet-state.md rule 9)
+    @VisibleForTesting
+    static Pin passWalletSyncReport(WalletService walletService, MuSigService muSigService) {
+        Pin walletSyncedPin = walletService.getWalletSynced().addObserver(synced ->
+                muSigService.onWalletSyncedChanged(Boolean.TRUE.equals(synced),
+                        walletService.getState().get() == WalletService.State.OPEN));
+        muSigService.setNewDaemonInstanceHandler(walletService::onDaemonInstanceChanged);
+        return walletSyncedPin;
     }
 
     @VisibleForTesting

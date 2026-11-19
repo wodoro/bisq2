@@ -71,6 +71,7 @@ import bisq.support.mediation.MediationResultReason;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.support.mediation.mu_sig.MuSigMediationStateChangeMessage;
+import bisq.trade.LockWaits;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
 import bisq.trade.exceptions.TradeProtocolException;
@@ -135,6 +136,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -556,7 +558,7 @@ class MuSigTradeServiceTest {
             synchronized (protocol) {
                 fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(haltOfTrading);
                 keptStep.start();
-                awaitBlocked(keptStep);
+                LockWaits.awaitWaitingForLockOf(keptStep, Thread.currentThread());
                 fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading);
             }
             keptStep.join(SECONDS.toMillis(10));
@@ -565,16 +567,6 @@ class MuSigTradeServiceTest {
             assertThat(keptStep.isAlive()).isFalse();
             assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
             assertThat(storedTrade.getEventQueue()).hasSize(1);
-        }
-    }
-
-    private static void awaitBlocked(Thread thread) throws InterruptedException {
-        long deadline = System.nanoTime() + SECONDS.toNanos(5);
-        while (thread.getState() != Thread.State.BLOCKED) {
-            if (System.nanoTime() > deadline) {
-                throw new AssertionError("The thread did not wait for the monitor of the protocol");
-            }
-            Thread.sleep(10);
         }
     }
 
@@ -603,8 +595,11 @@ class MuSigTradeServiceTest {
     }
 
     // BI-24: musigd forgets its open wallet at a restart, so the sync report of the old daemon process must not resume a
-    // setup on the new one. The application marks the report as unknown before the resume, and the first report of the
-    // new daemon resumes the setup (wallet-state.md rule 9, step-failures.md rule 16)
+    // setup on the new one. The first report of the new daemon resumes the setup (wallet-state.md rule 9,
+    // step-failures.md rule 16). The handler behaves like the wallet and resets the report; the trade service reset its
+    // own flag before already, so this test pins the contract with a well-behaved handler. The hold without the reset
+    // of the handler is in the tests with a no-op and a failing handler; that the handler runs before the resume is in
+    // theGetInfoPollRunsTheHandlerOfANewReadyDaemonBeforeTheResume
     @Test
     void aNewDaemonInstanceHoldsTheResumeOfASetupUntilTheNewDaemonReportsTheSync() throws Exception {
         MuSigTrade storedTrade = createMediatedTrade(true, MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
@@ -627,6 +622,33 @@ class MuSigTradeServiceTest {
             fixture.service.onWalletSyncedChanged(true, true);
 
             awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+        }
+    }
+
+    // The application sets the handler before the start, so the first ready daemon after an app start holds the setups
+    // too: the report which the application passed before the start may come from another daemon process, for example
+    // when the app and musigd restart together after a crash
+    @Test
+    void aStoredSetupWaitsAtTheFirstResumeWhenTheHandlerIsSet() throws Exception {
+        MuSigTrade storedTrade = createMediatedTrade(true, MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("setup").build());
+            Observable<Boolean> walletSynced = new Observable<>(true);
+            Pin walletSyncedPin = passWalletReport(walletSynced, fixture);
+            AtomicInteger handlerCalls = new AtomicInteger();
+            fixture.service.setNewDaemonInstanceHandler(handlerCalls::incrementAndGet);
+
+            fixture.initialize();
+
+            assertThat(handlerCalls.get()).isEqualTo(1);
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+
+            // The wallet resets its report, and the daemon reports the completed sync
+            walletSynced.set(false);
+            walletSynced.set(true);
+
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+            walletSyncedPin.unbind();
         }
     }
 
@@ -665,6 +687,145 @@ class MuSigTradeServiceTest {
 
             assertThat(handlerCalls.get()).isEqualTo(1);
         }
+    }
+
+    // The hold of the setups does not depend on when the handler resets the wallet report: the trade service counts the
+    // wallet as not synced itself before it runs the handler (step-failures.md rule 16)
+    @Test
+    void aNewDaemonInstanceHoldsASetupAlsoWhenTheWalletReportChangesAfterTheHandlerReturned() throws Exception {
+        MuSigTrade storedTrade = createMediatedTrade(true, MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("setup").build());
+            fixture.initialize();
+            fixture.rpc.tradeStatusCalls.set(0);
+            Observable<Boolean> walletSynced = new Observable<>(true);
+            Pin walletSyncedPin = passWalletReport(walletSynced, fixture);
+            fixture.service.setNewDaemonInstanceHandler(() -> {
+            });
+
+            fixture.service.onDaemonInfoChanged(Optional.of(withInstanceId(fixture, "bb")));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+
+            // The wallet resets its report, and the new daemon reports the completed sync
+            walletSynced.set(false);
+            walletSynced.set(true);
+
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+            walletSyncedPin.unbind();
+        }
+    }
+
+    // A handler which fails before the wallet reset its report leaves the report at synced. The service stays closed:
+    // the same report again does not reach it, a change to synced does
+    @Test
+    void aFailingNewDaemonInstanceHandlerHoldsASetupUntilTheWalletReportChangesToSynced() throws Exception {
+        MuSigTrade storedTrade = createMediatedTrade(true, MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("setup").build());
+            fixture.initialize();
+            fixture.rpc.tradeStatusCalls.set(0);
+            Observable<Boolean> walletSynced = new Observable<>(true);
+            Pin walletSyncedPin = passWalletReport(walletSynced, fixture);
+            fixture.service.setNewDaemonInstanceHandler(() -> {
+                throw new IllegalStateException("test");
+            });
+
+            fixture.service.onDaemonInfoChanged(Optional.of(withInstanceId(fixture, "bb")));
+            walletSynced.set(true);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+
+            // For example a failed poll and then a new answer
+            walletSynced.set(false);
+            walletSynced.set(true);
+
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+            walletSyncedPin.unbind();
+        }
+    }
+
+    @Test
+    void aFailingNewDaemonInstanceHandlerStillResumesACommittedTrade() throws Exception {
+        MuSigTrade storedTrade = createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit").build());
+            fixture.initialize();
+            fixture.rpc.tradeStatusCalls.set(0);
+            fixture.service.setNewDaemonInstanceHandler(() -> {
+                throw new IllegalStateException("test");
+            });
+
+            fixture.service.onDaemonInfoChanged(Optional.of(withInstanceId(fixture, "bb")));
+
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+        }
+    }
+
+    // An application without a wallet service passes "synced" once and sets no handler; a restart of musigd must not
+    // hold its setups for good
+    @Test
+    void withoutAHandlerANewDaemonInstanceKeepsTheWalletReportOfTheApplication() throws Exception {
+        MuSigTrade storedTrade = createMediatedTrade(true, MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("setup").build());
+            fixture.initialize();
+            fixture.rpc.tradeStatusCalls.set(0);
+
+            fixture.service.onDaemonInfoChanged(Optional.of(withInstanceId(fixture, "bb")));
+
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+        }
+    }
+
+    @Test
+    void theHandlerOfANewDaemonInstanceIsSetOnce() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.service.setNewDaemonInstanceHandler(() -> {
+            });
+
+            assertThatThrownBy(() -> fixture.service.setNewDaemonInstanceHandler(() -> {
+            })).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    // The GetInfo poll reaches the handler through the listener which the start registers, and the handler runs before
+    // the resume. The fixture cannot change the instance ID (the cookie pins it), so a daemon which becomes ready stands
+    // for a new instance, as both count as a new ready daemon
+    @Test
+    void theGetInfoPollRunsTheHandlerOfANewReadyDaemonBeforeTheResume() throws Exception {
+        boolean wasDevMode = DevMode.isDevMode();
+        DevMode.setDevMode(false);
+        try {
+            MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            try (MediationFixture fixture = new MediationFixture(trade, false, false)) {
+                fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit").build());
+                fixture.daemonTradesAllowed.set(false);
+                List<Integer> statusCallsWhenTheHandlerRan = new CopyOnWriteArrayList<>();
+                fixture.service.setNewDaemonInstanceHandler(() ->
+                        statusCallsWhenTheHandlerRan.add(fixture.rpc.tradeStatusCalls.get()));
+                fixture.reportDaemon();
+                fixture.service.initialize().get(5, SECONDS);
+                fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+                assertThat(statusCallsWhenTheHandlerRan).isEmpty();
+
+                fixture.daemonTradesAllowed.set(true);
+                // A new start of the provider polls at once instead of after the poll interval
+                fixture.service.getMuSigDaemonInfoProvider().stop();
+                fixture.service.getMuSigDaemonInfoProvider().start();
+
+                awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+                assertThat(statusCallsWhenTheHandlerRan).containsExactly(0);
+            }
+        } finally {
+            DevMode.setDevMode(wasDevMode);
+        }
+    }
+
+    // As the desktop application passes WalletService.getWalletSynced: the observable notifies a changed value only
+    private static Pin passWalletReport(Observable<Boolean> walletSynced, MediationFixture fixture) {
+        return walletSynced.addObserver(synced ->
+                fixture.service.onWalletSyncedChanged(Boolean.TRUE.equals(synced), true));
     }
 
     private static MuSigDaemonInfo withInstanceId(MediationFixture fixture, String instanceId) {

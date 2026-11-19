@@ -597,7 +597,6 @@ public class AmountSelection extends LifecycleScope {
         return amountLimits.clamp(fromSliderValue);
     }
 
-    // TODO add test
     static TradeAmount toTradeAmountFromSliderValue(Market market,
                                                     PriceQuote priceQuote,
                                                     MonetaryRange amountRange,
@@ -610,7 +609,6 @@ public class AmountSelection extends LifecycleScope {
     }
 
 
-    // todo add tests
     public static long getAmountValueFromSliderValue(MonetaryRange amountRange, double sliderValue) {
         long min = amountRange.getMin().getValue();
         long max = amountRange.getMax().getValue();
@@ -637,7 +635,6 @@ public class AmountSelection extends LifecycleScope {
         }
     }
 
-    // todo add tests
     public static double toSliderValueFromAmount(Monetary amount, MonetaryRange amountRange) {
         long min = amountRange.getMin().getValue();
         long max = amountRange.getMax().getValue();
@@ -685,7 +682,6 @@ public class AmountSelection extends LifecycleScope {
         return applyPriceQuoteToPassiveSide(tradeAmount, priceQuote, getUseBaseCurrencyForAmountInput());
     }
 
-    // TODO add tests
     public static TradeAmount applyPriceQuoteToPassiveSide(TradeAmount tradeAmount,
                                                     PriceQuote priceQuote,
                                                     boolean useBaseCurrencyForAmountInput) {
@@ -714,7 +710,6 @@ public class AmountSelection extends LifecycleScope {
         return dependenciesValid(market, priceQuote, effectiveAmountLimits);
     }
 
-    // TODO add tests
     static boolean dependenciesValid(Market market,
                                      PriceQuote priceQuote,
                                      TradeAmountRange effectiveAmountLimits) {
@@ -736,7 +731,6 @@ public class AmountSelection extends LifecycleScope {
                 matchingMarket(market, max);
     }
 
-    // TODO add tests
     static boolean matchingMarket(Market market, TradeAmount tradeAmount) {
         return market.getBaseCurrencyCode().equals(tradeAmount.getBaseSideAmount().getCode()) &&
                 market.getQuoteCurrencyCode().equals(tradeAmount.getQuoteSideAmount().getCode());

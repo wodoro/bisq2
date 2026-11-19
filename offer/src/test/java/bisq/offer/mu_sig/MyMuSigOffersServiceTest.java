@@ -17,6 +17,7 @@
 
 package bisq.offer.mu_sig;
 
+import bisq.offer.LockWaits;
 import bisq.persistence.DbSubDirectory;
 import bisq.persistence.Persistence;
 import bisq.persistence.PersistenceService;
@@ -75,7 +76,7 @@ class MyMuSigOffersServiceTest {
         synchronized (service) {
             claimThread.start();
             assertThat(claimThreadStarted.await(5, TimeUnit.SECONDS)).isTrue();
-            awaitBlocked(claimThread);
+            LockWaits.awaitWaitingForLockOf(claimThread, Thread.currentThread());
             service.deactivateOffer(offer);
         }
 
@@ -94,13 +95,5 @@ class MyMuSigOffersServiceTest {
                 any(MyMuSigOffersStore.class)))
                 .thenReturn(persistence);
         return new MyMuSigOffersService(persistenceService);
-    }
-
-    private static void awaitBlocked(Thread thread) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (thread.isAlive() && thread.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
-            Thread.onSpinWait();
-        }
-        assertThat(thread.getState()).isEqualTo(Thread.State.BLOCKED);
     }
 }
