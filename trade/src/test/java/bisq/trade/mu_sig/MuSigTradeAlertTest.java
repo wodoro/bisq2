@@ -95,6 +95,34 @@ class MuSigTradeAlertTest {
         assertThat(MuSigTradeAlert.find(failed)).isEmpty();
     }
 
+    // ADR-0003 D1: a step which waits for a fresh fee estimate or for lower fees tells the user at once, not only
+    // after STEP_DELAYED_AFTER, because only the user can act (start the fee source, wait for the fee market). A more
+    // severe cause still wins, and a refused step is not a waiting one
+    @Test
+    void aStaleFeeEstimateAndTooHighFeesShowAtOnce() throws Exception {
+        MuSigTrade stale = trade(MuSigTradeState.TAKER_INITIALIZED_TRADE);
+        stale.setDaemonProblem(problem(MusigdReason.FEE_ESTIMATE_STALE, MuSigStepDecision.RETRY, 0));
+        assertThat(MuSigTradeAlert.find(stale)).contains(MuSigTradeAlert.FEE_ESTIMATE_STALE);
+
+        MuSigTrade staleLong = trade(MuSigTradeState.TAKER_INITIALIZED_TRADE);
+        staleLong.setDaemonProblem(problem(MusigdReason.FEE_ESTIMATE_STALE, MuSigStepDecision.RETRY,
+                MuSigTradeAlert.STEP_DELAYED_AFTER.toMillis()));
+        assertThat(MuSigTradeAlert.find(staleLong)).contains(MuSigTradeAlert.FEE_ESTIMATE_STALE);
+
+        MuSigTrade tooHigh = trade(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        tooHigh.setDaemonProblem(problem(MusigdReason.FEES_TOO_HIGH, MuSigStepDecision.RETRY, 0));
+        assertThat(MuSigTradeAlert.find(tooHigh)).contains(MuSigTradeAlert.FEES_TOO_HIGH);
+
+        MuSigTrade tooHighAndReorged = trade(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        tooHighAndReorged.setDaemonProblem(problem(MusigdReason.FEES_TOO_HIGH, MuSigStepDecision.RETRY, 0));
+        tooHighAndReorged.setDepositTxStatus(new MuSigDepositTxStatus(TX_ID, 0, 100));
+        assertThat(MuSigTradeAlert.find(tooHighAndReorged)).contains(MuSigTradeAlert.DEPOSIT_REORGED);
+
+        MuSigTrade refused = trade(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        refused.setDaemonProblem(problem(MusigdReason.FEES_TOO_HIGH, MuSigStepDecision.ALERT, 0));
+        assertThat(MuSigTradeAlert.find(refused)).contains(MuSigTradeAlert.STEP_REFUSED);
+    }
+
     // Before the confirmation an unconfirmed DepositTx is the normal case, not a reorg
     @Test
     void anUnconfirmedDepositBeforeTheConfirmationIsNoReorg() throws Exception {
@@ -134,8 +162,12 @@ class MuSigTradeAlertTest {
     }
 
     private static MuSigDaemonProblem problem(MuSigStepDecision decision, long age) {
+        return problem(MusigdReason.UNSPECIFIED, decision, age);
+    }
+
+    private static MuSigDaemonProblem problem(MusigdReason reason, MuSigStepDecision decision, long age) {
         long now = System.currentTimeMillis();
-        return new MuSigDaemonProblem("Step", MusigdReason.UNSPECIFIED, MusigdOutcome.MAYBE_APPLIED, decision, 1,
-                now - age, now, Optional.empty());
+        return new MuSigDaemonProblem("Step", reason, MusigdOutcome.MAYBE_APPLIED, decision, 1, now - age, now,
+                Optional.empty());
     }
 }

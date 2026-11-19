@@ -20,7 +20,7 @@ package bisq.trade.mu_sig.messages.network.handler;
 import bisq.burningman.mu_sig.BurningmanSnapshot;
 import bisq.offer.mu_sig.MuSigTradeFee;
 import bisq.trade.mu_sig.MuSigDepositParams;
-import bisq.trade.mu_sig.MuSigFeeRateProvider;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Rates;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PubKeyShares;
 import bisq.trade.protobuf.NonceSharesRequest;
@@ -32,30 +32,33 @@ public class NonceSharesRequestUtil {
     /**
      * The one builder of the NonceSharesRequest for both setup handlers, so that maker and taker
      * pass musigd the same amounts. The amounts come only from {@link MuSigDepositParams}, and the
-     * SwapTx coverage rule is checked before any nonce is requested.
+     * SwapTx coverage rule is checked before any nonce is requested. The rates are the ones agreed
+     * in messages A and B, so that both traders pass musigd the same rates (ADR-0003 D2).
      *
-     * @throws IllegalArgumentException if the contract's amounts cannot start a trade
+     * @throws IllegalArgumentException if the contract's amounts cannot start a trade, or the
+     *                                  SwapTx fee at the agreed prepared tx rate is not covered
      */
-    public static NonceSharesRequest createNonceSharesRequest(MuSigTrade trade, PubKeyShares peersPubKeyShares) {
-        return createNonceSharesRequest(trade, peersPubKeyShares, MuSigTradeFee.SCHEDULE, getPreparedTxFeeRate());
+    public static NonceSharesRequest createNonceSharesRequest(MuSigTrade trade,
+                                                              PubKeyShares peersPubKeyShares,
+                                                              Rates agreedFeeRates) {
+        return createNonceSharesRequest(trade, peersPubKeyShares, MuSigTradeFee.SCHEDULE, agreedFeeRates);
     }
 
-    // The schedule and the rate are parameters so that tests reach the fee output before the
-    // schedule is ratified, without changing the static fee rate.
+    // The schedule is a parameter so that tests reach the fee output before the schedule is ratified.
     @VisibleForTesting
     static NonceSharesRequest createNonceSharesRequest(MuSigTrade trade,
                                                        PubKeyShares peersPubKeyShares,
                                                        MuSigTradeFee.Schedule feeSchedule,
-                                                       long preparedTxFeeRate) {
+                                                       Rates agreedFeeRates) {
         MuSigDepositParams depositParams = MuSigDepositParams.fromContract(trade.getContract(), feeSchedule);
-        depositParams.checkSwapTxCoverage(preparedTxFeeRate);
+        depositParams.checkSwapTxCoverage(agreedFeeRates.preparedTxFeeRate());
         NonceSharesRequest.Builder builder = NonceSharesRequest.newBuilder()
                 .setTradeId(trade.getId())
                 .setBuyerOutputPeersPubKeyShare(ByteString.copyFrom(peersPubKeyShares.getBuyerOutputPubKeyShare()))
                 .setSellerOutputPeersPubKeyShare(ByteString.copyFrom(peersPubKeyShares.getSellerOutputPubKeyShare()))
                 .setPeersMultisigScriptKey(ByteString.copyFrom(peersPubKeyShares.getMultisigScriptKey()))
-                .setDepositTxFeeRate(getDepositTxFeeRate())
-                .setPreparedTxFeeRate(preparedTxFeeRate)
+                .setDepositTxFeeRate(agreedFeeRates.depositTxFeeRate())
+                .setPreparedTxFeeRate(agreedFeeRates.preparedTxFeeRate())
                 .setTradeAmount(depositParams.getTradeAmount())
                 .setBuyersSecurityDeposit(depositParams.getBuyerDeposit())
                 .setSellersSecurityDeposit(depositParams.getSellerDeposit());
@@ -64,15 +67,6 @@ public class NonceSharesRequestUtil {
             builder.setTradeFeeReceiver(getTradeFeeReceiver(trade, depositParams.getTradeFeeOutput()));
         }
         return builder.build();
-    }
-
-    public static long getDepositTxFeeRate() {
-        return MuSigFeeRateProvider.getDepositTxFeeRate();
-    }
-
-    // Not agreed between the peers yet, see the TODO at MuSigFeeRateProvider.getPreparedTxFeeRate.
-    public static long getPreparedTxFeeRate() {
-        return MuSigFeeRateProvider.getPreparedTxFeeRate();
     }
 
     // Both traders pick the same receiver from the snapshot the trade fixed at take time (ADR-0007 D3).

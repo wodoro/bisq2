@@ -101,6 +101,31 @@ class MuSigDepositParamsTest {
         assertThatThrownBy(() -> params.checkSwapTxCoverage(0)).isInstanceOf(IllegalArgumentException.class);
     }
 
+    // INV-0003-05 (bisq2 part): BP + SP is 200,000 sat, so the budget is 10,000 sat. At 7,751 sat/kwu the Warning Tx
+    // (846 wu) and the Claim Tx (444 wu) pay 6,558 + 3,442 = 10,000 sat, at 7,752 sat/kwu 6,559 + 3,442 = 10,001 sat
+    @Test
+    void presignedFeeBudgetBoundaryAtTheDepositFloor() {
+        MuSigDepositParams params = MuSigDepositParams.fromContract(100_000, deposits(100_000),
+                MuSigTradeFee.compute(100_000, true, MuSigTradeFee.SCHEDULE));
+        assertThat(params.getBuyerDeposit() + params.getTradeAmount() + params.getSellerDeposit()).isEqualTo(200_000);
+        assertThatCode(() -> params.checkPresignedFeeBudget(7_751)).doesNotThrowAnyException();
+        assertThatThrownBy(() -> params.checkPresignedFeeBudget(7_752)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> params.checkPresignedFeeBudget(0)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // The budget vector of bisq-musig rpc/src/protocol/trade_tests.rs (BP + SP = 260,000 sat, budget 13,000 sat): at
+    // 7,000 sat/kwu musigd accepts, so bisq2 must too. At 10,000 sat/kwu musigd refuses for the Redirect Tx (788 wu)
+    // while the Warning and Claim Tx fees alone, 8,460 + 4,440 = 12,900 sat, still fit: bisq2 leaves that refusal to
+    // musigd
+    @Test
+    void presignedFeeBudgetRefusesNoRateWhichMusigdAccepts() {
+        MuSigDepositParams params = MuSigDepositParams.fromContract(160_000, deposits(160_000),
+                MuSigTradeFee.compute(160_000, true, MuSigTradeFee.SCHEDULE));
+        assertThat(params.getBuyerDeposit() + params.getTradeAmount() + params.getSellerDeposit()).isEqualTo(260_000);
+        assertThatCode(() -> params.checkPresignedFeeBudget(7_000)).doesNotThrowAnyException();
+        assertThatCode(() -> params.checkPresignedFeeBudget(10_000)).doesNotThrowAnyException();
+    }
+
     // INV-0007-08 on an altcoin/BTC market: the offer stores the Bitcoin-side direction, so a maker
     // who buys XMR pays BTC and is the Bitcoin seller, and the taker's fee moves to the buyer deposit.
     @ParameterizedTest

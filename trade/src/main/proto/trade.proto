@@ -69,6 +69,7 @@ enum TradeProtocolFailure {
   TRADEPROTOCOLFAILURE_BURNINGMAN_SNAPSHOT_NOT_ACCEPTED = 8;
   TRADEPROTOCOLFAILURE_PROTOCOL_VERSION_MISMATCH = 9;
   TRADEPROTOCOLFAILURE_SETUP_ALREADY_PENDING = 10;
+  TRADEPROTOCOLFAILURE_FEE_RATE_NOT_AGREED = 11;
 }
 
 message Trade {
@@ -294,6 +295,10 @@ message MuSigTrade {
   optional burningman.MuSigBurningmanSnapshot burningmanSnapshot = 8;
   // The start of the close timeout (BT-22), so that a restart keeps its deadline
   optional sint64 closeTradeTimeoutStartDate = 9;
+  // The fee rates in sat/kwu which maker and taker agreed in messages A and B (ADR-0003 D2), both or none. A trade
+  // without them was set up with the constant rates of MuSigFeeRateProvider
+  optional sint64 agreedDepositTxFeeRate = 10;
+  optional sint64 agreedPreparedTxFeeRate = 11;
 }
 
 message MuSigDaemonProblem {
@@ -364,10 +369,20 @@ message MuSigReportErrorMessage {
   TradeProtocolFailure tradeProtocolFailure = 3;
 }
 
+// An inclusive range of fee rates in sat/kwu (ADR-0003 D2). The receiver checks min <= max and both within
+// [250, 250000] before use
+message FeeRateRange {
+  sint64 minSatPerKwu = 1;
+  sint64 maxSatPerKwu = 2;
+}
+
 message SetupTradeMessage_A {
   contract.Contract contract = 1;
   contract.ContractSignatureData contractSignatureData = 2;
   PubKeyShares pubKeyShares = 3;
+  // The taker's ranges for the DepositTx and the prepared txs; the maker refuses a request without both
+  FeeRateRange depositTxFeeRateRange = 4;
+  FeeRateRange preparedTxFeeRateRange = 5;
 }
 
 message SetupTradeMessage_B {
@@ -375,6 +390,9 @@ message SetupTradeMessage_B {
   contract.ContractSignatureData contractSignatureData = 2;
   PubKeyShares pubKeyShares = 3;
   NonceShares nonceShares = 4;
+  // The maker's accepted rates in sat/kwu, each inside the taker's range of message A
+  optional sint64 depositTxFeeRate = 5;
+  optional sint64 preparedTxFeeRate = 6;
 }
 
 message SetupTradeMessage_C {

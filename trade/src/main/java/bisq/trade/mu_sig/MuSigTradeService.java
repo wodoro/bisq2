@@ -591,6 +591,8 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                     muSigTraderArbitrationService,
                     message,
                     muSigDaemonInfoProvider.findDaemonInfo());
+            // After the economics, which check that the contract's deposits can start a trade
+            MuSigTakeOfferRequestValidator.validateFeeRateRanges(message);
             // Before the offer is claimed, so that a retry with another snapshot can still take it.
             BurningmanSnapshot burningmanSnapshot = MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(
                     serviceProvider.getMuSigBurningmanSnapshotService(), message.getContract());
@@ -1832,8 +1834,14 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             }
             log.info("The setup of trade {} passed SETUP_TTL while its step {} was kept. We end it.", trade.getId(),
                     problem.get().getStep());
-            protocol.failAfterReconciliation("The setup passed SETUP_TTL while its step " + problem.get().getStep()
-                    + " was kept");
+            String reason = "The setup passed SETUP_TTL while its step " + problem.get().getStep() + " was kept";
+            if (problem.get().getReason() == MusigdReason.FEE_ESTIMATE_STALE) {
+                // ADR-0003 D1: without a fresh fee estimate the traders could not agree the fee rates in time
+                protocol.failAfterReconciliation(reason, new TradeProtocolException(
+                        reason + " for a fresh fee estimate", TradeProtocolFailure.FEE_RATE_NOT_AGREED));
+            } else {
+                protocol.failAfterReconciliation(reason);
+            }
             return true;
         }
     }

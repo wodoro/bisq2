@@ -55,12 +55,17 @@ import static com.google.common.base.Preconditions.checkState;
 @Slf4j
 public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     // Peers must use the same version (exact match), so bump it only when a fee, deposit or receiver
-    // rule changes, not for a change that keeps peers compatible.
+    // rule changes, not for a change that keeps peers compatible. 2.0.0 is not released yet and is still
+    // open: the fee rate agreement of messages A and B came within it, so builds of 2.0.0 before and after
+    // it cannot set up a trade with each other (FEE_RATE_NOT_AGREED). From the first release on the
+    // rules of a version are frozen; musigd accepts only the versions of its SUPPORTED_PROTOCOL_VERSIONS,
+    // so a bump needs that list raised in bisq-musig first (fee-rate-agreement.md, wire format).
     public static final String VERSION = "2.0.0";
 
     /**
-     * The fee, deposit and receiver rules are frozen per version, so every setup message of the peer
-     * must carry ours (INV-0007-09). Checked before the message is read further or musigd is called.
+     * The fee, deposit and receiver rules are frozen per released version (see {@link #VERSION}), so
+     * every setup message of the peer must carry ours (INV-0007-09). Checked before the message is read
+     * further or musigd is called.
      *
      * @throws IllegalArgumentException if the peer uses another version
      */
@@ -377,13 +382,20 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
      * if the trade is already in a final state.
      */
     public void failAfterReconciliation(String reason) {
+        failAfterReconciliation(reason, new IllegalStateException(reason));
+    }
+
+    /**
+     * As {@link #failAfterReconciliation(String)}, with the cause which names the failure, for example a
+     * {@link bisq.trade.exceptions.TradeProtocolException} with the reason the trade and the peer's report get.
+     */
+    public void failAfterReconciliation(String reason, Exception cause) {
         synchronized (this) {
             if (getModel().getTradeState().isFinalState()) {
                 return;
             }
             Event step = new MuSigReconciliationFailure(reason);
-            handle(new FsmErrorEvent(new FsmException(new MuSigProtocolException(new IllegalStateException(reason)),
-                    step)));
+            handle(new FsmErrorEvent(new FsmException(new MuSigProtocolException(cause), step)));
         }
     }
 

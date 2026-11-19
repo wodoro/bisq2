@@ -46,6 +46,9 @@ import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.security.keys.TorKeyGeneration;
 import bisq.trade.ServiceProvider;
+import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation;
+import bisq.trade.mu_sig.MuSigFeeRateProvider;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestPsbts;
@@ -254,6 +257,29 @@ class MuSigSetupWalletSyncTest {
         assertThat(callsUnderTheMonitor).isEmpty();
     }
 
+    // fee-rate-agreement.md rule 6: the maker computes the Redirect receivers of message C at the agreed prepared rate,
+    // as the taker did at message B, not at the constant
+    @Test
+    void givenAgreedFeeRates_whenTheMakerHandlesMessageC_thenTheRedirectReceiversUseTheAgreedRate() throws Exception {
+        MuSigTrade trade = createTrade(false);
+        trade.setAgreedFeeRates(new MuSigFeeRateNegotiation.Rates(1_200, 1_000));
+        MuSigProtocol protocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubSigning();
+
+        protocol.handle(createSetupTradeMessageC(trade));
+
+        ArgumentCaptor<PartialSignaturesRequest> request = ArgumentCaptor.forClass(PartialSignaturesRequest.class);
+        verify(blockingStub).getPartialSignatures(request.capture());
+        long redirectionAmountMsat = MuSigMakerSetupPathTest.nonceSharesMessage().getRedirectionAmountMsat();
+        assertThat(request.getValue().getRedirectionReceiversList())
+                .isEqualTo(DelayedPayoutTxReceiverService.computeReceivers(MuSigTestTrades.SNAPSHOT.getReceivers(),
+                        redirectionAmountMsat, 1_000));
+        assertThat(request.getValue().getRedirectionReceiversList())
+                .isNotEqualTo(DelayedPayoutTxReceiverService.computeReceivers(MuSigTestTrades.SNAPSHOT.getReceivers(),
+                        redirectionAmountMsat, MuSigFeeRateProvider.getPreparedTxFeeRate()));
+    }
+
     private static void recordIfUnderMonitor(Object monitor, String call, List<String> callsUnderTheMonitor) {
         if (Thread.holdsLock(monitor)) {
             callsUnderTheMonitor.add(call);
@@ -302,7 +328,9 @@ class MuSigSetupWalletSyncTest {
                 PubKeyShares.from(bisq.trade.mu_sig.messages.grpc.PubKeySharesResponse.fromProto(
                         MuSigMakerSetupPathTest.makersPubKeySharesResponse())),
                 NonceShares.from(bisq.trade.mu_sig.messages.grpc.NonceSharesMessage.fromProto(
-                        MuSigMakerSetupPathTest.nonceSharesMessage())));
+                        MuSigMakerSetupPathTest.nonceSharesMessage())),
+                Optional.of(MuSigMakerSetupPathTest.MAKERS_DEPOSIT_TX_FEE_RATE),
+                Optional.of(MuSigMakerSetupPathTest.MAKERS_PREPARED_TX_FEE_RATE));
     }
 
     // The buyer (taker) sends its signatures with the Swap Tx signature redacted
@@ -376,6 +404,18 @@ class MuSigSetupWalletSyncTest {
         trade.setBurningmanSnapshot(MuSigTestTrades.SNAPSHOT);
         if (isTaker) {
             trade.getMyself().getContractSignatureData().set(contractService.signContract(contract, takerKeyPair));
+            // The taker's daemon gave the ranges of message A, which message B's rates must lie in
+            trade.getMyself().setMyPubKeySharesResponse(bisq.trade.mu_sig.messages.grpc.PubKeySharesResponse.fromProto(
+                    MuSigMakerSetupPathTest.makersPubKeySharesResponse().toBuilder()
+                            .clearDepositTxFeeRate()
+                            .clearPreparedTxFeeRate()
+                            .setDepositTxFeeRateRange(bisq.trade.protobuf.FeeRateBounds.newBuilder()
+                                    .setMinSatPerKwu(MuSigMakerSetupPathTest.TAKERS_DEPOSIT_TX_FEE_RATE_RANGE.min())
+                                    .setMaxSatPerKwu(MuSigMakerSetupPathTest.TAKERS_DEPOSIT_TX_FEE_RATE_RANGE.max()))
+                            .setPreparedTxFeeRateRange(bisq.trade.protobuf.FeeRateBounds.newBuilder()
+                                    .setMinSatPerKwu(MuSigMakerSetupPathTest.TAKERS_PREPARED_TX_FEE_RATE_RANGE.min())
+                                    .setMaxSatPerKwu(MuSigMakerSetupPathTest.TAKERS_PREPARED_TX_FEE_RATE_RANGE.max()))
+                            .build()));
         } else {
             trade.getMyself().setMyNonceSharesMessage(bisq.trade.mu_sig.messages.grpc.NonceSharesMessage.fromProto(
                     MuSigMakerSetupPathTest.nonceSharesMessage()));

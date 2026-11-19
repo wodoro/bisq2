@@ -43,13 +43,7 @@ errors in `musigd-client.md` (rules 18 to 20).
    | failed completed write before the call | RETRY | RETRY | RETRY |
    | any other local failure | FAIL | ALERT | ALERT |
 
-5. Before the commit point, a step that would be retried or reconciled fails instead once the trade is older than
-   `SETUP_TTL` (24 h after the take offer date, ADR-0002 D2). The policy decides it when a step fails. The trade
-   service also checks it before it runs a kept step of a setup again (at the retry timer and at a resume), so a step
-   which does not fail again, for example one held by rule 16, ends its setup there instead of running. The taker
-   chooses the take offer date, but the contract does not parse with a date more than two hours after the clock of
-   the receiver (`Contract.verify`, `NetworkDataValidation.validateDate`). So a setup of the maker reaches
-   `SETUP_TTL` at most 26 h after the maker received the request.
+5. Before the commit point, a step that would be retried or reconciled fails instead once the trade is older than `SETUP_TTL` (24 h after the take offer date, ADR-0002 D2). The policy decides it when a step fails. The trade service also checks it before it runs a kept step of a setup again (at the retry timer and at a resume), so a step which does not fail again, for example one held by rule 16, ends its setup there instead of running. The taker chooses the take offer date, but the contract does not parse with a date more than two hours after the clock of the receiver (`Contract.verify`, `NetworkDataValidation.validateDate`). So a setup of the maker reaches `SETUP_TTL` at most 26 h after the maker received the request. A setup which ends so while its step waits for a fresh fee estimate (the reason `FEE_ESTIMATE_STALE`, at the failing call or in the kept daemon problem) fails with `FEE_RATE_NOT_AGREED`, an expected failure (`fee-rate-agreement.md` rule 9); any other ends with `UNKNOWN`.
 6. A step fails its checks when the verification of a peer message (`verify` and the trade ID and sender checks) or
    the preconditions of a local event (`verifyIntegrity`) throw. The handler has then changed nothing and called no
    daemon; the MuSig handler bases mark it with `MuSigStepRefusedException`. Before the commit point such a step fails
@@ -189,6 +183,11 @@ errors in `musigd-client.md` (rules 18 to 20).
       (`deposit-confirmation.md` rule 12).
     - `CLOSE_DELAYED`: the buyer's close timeout passed and the daemon has not closed the trade from the seller's
       SwapTx (`MuSigTrade.closeTradeDelayedObservable()`); the trade service logs it as a warning at every check.
+    - `FEE_ESTIMATE_STALE`: a kept step (decision RETRY) whose daemon problem has the reason `FEE_ESTIMATE_STALE`, at
+      once: the daemon has no fresh fee estimate (`fee-rate-agreement.md` rule 9), for example at the taker's
+      `InitTrade`.
+    - `FEES_TOO_HIGH`: a kept step (decision RETRY) whose daemon problem has the reason `FEES_TOO_HIGH`, at once: the
+      needed fee passes the spend cap. No bisq2 step calls `PublishWarningTx` yet, so it does not occur today.
     - `STEP_DELAYED`: a kept step which is retried or reconciled has failed for 5 min or more (the first and the last
       date of the daemon problem), so a short outage of the daemon stays quiet.
     A final trade shows no alert. The view recomputes it when the daemon problem, the daemon status alert, the
@@ -246,9 +245,10 @@ errors in `musigd-client.md` (rules 18 to 20).
 
 - **The requests are rebuilt, not stored.** ADR-0009 D4 asks bisq2 to store the bytes of each mutating request
   (`MuSigTrade` field 7) and to send them again. bisq2 rebuilds the request from the stored trade data and the stored
-  message instead. This sends the same bytes only while every input is stored or constant; the fee rates are constant
-  today (`MuSigFeeRateProvider`). What removes it: the stored requests of ADR-0009 D4, needed before the fee rates
-  follow an estimate (BT-21). Who decides: the bisq2 developers.
+  message instead. This sends the same bytes only while every input is stored or constant. The fee rates are stored
+  with the trade once agreed, or are read from the queued message B (`fee-rate-agreement.md` rules 6 and 7), so no
+  live estimate enters a rebuilt request. Another input which changes between two attempts would still give
+  CONFLICTING_REPLAY. What removes it: the stored requests of ADR-0009 D4. Who decides: the bisq2 developers.
 - **The mediation handlers call musigd under the monitor of the trade.** `MediationResultAcceptedEventHandler` and
   `CustomPayoutFinalizationEventHandler` are not split by rule 22 yet. While their call waits, up to its deadline of
   60 s, the other tasks and events of the same trade wait; other trades go on (rule 21). A peer gains little: these

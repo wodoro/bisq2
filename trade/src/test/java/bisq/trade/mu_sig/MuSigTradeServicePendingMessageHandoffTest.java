@@ -427,10 +427,12 @@ class MuSigTradeServicePendingMessageHandoffTest {
                 .isTrue();
     }
 
-    // ADR-0007 D5, INV-0007-03: a version or snapshot refusal comes before the offer is claimed, so the
-    // offer stays takeable for a retry and no trade or protocol exists.
+    // ADR-0007 D5, INV-0007-03: a version, snapshot or fee rate range refusal comes before the offer is
+    // claimed, so the offer stays takeable for a retry and no trade or protocol exists (fee-rate-agreement.md
+    // rule 3 for the ranges).
     @ParameterizedTest
-    @EnumSource(value = TradeProtocolFailure.class, names = {"PROTOCOL_VERSION_MISMATCH", "BURNINGMAN_SNAPSHOT_NOT_ACCEPTED"})
+    @EnumSource(value = TradeProtocolFailure.class,
+            names = {"PROTOCOL_VERSION_MISMATCH", "BURNINGMAN_SNAPSHOT_NOT_ACCEPTED", "FEE_RATE_NOT_AGREED"})
     void refusedTakeOfferRequestDoesNotClaimTheOffer(TradeProtocolFailure failure) throws Exception {
         service.initialize().get(5, SECONDS);
         MuSigOffer offer = createOffer("refused-take-offer-request", List.of(new CollateralOption(0.25, 0.25)));
@@ -447,20 +449,17 @@ class MuSigTradeServicePendingMessageHandoffTest {
         try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
                      mockStatic(MuSigTakeOfferRequestValidator.class)) {
             TradeProtocolException refusal = new TradeProtocolException("refused", failure);
-            if (failure == TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH) {
-                validator.when(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(any())).thenThrow(refusal);
-            } else {
-                validator.when(() -> MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(any(), any()))
-                        .thenThrow(refusal);
-            }
+            MockedStatic.Verification refusingCheck = switch (failure) {
+                case PROTOCOL_VERSION_MISMATCH -> () -> MuSigTakeOfferRequestValidator.validateProtocolVersion(any());
+                case BURNINGMAN_SNAPSHOT_NOT_ACCEPTED ->
+                        () -> MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(any(), any());
+                default -> () -> MuSigTakeOfferRequestValidator.validateFeeRateRanges(any());
+            };
+            validator.when(refusingCheck).thenThrow(refusal);
             service.onMessage(request);
             awaitIdleExecutor();
 
-            if (failure == TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH) {
-                validator.verify(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(any()));
-            } else {
-                validator.verify(() -> MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(any(), any()));
-            }
+            validator.verify(refusingCheck);
             validator.verify(() -> MuSigTakeOfferRequestValidator.validateOffer(any(), any()), never());
         }
         assertThat(service.findProtocol(tradeId)).isEmpty();

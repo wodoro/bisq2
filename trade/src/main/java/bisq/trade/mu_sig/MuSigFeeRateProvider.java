@@ -21,14 +21,15 @@ import com.google.common.annotations.VisibleForTesting;
 
 import static com.google.common.base.Preconditions.checkArgument;
 
-// TODO Add fee estimation input to determine fee rate
+// The constant rates of a trade set up before the fee rate agreement (MuSigTrade.getFeeRates), and the early filter of
+// the pre-take SwapTx coverage checks. A setup step uses the rates agreed in messages A and B instead
+// (docs/specifications/trade/mu-sig/fee-rate-agreement.md)
 public class MuSigFeeRateProvider {
     public static final long DEFAULT_OPTIMAL_SAT_PER_V_BYTE = 10;
 
     private static long optimalSatPerVByte = DEFAULT_OPTIMAL_SAT_PER_V_BYTE;
 
-    // Do not call this from a fee estimator before the prepared fee rate is agreed between the peers
-    // (ADR-0003): a rate that differs between maker and taker fails the setup after keys exist.
+    // Changing it would change the rates of every stored trade without agreement, so it stays a test hook
     @VisibleForTesting
     static void setOptimalSatPerVByte(long optimalSatPerVByte) {
         checkArgument(optimalSatPerVByte >= 1);
@@ -40,9 +41,6 @@ public class MuSigFeeRateProvider {
         return 300 * optimalSatPerVByte; // convert to sat per kwu, plus 20% extra
     }
 
-    // TODO Each peer reads its own local rate, but the Redirect amounts, the SwapTx coverage rule and the
-    //  presigned fees depend on it. Agree it between the peers before keys exist (ADR-0003); until then a
-    //  mismatch fails the setup at signature aggregation. Every reader of the rate calls this method.
     public static long getPreparedTxFeeRate() {
         return 250 * optimalSatPerVByte; // convert to sat per kwu
     }

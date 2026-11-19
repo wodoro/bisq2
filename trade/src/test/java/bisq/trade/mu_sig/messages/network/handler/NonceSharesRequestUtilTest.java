@@ -25,6 +25,7 @@ import bisq.support.mediation.mu_sig.MuSigMediationPayoutResolver;
 import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.MuSigDepositParams;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Rates;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PubKeyShares;
 import bisq.trade.protobuf.NonceSharesRequest;
@@ -40,7 +41,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 // INV-0008-02
 class NonceSharesRequestUtilTest {
     private static final MuSigTradeFee.Schedule FEE_SCHEDULE = new MuSigTradeFee.Schedule(50, 100, 546, 300);
-    private static final long DEFAULT_PREPARED_TX_FEE_RATE = 2_500;
+    private static final Rates AGREED = new Rates(3_000, 2_500);
 
     @ParameterizedTest
     @CsvSource({
@@ -55,8 +56,10 @@ class NonceSharesRequestUtilTest {
         MuSigTrade takerTrade = MuSigTestTrades.createTrade(btcAmount, fraction, Direction.SELL, false);
         PubKeyShares peersPubKeyShares = pubKeyShares();
 
-        NonceSharesRequest makerRequest = NonceSharesRequestUtil.createNonceSharesRequest(makerTrade, peersPubKeyShares);
-        NonceSharesRequest takerRequest = NonceSharesRequestUtil.createNonceSharesRequest(takerTrade, peersPubKeyShares);
+        NonceSharesRequest makerRequest = NonceSharesRequestUtil.createNonceSharesRequest(makerTrade, peersPubKeyShares,
+                AGREED);
+        NonceSharesRequest takerRequest = NonceSharesRequestUtil.createNonceSharesRequest(takerTrade, peersPubKeyShares,
+                AGREED);
 
         // INV-0007-08: both requests carry exactly the values of MuSigDepositParams.fromContract.
         MuSigDepositParams params = MuSigDepositParams.fromContract(makerTrade.getContract());
@@ -97,9 +100,9 @@ class NonceSharesRequestUtilTest {
         PubKeyShares peersPubKeyShares = pubKeyShares();
 
         NonceSharesRequest makerRequest = NonceSharesRequestUtil.createNonceSharesRequest(makerTrade,
-                peersPubKeyShares, FEE_SCHEDULE, DEFAULT_PREPARED_TX_FEE_RATE);
+                peersPubKeyShares, FEE_SCHEDULE, AGREED);
         NonceSharesRequest takerRequest = NonceSharesRequestUtil.createNonceSharesRequest(takerTrade,
-                peersPubKeyShares, FEE_SCHEDULE, DEFAULT_PREPARED_TX_FEE_RATE);
+                peersPubKeyShares, FEE_SCHEDULE, AGREED);
 
         assertThat(takerRequest).isEqualTo(makerRequest);
         assertThat(makerRequest.getBuyersSecurityDeposit()).isEqualTo(deposit + buyerFee);
@@ -115,9 +118,8 @@ class NonceSharesRequestUtilTest {
     }
 
     // ADR-0009 D4, INV-0009-31: a retry rebuilds the request from the stored trade instead of sending stored bytes, so
-    // a repeated or restored build must give the same bytes. A determinism check only: the production fee rates are a
-    // constant which the test cannot change between two builds, so a live estimate (BT-21) would not fail here. The
-    // BT-21 wiring stores the agreed rates or the request bytes first (expert-test-engineer-r2-2)
+    // a repeated or restored build must give the same bytes. The rates are an input: the handlers pass the rates of
+    // message B, which the trade stores (MuSigFeeRateAgreementPathTest), so no live estimate enters the request
     @Test
     void aRetryAndARestoredTradeBuildTheSameRequestBytes() throws UnresolvableProtobufException {
         MuSigTrade trade = MuSigTestTrades.createTrade(1_230_000, 0.25, Direction.BUY, true);
@@ -125,13 +127,14 @@ class NonceSharesRequestUtilTest {
         MuSigTrade restored = MuSigTrade.fromProto(trade.toProto(false));
 
         byte[] first = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares, FEE_SCHEDULE,
-                DEFAULT_PREPARED_TX_FEE_RATE).toByteArray();
+                AGREED).toByteArray();
         byte[] retry = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares, FEE_SCHEDULE,
-                DEFAULT_PREPARED_TX_FEE_RATE).toByteArray();
+                AGREED).toByteArray();
         byte[] afterRestart = NonceSharesRequestUtil.createNonceSharesRequest(restored, peersPubKeyShares,
-                FEE_SCHEDULE, DEFAULT_PREPARED_TX_FEE_RATE).toByteArray();
-        byte[] production = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares).toByteArray();
-        byte[] productionRetry = NonceSharesRequestUtil.createNonceSharesRequest(restored, peersPubKeyShares)
+                FEE_SCHEDULE, AGREED).toByteArray();
+        byte[] production = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares, AGREED)
+                .toByteArray();
+        byte[] productionRetry = NonceSharesRequestUtil.createNonceSharesRequest(restored, peersPubKeyShares, AGREED)
                 .toByteArray();
 
         assertThat(retry).isEqualTo(first);
@@ -147,11 +150,13 @@ class NonceSharesRequestUtilTest {
         // 56,500 sat/kwu (226 sat/vB) is above the 56,306 that a 50,000 sat seller deposit covers.
         for (MuSigTradeFee.Schedule schedule : new MuSigTradeFee.Schedule[]{MuSigTradeFee.SCHEDULE, FEE_SCHEDULE}) {
             assertThatThrownBy(() ->
-                    NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares, schedule, 56_500))
+                    NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares, schedule,
+                            new Rates(3_000, 56_500)))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThat(NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares, schedule, 56_250)
-                    .getPreparedTxFeeRate())
-                    .isEqualTo(56_250);
+            NonceSharesRequest request = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares,
+                    schedule, new Rates(3_100, 56_250));
+            assertThat(request.getPreparedTxFeeRate()).isEqualTo(56_250);
+            assertThat(request.getDepositTxFeeRate()).isEqualTo(3_100);
         }
     }
 

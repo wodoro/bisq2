@@ -227,8 +227,10 @@ The mediation amounts are gross allocations before the custom payout mining fee.
 `proposedSellerPayoutAmount` as `sellersPayoutAmountExcludingFee`; Java does not deduct a fee first. The request contains
 no buyer gross payout field.
 
-The handler passes `MuSigFeeRateProvider.getPreparedTxFeeRate()`. Its current default is `2,500 sat/kwu` (`10 sat/vB`).
-This is a temporary implementation assumption, not the production fee-agreement contract.
+The handler passes the trade's agreed prepared tx fee rate (`MuSigTrade.getFeeRates().preparedTxFeeRate()`), which both
+traders stored at the setup (`docs/specifications/trade/mu-sig/fee-rate-agreement.md` rule 6). A trade set up before the
+agreement uses the constant `2,500 sat/kwu` (`10 sat/vB`) of `MuSigFeeRateProvider`, which its setup used.
+A trade whose stored rates are damaged (one rate only, or a rate that is not positive) does not fall back to the constant: `getFeeRates()` throws, and the handler signs nothing (`fee-rate-agreement.md` rule 8).
 If the clients use different fee rates, they construct different transactions and return different transaction IDs.
 An incoming peer PSBT is rejected when a different local `txId` already exists. If the peer PSBT was stored first, a
 different local signing response is stored and sent after logging the mismatch. The mismatch does not establish which

@@ -20,6 +20,7 @@ package bisq.trade.mu_sig.events;
 import bisq.common.fsm.FsmErrorEvent;
 import bisq.common.fsm.FsmException;
 import bisq.common.mu_sig.MusigdException;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.common.util.ExceptionUtil;
 import bisq.trade.ServiceProvider;
 import bisq.trade.exceptions.TradeProtocolException;
@@ -56,13 +57,17 @@ public final class MuSigFsmErrorEventHandler extends MuSigTradeEventHandlerAsMes
         errorStackTrace = ExceptionUtil.getSafeStackTraceAsString(fsmException);
     }
 
-    // A refused step wraps the TradeProtocolException of its check (MuSigStepRefusedException)
+    // A refused step wraps the TradeProtocolException of its check (MuSigStepRefusedException). A stale fee estimate
+    // fails a setup only at its expiry (ADR-0003 D1): the traders could not agree the fee rates in time
     static TradeProtocolFailure toTradeProtocolFailure(Throwable throwable) {
         return Throwables.getCausalChain(throwable).stream()
                 .filter(TradeProtocolException.class::isInstance)
                 .map(cause -> ((TradeProtocolException) cause).getTradeProtocolFailure())
                 .findFirst()
-                .orElse(TradeProtocolFailure.UNKNOWN);
+                .orElseGet(() -> MuSigStepFailurePolicy.findMusigdException(throwable)
+                        .filter(error -> error.getReason() == MusigdReason.FEE_ESTIMATE_STALE)
+                        .map(error -> TradeProtocolFailure.FEE_RATE_NOT_AGREED)
+                        .orElse(TradeProtocolFailure.UNKNOWN));
     }
 
     // A failed musigd call is described by its reason and outcome (ADR-0009 D3). The trade reaches this handler only

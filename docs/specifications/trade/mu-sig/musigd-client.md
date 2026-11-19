@@ -9,8 +9,8 @@ it keeps them in step with musigd, and which fields it must carry between the tr
 ## Interface definitions
 
 1. bisq2 uses the musigd protos of one pinned bisq-musig commit. The pinned commit is
-   `971befbb232ca1dfd425867399112a77569b14ad` (feat/musig-completion, with the durable trade store of bisq-musig
-   WP-03). Its daemon reports API 1.0 (`apiMajor` 1, `apiMinor` 0) and has every call this client uses. The check of
+   `bdea968ae535a5317aea870b0acde18a4e377879` (feat/musig-completion, with the fee rate negotiation of bisq-musig
+   WP-05b). Its daemon reports API 1.0 (`apiMajor` 1, `apiMinor` 0) and has every call this client uses. The check of
    rule 11 accepts any API 1.x and checks no minimum minor version. Unreleased bisq-musig branch builds from before the
    pinned commit can also report API 1.0 without `RestoreWallet`, `SubscribeWalletEvents`, `SubscribeTradeChainStatus`
    or `GetTradeStatus`; such a daemon answers those calls with `UNIMPLEMENTED`, and the wallet uses the fallbacks of
@@ -136,9 +136,8 @@ it keeps them in step with musigd, and which fields it must carry between the tr
    - After a restart, bisq2 handles stored and queued trade events and mailbox messages again. That sends the
      identical request of a step a second time; musigd answers a completed step with its stored response, and
      refuses a changed one with CONFLICTING_REPLAY. The repeated request is identical only while its inputs are: the
-     fee rates come from `MuSigFeeRateProvider`, which is a constant today. Once a fee rate follows an estimate
-     (BT-21), the rate used by each step must be stored with the trade and sent again, or a replay after a restart
-     gets CONFLICTING_REPLAY and fails the trade.
+     fee rates are the ones agreed in messages A and B, stored with the trade or read from the queued message B
+     (`fee-rate-agreement.md` rules 6 and 7), never a live estimate.
 
 ## Fields carried between the traders
 
@@ -159,7 +158,7 @@ it keeps them in step with musigd, and which fields it must carry between the tr
    (32 bytes, not zero, below the group order) when it reads the message, before it calls `CloseTrade`; the same
    check applies to the key share of message F.
 26. bisq2 does not set `CloseTradeRequest.penaltyTxFeeRate` yet, so musigd uses its default fee rate for the Penalty Tx.
-   Fee rate negotiation is a separate task (BT-21).
+   The Penalty Tx rate is not part of the fee rate agreement of `fee-rate-agreement.md`.
 
 ## Compatibility with released clients
 

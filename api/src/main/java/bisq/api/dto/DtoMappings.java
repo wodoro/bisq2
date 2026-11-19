@@ -1162,6 +1162,7 @@ public class DtoMappings {
                 case BURNINGMAN_SNAPSHOT_NOT_ACCEPTED -> TradeProtocolFailure.BURNINGMAN_SNAPSHOT_NOT_ACCEPTED;
                 case PROTOCOL_VERSION_MISMATCH -> TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH;
                 case SETUP_ALREADY_PENDING -> TradeProtocolFailure.SETUP_ALREADY_PENDING;
+                case FEE_RATE_NOT_AGREED -> TradeProtocolFailure.FEE_RATE_NOT_AGREED;
             };
         }
 
@@ -1180,6 +1181,7 @@ public class DtoMappings {
                 case BURNINGMAN_SNAPSHOT_NOT_ACCEPTED -> TradeProtocolFailureDto.BURNINGMAN_SNAPSHOT_NOT_ACCEPTED;
                 case PROTOCOL_VERSION_MISMATCH -> TradeProtocolFailureDto.PROTOCOL_VERSION_MISMATCH;
                 case SETUP_ALREADY_PENDING -> TradeProtocolFailureDto.SETUP_ALREADY_PENDING;
+                case FEE_RATE_NOT_AGREED -> TradeProtocolFailureDto.FEE_RATE_NOT_AGREED;
             };
         }
     }

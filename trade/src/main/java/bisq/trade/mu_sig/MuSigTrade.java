@@ -34,6 +34,7 @@ import bisq.trade.TradeLifecycleState;
 import bisq.trade.TradeParty;
 import bisq.trade.TradeRole;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Rates;
 import bisq.trade.mu_sig.messages.grpc.ContractualTxIds;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import lombok.EqualsAndHashCode;
@@ -79,6 +80,12 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
     private volatile Optional<Long> depositSigningStartedDate = Optional.empty();
     // The start of the close timeout (BT-22)
     private volatile Optional<Long> closeTradeTimeoutStartDate = Optional.empty();
+    // The fee rates agreed in messages A and B (ADR-0003 D2); empty before the agreement and for a trade stored before
+    // the agreement existed
+    private volatile Optional<Rates> agreedFeeRates = Optional.empty();
+    // A store with one agreed rate only, or with a rate which is not positive, as it was stored. It is set only when the
+    // trade loads and is written back unchanged, so that the damage stays visible after the next write
+    private volatile Optional<DamagedFeeRates> damagedFeeRates = Optional.empty();
     // A failed step which the trade keeps (ADR-0009 R2); null if there is none
     private final Observable<MuSigDaemonProblem> daemonProblem = new Observable<>();
     // The FSM writes the state under the protocol monitor; the maker's admission decision reads
@@ -174,6 +181,12 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
         burningmanSnapshot.ifPresent(snapshot -> builder.setBurningmanSnapshot(snapshot.toProto(serializeForHash)));
         depositSigningStartedDate.ifPresent(builder::setDepositSigningStartedDate);
         closeTradeTimeoutStartDate.ifPresent(builder::setCloseTradeTimeoutStartDate);
+        agreedFeeRates.ifPresent(rates -> builder.setAgreedDepositTxFeeRate(rates.depositTxFeeRate())
+                .setAgreedPreparedTxFeeRate(rates.preparedTxFeeRate()));
+        damagedFeeRates.ifPresent(damaged -> {
+            damaged.depositTxFeeRate().ifPresent(builder::setAgreedDepositTxFeeRate);
+            damaged.preparedTxFeeRate().ifPresent(builder::setAgreedPreparedTxFeeRate);
+        });
         findDaemonProblem().ifPresent(problem -> builder.setDaemonProblem(problem.toProto(serializeForHash)));
         return builder;
     }
@@ -234,6 +247,26 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
 
             if (muSigTradeProto.hasCloseTradeTimeoutStartDate()) {
                 trade.closeTradeTimeoutStartDate = Optional.of(muSigTradeProto.getCloseTradeTimeoutStartDate());
+            }
+
+            // The bounds of this release are not applied, so that a trade agreed under other bounds still loads. A
+            // store with one rate only, or a rate which is not positive, is damaged: the trade loads, so that it stays
+            // visible, but no step reads rates from it (getFeeRates)
+            if (muSigTradeProto.hasAgreedDepositTxFeeRate() && muSigTradeProto.hasAgreedPreparedTxFeeRate()
+                    && muSigTradeProto.getAgreedDepositTxFeeRate() > 0
+                    && muSigTradeProto.getAgreedPreparedTxFeeRate() > 0) {
+                trade.agreedFeeRates = Optional.of(new Rates(muSigTradeProto.getAgreedDepositTxFeeRate(),
+                        muSigTradeProto.getAgreedPreparedTxFeeRate()));
+            } else if (muSigTradeProto.hasAgreedDepositTxFeeRate() || muSigTradeProto.hasAgreedPreparedTxFeeRate()) {
+                log.warn("The stored agreed fee rates of trade {} are incomplete or not positive. No step uses them",
+                        trade.getShortId());
+                trade.damagedFeeRates = Optional.of(new DamagedFeeRates(
+                        muSigTradeProto.hasAgreedDepositTxFeeRate()
+                                ? Optional.of(muSigTradeProto.getAgreedDepositTxFeeRate())
+                                : Optional.empty(),
+                        muSigTradeProto.hasAgreedPreparedTxFeeRate()
+                                ? Optional.of(muSigTradeProto.getAgreedPreparedTxFeeRate())
+                                : Optional.empty()));
             }
 
             if (muSigTradeProto.hasDaemonProblem()) {
@@ -301,6 +334,44 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
 
     public Optional<Long> getCloseTradeTimeoutStartDate() {
         return closeTradeTimeoutStartDate;
+    }
+
+    /**
+     * Stores the fee rates of messages A and B once. A retried step stores the same rates again.
+     *
+     * @throws IllegalArgumentException if a rate lies outside [floor, cap]
+     * @throws IllegalStateException    if the trade holds other rates already
+     */
+    public synchronized void setAgreedFeeRates(Rates rates) {
+        checkArgument(MuSigFeeRateNegotiation.isWithinBounds(rates.depositTxFeeRate())
+                        && MuSigFeeRateNegotiation.isWithinBounds(rates.preparedTxFeeRate()),
+                "The agreed fee rates must lie within the floor and the cap");
+        checkState(damagedFeeRates.isEmpty(), "The trade's stored agreed fee rates are damaged");
+        checkState(agreedFeeRates.isEmpty() || agreedFeeRates.get().equals(rates),
+                "The trade's agreed fee rates are fixed already");
+        agreedFeeRates = Optional.of(rates);
+    }
+
+    public Optional<Rates> getAgreedFeeRates() {
+        return agreedFeeRates;
+    }
+
+    /**
+     * The fee rates of every step after the agreement: the agreed ones, or for a trade set up before the agreement
+     * existed the constant rates which its setup used.
+     *
+     * @throws IllegalStateException if the stored agreed rates are damaged: neither the constants nor one stored rate
+     *                               are known to be the rates of the trade's presigned txs, so the step fails
+     *                               visibly instead
+     */
+    public Rates getFeeRates() {
+        checkState(damagedFeeRates.isEmpty(), "The stored agreed fee rates of trade %s are damaged: %s",
+                getShortId(), damagedFeeRates);
+        return agreedFeeRates.orElseGet(() -> new Rates(MuSigFeeRateProvider.getDepositTxFeeRate(),
+                MuSigFeeRateProvider.getPreparedTxFeeRate()));
+    }
+
+    private record DamagedFeeRates(Optional<Long> depositTxFeeRate, Optional<Long> preparedTxFeeRate) {
     }
 
     public MuSigCommitPosition getCommitPosition() {

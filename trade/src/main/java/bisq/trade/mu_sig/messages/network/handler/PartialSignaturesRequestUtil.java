@@ -25,14 +25,17 @@ import bisq.trade.protobuf.ReceiverAddressAndAmount;
 public class PartialSignaturesRequestUtil {
     /**
      * The Redirect receivers from the burningman snapshot the trade fixed at take time, so that both
-     * traders pay the same list however the oracle data changed since (ADR-0007 D5).
+     * traders pay the same list however the oracle data changed since (ADR-0007 D5). The fee rate is
+     * the agreed prepared tx rate, which both traders hold.
      *
      * @throws IllegalStateException if the trade holds no snapshot
      */
-    public static Iterable<ReceiverAddressAndAmount> getBurningMenDPTReceivers(MuSigTrade trade, long redirectionAmountMsat) {
+    public static Iterable<ReceiverAddressAndAmount> getBurningMenDPTReceivers(MuSigTrade trade,
+                                                                               long redirectionAmountMsat,
+                                                                               long preparedTxFeeRate) {
         BurningmanSnapshot snapshot = trade.getBurningmanSnapshot()
                 .orElseThrow(() -> new IllegalStateException("The trade holds no burningman snapshot. tradeId=" + trade.getId()));
-        long feeRate = NonceSharesRequestUtil.getPreparedTxFeeRate();
-        return DelayedPayoutTxReceiverService.computeReceivers(snapshot.getReceivers(), redirectionAmountMsat, feeRate);
+        return DelayedPayoutTxReceiverService.computeReceivers(snapshot.getReceivers(), redirectionAmountMsat,
+                preparedTxFeeRate);
     }
 }

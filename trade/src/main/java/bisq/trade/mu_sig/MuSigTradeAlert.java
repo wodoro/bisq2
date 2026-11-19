@@ -18,6 +18,7 @@
 
 package bisq.trade.mu_sig;
 
+import bisq.common.mu_sig.MusigdReason;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 
 import java.time.Duration;
@@ -41,6 +42,11 @@ public enum MuSigTradeAlert {
     DEPOSIT_NOT_CONFIRMED,
     // The buyer's close timeout passed and the daemon has not seen the seller's SwapTx yet
     CLOSE_DELAYED,
+    // A kept step waits for a fresh fee estimate of the daemon (ADR-0003 D1), for example to start a trade
+    FEE_ESTIMATE_STALE,
+    // A kept step waits for lower fees: the fee it needs would pass the spend cap (ADR-0003 D4). Only PublishWarningTx
+    // answers it, and no bisq2 step calls that yet (the Warning Tx step of WP-15), so it cannot occur today
+    FEES_TOO_HIGH,
     // A kept step has been failing for some time, while it is retried or reconciled
     STEP_DELAYED;
 
@@ -75,6 +81,16 @@ public enum MuSigTradeAlert {
         }
         if (Boolean.TRUE.equals(trade.closeTradeDelayedObservable().get())) {
             return Optional.of(CLOSE_DELAYED);
+        }
+        // Shown at once and not only after STEP_DELAYED_AFTER: the trade cannot go on by itself
+        Optional<MusigdReason> retriedReason = problem
+                .filter(value -> value.getDecision() == MuSigStepDecision.RETRY)
+                .map(MuSigDaemonProblem::getReason);
+        if (retriedReason.filter(reason -> reason == MusigdReason.FEE_ESTIMATE_STALE).isPresent()) {
+            return Optional.of(FEE_ESTIMATE_STALE);
+        }
+        if (retriedReason.filter(reason -> reason == MusigdReason.FEES_TOO_HIGH).isPresent()) {
+            return Optional.of(FEES_TOO_HIGH);
         }
         boolean delayed = problem
                 .filter(value -> value.getLastDate() - value.getFirstDate() >= STEP_DELAYED_AFTER.toMillis())

@@ -17,18 +17,24 @@
 
 package bisq.trade.mu_sig.messages.network.handler.taker;
 
+import bisq.common.mu_sig.MusigdReason;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.util.StringUtils;
 import bisq.contract.ContractService;
 import bisq.contract.ContractSignatureData;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.trade.ServiceProvider;
+import bisq.trade.mu_sig.MuSigDepositParams;
+import bisq.trade.mu_sig.MuSigFeeRateAgreement;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Ranges;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Rates;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeParty;
 import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeMessageHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.grpc.NonceSharesMessage;
 import bisq.trade.mu_sig.messages.grpc.PartialSignaturesMessage;
+import bisq.trade.mu_sig.messages.grpc.PubKeySharesResponse;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_B;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_C;
 import bisq.trade.mu_sig.messages.network.handler.MuSigContractVerifier;
@@ -43,6 +49,8 @@ import bisq.trade.protobuf.NonceSharesRequest;
 import bisq.trade.protobuf.PartialSignaturesRequest;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.Set;
+
 import static com.google.common.base.Preconditions.checkArgument;
 
 @Slf4j
@@ -53,6 +61,7 @@ public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageH
     protected PubKeyShares peersPubKeyShares;
     protected PartialSignaturesMessage myPartialSignaturesMessage;
     protected NonceShares peersNonceShares;
+    protected Rates agreedFeeRates;
 
     public BaseSetupTradeMessage_B_Handler(ServiceProvider serviceProvider, MuSigTrade model) {
         super(serviceProvider, model);
@@ -73,6 +82,18 @@ public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageH
                 myContractSignatureData,
                 peersContract,
                 peersContractSignatureData);
+
+        // The ranges which the taker's daemon gave for message A. A trade which sent message A before the agreement
+        // has none and cannot agree
+        PubKeySharesResponse myPubKeySharesResponse = trade.getMyself().getMyPubKeySharesResponse()
+                .orElseThrow(() -> new IllegalStateException("The taker holds no InitTrade answer before message B"));
+        Ranges myFeeRateRanges = MuSigFeeRateAgreement.toRanges(myPubKeySharesResponse.getDepositTxFeeRateRange(),
+                myPubKeySharesResponse.getPreparedTxFeeRateRange());
+        agreedFeeRates = MuSigFeeRateAgreement.toRatesInRanges(myFeeRateRanges,
+                message.getDepositTxFeeRate(),
+                message.getPreparedTxFeeRate());
+        MuSigFeeRateAgreement.checkFeesFit(MuSigDepositParams.fromContract(myContract),
+                agreedFeeRates.preparedTxFeeRate());
     }
 
     @Override
@@ -85,15 +106,21 @@ public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageH
             MuSigContract peersContract = message.getContract(); //todo needed?
             peersContractSignatureData = message.getContractSignatureData();
 
-            NonceSharesRequest nonceSharesRequest = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares);
-            myNonceSharesMessage = NonceSharesMessage.fromProto(blockingStub.getNonceShares(nonceSharesRequest));
+            NonceSharesRequest nonceSharesRequest = NonceSharesRequestUtil.createNonceSharesRequest(trade,
+                    peersPubKeyShares,
+                    agreedFeeRates);
+            myNonceSharesMessage = NonceSharesMessage.fromProto(MuSigFeeRateAgreement.refusingDisagreement(
+                    "GetNonceShares",
+                    Set.of(MusigdReason.FEE_RATE_MISMATCH),
+                    () -> blockingStub.getNonceShares(nonceSharesRequest)));
             long redirectionAmountMsat = myNonceSharesMessage.getRedirectionAmountMsat();
 
             NonceSharesMessage peersNonceSharesMessage = NonceSharesMessage.from(peersNonceShares);
             PartialSignaturesRequest partialSignaturesRequest = PartialSignaturesRequest.newBuilder()
                     .setTradeId(trade.getId())
                     .setPeersNonceShares(peersNonceSharesMessage.toProto(true))
-                    .addAllRedirectionReceivers(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(trade, redirectionAmountMsat))
+                    .addAllRedirectionReceivers(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(trade,
+                            redirectionAmountMsat, agreedFeeRates.preparedTxFeeRate()))
                     .build();
             myPartialSignaturesMessage = PartialSignaturesMessage.fromProto(blockingStub.getPartialSignatures(partialSignaturesRequest));
         } catch (UnresolvableProtobufException e) {
@@ -109,6 +136,7 @@ public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageH
         mySelf.setMyNonceSharesMessage(myNonceSharesMessage);
         mySelf.setMyPartialSignaturesMessage(myPartialSignaturesMessage);
         trade.setDepositTxIdOfContractualTxIds(myPartialSignaturesMessage.getContractualTxIds());
+        trade.setAgreedFeeRates(agreedFeeRates);
 
         peer.getContractSignatureData().set(peersContractSignatureData);
         peer.setPeersPubKeyShares(peersPubKeyShares);

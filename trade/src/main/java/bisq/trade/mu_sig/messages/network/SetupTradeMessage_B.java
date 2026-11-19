@@ -29,6 +29,8 @@ import lombok.Getter;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.Optional;
+
 @Slf4j
 @ToString(callSuper = true)
 @Getter
@@ -40,6 +42,9 @@ public final class SetupTradeMessage_B extends MuSigTradeMessage {
     private final ContractSignatureData contractSignatureData;
     private final PubKeyShares pubKeyShares;
     private final NonceShares nonceShares;
+    // The maker's accepted fee rates as sent; the taker checks them against its ranges (fee-rate-agreement.md)
+    private final Optional<Long> depositTxFeeRate;
+    private final Optional<Long> preparedTxFeeRate;
 
     public SetupTradeMessage_B(String id,
                                String tradeId,
@@ -49,12 +54,16 @@ public final class SetupTradeMessage_B extends MuSigTradeMessage {
                                MuSigContract contract,
                                ContractSignatureData contractSignatureData,
                                PubKeyShares pubKeyShares,
-                               NonceShares nonceShares) {
+                               NonceShares nonceShares,
+                               Optional<Long> depositTxFeeRate,
+                               Optional<Long> preparedTxFeeRate) {
         super(id, tradeId, protocolVersion, sender, receiver);
         this.contract = contract;
         this.contractSignatureData = contractSignatureData;
         this.pubKeyShares = pubKeyShares;
         this.nonceShares = nonceShares;
+        this.depositTxFeeRate = depositTxFeeRate;
+        this.preparedTxFeeRate = preparedTxFeeRate;
 
         verify();
     }
@@ -76,11 +85,14 @@ public final class SetupTradeMessage_B extends MuSigTradeMessage {
     }
 
     private bisq.trade.protobuf.SetupTradeMessage_B.Builder getSetupTradeMessage_B(boolean serializeForHash) {
-        return bisq.trade.protobuf.SetupTradeMessage_B.newBuilder()
+        bisq.trade.protobuf.SetupTradeMessage_B.Builder builder = bisq.trade.protobuf.SetupTradeMessage_B.newBuilder()
                 .setContract(contract.toProto(serializeForHash))
                 .setContractSignatureData(contractSignatureData.toProto(serializeForHash))
                 .setPubKeyShares(pubKeyShares.toProto(serializeForHash))
                 .setNonceShares(nonceShares.toProto(serializeForHash));
+        depositTxFeeRate.ifPresent(builder::setDepositTxFeeRate);
+        preparedTxFeeRate.ifPresent(builder::setPreparedTxFeeRate);
+        return builder;
     }
 
     public static SetupTradeMessage_B fromProto(bisq.trade.protobuf.TradeMessage proto)
@@ -96,7 +108,13 @@ public final class SetupTradeMessage_B extends MuSigTradeMessage {
                     MuSigContract.fromProto(muSigMessageProto.getContract()),
                     ContractSignatureData.fromProto(muSigMessageProto.getContractSignatureData()),
                     PubKeyShares.fromProto(muSigMessageProto.getPubKeyShares()),
-                    NonceShares.fromProto(muSigMessageProto.getNonceShares()));
+                    NonceShares.fromProto(muSigMessageProto.getNonceShares()),
+                    muSigMessageProto.hasDepositTxFeeRate()
+                            ? Optional.of(muSigMessageProto.getDepositTxFeeRate())
+                            : Optional.empty(),
+                    muSigMessageProto.hasPreparedTxFeeRate()
+                            ? Optional.of(muSigMessageProto.getPreparedTxFeeRate())
+                            : Optional.empty());
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }

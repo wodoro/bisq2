@@ -24,6 +24,9 @@ import bisq.contract.mu_sig.MuSigContract;
 import bisq.i18n.Res;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.trade.ServiceProvider;
+import bisq.trade.mu_sig.MuSigDepositParams;
+import bisq.trade.mu_sig.MuSigFeeRateAgreement;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Ranges;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeParty;
 import bisq.trade.mu_sig.handler.MuSigDaemonStep;
@@ -46,6 +49,7 @@ public final class MuSigTakeOfferEventHandler extends MuSigTradeEventHandlerAsMe
     private PubKeySharesResponse myPubKeySharesResponse;
     private ContractSignatureData myContractSignatureData;
     private MuSigContract contract;
+    private Ranges myFeeRateRanges;
 
     public MuSigTakeOfferEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {
         super(serviceProvider, model);
@@ -58,8 +62,15 @@ public final class MuSigTakeOfferEventHandler extends MuSigTradeEventHandlerAsMe
             bisq.trade.protobuf.PubKeySharesResponse proto = blockingStub.initTrade(PubKeySharesRequest.newBuilder()
                     .setTradeId(trade.getId())
                     .setMyRole(role)
+                    .setFeeRateNegotiation(MuSigFeeRateAgreement.toTakersNegotiation())
                     .build());
             myPubKeySharesResponse = PubKeySharesResponse.fromProto(proto);
+            // A daemon without the negotiation answers without ranges; message A must not leave without them
+            myFeeRateRanges = MuSigFeeRateAgreement.toRanges(myPubKeySharesResponse.getDepositTxFeeRateRange(),
+                    myPubKeySharesResponse.getPreparedTxFeeRateRange());
+            // The maker would refuse the same, after it created keys for the trade
+            MuSigFeeRateAgreement.checkFeesFitSomeRate(MuSigDepositParams.fromContract(trade.getContract()),
+                    myFeeRateRanges);
 
             contract = trade.getContract();
             myContractSignatureData = serviceProvider.getContractService().signContract(contract,
@@ -89,7 +100,9 @@ public final class MuSigTakeOfferEventHandler extends MuSigTradeEventHandlerAsMe
                 trade.getPeer().getNetworkId(),
                 contract,
                 myContractSignatureData,
-                pubKeyShares));
+                pubKeyShares,
+                Optional.of(myFeeRateRanges.depositTxFeeRateRange()),
+                Optional.of(myFeeRateRanges.preparedTxFeeRateRange())));
     }
 
     @Override

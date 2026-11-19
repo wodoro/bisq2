@@ -911,6 +911,23 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // ADR-0003 D1: a take kept for a fresh fee estimate ends at SETUP_TTL as an expected failure, so the user is not
+    // told about an unexpected error for a known gap
+    @Test
+    void aSetupKeptForAFreshFeeEstimateEndsAtTheSetupTtlAsNotAgreed() throws Exception {
+        long expiredTakeOfferDate = System.currentTimeMillis() - MuSigStepFailurePolicy.SETUP_TTL.toMillis() - 1000;
+        MuSigTrade storedTrade = createMediatedTrade(true, MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES,
+                Optional.empty(), expiredTakeOfferDate);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, true)) {
+            fixture.runKeptStep(new MuSigDaemonProblem("SetupTradeMessage_C", MusigdReason.FEE_ESTIMATE_STALE,
+                    MusigdOutcome.NOT_APPLIED_RETRYABLE, MuSigStepDecision.RETRY, 3, expiredTakeOfferDate,
+                    System.currentTimeMillis(), Optional.empty()));
+
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+            assertThat(fixture.trade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.FEE_RATE_NOT_AGREED);
+        }
+    }
+
     // BI-24: the kept step of a committed trade runs at its retry also while the wallet syncs (step-failures.md rule 16)
     @Test
     void aKeptStepOfACommittedTradeRunsWhileTheWalletSyncs() throws Exception {

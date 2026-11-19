@@ -47,6 +47,7 @@ import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.security.keys.TorKeyGeneration;
 import bisq.trade.ServiceProvider;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Range;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestPsbts;
@@ -145,6 +146,11 @@ class MuSigMakerSetupPathTest {
             "02EAA5F980C245F6F038978290AFA70B6BD8855897F98B6AA485B96065D537BD99" +
                     "02A7C0EA7395D8785253DE84833CCFFDB31DC81F9C32BB84A53EC1775D0FADAE00";
     private static final int BLOCK_HEIGHT = 840_000;
+    // The taker's ranges of message A around a regtest estimate at the floor (fee-rate-agreement.md rule 1)
+    static final Range TAKERS_DEPOSIT_TX_FEE_RATE_RANGE = new Range(250, 450);
+    static final Range TAKERS_PREPARED_TX_FEE_RATE_RANGE = new Range(250, 375);
+    static final long MAKERS_DEPOSIT_TX_FEE_RATE = 300;
+    static final long MAKERS_PREPARED_TX_FEE_RATE = 250;
 
     private ServiceProvider serviceProvider;
     private MuSigTradeService tradeService;
@@ -197,12 +203,7 @@ class MuSigMakerSetupPathTest {
         List<String> callsUnderTheMonitor = new CopyOnWriteArrayList<>();
         when(blockingStub.initTrade(any(PubKeySharesRequest.class))).thenAnswer(invocation -> {
             recordIfUnderMonitor(protocol, "initTrade", callsUnderTheMonitor);
-            return PubKeySharesResponse.newBuilder()
-                    .setBuyerOutputPubKeyShare(bytes(MAKERS_BUYER_OUTPUT_KEY_SHARE))
-                    .setSellerOutputPubKeyShare(bytes(MAKERS_SELLER_OUTPUT_KEY_SHARE))
-                    .setMultisigScriptKey(bytes(MAKERS_MULTISIG_SCRIPT_KEY))
-                    .setCurrentBlockHeight(BLOCK_HEIGHT)
-                    .build();
+            return makersPubKeySharesResponse();
         });
         when(blockingStub.getNonceShares(any(NonceSharesRequest.class))).thenAnswer(invocation -> {
             recordIfUnderMonitor(protocol, "getNonceShares", callsUnderTheMonitor);
@@ -231,6 +232,8 @@ class MuSigMakerSetupPathTest {
         assertThat(nonceSharesRequest.getValue().getPeersMultisigScriptKey())
                 .isEqualTo(bytes(TAKERS_MULTISIG_SCRIPT_KEY));
         assertThat(nonceSharesRequest.getValue().getTradeAmount()).isEqualTo(100_000);
+        assertThat(nonceSharesRequest.getValue().getDepositTxFeeRate()).isEqualTo(MAKERS_DEPOSIT_TX_FEE_RATE);
+        assertThat(nonceSharesRequest.getValue().getPreparedTxFeeRate()).isEqualTo(MAKERS_PREPARED_TX_FEE_RATE);
 
         // The taker gets the maker's keys and nonces from the daemon in message B
         ArgumentCaptor<SetupTradeMessage_B> messageB = ArgumentCaptor.forClass(SetupTradeMessage_B.class);
@@ -274,12 +277,7 @@ class MuSigMakerSetupPathTest {
     void givenGetNonceSharesFails_whenTheMakerHandlesMessageA_thenNoMessageBIsSentAndTheStepIsKept() throws Exception {
         MuSigTrade trade = createSellerAsMakerTrade();
         MuSigProtocol protocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
-        when(blockingStub.initTrade(any(PubKeySharesRequest.class))).thenReturn(PubKeySharesResponse.newBuilder()
-                .setBuyerOutputPubKeyShare(bytes(MAKERS_BUYER_OUTPUT_KEY_SHARE))
-                .setSellerOutputPubKeyShare(bytes(MAKERS_SELLER_OUTPUT_KEY_SHARE))
-                .setMultisigScriptKey(bytes(MAKERS_MULTISIG_SCRIPT_KEY))
-                .setCurrentBlockHeight(BLOCK_HEIGHT)
-                .build());
+        when(blockingStub.initTrade(any(PubKeySharesRequest.class))).thenReturn(makersPubKeySharesResponse());
         when(blockingStub.getNonceShares(any(NonceSharesRequest.class))).thenThrow(MusigdTestFailures.retryable());
 
         protocol.handle(createTakeOfferRequest(trade));
@@ -363,15 +361,20 @@ class MuSigMakerSetupPathTest {
                 trade.getMyself().getNetworkId(),
                 trade.getContract(),
                 takersSignature,
-                takersPubKeyShares);
+                takersPubKeyShares,
+                Optional.of(TAKERS_DEPOSIT_TX_FEE_RATE_RANGE),
+                Optional.of(TAKERS_PREPARED_TX_FEE_RATE_RANGE));
     }
 
+    // The maker's daemon accepted one rate of each of the taker's ranges (fee-rate-agreement.md rule 4)
     static PubKeySharesResponse makersPubKeySharesResponse() {
         return PubKeySharesResponse.newBuilder()
                 .setBuyerOutputPubKeyShare(bytes(MAKERS_BUYER_OUTPUT_KEY_SHARE))
                 .setSellerOutputPubKeyShare(bytes(MAKERS_SELLER_OUTPUT_KEY_SHARE))
                 .setMultisigScriptKey(bytes(MAKERS_MULTISIG_SCRIPT_KEY))
                 .setCurrentBlockHeight(BLOCK_HEIGHT)
+                .setDepositTxFeeRate(MAKERS_DEPOSIT_TX_FEE_RATE)
+                .setPreparedTxFeeRate(MAKERS_PREPARED_TX_FEE_RATE)
                 .build();
     }
 

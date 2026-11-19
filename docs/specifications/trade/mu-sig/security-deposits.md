@@ -32,7 +32,7 @@ parties must use that derivation.
   ratification. Dev mode selects DEV with the GA limits.
 - A dispute request carries a contract the offer policy never checked. Its deposits are derived with the same rule;
   if the rule refuses them, the mediator and arbitrator get no payout context and the views show N/A.
-- The SwapTx coverage rule depends on the local prepared fee rate, which the peers do not agree yet (ADR-0003).
+- The SwapTx coverage rule is checked at the prepared fee rate which the peers agree in messages A and B, and before that at the bottom of the taker's prepared range (`fee-rate-agreement.md` rules 2 to 5); the pre-take check at the constant rate acts as the setup guard of the deposits.
 
 ## Open points
 

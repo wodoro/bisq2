@@ -1,12 +1,14 @@
 # Fee rate agreement of MuSig trades
 
 Status: Proposed (needs maintainer ratification). Source: ADR-0003 D1 and D2 (Constants table) of bisq-musig
-`concept/decisions`.
+`concept/decisions`, and the `FeeRateNegotiation` contract of bisq-musig `rpc.proto` (commit bdea968).
 
 Maker and taker must pass the same DepositTx fee rate and the same prepared tx fee rate to musigd
 (`NonceSharesRequest.depositTxFeeRate` and `preparedTxFeeRate`). Otherwise the presigned transactions differ and the
 setup fails at signature aggregation. This specification defines how the two traders agree on these rates. All rates
-are in sat/kwu.
+are in sat/kwu (1 sat/vB = 250 sat/kwu).
+
+**Known gap: no MuSig trade can start off regtest yet.** bisq2 has no fee estimate source and launches musigd without `--chain-watch`, so off regtest every `InitTrade` answers `FEE_ESTIMATE_STALE` until the setup expires (see Fee estimate source and the first residual risk). MuSig is not available in a release build: the release branch of the activation gate stays closed until the user's consent per phase is stored (`MuSigService.isMuSigAvailable`), dev mode refuses mainnet (`MuSigActivation`, `MAINNET_IN_DEV_MODE`), and musigd itself allows test networks only. Do not merge this into a branch which others test on a public test network before the maintainers chose a source.
 
 ## Constants
 
@@ -14,53 +16,66 @@ are in sat/kwu.
 |---|---|---|
 | `FEE_RATE_FLOOR` | 250 | no rate below it is sent or accepted |
 | `FEE_RATE_CAP` | 250,000 | no rate above it is sent or accepted |
-| `DEPOSIT_FEE_MARGIN_PERMILLE` | 1200 | deposit estimate = min(cap, ceil(e x 1200 / 1000)) |
-| `FEE_TOLERANCE_LOW_PERMILLE`, `FEE_TOLERANCE_HIGH_PERMILLE` | 800, 1500 | own range around e: [floor(e x 800 / 1000), ceil(e x 1500 / 1000)] |
+| `DEPOSIT_FEE_MARGIN_PERMILLE` | 1200 | musigd only: deposit estimate = min(cap, ceil(e x 1200 / 1000)) |
+| `FEE_TOLERANCE_LOW_PERMILLE`, `FEE_TOLERANCE_HIGH_PERMILLE` | 800, 1500 | musigd only: own range around e: [floor(e x 800 / 1000), ceil(e x 1500 / 1000)] |
+
+The floor and the cap are `MuSigFeeRateNegotiation.FEE_RATE_FLOOR` and `FEE_RATE_CAP`, the bounds of every value which bisq2 receives; they must equal the constants of the same name in bisq-musig `protocol/src/fees.rs`, which a re-pin of the musigd protos must re-check. The other constants live in musigd only.
 
 ## Rules
 
-1. An estimate is first clamped to [floor, cap]. The own range around it is clamped to [floor, min(cap, user
-   maximum)]. If the user maximum lies below the low end, the range is the one rate of the user maximum.
-2. The taker sends two ranges in message A: the own range around its deposit estimate and the own range around its
-   prepared estimate (`MuSigFeeRateNegotiation.takersRanges`).
-3. The maker refuses a malformed range (min > max, min below the floor, max above the cap) with the reason
-   `MALFORMED_RANGE`.
-4. For each range, the maker clamps its own estimate (deposit estimate for the deposit range) into the taker's range.
-   The maker accepts only if each clamped rate lies in the maker's own range; otherwise it refuses with the reason
-   `NO_COMMON_RATE`. Both ends of every range belong to it. The maker refuses before `InitTrade`, so no key or nonce
-   exists yet (`MuSigFeeRateNegotiation.makersAnswer`).
-5. The maker sends the two accepted rates in message B. The taker refuses a B whose rates lie outside the ranges it
-   sent, before `GetNonceShares` (`MuSigFeeRateNegotiation.areRatesInRanges`).
-6. Both traders store the agreed rates with the trade and pass exactly these to `NonceSharesRequest`, never a later
-   estimate.
+1. musigd computes the ranges and the accepted rates from its own fee estimate `e` (`InitTrade` with a `FeeRateNegotiation`). An estimate is first clamped to [floor, cap]. The own range around it is clamped to [floor, min(cap, user maximum)]. bisq2 has no setting for a user maximum, so it sends none and the cap applies. bisq2 does not compute ranges or rates itself; it only checks the values it receives. A model of the arithmetic exists in the test sources (`MuSigFeeRateNegotiationModel`) and is not musigd's source of truth.
+2. The taker calls `InitTrade` with a `FeeRateNegotiation` without peer ranges and gets its two ranges back (deposit and prepared). The answer must carry both ranges, each well formed (rule 3), and the fees must fit the trade at the bottom of the prepared range (rule 4); otherwise the take fails with `FEE_RATE_NOT_AGREED` and no message A leaves. The fees grow with the rate, so a range at whose bottom they do not fit has no rate the maker could accept. The taker keeps the answer with the trade (`MuSigTradeParty.myPubKeySharesResponse`, persisted) and sends both ranges in message A.
+3. The maker refuses a message A whose ranges are missing or malformed (min > max, min below the floor, max above the cap), or whose prepared range has no rate at which the fees fit the trade (rule 4), with `FEE_RATE_NOT_AGREED`. It checks this in the validation of the take offer request (`MuSigTakeOfferRequestValidator.validateFeeRateRanges`, after the economics of the contract and before the offer is claimed), so that a refused request leaves no trade and the offer stays takeable, and reports the refusal to the taker. The handler of message A checks the ranges again in `verify`, before any daemon call. A request of an ignored taker is dropped before this validation, and the handler checks an ignored taker first, so that such a taker learns nothing about its ranges and still sees only `OFFER_NOT_AVAILABLE`.
+4. The maker checks the deposits of the contract and that the fees fit the trade at the bottom of the taker's prepared range (as in rule 2), so that a setup which cannot agree ends before musigd creates keys for it. Then it calls `InitTrade` with the taker's two ranges. musigd clamps its own estimate into each range and accepts the rate only if it also lies in its own range. It refuses before any key: no common rate with `FEE_RATE_MISMATCH`, a malformed range with `INVALID_PEER_DATA`. bisq2 maps both refusals to `FEE_RATE_NOT_AGREED` and keeps the daemon's error as the cause, so the failure policy decides FAIL from the daemon outcome (`step-failures.md`). The answer must carry both rates, each inside its range of message A (both ends belong to the range); otherwise the setup fails with `FEE_RATE_NOT_AGREED`. Then the fees at the accepted prepared rate must fit the trade (`MuSigFeeRateAgreement.checkFeesFit`), else the setup fails with `FEE_RATE_NOT_AGREED`, still before any nonce:
+   - the seller deposit covers twice the SwapTx fee (INV-0008-05, `MuSigDepositParams.checkSwapTxCoverage`);
+   - the fee of a Warning Tx (846 wu) plus the fee of a Claim Tx (444 wu) is at most 5 % (500 bps) of the two payouts BP + SP (the presigned fee budget of ADR-0003 D2, INV-0003-05, `MuSigDepositParams.checkPresignedFeeBudget`). Each fee is ceil(rate x weight / 1000), as musigd rounds it. musigd checks the larger of the Claim and the Redirect Tx fee, and the Redirect Tx fee depends on the receivers, so this check is necessary, not sufficient: it refuses no rate that musigd accepts.
+5. The maker sends the two accepted rates in message B. The taker refuses a message B without both rates, or with a rate outside the range of its stored `InitTrade` answer, or with a prepared rate whose fees do not fit the trade (rule 4), with `FEE_RATE_NOT_AGREED`, in `verify` and before `GetNonceShares`. The taker's daemon checks the rates again and refuses others with `FEE_RATE_MISMATCH`, which bisq2 also maps to `FEE_RATE_NOT_AGREED`.
+6. Both traders pass exactly the agreed rates to `NonceSharesRequest`, never a later estimate. The Redirect receivers
+   (`PartialSignaturesRequestUtil.getBurningMenDPTReceivers`) and the CustomPayoutTx of a mediation use the agreed
+   prepared rate. The step which agrees the rates stores them in its commit (`MuSigTrade` fields 10 and 11,
+   `MuSigTrade.setAgreedFeeRates`), once: a retry stores the same rates again, other rates are refused. Later steps
+   read them with `MuSigTrade.getFeeRates()`.
+7. A retried step sends the same rates: the maker's daemon answers a repeated `InitTrade` from its store, and the
+   taker reads the rates from message B, which stays queued with the kept step.
+8. A trade which holds no agreed rates was set up before the agreement existed. `MuSigTrade.getFeeRates()` returns the constant rates of `MuSigFeeRateProvider` (3,000 deposit, 2,500 prepared), which its setup used. A stored trade with one rate only, or with a rate that is not positive, is damaged: it loads without agreement, keeps the stored values and writes them back unchanged, and `getFeeRates()` throws an `IllegalStateException`, so every step which needs the rates fails visibly (before the commit point the setup fails, after it the trade keeps its state and alerts the user, `step-failures.md`) instead of signing at rates which may differ from the peer's. The bounds of this release are not applied to stored rates, so that a trade agreed under other bounds still loads.
+9. `FEE_ESTIMATE_STALE` (the daemon has no fresh estimate, `InitTrade`) and `FEES_TOO_HIGH` (the needed fee passes the spend cap, `PublishWarningTx`) are retryable. The step is kept and retried (before the commit point until the setup expires), and the open trade shows the alert of the same name at once (`step-failures.md` rule 20). A setup which expires while it waits for a fresh estimate fails with `FEE_RATE_NOT_AGREED` (`step-failures.md` rule 5), as the traders could not agree the rates in time.
 
-## Wire format (proposed)
+`FEE_RATE_NOT_AGREED` is `TradeProtocolFailure` 11 (`trade.proto`), an expected failure. The failing trader sends it
+to the peer in `MuSigReportErrorMessage`.
 
-Messages A and B are bisq2's own peer messages in `trade.proto`; musigd already takes both rates in
-`NonceSharesRequest`. The proposed fields use `sint64`, as bisq2 network messages do, and the receiver checks each
-value against [floor, cap] before use:
+## Fee estimate source (ADR-0003 D1)
 
-- A: `FeeRateRange depositTxFeeRateRange` and `FeeRateRange preparedTxFeeRateRange`, with
-  `FeeRateRange { sint64 minSatPerKwu; sint64 maxSatPerKwu; }`.
-- B: `sint64 depositTxFeeRate` and `sint64 preparedTxFeeRate`.
-- `MuSigTrade`: the two agreed rates as `sint64`.
+bisq2 has no fee estimate source. Evidence: `MarketPriceRequestService.parseResponse` reads only the `data` list of the
+price node's `getAllMarketPrices` response; no module has a fee or mempool provider; the explorer DTOs carry the fee of
+one transaction only. bisq2 therefore pushes no estimate (`SetFeeRateEstimate` has no caller) and relies on musigd's own
+estimate. musigd has a fixed estimate at the floor on regtest and asks its Bitcoin Core node only with `--chain-watch`.
+`MusigdLauncher` does not pass `--chain-watch`. It does pass `--bitcoin-rpc-url` and the credentials file, but without `--chain-watch` musigd does not use them for fees.
 
-A missing range or rate is a refusal, not a default, so the fields come with a new `MuSigProtocol.VERSION`. musigd
-announces the protocol versions it supports (`GetInfo.supportedProtocolVersions`) and bisq2 trades only on one of
-them, so the new version needs a matching musigd release.
+## Wire format
+
+- `trade.proto`: `FeeRateRange { sint64 minSatPerKwu = 1; sint64 maxSatPerKwu = 2; }`.
+- `SetupTradeMessage_A`: `FeeRateRange depositTxFeeRateRange = 4; FeeRateRange preparedTxFeeRateRange = 5;`.
+- `SetupTradeMessage_B`: `optional sint64 depositTxFeeRate = 5; optional sint64 preparedTxFeeRate = 6;`.
+- `MuSigTrade`: `optional sint64 agreedDepositTxFeeRate = 10; optional sint64 agreedPreparedTxFeeRate = 11;`.
+- `TradeProtocolFailure`: `TRADEPROTOCOLFAILURE_FEE_RATE_NOT_AGREED = 11`.
+
+The messages keep the peer's values as they arrive, also malformed ones, so that the handler fails the trade with a
+reason instead of the message being dropped. Each value is checked against [floor, cap] before bisq2 maps it to the
+daemon's `uint64` fields. A daemon `uint64` above `Long.MAX_VALUE` reads as a negative `long` and fails the same check.
+
+A missing range or rate is a refusal, not a default. `MuSigProtocol.VERSION` stays 2.0.0: 2.0.0 is not released (v2.1.15 trades on 1.0.0), and musigd bdea968 supports only 2.0.0 (`SUPPORTED_PROTOCOL_VERSIONS` in `rpc/src/daemon.rs`), so a bump in bisq2 alone would make musigd refuse every trade. The two flavours of 2.0.0 are incompatible by design: a bisq2 build of 2.0.0 without the agreement passes the version check of one with the agreement and then fails the setup with `FEE_RATE_NOT_AGREED`, not with `PROTOCOL_VERSION_MISMATCH`; the refusal text says that the peer may run a 2.0.0 build without the agreement. 2.0.0 must not be released as it is: the version of the first release with the agreement must be raised in bisq-musig (`SUPPORTED_PROTOCOL_VERSIONS`) and then in bisq2 (`MuSigProtocol.VERSION`) together. After the first release a wire change of this kind is a readers-before-writers change and needs a new version.
 
 ## Residual risks
 
-- **Not wired: the rules of this specification are not in force.** `MuSigFeeRateNegotiation` has no caller in the
-  application, messages A and B have no fields for the ranges and the rates, and bisq2 has no fee estimate source.
-  Both traders read the same constant rate from `MuSigFeeRateProvider`, which keeps the rates equal, but a rate that
-  does not follow the fee market can leave a DepositTx unconfirmed for long. Why it is not removed now: the fields
-  need the `MuSigProtocol.VERSION` bump agreed with musigd (see Wire format), and the rates must be stored with the
-  trade before they can change between a step and its retry (ADR-0009 D4). What removes it: the fields above, a
-  `MuSigFeeRateService` that returns the constant until the fee estimate source of ADR-0003 D1 (price nodes or an own
-  node) exists, and the handler checks of rules 3 to 6. Who decides: the bisq2 and bisq-musig developers.
-- **Precondition: stored requests before live rates.** A retry rebuilds its request from stored data
-  (`step-failures.md` rule 12), so a rate read live at the retry could differ from the first attempt, and musigd
-  would refuse the request as a different one. Live rates must therefore wait until the agreed rates are stored with
-  the trade (the fields of the wire format) or the requests themselves are stored (ADR-0009 D4, `MuSigTrade` field
-  7). `MuSigFeeRateProvider.setOptimalSatPerVByte` is visible to tests only until then.
+- **A failed setup can leave a daemon trade behind.** When bisq2 refuses the maker's `InitTrade` answer (rates outside the taker's ranges, or fees which do not fit at the agreed rate although they fit at the bottom of the range), musigd has created keys for a trade which never starts. No deposit inputs are reserved yet (that happens at `GetNonceShares`) and no funds exist. bisq2 has no abort call: the row stays in SETUP until musigd restarts, which aborts it, and musigd does not prune aborted rows yet (bisq-musig `rpc/src/server.rs`, `SETUP_TTL` of ADR-0004 D10). The checks at the bottom of the taker's range (rules 2 and 4) keep this to agreed rates above the range's bottom. What removes it: an abort call of musigd for a setup, or the pruning of ADR-0004 D10. Who decides: the bisq-musig maintainers.
+- **The CustomPayoutTx cannot be bumped.** A mediation payout is signed at the prepared rate agreed at setup (rule 6, ADR-0003 D7), which can be the floor of a quiet market weeks before a fee spike. ADR-0003 D7 relies on a child spend of an own output, but `BumpFee` has only the Warning and the Redirect Tx kinds and bisq2 has no wallet child spend for a CustomPayoutTx, so such a payout can wait long for a confirmation. No funds are at risk. Why it is not removed now: bumping is WP-15 scope. What removes it: a `BumpFee` kind or a wallet child spend for the CustomPayoutTx. Who decides: the bisq2 and bisq-musig maintainers.
+- **musigd does not check the CustomPayoutTx rate.** ADR-0003 D7 says that the daemon refuses any CustomPayoutTx rate but the agreed prepared rate. At bdea968 `SignCustomPayoutTx` only bounds-checks the rate (`set_custom_payout_tx_fee_rate` in `rpc/src/protocol.rs`), so a client which passes another rate (for example a damaged store before rule 8) builds a PSBT whose fee differs from the peer's; the mismatch surfaces only when the PSBTs are combined. bisq2 passes the stored rate and fails a damaged store (rule 8). What removes it: musigd comparing the rate with its stored agreement and refusing with `FEE_RATE_MISMATCH`. Who decides: the bisq-musig maintainers.
+
+- **The Redirect Tx part of the presigned fee budget is checked late.** bisq2 checks the Warning and Claim Tx fees before any nonce (rule 4). A rate at which the Redirect Tx fee, and not the Claim Tx fee, passes the budget is refused only by musigd at `GetPartialSignatures`, after both traders exchanged their public nonce shares (no secret nonce is used). The refusal is `INVALID_TRADE_PARAMETERS`, which musigd also uses for dust, overflow and nonstandard weights and which carries no `field` for the budget, so bisq2 cannot map it to `FEE_RATE_NOT_AGREED`: the setup fails with a generic failure, and the maker holds reserved deposit inputs until the error report or the setup expiry. No funds are at risk. Why it is not removed now: the Redirect Tx fee depends on the receivers and the redirection amount, which bisq2 does not know before `GetNonceShares`, and a distinct refusal needs a musig change. What removes it: musigd naming the budget in its refusal (a `field` on `FeeBudgetExceeded`, or its own reason), which bisq2 then maps to `FEE_RATE_NOT_AGREED`. Who decides: the bisq-musig maintainers.
+
+- **No fee estimate off regtest.** Without a source (see above), a bisq2-launched musigd off regtest holds no fresh estimate, so every `InitTrade` of a taker (and of a maker on message A) answers `FEE_ESTIMATE_STALE` and no MuSig trade starts. The step is kept, the user sees the `FEE_ESTIMATE_STALE` alert, and the setup ends with `FEE_RATE_NOT_AGREED` when it expires after 24 h (rule 9). Why it is not removed now: a fee source is a new network service, a new setting, or a change of how musigd is launched, which needs a maintainer decision (ADR-0003 D1 and Open point 2). What removes it, cheapest first: (a) `MusigdLauncher` passes `--chain-watch` when a Bitcoin Core node is configured, with the privacy caveat of musigd's help text (the node sees every watched output); (b) a user override of the fee rate in the settings, pushed with `SetFeeRateEstimate` (provider (1) of ADR-0003 D1, a local setting, no network service); (c) a fee endpoint of the price nodes, read by bisq2 and pushed with `SetFeeRateEstimate`. Who decides: the bisq2 and bisq-musig maintainers.
+- **The take popup names the wrong cause.** While the taker's own `InitTrade` answers `FEE_ESTIMATE_STALE`, the take
+  offer popup still waits for the maker's answer and may say that the maker did not answer. The open trade shows the
+  correct alert. What removes it: the take offer popup reading the trade's daemon problem. Who decides: the bisq2
+  developers (desktop).
+- **The pre-take checks use the constant rate.** `MuSigTradeService` and `MuSigTakeOfferRequestValidator` check the SwapTx coverage at the constant prepared rate of 2,500 sat/kwu before the take. With the deposit floor of 50,000 sat this check never refuses a valid contract (twice the SwapTx fee at 2,500 sat/kwu is 2,220 sat), so it acts as the setup guard of the deposits, not as a fee check. The fee checks that depend on the rate run once the taker's ranges are known: at the bottom of the taker's prepared range right after the taker's `InitTrade` (rule 2) and before the maker's `InitTrade` (rule 4), and at the agreed rate (rules 4 and 5). A take whose fees fit only above the market can therefore pass the pre-take checks and fail with `FEE_RATE_NOT_AGREED` after the taker's own `InitTrade`, before message A. Why it is not removed now: the taker knows its ranges only from its `InitTrade`. What removes it: a fee estimate in bisq2 before the take (ADR-0003 D1). Who decides: the bisq2 developers.

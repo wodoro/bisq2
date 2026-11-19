@@ -145,4 +145,21 @@ class MuSigFsmErrorEventHandlerTest {
         assertThat(MuSigFsmErrorEventHandler.toTradeProtocolFailure(new FsmException(new IllegalStateException(), null)))
                 .isEqualTo(TradeProtocolFailure.UNKNOWN);
     }
+
+    // ADR-0003 D1: a setup which fails on a stale fee estimate at its expiry could not agree the fee rates, an expected
+    // failure. Another daemon refusal stays unexpected
+    @Test
+    void aStaleFeeEstimateWhichEndsTheSetupIsNoAgreement() {
+        ErrorDetail stale = ErrorDetail.newBuilder().setReason(Reason.REASON_FEE_ESTIMATE_STALE)
+                .setOutcome(Outcome.OUTCOME_NOT_APPLIED_RETRYABLE).build();
+        ErrorDetail notOpen = ErrorDetail.newBuilder().setReason(Reason.REASON_WALLET_NOT_OPEN)
+                .setOutcome(Outcome.OUTCOME_NOT_APPLIED_RETRYABLE).build();
+
+        assertThat(MuSigFsmErrorEventHandler.toTradeProtocolFailure(new FsmException(
+                daemonFailure(Status.Code.FAILED_PRECONDITION, "no fresh fee estimate", stale), null)))
+                .isEqualTo(TradeProtocolFailure.FEE_RATE_NOT_AGREED);
+        assertThat(MuSigFsmErrorEventHandler.toTradeProtocolFailure(new FsmException(
+                daemonFailure(Status.Code.FAILED_PRECONDITION, "wallet not open", notOpen), null)))
+                .isEqualTo(TradeProtocolFailure.UNKNOWN);
+    }
 }

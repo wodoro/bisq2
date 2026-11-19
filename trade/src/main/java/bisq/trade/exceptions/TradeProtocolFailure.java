@@ -34,7 +34,10 @@ public enum TradeProtocolFailure implements ProtoEnum {
     // another snapshot can succeed.
     BURNINGMAN_SNAPSHOT_NOT_ACCEPTED(false),
     PROTOCOL_VERSION_MISMATCH(false),
-    SETUP_ALREADY_PENDING(false);
+    SETUP_ALREADY_PENDING(false),
+    // The MuSig traders found no common fee rate, or the peer sent fee rate ranges or rates which break the rules of
+    // the agreement (ADR-0003 D2). A new take at another fee market can succeed.
+    FEE_RATE_NOT_AGREED(false);
 
     @Getter
     private final boolean isUnexpected;

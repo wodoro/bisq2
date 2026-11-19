@@ -45,6 +45,7 @@ import bisq.support.mediation.MediationResultReason;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation;
 import bisq.trade.mu_sig.MuSigFeeRateProvider;
 import bisq.trade.mu_sig.MuSigTestPsbts;
 import bisq.trade.mu_sig.MuSigTrade;
@@ -136,6 +137,21 @@ class MediationResultAcceptedEventHandlerTest {
         assertThat(trade.getMyself().getCustomPayoutData())
                 .flatMap(MuSigCustomPayoutPartyData::getMyCustomPayoutPsbt)
                 .contains(response);
+    }
+
+    // fee-rate-agreement.md rule 6: the CustomPayoutTx uses the prepared tx rate agreed at the setup, not the constant
+    @Test
+    void givenAgreedFeeRates_whenProcessingAcceptance_thenTheRequestCarriesTheAgreedPreparedRate()
+            throws UnresolvableProtobufException {
+        trade.setAgreedFeeRates(new MuSigFeeRateNegotiation.Rates(1_200, 1_000));
+        stubSigningResponse(new CustomPayoutPsbt(MuSigTestPsbts.psbt(), TX_ID, 119_900, 79_900));
+
+        handler.process(new MediationResultAcceptedEvent());
+
+        ArgumentCaptor<bisq.trade.protobuf.CustomPayoutPsbtRequest> requestCaptor =
+                ArgumentCaptor.forClass(bisq.trade.protobuf.CustomPayoutPsbtRequest.class);
+        verify(blockingStub).signCustomPayoutTx(requestCaptor.capture());
+        assertThat(requestCaptor.getValue().getFeeRate()).isEqualTo(1_000);
     }
 
     @Test

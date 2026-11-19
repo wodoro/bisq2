@@ -53,6 +53,8 @@ import bisq.settings.SettingsService;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigDepositParams;
+import bisq.trade.mu_sig.MuSigFeeRateAgreement;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Ranges;
 import bisq.trade.mu_sig.MuSigFeeRateProvider;
 import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
@@ -123,6 +125,24 @@ public final class MuSigTakeOfferRequestValidator {
                             "The maker has rejected the take offer request because the burningman data of the traders differ.",
                             TradeProtocolFailure.BURNINGMAN_SNAPSHOT_NOT_ACCEPTED);
                 });
+    }
+
+    /**
+     * The taker's fee rate ranges of message A (fee-rate-agreement.md rules 3 and 4), before any trade exists: both
+     * present and well formed, and the fees fit the trade at the bottom of the prepared range. The handler of message
+     * A checks the same again before musigd is called.
+     *
+     * @throws TradeProtocolException with FEE_RATE_NOT_AGREED otherwise
+     */
+    public static void validateFeeRateRanges(SetupTradeMessage_A message) {
+        try {
+            Ranges ranges = MuSigFeeRateAgreement.toRanges(message.getDepositTxFeeRateRange(),
+                    message.getPreparedTxFeeRateRange());
+            MuSigFeeRateAgreement.checkFeesFitSomeRate(MuSigDepositParams.fromContract(message.getContract()), ranges);
+        } catch (TradeProtocolException e) {
+            log.warn("Rejecting the MuSig take offer request before trade creation: {}", e.getMessage());
+            throw e;
+        }
     }
 
     public static void validateIdentity(ContractService contractService, SetupTradeMessage_A message) {

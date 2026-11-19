@@ -26,7 +26,6 @@ import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigCustomPayoutValidation;
-import bisq.trade.mu_sig.MuSigFeeRateProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
 import bisq.trade.mu_sig.handler.MuSigDaemonCallUnderMonitor;
@@ -72,7 +71,7 @@ public final class MediationResultAcceptedEventHandler
             CustomPayoutPsbtRequest request = new CustomPayoutPsbtRequest(
                     trade.getId(),
                     sellersPayoutAmountExcludingFee,
-                    MuSigFeeRateProvider.getPreparedTxFeeRate());
+                    trade.getFeeRates().preparedTxFeeRate());
             customPayoutPsbt = CustomPayoutPsbt.fromProto(
                     blockingStub.signCustomPayoutTx(request.toProto(false)));
             MuSigCustomPayoutValidation.checkSigningResponse(customPayoutPsbt, trade.getContract(), mediationResult);

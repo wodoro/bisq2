@@ -47,6 +47,12 @@ public final class MuSigDepositParams {
     // half of the seller deposit (ADR-0008 D2). The RedirectTx base weight has the same value but
     // belongs to another tx (MuSigRedirectReceiverCheck).
     static final long SWAP_TX_WEIGHT = 444;
+    // The signed weights of the Warning Tx and of the Claim Tx (a forwarding tx of the SwapTx's shape), and the
+    // presigned fee budget of ADR-0003 D2 in basis points of BP + SP, as in bisq-musig protocol/src/transaction.rs and
+    // protocol/src/fees.rs (PRESIGNED_FEE_BUDGET_BPS). A re-pin of the musigd protos must re-check them.
+    static final long WARNING_TX_WEIGHT = 846;
+    static final long CLAIM_TX_WEIGHT = 444;
+    static final long PRESIGNED_FEE_BUDGET_BPS = 500;
 
     private final long buyerDeposit;
     private final long tradeAmount;
@@ -96,11 +102,32 @@ public final class MuSigDepositParams {
      * @throws IllegalArgumentException if the prepared fee rate is too high for the seller deposit
      */
     public void checkSwapTxCoverage(long preparedTxFeeRateSatPerKwu) {
-        checkArgument(preparedTxFeeRateSatPerKwu > 0, "preparedTxFeeRateSatPerKwu must be positive");
-        long swapTxFee = LongMath.divide(Math.multiplyExact(preparedTxFeeRateSatPerKwu, SWAP_TX_WEIGHT), 1000,
-                RoundingMode.CEILING);
+        long swapTxFee = feeAt(preparedTxFeeRateSatPerKwu, SWAP_TX_WEIGHT);
         checkArgument(Math.multiplyExact(swapTxFee, 2) <= sellerDeposit,
                 "The SwapTx fee " + swapTxFee + " at " + preparedTxFeeRateSatPerKwu
                         + " sat/kwu exceeds half of the seller deposit " + sellerDeposit);
+    }
+
+    /**
+     * The presigned fee budget of ADR-0003 D2 (INV-0003-05), as far as it is known before any nonce: the fee of a
+     * Warning Tx plus the fee of a Claim Tx at the prepared rate must be at most 5 % of the two payouts BP + SP.
+     * musigd checks the larger of the Claim and the Redirect Tx fee instead, and the Redirect Tx fee depends on the
+     * receivers, so this is a necessary condition only: musigd refuses every rate refused here.
+     *
+     * @throws IllegalArgumentException if the prepared fee rate is too high for the payouts
+     */
+    public void checkPresignedFeeBudget(long preparedTxFeeRateSatPerKwu) {
+        long fee = Math.addExact(feeAt(preparedTxFeeRateSatPerKwu, WARNING_TX_WEIGHT),
+                feeAt(preparedTxFeeRateSatPerKwu, CLAIM_TX_WEIGHT));
+        long payouts = Math.addExact(Math.addExact(buyerDeposit, tradeAmount), sellerDeposit);
+        checkArgument(Math.multiplyExact(fee, 10_000) <= Math.multiplyExact(payouts, PRESIGNED_FEE_BUDGET_BPS),
+                "The Warning and Claim Tx fees " + fee + " at " + preparedTxFeeRateSatPerKwu
+                        + " sat/kwu exceed the presigned fee budget of the payouts " + payouts);
+    }
+
+    // ceil(rate x weight / 1000), as musigd rounds a fee
+    private static long feeAt(long feeRateSatPerKwu, long weight) {
+        checkArgument(feeRateSatPerKwu > 0, "The fee rate must be positive");
+        return LongMath.divide(Math.multiplyExact(feeRateSatPerKwu, weight), 1000, RoundingMode.CEILING);
     }
 }

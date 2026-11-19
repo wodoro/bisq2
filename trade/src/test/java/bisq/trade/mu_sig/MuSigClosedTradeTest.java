@@ -387,7 +387,8 @@ class MuSigClosedTradeTest {
         }
         // The peer's key and nonce shares are validated points, which are public; the own messages hold the half
         // DepositPsbt and are not validated
-        party.setMyPubKeySharesResponse(new PubKeySharesResponse(s[17], s[18], s[19], 100));
+        party.setMyPubKeySharesResponse(new PubKeySharesResponse(s[17], s[18], s[19], 100,
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()));
         party.setMyNonceSharesMessage(nonceSharesMessage(s[20], s[21]));
         party.setDepositTx(new ByteArray(s[22]));
         // The account data of both traders is not kept either (rule 13)

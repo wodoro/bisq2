@@ -49,6 +49,7 @@ import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation;
 import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
@@ -1187,6 +1188,62 @@ class MuSigTakeOfferRequestValidatorTest {
         }
     }
 
+    // fee-rate-agreement.md rules 3 and 4 before any trade exists. 0.02 BTC with 500,000 sat deposits: BP + SP is
+    // 3,000,000 sat, so the Warning and Claim Tx fees fit the presigned fee budget up to 116,278 sat/kwu
+    @Test
+    void feeRateRangesWhoseFeesFitAtTheirBottomPass() throws UnresolvableProtobufException {
+        SetupTradeMessage_A message = economicsMessage(fiatContract(2_000_000L, 10_000_000L));
+
+        assertThatCode(() -> MuSigTakeOfferRequestValidator.validateFeeRateRanges(message)).doesNotThrowAnyException();
+        assertThatCode(() -> MuSigTakeOfferRequestValidator.validateFeeRateRanges(withRanges(message,
+                Optional.of(new MuSigFeeRateNegotiation.Range(116_278, 200_000)),
+                Optional.of(new MuSigFeeRateNegotiation.Range(116_278, 200_000)))))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void missingOrMalformedFeeRateRangesAreRejected() throws UnresolvableProtobufException {
+        SetupTradeMessage_A message = economicsMessage(fiatContract(2_000_000L, 10_000_000L));
+        Optional<MuSigFeeRateNegotiation.Range> valid = Optional.of(new MuSigFeeRateNegotiation.Range(1_000, 2_000));
+
+        assertFeeRateNotAgreed(withRanges(message, Optional.empty(), valid));
+        assertFeeRateNotAgreed(withRanges(message, valid, Optional.empty()));
+        assertFeeRateNotAgreed(withRanges(message, Optional.of(new MuSigFeeRateNegotiation.Range(2_000, 1_000)), valid));
+        assertFeeRateNotAgreed(withRanges(message, valid, Optional.of(new MuSigFeeRateNegotiation.Range(249, 2_000))));
+        assertFeeRateNotAgreed(withRanges(message, valid, Optional.of(new MuSigFeeRateNegotiation.Range(1_000, 250_001))));
+    }
+
+    // The fees grow with the rate: a prepared range at whose bottom they do not fit has no rate which can agree
+    @Test
+    void aPreparedRangeWhoseFeesFitNoRateIsRejected() throws UnresolvableProtobufException {
+        SetupTradeMessage_A message = economicsMessage(fiatContract(2_000_000L, 10_000_000L));
+
+        assertFeeRateNotAgreed(withRanges(message,
+                Optional.of(new MuSigFeeRateNegotiation.Range(1_000, 2_000)),
+                Optional.of(new MuSigFeeRateNegotiation.Range(116_279, 200_000))));
+    }
+
+    private static void assertFeeRateNotAgreed(SetupTradeMessage_A message) {
+        assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateFeeRateRanges(message))
+                .isInstanceOfSatisfying(TradeProtocolException.class, e -> assertThat(e.getTradeProtocolFailure())
+                        .isEqualTo(TradeProtocolFailure.FEE_RATE_NOT_AGREED));
+    }
+
+    private static SetupTradeMessage_A withRanges(SetupTradeMessage_A message,
+                                                  Optional<MuSigFeeRateNegotiation.Range> deposit,
+                                                  Optional<MuSigFeeRateNegotiation.Range> prepared) {
+        return new SetupTradeMessage_A(message.getId(),
+                message.getTradeId(),
+                message.getProtocolVersion(),
+                message.getSender(),
+                message.getReceiver(),
+                message.getContract(),
+                message.getContractSignatureData(),
+                message.getPubKeyShares(),
+                deposit,
+                prepared);
+    }
+
     private void assertOfferRejected(MyMuSigOffersService myOffers, SetupTradeMessage_A message) {
         assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateOffer(myOffers, message))
                 .isInstanceOf(TradeProtocolException.class)
@@ -1242,7 +1299,9 @@ class MuSigTakeOfferRequestValidatorTest {
                         .setBuyerOutputPubKeyShare(com.google.protobuf.ByteString.copyFrom(compressedKey()))
                         .setSellerOutputPubKeyShare(com.google.protobuf.ByteString.copyFrom(compressedKey()))
                         .setMultisigScriptKey(com.google.protobuf.ByteString.copyFrom(MuSigTestKeys.xOnlyKey()))
-                        .build()));
+                        .build()),
+                Optional.of(new MuSigFeeRateNegotiation.Range(250, 450)),
+                Optional.of(new MuSigFeeRateNegotiation.Range(250, 375)));
     }
 
     private static byte[] compressedKey() {

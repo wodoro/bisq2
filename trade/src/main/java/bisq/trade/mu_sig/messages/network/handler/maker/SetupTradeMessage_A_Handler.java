@@ -18,6 +18,7 @@
 package bisq.trade.mu_sig.messages.network.handler.maker;
 
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.util.StringUtils;
 import bisq.contract.ContractService;
@@ -26,6 +27,10 @@ import bisq.contract.mu_sig.MuSigContract;
 import bisq.trade.ServiceProvider;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigDepositParams;
+import bisq.trade.mu_sig.MuSigFeeRateAgreement;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Ranges;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Rates;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeParty;
 import bisq.trade.mu_sig.handler.MuSigDaemonStep;
@@ -47,6 +52,8 @@ import bisq.user.profile.UserProfile;
 import lombok.extern.slf4j.Slf4j;
 
 import java.security.GeneralSecurityException;
+import java.util.Optional;
+import java.util.Set;
 
 @Slf4j
 public final class SetupTradeMessage_A_Handler extends MuSigTradeMessageHandlerAsMessageSender<MuSigTrade, SetupTradeMessage_A>
@@ -58,6 +65,8 @@ public final class SetupTradeMessage_A_Handler extends MuSigTradeMessageHandlerA
     private ContractSignatureData myContractSignatureData;
     private UserIdentity myUserIdentity;
     private UserProfile peersUserProfile;
+    private Ranges takersFeeRateRanges;
+    private Rates agreedFeeRates;
 
     public SetupTradeMessage_A_Handler(ServiceProvider serviceProvider, MuSigTrade model) {
         super(serviceProvider, model);
@@ -71,6 +80,10 @@ public final class SetupTradeMessage_A_Handler extends MuSigTradeMessageHandlerA
             throw new TradeProtocolException("The maker has rejected the take offer request because the offer is not available anymore.",
                     TradeProtocolFailure.OFFER_NOT_AVAILABLE);
         }
+
+        // Before any daemon call: a taker without the agreement, or with a malformed range, gets no keys
+        takersFeeRateRanges = MuSigFeeRateAgreement.toRanges(message.getDepositTxFeeRateRange(),
+                message.getPreparedTxFeeRateRange());
 
         MuSigContract peersContract = message.getContract();
         peersContractSignatureData = message.getContractSignatureData();
@@ -102,17 +115,35 @@ public final class SetupTradeMessage_A_Handler extends MuSigTradeMessageHandlerA
             peersUserProfile = serviceProvider.getUserService().getUserProfileService().findUserProfile(message.getSender().getId())
                     .orElseThrow();
 
-            // Built first, so that a refused deposit or fee rate fails before musigd creates keys for the trade.
-            NonceSharesRequest nonceSharesRequest = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares);
+            // Checked first, so that refused deposits, or fees which no rate of the taker's range can fit, fail before
+            // musigd creates keys for the trade. The fees at the agreed rate are checked after InitTrade, before any
+            // nonce
+            MuSigDepositParams depositParams = MuSigDepositParams.fromContract(trade.getContract());
+            MuSigFeeRateAgreement.checkFeesFitSomeRate(depositParams, takersFeeRateRanges);
 
             Role role = trade.isBuyer() ? Role.BUYER_AS_MAKER : Role.SELLER_AS_MAKER;
             PubKeySharesRequest pubKeySharesRequest = PubKeySharesRequest.newBuilder()
                     .setTradeId(trade.getId())
                     .setMyRole(role)
+                    .setFeeRateNegotiation(MuSigFeeRateAgreement.toMakersNegotiation(takersFeeRateRanges))
                     .build();
-            myPubKeySharesResponse = PubKeySharesResponse.fromProto(blockingStub.initTrade(pubKeySharesRequest));
+            myPubKeySharesResponse = PubKeySharesResponse.fromProto(MuSigFeeRateAgreement.refusingDisagreement(
+                    "InitTrade",
+                    Set.of(MusigdReason.FEE_RATE_MISMATCH, MusigdReason.INVALID_PEER_DATA),
+                    () -> blockingStub.initTrade(pubKeySharesRequest)));
+            // The daemon's answer is checked as well, so that message B never carries a rate outside the ranges
+            agreedFeeRates = MuSigFeeRateAgreement.toRatesInRanges(takersFeeRateRanges,
+                    myPubKeySharesResponse.getDepositTxFeeRate(),
+                    myPubKeySharesResponse.getPreparedTxFeeRate());
+            MuSigFeeRateAgreement.checkFeesFit(depositParams, agreedFeeRates.preparedTxFeeRate());
 
-            myNonceSharesMessage = NonceSharesMessage.fromProto(blockingStub.getNonceShares(nonceSharesRequest));
+            NonceSharesRequest nonceSharesRequest = NonceSharesRequestUtil.createNonceSharesRequest(trade,
+                    peersPubKeyShares,
+                    agreedFeeRates);
+            myNonceSharesMessage = NonceSharesMessage.fromProto(MuSigFeeRateAgreement.refusingDisagreement(
+                    "GetNonceShares",
+                    Set.of(MusigdReason.FEE_RATE_MISMATCH),
+                    () -> blockingStub.getNonceShares(nonceSharesRequest)));
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
         }
@@ -129,6 +160,7 @@ public final class SetupTradeMessage_A_Handler extends MuSigTradeMessageHandlerA
         peer.setPeersPubKeyShares(peersPubKeyShares);
         mySelf.setMyPubKeySharesResponse(myPubKeySharesResponse);
         mySelf.setMyNonceSharesMessage(myNonceSharesMessage);
+        trade.setAgreedFeeRates(agreedFeeRates);
 
         MuSigOpenTradeChannelService openTradeChannelService = serviceProvider.getChatService().getMuSigOpenTradeChannelService();
         openTradeChannelService.traderFindOrCreatesChannel(trade.getId(),
@@ -161,7 +193,9 @@ public final class SetupTradeMessage_A_Handler extends MuSigTradeMessageHandlerA
                 trade.getContract(),
                 myContractSignatureData,
                 pubKeyShares,
-                nonceShares));
+                nonceShares,
+                Optional.of(agreedFeeRates.depositTxFeeRate()),
+                Optional.of(agreedFeeRates.preparedTxFeeRate())));
     }
 
     @Override

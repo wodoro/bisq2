@@ -32,6 +32,17 @@ class TradeProtocolFailureTest {
         assertThat(TradeProtocolFailure.SETUP_ALREADY_PENDING.isUnexpected()).isFalse();
     }
 
+    // fee-rate-agreement.md: the maker refuses a take without a common fee rate, the taker a B outside its ranges
+    @Test
+    void feeRateNotAgreedRoundTripsThroughProtoAsAnExpectedFailure() throws UnresolvableProtobufException {
+        bisq.trade.protobuf.TradeProtocolFailure proto = TradeProtocolFailure.FEE_RATE_NOT_AGREED.toProtoEnum();
+
+        assertThat(proto).isEqualTo(bisq.trade.protobuf.TradeProtocolFailure.TRADEPROTOCOLFAILURE_FEE_RATE_NOT_AGREED);
+        assertThat(proto.getNumber()).isEqualTo(11);
+        assertThat(TradeProtocolFailure.fromProto(proto)).isEqualTo(TradeProtocolFailure.FEE_RATE_NOT_AGREED);
+        assertThat(TradeProtocolFailure.FEE_RATE_NOT_AGREED.isUnexpected()).isFalse();
+    }
+
     @Test
     void valueUnknownToThisClientFallsBackToUnknown() throws UnresolvableProtobufException {
         // An older client receiving an appended value sees UNRECOGNIZED and must degrade to

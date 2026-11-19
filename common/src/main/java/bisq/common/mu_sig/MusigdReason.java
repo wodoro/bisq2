@@ -84,6 +84,9 @@ public enum MusigdReason {
     STORE_FAILURE(40),
     BROADCAST_FAILED(41),
     RECORD_FAILED(42),
+    // FAILED_PRECONDITION, retryable: a tx and its CPFP child would pass their spend cap while the tx alone pays less
+    // than the relay floor; the same request can succeed once the fee market falls
+    FEES_TOO_HIGH(43),
     // No daemon.proto reason: the reason number is unknown to this client, which then decides by the outcome
     UNKNOWN(-1),
     // No daemon.proto reason: the client did not send the call, for example because it found no cookie

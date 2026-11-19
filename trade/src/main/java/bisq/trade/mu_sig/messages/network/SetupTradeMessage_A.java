@@ -22,11 +22,14 @@ import bisq.contract.ContractSignatureData;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.network.identity.NetworkId;
 import bisq.network.p2p.services.data.storage.MetaData;
+import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Range;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PubKeyShares;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
+
+import java.util.Optional;
 
 @Slf4j
 @ToString(callSuper = true)
@@ -38,6 +41,9 @@ public final class SetupTradeMessage_A extends MuSigTradeMessage {
     private final MuSigContract contract;
     private final ContractSignatureData contractSignatureData;
     private final PubKeyShares pubKeyShares;
+    // The taker's fee rate ranges as sent; the maker checks them before use (fee-rate-agreement.md)
+    private final Optional<Range> depositTxFeeRateRange;
+    private final Optional<Range> preparedTxFeeRateRange;
 
     public SetupTradeMessage_A(String id,
                                String tradeId,
@@ -46,11 +52,15 @@ public final class SetupTradeMessage_A extends MuSigTradeMessage {
                                NetworkId receiver,
                                MuSigContract contract,
                                ContractSignatureData contractSignatureData,
-                               PubKeyShares pubKeyShares) {
+                               PubKeyShares pubKeyShares,
+                               Optional<Range> depositTxFeeRateRange,
+                               Optional<Range> preparedTxFeeRateRange) {
         super(id, tradeId, protocolVersion, sender, receiver);
         this.contract = contract;
         this.contractSignatureData = contractSignatureData;
         this.pubKeyShares = pubKeyShares;
+        this.depositTxFeeRateRange = depositTxFeeRateRange;
+        this.preparedTxFeeRateRange = preparedTxFeeRateRange;
 
         verify();
     }
@@ -72,10 +82,24 @@ public final class SetupTradeMessage_A extends MuSigTradeMessage {
     }
 
     private bisq.trade.protobuf.SetupTradeMessage_A.Builder getSetupTradeMessage_A(boolean serializeForHash) {
-        return bisq.trade.protobuf.SetupTradeMessage_A.newBuilder()
+        bisq.trade.protobuf.SetupTradeMessage_A.Builder builder = bisq.trade.protobuf.SetupTradeMessage_A.newBuilder()
                 .setContract(contract.toProto(serializeForHash))
                 .setContractSignatureData(contractSignatureData.toProto(serializeForHash))
                 .setPubKeyShares(pubKeyShares.toProto(serializeForHash));
+        depositTxFeeRateRange.ifPresent(range -> builder.setDepositTxFeeRateRange(toProto(range)));
+        preparedTxFeeRateRange.ifPresent(range -> builder.setPreparedTxFeeRateRange(toProto(range)));
+        return builder;
+    }
+
+    private static bisq.trade.protobuf.FeeRateRange toProto(Range range) {
+        return bisq.trade.protobuf.FeeRateRange.newBuilder()
+                .setMinSatPerKwu(range.min())
+                .setMaxSatPerKwu(range.max())
+                .build();
+    }
+
+    private static Range fromProto(bisq.trade.protobuf.FeeRateRange proto) {
+        return new Range(proto.getMinSatPerKwu(), proto.getMaxSatPerKwu());
     }
 
     public static SetupTradeMessage_A fromProto(bisq.trade.protobuf.TradeMessage proto)
@@ -90,7 +114,13 @@ public final class SetupTradeMessage_A extends MuSigTradeMessage {
                     NetworkId.fromProto(proto.getReceiver()),
                     MuSigContract.fromProto(muSigMessageProto.getContract()),
                     ContractSignatureData.fromProto(muSigMessageProto.getContractSignatureData()),
-                    PubKeyShares.fromProto(muSigMessageProto.getPubKeyShares()));
+                    PubKeyShares.fromProto(muSigMessageProto.getPubKeyShares()),
+                    muSigMessageProto.hasDepositTxFeeRateRange()
+                            ? Optional.of(fromProto(muSigMessageProto.getDepositTxFeeRateRange()))
+                            : Optional.empty(),
+                    muSigMessageProto.hasPreparedTxFeeRateRange()
+                            ? Optional.of(fromProto(muSigMessageProto.getPreparedTxFeeRateRange()))
+                            : Optional.empty());
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }

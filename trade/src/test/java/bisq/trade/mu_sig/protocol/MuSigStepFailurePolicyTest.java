@@ -17,6 +17,8 @@
 
 package bisq.trade.mu_sig.protocol;
 
+import bisq.musigd.protobuf.Outcome;
+import bisq.musigd.protobuf.Reason;
 import bisq.trade.mu_sig.MuSigCommitPosition;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigStepDecision;
@@ -183,6 +185,21 @@ class MuSigStepFailurePolicyTest {
         }
         assertThat(MuSigStepFailurePolicy.decideAfterStatus(BEFORE_COMMIT_POINT,
                 Optional.of(status(MuSigDaemonTradeStatus.Status.SETUP)), false)).isEqualTo(RETRY);
+    }
+
+    // ADR-0003 D1: a stale fee estimate (InitTrade) and fees above the spend cap (PublishWarningTx) are retryable; the
+    // trade keeps its step and the user sees the alert (MuSigTradeAlertTest)
+    @Test
+    void aStaleFeeEstimateAndTooHighFeesAreRetried() {
+        assertThat(MuSigStepFailurePolicy.decide(BEFORE_COMMIT_POINT, MusigdTestFailures.failure(
+                Status.Code.FAILED_PRECONDITION, Reason.REASON_FEE_ESTIMATE_STALE, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE),
+                false)).isEqualTo(RETRY);
+        assertThat(MuSigStepFailurePolicy.decide(BEFORE_COMMIT_POINT, MusigdTestFailures.failure(
+                Status.Code.FAILED_PRECONDITION, Reason.REASON_FEE_ESTIMATE_STALE, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE),
+                true)).isEqualTo(FAIL);
+        assertThat(MuSigStepFailurePolicy.decide(PAST_COMMIT_POINT, MusigdTestFailures.failure(
+                Status.Code.FAILED_PRECONDITION, Reason.REASON_FEES_TOO_HIGH, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE),
+                false)).isEqualTo(RETRY);
     }
 
     @Test

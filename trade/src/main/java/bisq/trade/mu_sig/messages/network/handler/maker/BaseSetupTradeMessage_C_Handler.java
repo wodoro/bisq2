@@ -67,10 +67,12 @@ public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageH
 
             NonceSharesMessage peersNonceSharesMessage = NonceSharesMessage.from(peersNonceShares);
 
+            long preparedTxFeeRate = trade.getFeeRates().preparedTxFeeRate();
             PartialSignaturesRequest partialSignaturesRequest = PartialSignaturesRequest.newBuilder()
                     .setTradeId(trade.getId())
                     .setPeersNonceShares(peersNonceSharesMessage.toProto(true))
-                    .addAllRedirectionReceivers(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(trade, redirectionAmountMsat))
+                    .addAllRedirectionReceivers(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(trade,
+                            redirectionAmountMsat, preparedTxFeeRate))
                     .build();
             myPartialSignaturesMessage = PartialSignaturesMessage.fromProto(blockingStub.getPartialSignatures(partialSignaturesRequest));
 

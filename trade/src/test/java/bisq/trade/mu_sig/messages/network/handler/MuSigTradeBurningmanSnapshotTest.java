@@ -45,6 +45,7 @@ import static org.mockito.Mockito.when;
 
 class MuSigTradeBurningmanSnapshotTest {
     private static final long REDIRECTION_AMOUNT_MSAT = 300_000_000;
+    private static final long PREPARED_TX_FEE_RATE = 2_500;
 
     // INV-0007-14: a trade restored while a newer snapshot exists uses its persisted snapshot, fee
     // receiver and receiver list.
@@ -56,9 +57,9 @@ class MuSigTradeBurningmanSnapshotTest {
         assertThat(newer.getHeight()).isGreaterThan(MuSigTestTrades.SNAPSHOT.getHeight());
 
         assertThat(restored.getBurningmanSnapshot()).contains(MuSigTestTrades.SNAPSHOT);
-        long rate = NonceSharesRequestUtil.getPreparedTxFeeRate();
+        long rate = restored.getFeeRates().preparedTxFeeRate();
         List<ReceiverAddressAndAmount> receivers = toList(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(restored,
-                REDIRECTION_AMOUNT_MSAT));
+                REDIRECTION_AMOUNT_MSAT, rate));
         assertThat(receivers).isEqualTo(toList(DelayedPayoutTxReceiverService.computeReceivers(
                 MuSigTestTrades.SNAPSHOT.getReceivers(), REDIRECTION_AMOUNT_MSAT, rate)));
         assertThat(receivers).isNotEqualTo(toList(DelayedPayoutTxReceiverService.computeReceivers(
@@ -83,8 +84,10 @@ class MuSigTradeBurningmanSnapshotTest {
 
         assertThat(NonceSharesRequestUtil.getTradeFeeReceiver(takerTrade, 1_092))
                 .isEqualTo(NonceSharesRequestUtil.getTradeFeeReceiver(makerTrade, 1_092));
-        assertThat(toList(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(takerTrade, REDIRECTION_AMOUNT_MSAT)))
-                .isEqualTo(toList(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(makerTrade, REDIRECTION_AMOUNT_MSAT)));
+        assertThat(toList(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(takerTrade, REDIRECTION_AMOUNT_MSAT,
+                PREPARED_TX_FEE_RATE)))
+                .isEqualTo(toList(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(makerTrade, REDIRECTION_AMOUNT_MSAT,
+                        PREPARED_TX_FEE_RATE)));
     }
 
     @Test
@@ -108,7 +111,8 @@ class MuSigTradeBurningmanSnapshotTest {
                 .setMuSigTrade(proto.getMuSigTrade().toBuilder().clearBurningmanSnapshot())
                 .build());
         assertThat(withoutSnapshot.getBurningmanSnapshot()).isEmpty();
-        assertThatThrownBy(() -> PartialSignaturesRequestUtil.getBurningMenDPTReceivers(withoutSnapshot, REDIRECTION_AMOUNT_MSAT))
+        assertThatThrownBy(() -> PartialSignaturesRequestUtil.getBurningMenDPTReceivers(withoutSnapshot, REDIRECTION_AMOUNT_MSAT,
+                PREPARED_TX_FEE_RATE))
                 .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> NonceSharesRequestUtil.getTradeFeeReceiver(withoutSnapshot, 1_092))
                 .isInstanceOf(IllegalStateException.class);

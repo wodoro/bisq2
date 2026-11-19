@@ -225,8 +225,8 @@ Rules for accepting:
   `SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE`.
 * Automatic DepositTx confirmation observation is currently disabled; development runs use the existing skip action to
   reach `DEPOSIT_TX_CONFIRMED`.
-* The handler calls `SignCustomPayoutTx` with the mediator's seller gross payout and
-  `MuSigFeeRateProvider.getPreparedTxFeeRate()`, whose current default is 2,500 sat/kwu.
+* The handler calls `SignCustomPayoutTx` with the mediator's seller gross payout and the trade's agreed prepared tx fee
+  rate (`MuSigTrade.getFeeRates()`; 2,500 sat/kwu for a trade set up before the agreement).
 * Before the call, the gross payouts must add up to the contract pot, and so must the escrow passed at setup.
 * The response must contain a non-empty PSBT of at most 4,096 bytes whose unsigned transaction has the returned
   transaction ID and pays the returned buyer and seller outputs. The seller must pay floor(fee / 2) and the buyer the
