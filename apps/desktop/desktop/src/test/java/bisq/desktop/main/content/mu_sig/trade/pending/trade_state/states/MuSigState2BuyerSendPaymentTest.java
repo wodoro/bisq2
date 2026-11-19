@@ -25,6 +25,7 @@ import javafx.scene.layout.StackPane;
 import javafx.stage.Stage;
 import bisq.i18n.Res;
 import bisq.trade.mu_sig.MuSigDepositTxStatus;
+import bisq.trade.mu_sig.MuSigPeerAccountDataMissingException;
 import bisq.trade.mu_sig.MuSigTrade;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,6 +37,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -87,6 +89,22 @@ class MuSigState2BuyerSendPaymentTest {
         support.firePopupButton(Res.get("confirmation.yes"));
 
         verify(support.muSigTradeService, times(1)).paymentInitiated(trade);
+    }
+
+    // The domain refuses the payment without the seller's account data as well (deposit-confirmation.md rule 9). The
+    // step shows why, instead of passing the exception to the handler of uncaught exceptions
+    @Test
+    void aRefusalOfTheDomainForMissingAccountDataShowsTheMissingDataText() throws Exception {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+        doThrow(new MuSigPeerAccountDataMissingException("refused in the test"))
+                .when(support.muSigTradeService).paymentInitiated(trade);
+
+        JavaFxToolkitExtension.runOnFxThread(() -> activatedController().onConfirmFiatSent());
+        support.firePopupButton(Res.get("confirmation.yes"));
+
+        support.awaitPopupText(Res.get("muSig.trade.state.phase2a.sellersAccountMissing.buyer"));
+        verify(support.muSigTradeService, times(1)).paymentInitiated(trade);
+        support.firePopupButton(Res.get("action.close"));
     }
 
     // The banner already says not to pay; the question would only lead into the refusal of the domain

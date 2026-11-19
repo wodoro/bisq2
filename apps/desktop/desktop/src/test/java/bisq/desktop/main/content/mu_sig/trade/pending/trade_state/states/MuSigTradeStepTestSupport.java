@@ -36,6 +36,7 @@ import org.testfx.util.WaitForAsyncUtils;
 
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
@@ -103,6 +104,18 @@ final class MuSigTradeStepTestSupport implements AutoCloseable {
         });
         WaitForAsyncUtils.waitFor(5, TimeUnit.SECONDS, () -> !popup.get().isShowing());
         WaitForAsyncUtils.waitForFxEvents();
+    }
+
+    /**
+     * Waits until a shown popup has the text, for a popup which an action of another popup opens. Must be called on the
+     * test thread.
+     */
+    void awaitPopupText(String text) throws Exception {
+        WaitForAsyncUtils.waitFor(5, TimeUnit.SECONDS, () -> {
+            AtomicBoolean shown = new AtomicBoolean();
+            JavaFxToolkitExtension.runOnFxThread(() -> shown.set(popupTexts().contains(text)));
+            return shown.get();
+        });
     }
 
     private List<Window> popupWindows() {

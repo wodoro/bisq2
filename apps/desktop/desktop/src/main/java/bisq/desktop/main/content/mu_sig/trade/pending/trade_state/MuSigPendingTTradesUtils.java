@@ -8,6 +8,7 @@ import bisq.desktop.common.utils.FileChooserUtil;
 import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.AmountFormatter;
+import bisq.trade.mu_sig.MuSigClosedTrade;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.MuSigTradeUtils;
@@ -16,11 +17,34 @@ import javafx.scene.Scene;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 
 @Slf4j
 public class MuSigPendingTTradesUtils {
+    // The close keeps a failed trade with the write-ahead marker in full and reduces every other trade
+    // (closed-trades.md rule 13), so the confirmation says what stays on this device
+    public static Popup closeTradeConfirmation(MuSigTrade trade, Runnable onArchive) {
+        return new Popup().information(closeTradeInfo(trade))
+                .actionButtonText(Res.get("muSig.trade.closeTrade.info.actionButton"))
+                .onAction(onArchive)
+                .closeButtonText(Res.get("action.cancel"));
+    }
+
+    static String closeTradeInfo(MuSigTrade trade) {
+        return MuSigClosedTrade.isDisputeEvidence(trade)
+                ? Res.get("muSig.trade.closeTrade.info.disputeEvidence")
+                : Res.get("muSig.trade.closeTrade.info");
+    }
+
+    static Popup exportWriteFailedWarning(Path file) {
+        return new Popup().warning(Res.get("muSig.trade.pending.exportTrade.writeFailed", file));
+    }
+
+    static Popup exportFailedWarning() {
+        return new Popup().warning(Res.get("muSig.trade.pending.exportTrade.failed"));
+    }
 
     public static void exportTrade(MuSigTrade trade, Scene scene) {
         try {
@@ -57,11 +81,14 @@ public class MuSigPendingTTradesUtils {
                         try {
                             FileMutatorUtils.writeToPath(csv, file);
                         } catch (IOException e) {
-                            new Popup().error(e).show();
+                            log.error("Writing the CSV export of trade {} failed", trade.getShortId(), e);
+                            exportWriteFailedWarning(file).show();
                         }
                     });
         } catch (Exception e) {
-            log.error("Error exporting trade {}", trade, e);
+            // The user can do nothing about this cause, so the text asks for the log file and does not show it
+            log.error("Error exporting trade {}", trade.getShortId(), e);
+            exportFailedWarning().show();
         }
     }
 

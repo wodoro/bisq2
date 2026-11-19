@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @NoArgsConstructor(access = AccessLevel.PACKAGE)
@@ -119,19 +120,36 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
             Set<String> tradeIds = new HashSet<>(proto.getTradeIdsList());
             tradeIds.addAll(proto.getTradeByIdMap().keySet());
             AtomicBoolean closedTradesReducedAtLoad = new AtomicBoolean();
-            Set<MuSigClosedTrade> closedTrades = ProtobufUtils.fromProtoStreamSkippingInvalid(proto.getClosedTradesList(),
+            Map<String, MuSigClosedTrade> closedTradeById = ProtobufUtils.fromProtoStreamSkippingInvalid(
+                            proto.getClosedTradesList(),
                             closedTradeProto -> {
                                 MuSigClosedTrade closedTrade = MuSigClosedTrade.fromProto(closedTradeProto);
-                                if (MuSigClosedTrade.isReducedFromStoredFullTrade(closedTradeProto, closedTrade)) {
+                                // The stored record holds the full trade, which this build does not keep
+                                if (closedTradeProto.hasTrade() && closedTrade.findDisputeEvidence().isEmpty()) {
                                     closedTradesReducedAtLoad.set(true);
                                 }
                                 return closedTrade;
                             },
-                            skipped -> log.warn("A stored closed MuSig trade cannot be read and is not loaded"))
-                    .collect(Collectors.toSet());
-            return new MuSigTradeStore(tradeById, tradeIds, closedTrades, closedTradesReducedAtLoad.get());
+                            MuSigTradeStore::logSkippedClosedTrade)
+                    // A trade ID is closed once. If a file holds it twice, the dispute evidence is kept.
+                    .collect(Collectors.toMap(MuSigClosedTrade::getTradeId, Function.identity(),
+                            (first, second) -> first.findDisputeEvidence().isPresent() ? first : second));
+            return new MuSigTradeStore(tradeById, tradeIds, Set.copyOf(closedTradeById.values()),
+                    closedTradesReducedAtLoad.get());
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
+        }
+    }
+
+    // The next write drops the record, so the ID is logged to make the loss explainable. A full record can be the
+    // dispute evidence of a failed trade (closed-trades.md rule 13a), so its loss is an error.
+    private static void logSkippedClosedTrade(bisq.trade.protobuf.MuSigClosedTrade skipped) {
+        if (skipped.hasTrade()) {
+            log.error("Stored closed MuSig trade {} (full record, possibly dispute evidence) cannot be read and is "
+                    + "not loaded", StringUtils.sanitizeForLog(skipped.getTrade().getId()));
+        } else {
+            log.warn("Stored closed MuSig trade {} (reduced record) cannot be read and is not loaded",
+                    StringUtils.sanitizeForLog(skipped.getReducedTrade().getId()));
         }
     }
 
@@ -192,6 +210,21 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
         }
         log.info("We remove {} open MuSig trades which are copies of closed trades", tradeById.size() - openTrades.size());
         return new MuSigTradeStore(openTrades, copyOfTradeIds(), Set.copyOf(closedTrades), closedTradesReducedAtLoad);
+    }
+
+    // True without an open trade, without dispute evidence and without a used trade ID that has no loaded record: the
+    // store then holds no key or signature material, and the backups hold no trade which only they still have
+    // (closed-trades.md rule 13c). A trade leaves the open trades only by its close, so a used ID without an open or
+    // closed trade belongs to a record which a load could not read and the next write dropped.
+    boolean holdsHistoryOnly() {
+        if (!tradeById.isEmpty() || closedTrades.stream()
+                .anyMatch(closedTrade -> closedTrade.findDisputeEvidence().isPresent())) {
+            return false;
+        }
+        Set<String> closedTradeIds = closedTrades.stream()
+                .map(MuSigClosedTrade::getTradeId)
+                .collect(Collectors.toSet());
+        return closedTradeIds.containsAll(copyOfTradeIds());
     }
 
     // Read by MuSigTradeService after the load, so that the reduced store is written at once

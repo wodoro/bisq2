@@ -45,7 +45,9 @@ import java.util.Optional;
 
 import static com.google.common.base.Preconditions.checkArgument;
 
-@ToString(callSuper = true)
+// The text of a party lists no protocol field: they hold key shares, signatures, the DepositTx and account data, and
+// a trade appears in log lines. A field is printed only when it is included on purpose.
+@ToString(callSuper = true, onlyExplicitlyIncluded = true)
 @EqualsAndHashCode(callSuper = true)
 @Getter
 public final class MuSigTradeParty extends TradeParty {

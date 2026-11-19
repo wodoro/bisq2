@@ -87,6 +87,62 @@ class LeftNavViewTest {
         });
     }
 
+    // While the "Requesting network data" banner (30 px) is shown, the left navigation is 30 px lower. At the smallest
+    // window the network info then does not fit below the menu, and it is hidden instead of covering "Settings".
+    @Test
+    void theNetworkInfoIsHiddenWithTheBannerAtTheSmallestWindow() throws Exception {
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            VBox networkInfoRoot = networkInfoRoot(FOOTER_HEIGHT);
+            LeftNavView view = view(networkInfoRoot);
+            Stage stage = ViewSnapshots.show(view.getRoot(), "bisq-darkest-bg", 260, 702 - 30);
+
+            assertThat(isShown(networkInfoRoot)).isFalse();
+            assertThat(isShown(view.navigationAction(NavigationTarget.SETTINGS).orElseThrow())).isTrue();
+            stage.hide();
+        });
+    }
+
+    // The network info of two transports (Clear-net and Tor) is two lines high, and does not fit below the menu at
+    // the smallest window
+    @Test
+    void aNetworkInfoOfTwoTransportsIsHiddenWhenItWouldCoverTheMenu() throws Exception {
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            VBox networkInfoRoot = networkInfoRoot(FOOTER_HEIGHT + 20);
+            LeftNavView view = view(networkInfoRoot);
+            Stage stage = ViewSnapshots.show(view.getRoot(), "bisq-darkest-bg", 260, 702);
+
+            assertThat(isShown(networkInfoRoot)).isFalse();
+            stage.hide();
+        });
+    }
+
+    // The layout decides at each pass, so the network info comes back when the left navigation gets taller, and goes
+    // again when it gets too small. The height of the navigation is changed by its max height in a 900 px scene.
+    @Test
+    void theNetworkInfoReturnsWhenTheWindowGrows() throws Exception {
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            VBox networkInfoRoot = networkInfoRoot();
+            LeftNavView view = view(networkInfoRoot);
+            Region root = view.getRoot();
+            root.setMaxHeight(660);
+            Stage stage = ViewSnapshots.show(root, "bisq-darkest-bg", 260, 900);
+            assertThat(root.getHeight()).isEqualTo(660);
+            assertThat(isShown(networkInfoRoot)).isFalse();
+
+            root.setMaxHeight(Double.MAX_VALUE);
+            ViewSnapshots.layout(stage.getScene());
+            assertThat(root.getHeight()).isEqualTo(900);
+            Bounds settings = sceneBounds(view.navigationAction(NavigationTarget.SETTINGS).orElseThrow());
+            assertThat(isShown(networkInfoRoot)).isTrue();
+            assertThat(sceneBounds(networkInfoRoot).getMinY()).isGreaterThanOrEqualTo(settings.getMaxY());
+
+            root.setMaxHeight(660);
+            ViewSnapshots.layout(stage.getScene());
+            assertThat(isShown(networkInfoRoot)).isFalse();
+            stage.hide();
+        });
+    }
+
     @Test
     void theNetworkInfoKeepsItsPlaceInATallWindow() throws Exception {
         JavaFxToolkitExtension.runOnFxThread(() -> {
@@ -108,8 +164,12 @@ class LeftNavViewTest {
     }
 
     private static VBox networkInfoRoot() {
+        return networkInfoRoot(FOOTER_HEIGHT);
+    }
+
+    private static VBox networkInfoRoot(double height) {
         Region line = new Region();
-        line.setPrefHeight(FOOTER_HEIGHT - 26);
+        line.setPrefHeight(height - 26);
         VBox root = new VBox(line);
         root.setPadding(new Insets(26, 24, 0, 24));
         root.setMinHeight(VBox.USE_PREF_SIZE);

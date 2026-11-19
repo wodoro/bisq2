@@ -21,6 +21,7 @@ import bisq.desktop.main.content.mu_sig.MuSigDesktopTestTrades;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.desktop.testutil.ViewSnapshots;
 import bisq.i18n.Res;
+import bisq.trade.mu_sig.MuSigPeerAccountDataMissingException;
 import bisq.trade.mu_sig.MuSigTrade;
 import javafx.scene.layout.StackPane;
 import javafx.stage.Stage;
@@ -34,6 +35,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -80,6 +82,20 @@ class MuSigState3aSellerConfirmPaymentReceiptTest {
         support.firePopupButton(Res.get("confirmation.yes"));
 
         verify(support.muSigTradeService, times(1)).paymentReceiptConfirmed(trade);
+    }
+
+    // The domain refuses the receipt without the buyer's account data as well (deposit-confirmation.md rule 9)
+    @Test
+    void aRefusalOfTheDomainForMissingAccountDataShowsTheMissingDataText() throws Exception {
+        doThrow(new MuSigPeerAccountDataMissingException("refused in the test"))
+                .when(support.muSigTradeService).paymentReceiptConfirmed(trade);
+
+        JavaFxToolkitExtension.runOnFxThread(() -> activatedController().onPaymentReceiptConfirmed());
+        support.firePopupButton(Res.get("confirmation.yes"));
+
+        support.awaitPopupText(Res.get("muSig.trade.state.phase3a.buyersAccountMissing.seller"));
+        verify(support.muSigTradeService, times(1)).paymentReceiptConfirmed(trade);
+        support.firePopupButton(Res.get("action.close"));
     }
 
     // Without the buyer's account data the seller cannot check who paid, so the irreversible step stays disabled

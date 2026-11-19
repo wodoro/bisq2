@@ -28,6 +28,9 @@ import javafx.application.Platform;
 import javafx.stage.Stage;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -57,6 +60,9 @@ public class DesktopUiHarnessApp {
 
         // As DesktopApp.main, which hides the executable that the fixtures need
         System.setProperty("javafx.sg.warn", "false");
+        // The executable reads the stores when it is created
+        MuSigClosedTradeFixture.fromProperties(System::getProperty).ifPresent(count ->
+                writeClosedTradesInDevModeOnly(args, count));
         HarnessDesktopExecutable executable = new HarnessDesktopExecutable(args);
         MuSigOfferFixture.fromProperties(System::getProperty).ifPresent(request ->
                 injectWhenInitialized(executable.applicationService(), request));
@@ -73,6 +79,24 @@ public class DesktopUiHarnessApp {
                                               MuSigOfferFixture.Request request) {
         runOnceWhenInitialized(applicationService.getState(), () -> injectInDevModeOnly(DevMode::isDevMode,
                 () -> MuSigOfferFixture.inject(applicationService.getServiceProvider(), request)));
+    }
+
+    // DevMode is set by the application service, which does not exist yet; the scenarios set the system property
+    private static void writeClosedTradesInDevModeOnly(String[] args, int count) {
+        if (!Boolean.parseBoolean(System.getProperty("application.devMode"))) {
+            log.warn("Harness fixture: closed MuSig trades need -Dapplication.devMode=true and are not written");
+            return;
+        }
+        Optional<Path> appDataDir = MuSigClosedTradeFixture.findAppDataDir(args);
+        if (appDataDir.isEmpty()) {
+            log.warn("Harness fixture: closed MuSig trades need --data-dir and are not written");
+            return;
+        }
+        try {
+            MuSigClosedTradeFixture.writeStoreIfAbsent(appDataDir.get(), count, System.currentTimeMillis());
+        } catch (IOException | RuntimeException e) {
+            log.error("Harness fixture: the closed MuSig trades could not be written", e);
+        }
     }
 
     // The made-up maker and offer are for dev-mode scenarios only, as all fixture scenarios run in dev mode

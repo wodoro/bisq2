@@ -36,11 +36,14 @@ import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
 import bisq.user.reputation.ReputationScore;
 import bisq.user.reputation.ReputationService;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.ToString;
+
+import java.util.Optional;
 
 @ToString
 @Getter
@@ -132,10 +135,8 @@ class MuSigPendingTradeListItem implements DateTableItem {
         }
 
         UIThread.run(() -> {
-            boolean isSenderMediator = notification.getSenderUserProfile().equals(channel.getMediator());
-            boolean isNotificationFromMediator = notification.getMediator().equals(notification.getSenderUserProfile());
             long numNotifications = chatNotificationService.getNumNotifications(channel);
-            if (isSenderMediator && isNotificationFromMediator) {
+            if (isFromMediator(notification.getSenderUserProfile(), channel.getMediator())) {
                 mediatorNumNotifications = numNotifications - peerNumNotifications;
                 String value = mediatorNumNotifications > 0 ? String.valueOf(mediatorNumNotifications) : "";
                 mediatorNumNotificationsProperty.set(value);
@@ -145,5 +146,12 @@ class MuSigPendingTradeListItem implements DateTableItem {
                 peerNumNotificationsProperty.set(value);
             }
         });
+    }
+
+    // The channel knows the mediator. ChatNotification.getMediator() is set for Bisq Easy channels only, so it is
+    // empty for a MuSig trade.
+    @VisibleForTesting
+    static boolean isFromMediator(Optional<UserProfile> sender, Optional<UserProfile> mediator) {
+        return mediator.isPresent() && sender.map(UserProfile::getId).equals(mediator.map(UserProfile::getId));
     }
 }

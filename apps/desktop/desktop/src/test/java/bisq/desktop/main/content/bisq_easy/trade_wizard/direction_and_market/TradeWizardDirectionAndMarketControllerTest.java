@@ -33,27 +33,40 @@ class TradeWizardDirectionAndMarketControllerTest {
     private static final Market BTC_BGN = new Market("BTC", "BGN", "Bitcoin", "Bulgarian Lev");
     private static final List<Market> PRICED_MARKETS = List.of(BTC_EUR, BTC_USD);
 
+    // Back from a later step, the step shows the market which the user chose, also when it has no offerbook channel
+    @Test
+    void aPricedMarketWhichTheUserChoseStaysSelected() {
+        assertThat(TradeWizardDirectionAndMarketController.findMarketToSelect(PRICED_MARKETS, Optional.of(BTC_EUR),
+                Optional.of(BTC_USD), Optional.of(BTC_USD))).hasValue(BTC_EUR);
+    }
+
+    @Test
+    void aChosenMarketWithoutAPriceIsNotKept() {
+        assertThat(TradeWizardDirectionAndMarketController.findMarketToSelect(PRICED_MARKETS, Optional.of(BTC_BGN),
+                Optional.of(BTC_USD), Optional.of(BTC_EUR))).hasValue(BTC_USD);
+    }
+
     @Test
     void theMarketOfTheSelectedChannelIsSelected() {
-        assertThat(TradeWizardDirectionAndMarketController.findMarketToSelect(PRICED_MARKETS,
+        assertThat(TradeWizardDirectionAndMarketController.findMarketToSelect(PRICED_MARKETS, Optional.empty(),
                 Optional.of(BTC_USD), Optional.of(BTC_EUR))).hasValue(BTC_USD);
     }
 
     @Test
     void aChannelMarketWithoutAPriceFallsBackToTheDefaultChannel() {
-        assertThat(TradeWizardDirectionAndMarketController.findMarketToSelect(PRICED_MARKETS,
+        assertThat(TradeWizardDirectionAndMarketController.findMarketToSelect(PRICED_MARKETS, Optional.empty(),
                 Optional.of(BTC_BGN), Optional.of(BTC_USD))).hasValue(BTC_USD);
     }
 
     @Test
     void withoutAPricedChannelMarketTheFirstPricedMarketIsSelected() {
-        assertThat(TradeWizardDirectionAndMarketController.findMarketToSelect(PRICED_MARKETS,
+        assertThat(TradeWizardDirectionAndMarketController.findMarketToSelect(PRICED_MARKETS, Optional.empty(),
                 Optional.empty(), Optional.of(BTC_BGN))).hasValue(BTC_EUR);
     }
 
     @Test
     void withoutAnyPricedMarketNothingIsSelected() {
-        assertThat(TradeWizardDirectionAndMarketController.findMarketToSelect(List.of(),
+        assertThat(TradeWizardDirectionAndMarketController.findMarketToSelect(List.of(), Optional.empty(),
                 Optional.of(BTC_BGN), Optional.of(BTC_BGN))).isEmpty();
     }
 }

@@ -581,6 +581,31 @@ public class AmountSelectionTest {
         assertNotNull(amountSelection.createAndGetAmountSpec(market));
     }
 
+    // #4441 (BU-16): the amounts of a range moved with the price slider. The user enters the range in the input currency,
+    // so a price move keeps those amounts and only the other side is converted at the new price.
+    @Test
+    public void aPriceMoveKeepsTheRangeWhichTheUserEnteredInTheInputCurrency() {
+        AmountSelection amountSelection = createInitializedAmountSelection();
+        selectPaymentMethod(FiatPaymentRail.ADVANCED_CASH);
+        fireInitialState();
+        amountSelection.onSetUseRangeAmount(true);
+        amountSelection.onSetMinTradeAmountFromInputAmount(Fiat.fromFaceValue(100, "USD"));
+        amountSelection.onSetMaxTradeAmountFromInputAmount(Fiat.fromFaceValue(200, "USD"));
+        long baseSideMaxBefore = amountSelection.getMaxTradeAmount().getBaseSideAmount().getValue();
+
+        PriceQuote higherQuote = PriceQuote.fromFiatPrice(110_000, "USD");
+        org.mockito.Mockito.doReturn(java.util.Optional.of(higherQuote))
+                .when(marketPriceService).findMarketPriceQuote(market);
+        org.mockito.Mockito.doReturn(higherQuote).when(marketPriceService).getMarketPriceQuoteOrThrow(market);
+        when(priceSelection.getPriceQuote()).thenReturn(higherQuote);
+        List.copyOf(priceQuoteListeners).forEach(listener -> listener.accept(higherQuote));
+
+        assertEquals(Fiat.fromFaceValue(100, "USD"), amountSelection.getMinTradeAmount().getQuoteSideAmount());
+        assertEquals(Fiat.fromFaceValue(200, "USD"), amountSelection.getMaxTradeAmount().getQuoteSideAmount());
+        assertTrue(amountSelection.getMaxTradeAmount().getBaseSideAmount().getValue() < baseSideMaxBefore,
+                "the Bitcoin side is converted at the higher price");
+    }
+
     private AmountSelection createUnpricedAmountSelection() {
         marketPriceService = mock(MarketPriceService.class);
         when(marketPriceService.findMarketPriceQuote(any())).thenReturn(java.util.Optional.empty());

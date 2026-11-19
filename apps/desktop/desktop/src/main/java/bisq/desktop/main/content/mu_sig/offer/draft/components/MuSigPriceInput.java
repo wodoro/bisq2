@@ -208,8 +208,9 @@ public class MuSigPriceInput {
                 PriceQuote priceQuote = PriceParser.parse(price, draftOfferUseCase.getMarket());
                 checkArgument(priceQuote.getValue() > 0);
                 priceUseCase.ifPresent(priceSelection -> priceSelection.onSetFixedPriceQuote(priceQuote));
-            } catch (Throwable ignore) {
-                // Unparseable input falls through to the authoritative re-render below.
+            } catch (RuntimeException e) {
+                // Unparseable input falls through to the authoritative re-render below
+                log.debug("The price input {} is not used: {}", price, e.toString());
             }
             // Re-render the authoritative domain value: a clamped or ignored input can leave the
             // stored quote unchanged, in which case no observable event repaints the field.

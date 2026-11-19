@@ -25,7 +25,6 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.Browser;
 import bisq.desktop.common.utils.ClipboardUtil;
 import bisq.desktop.common.view.Navigation;
-import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.main.content.components.UserProfileDisplay;
 import bisq.desktop.main.content.mu_sig.MuSigTradeFeeDisplay;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_details.MuSigTradeDetailsController;
@@ -128,11 +127,7 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
         }
 
         protected void onCloseCompletedTrade() {
-            new Popup().information(Res.get("muSig.trade.closeTrade.info"))
-                    .actionButtonText(Res.get("muSig.trade.closeTrade.info.actionButton"))
-                    .onAction(this::doCloseCompletedTrade)
-                    .closeButtonText(Res.get("action.cancel"))
-                    .show();
+            MuSigPendingTTradesUtils.closeTradeConfirmation(model.getTrade(), this::doCloseCompletedTrade).show();
         }
 
         private void doCloseCompletedTrade() {

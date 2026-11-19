@@ -18,10 +18,9 @@
 package bisq.desktop.components.table;
 
 import bisq.desktop.testutil.JavaFxToolkitExtension;
+import bisq.desktop.testutil.TableScrolling;
 import bisq.desktop.testutil.ViewSnapshots;
 import javafx.collections.FXCollections;
-import javafx.geometry.Orientation;
-import javafx.scene.control.ScrollBar;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.stage.Stage;
@@ -84,24 +83,76 @@ class BisqTableViewTest {
         });
     }
 
+    // The columns of a narrow table are cut until the user scrolls; at the right end the last column is shown in full
+    @Test
+    void theLastColumnOfANarrowTableCanBeScrolledIntoView() {
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            BisqTableView<String> table = table();
+            Stage stage = ViewSnapshots.show(table, "bisq-content-bg", 600, 300);
+            assertThat(TableScrolling.isLastColumnHeaderInside(table)).as("cut before the scroll").isFalse();
+
+            TableScrolling.scrollToTheRightEnd(table);
+
+            assertThat(TableScrolling.isLastColumnHeaderInside(table)).isTrue();
+            stage.hide();
+        });
+    }
+
+    // Only the tables which opt in change their policy; the other tables keep filling their width
+    @Test
+    void aDefaultTableKeepsTheConstrainedPolicy() {
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            BisqTableView<String> table = table(false);
+            Stage stage = ViewSnapshots.show(table, "bisq-content-bg", 600, 300);
+
+            assertThat(table.getColumnResizePolicy()).isEqualTo(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+            assertThat(TableScrolling.findHorizontalScrollBar(table)).isEmpty();
+            stage.hide();
+        });
+    }
+
+    // A column which turns visible can make the columns too wide for the table, without a change of its width
+    @Test
+    void aColumnWhichTurnsVisibleSwitchesToScrolling() {
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            BisqTableView<String> table = table();
+            TableColumn<String, ?> hidden = column(3);
+            hidden.setVisible(false);
+            table.getColumns().add(hidden);
+            Stage stage = ViewSnapshots.show(table, "bisq-content-bg", 1100, 300);
+            assertThat(table.getColumnResizePolicy()).isEqualTo(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+
+            hidden.setVisible(true);
+
+            assertThat(table.getColumnResizePolicy()).isEqualTo(TableView.UNCONSTRAINED_RESIZE_POLICY);
+            stage.hide();
+        });
+    }
+
     private static BisqTableView<String> table() {
+        return table(true);
+    }
+
+    private static BisqTableView<String> table(boolean scrollHorizontally) {
         BisqTableView<String> table = new BisqTableView<>(FXCollections.observableArrayList(List.of("a", "b")));
         for (int i = 0; i < 3; i++) {
-            table.getColumns().add(new BisqTableColumn.Builder<String>()
-                    .title("Column " + i)
-                    .minWidth(COLUMN_MIN_WIDTH)
-                    .valueSupplier(value -> value)
-                    .build());
+            table.getColumns().add(column(i));
         }
-        table.scrollHorizontallyWhenColumnsDoNotFit();
+        if (scrollHorizontally) {
+            table.scrollHorizontallyWhenColumnsDoNotFit();
+        }
         return table;
     }
 
+    private static BisqTableColumn<String> column(int index) {
+        return new BisqTableColumn.Builder<String>()
+                .title("Column " + index)
+                .minWidth(COLUMN_MIN_WIDTH)
+                .valueSupplier(value -> value)
+                .build();
+    }
+
     private static boolean isHorizontalScrollBarShown(BisqTableView<?> table) {
-        return table.lookupAll(".scroll-bar").stream()
-                .filter(ScrollBar.class::isInstance)
-                .map(ScrollBar.class::cast)
-                .anyMatch(scrollBar -> scrollBar.getOrientation() == Orientation.HORIZONTAL
-                        && scrollBar.isVisible() && scrollBar.getMax() > scrollBar.getMin());
+        return TableScrolling.findHorizontalScrollBar(table).isPresent();
     }
 }

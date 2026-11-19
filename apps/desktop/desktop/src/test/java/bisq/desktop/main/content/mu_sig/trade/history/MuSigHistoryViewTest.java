@@ -22,13 +22,12 @@ import bisq.desktop.DesktopModel;
 import bisq.desktop.components.table.BisqTableColumn;
 import bisq.desktop.main.left.LeftNavView;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
+import bisq.desktop.testutil.TableScrolling;
 import bisq.desktop.testutil.ViewSnapshots;
 import bisq.i18n.Res;
 import bisq.trade.mu_sig.MuSigClosedTrade;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
-import javafx.geometry.Orientation;
 import javafx.scene.control.Labeled;
-import javafx.scene.control.ScrollBar;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.stage.Stage;
@@ -127,12 +126,10 @@ class MuSigHistoryViewTest {
             assertThat(ViewSnapshots.isInside(table, stage.getScene())).isTrue();
             assertThat(table.getColumns()).allSatisfy(column ->
                     assertThat(column.getWidth()).isGreaterThanOrEqualTo(column.getMinWidth()));
-            assertThat(table.lookupAll(".scroll-bar").stream()
-                    .filter(ScrollBar.class::isInstance)
-                    .map(ScrollBar.class::cast)
-                    .anyMatch(scrollBar -> scrollBar.getOrientation() == Orientation.HORIZONTAL
-                            && scrollBar.isVisible() && scrollBar.getMax() > scrollBar.getMin()))
-                    .isTrue();
+            assertThat(TableScrolling.findHorizontalScrollBar(table)).isPresent();
+            assertThat(TableScrolling.isLastColumnHeaderInside(table)).as("cut before the scroll").isFalse();
+            TableScrolling.scrollToTheRightEnd(table);
+            assertThat(TableScrolling.isLastColumnHeaderInside(table)).isTrue();
             stage.hide();
             controller.onDeactivate();
         });

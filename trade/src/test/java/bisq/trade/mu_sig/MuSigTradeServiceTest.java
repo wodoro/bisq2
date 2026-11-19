@@ -94,6 +94,7 @@ import bisq.trade.protobuf.CustomCloseTradeResponse;
 import bisq.trade.protobuf.CustomPayoutPsbtRequest;
 import bisq.trade.protobuf.GetTradeStatusRequest;
 import bisq.trade.protobuf.MusigGrpc;
+import bisq.trade.protobuf.PartialSignaturesRequest;
 import bisq.trade.protobuf.SubscribeTradeChainStatusRequest;
 import bisq.trade.protobuf.SwapTxSignatureRequest;
 import bisq.trade.protobuf.SwapTxSignatureResponse;
@@ -1912,6 +1913,38 @@ class MuSigTradeServiceTest {
                     .isInstanceOf(MuSigPeerAccountDataMissingException.class);
             fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
             assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(fixture.rpc.partialSignaturesCalls).as("no event reached the protocol").hasValue(0);
+        }
+    }
+
+    // The control of the two refusal tests above: with the seller's account data and a confirmed DepositTx the payment
+    // step reaches the daemon, so the counter of those tests can move
+    @Test
+    void thePaymentWithTheSellersAccountDataReachesTheDaemon() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED)) {
+            assertThat(fixture.trade.getPeer().getAccountPayload()).isPresent();
+            fixture.trade.setDepositTxStatus(new MuSigDepositTxStatus("ab".repeat(32), 1, 100));
+
+            fixture.service.paymentInitiated(fixture.trade);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.partialSignaturesCalls).hasValue(1);
+        }
+    }
+
+    // Without the account data the buyer does not know whom to pay, whatever the chain shows, so that refusal comes
+    // first and names the missing data
+    @Test
+    void thePaymentIsRefusedForMissingAccountDataBeforeTheDepositCheck() throws Exception {
+        MuSigTrade trade = withoutPeersAccountData(createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED));
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            assertThat(fixture.trade.findDepositPaymentBlocker()).as("the deposit check refuses as well").isPresent();
+
+            assertThatThrownBy(() -> fixture.service.paymentInitiated(fixture.trade))
+                    .isInstanceOf(MuSigPeerAccountDataMissingException.class);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(fixture.rpc.partialSignaturesCalls).hasValue(0);
         }
     }
 
@@ -2590,6 +2623,16 @@ class MuSigTradeServiceTest {
         @Override
         public void signSwapTx(SwapTxSignatureRequest request, StreamObserver<SwapTxSignatureResponse> responseObserver) {
             swapSigning.complete(responseObserver);
+        }
+
+        // The buyer's payment step asks for the partial signatures first; the call stays unimplemented
+        private final AtomicInteger partialSignaturesCalls = new AtomicInteger();
+
+        @Override
+        public void getPartialSignatures(PartialSignaturesRequest request,
+                                         StreamObserver<bisq.trade.protobuf.PartialSignaturesMessage> responseObserver) {
+            partialSignaturesCalls.incrementAndGet();
+            super.getPartialSignatures(request, responseObserver);
         }
     }
 }

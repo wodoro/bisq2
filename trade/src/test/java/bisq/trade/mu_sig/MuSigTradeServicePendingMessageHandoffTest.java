@@ -32,6 +32,7 @@ import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.bitcoin.BitcoinNetwork;
+import bisq.common.data.ByteArray;
 import bisq.common.fsm.Event;
 import bisq.common.market.Market;
 import bisq.common.monetary.Coin;
@@ -93,15 +94,18 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
+import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.security.KeyPair;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -201,6 +205,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         Persistence<MuSigTradeStore> mockedPersistence = mock(Persistence.class);
         persistence = mockedPersistence;
         when(persistence.persistAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
+        when(persistence.deleteBackups()).thenReturn(CompletableFuture.completedFuture(null));
         PersistenceService persistenceService = mock(PersistenceService.class);
         when(persistenceService.getOrCreatePersistence(any(), any(), any(MuSigTradeStore.class)))
                 .thenReturn(persistence);
@@ -1011,6 +1016,32 @@ class MuSigTradeServicePendingMessageHandoffTest {
         assertThat(service.getClosedTrades()).hasSize(1);
     }
 
+    // The open copy of a closed trade holds the key material which the close removed. The start writes the store at
+    // once without it, so that the file does not keep it until the next change (closed-trades.md rule 4)
+    @Test
+    void aPersistedOpenCopyOfAClosedTradeIsWrittenWithoutItsSecretsAtTheStart() throws Exception {
+        endTrade();
+        byte[] outputKeyShare = new byte[32];
+        Arrays.fill(outputKeyShare, (byte) 0x5E);
+        trade.getMyself().setPeersOutputPrvKeyShare(new ByteArray(outputKeyShare));
+        MuSigTradeStore persisted = new MuSigTradeStore();
+        persisted.addTrade(trade);
+        persisted.addClosedTrade(MuSigClosedTrade.of(trade, userProfile(trade.getMyself().getNetworkId(), "me"),
+                userProfile(trade.getPeer().getNetworkId(), "peer")));
+        assertThat(containsBytes(persisted.toAny().toByteArray(), outputKeyShare))
+                .as("the stored open copy holds the planted key share")
+                .isTrue();
+        when(persistence.read()).thenReturn(Optional.of(persisted));
+        clearInvocations(persistence);
+
+        service.readPersisted();
+
+        MuSigTradeStore firstWrite = writes(persistence).get(0);
+        assertThat(firstWrite.findOpenTrade(trade.getId())).isEmpty();
+        assertThat(containsBytes(firstWrite.toAny().toByteArray(), outputKeyShare)).isFalse();
+        service.initialize().get(5, SECONDS);
+    }
+
     // The close must reach the disk: the written store holds the trade as closed only, and a start from its bytes
     // shows the same history (test-engineer-r2-3)
     @Test
@@ -1048,11 +1079,150 @@ class MuSigTradeServicePendingMessageHandoffTest {
         }
     }
 
+    // persist() drops a write within 1 s of the last one. The close is written anyway, as it removes the trade's key and
+    // signature material from the file (rule 3 of docs/specifications/trade/mu-sig/closed-trades.md): the bytes of the
+    // write hold neither the identity's private key nor the peer's output key share. A completed trade passed the
+    // write-ahead marker, a failed trade without it never signed a DepositTx.
+    @ParameterizedTest
+    @CsvSource({"SELLER_CLOSED_TRADE, true", "FAILED, false"})
+    void aCloseRightAfterAnotherWriteIsWrittenWithoutTheSecretsOfTheTrade(MuSigTradeState finalState,
+                                                                          boolean marker) throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        Secrets secrets = plantSecretsAndEnd(finalState, marker);
+        clearInvocations(persistence);
+
+        closeTrade();
+
+        byte[] closeWrite = written(persistence).toAny().toByteArray();
+        assertThat(containsBytes(closeWrite, secrets.outputKeyShare())).isFalse();
+        assertThat(containsBytes(closeWrite, secrets.privateKey())).isFalse();
+        assertThat(MuSigTradeStore.fromProto(written(persistence).toProto(false)).getClosedTrades()).singleElement()
+                .satisfies(closedTrade -> {
+                    assertThat(closedTrade.getTradeId()).isEqualTo(trade.getId());
+                    assertThat(closedTrade.getTradeState()).isEqualTo(finalState);
+                });
+    }
+
+    // A failed trade with the write-ahead marker is dispute evidence (rule 13a): the close keeps its full trade
+    @Test
+    void theCloseOfAFailedTradeWithTheMarkerKeepsItsSecretsAsDisputeEvidence() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        Secrets secrets = plantSecretsAndEnd(MuSigTradeState.FAILED, true);
+        clearInvocations(persistence);
+
+        closeTrade();
+
+        byte[] closeWrite = written(persistence).toAny().toByteArray();
+        assertThat(containsBytes(closeWrite, secrets.outputKeyShare())).isTrue();
+        assertThat(containsBytes(closeWrite, secrets.privateKey())).isTrue();
+    }
+
+    private record Secrets(byte[] outputKeyShare, byte[] privateKey) {
+    }
+
+    // Plants a key share, ends the trade and checks that a write of the open trade holds both secrets
+    private Secrets plantSecretsAndEnd(MuSigTradeState finalState, boolean marker) throws Exception {
+        byte[] outputKeyShare = new byte[32];
+        Arrays.fill(outputKeyShare, (byte) 0x5E);
+        trade.getMyself().setPeersOutputPrvKeyShare(new ByteArray(outputKeyShare));
+        byte[] privateKey = identity.getKeyBundle().toProto(false).getKeyPair().getPrivateKey().toByteArray();
+        if (marker) {
+            trade.markDepositSigningStarted(System.currentTimeMillis());
+        }
+        trade.applyStateChange(finalState, System.currentTimeMillis());
+        service.persist().get(5, SECONDS);
+        byte[] openWrite = written(persistence).toAny().toByteArray();
+        assertThat(containsBytes(openWrite, outputKeyShare))
+                .as("the open trade's store holds the planted key share")
+                .isTrue();
+        assertThat(containsBytes(openWrite, privateKey))
+                .as("the open trade's store holds the identity's private key")
+                .isTrue();
+        return new Secrets(outputKeyShare, privateKey);
+    }
+
+    // A failed write of the close is kept as unsaved, so that the next write or the write at shutdown writes it
+    @Test
+    void aFailedWriteOfTheCloseIsKeptAsUnsaved() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        endTrade();
+        service.persist().get(5, SECONDS);
+        assertThat(service.isDropped()).isFalse();
+        when(persistence.persistAsync(any()))
+                .thenReturn(CompletableFuture.failedFuture(new IOException("disk full")));
+
+        closeTrade();
+
+        assertThat(service.isDropped()).isTrue();
+        verify(persistence, never()).deleteBackups();
+    }
+
+    // The backups hold the key material which the close removed from the file. With no open trade and no dispute
+    // evidence left they protect only the history, so they are deleted after the write, and a write seeds a backup of
+    // the store without it (closed-trades.md rule 13c)
+    @Test
+    void theCloseOfTheLastTradeDeletesTheBackupsAfterItsWrite() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        endTrade();
+        clearInvocations(persistence);
+
+        closeTrade();
+
+        InOrder inOrder = inOrder(persistence);
+        ArgumentCaptor<MuSigTradeStore> closeWrite = ArgumentCaptor.forClass(MuSigTradeStore.class);
+        inOrder.verify(persistence).persistAsync(closeWrite.capture());
+        assertThat(closeWrite.getValue().findOpenTrade(trade.getId())).isEmpty();
+        inOrder.verify(persistence).deleteBackups();
+        ArgumentCaptor<MuSigTradeStore> seedWrite = ArgumentCaptor.forClass(MuSigTradeStore.class);
+        inOrder.verify(persistence).persistAsync(seedWrite.capture());
+        assertThat(seedWrite.getValue().getClosedTrades()).singleElement()
+                .satisfies(closedTrade -> assertThat(closedTrade.findDisputeEvidence()).isEmpty());
+    }
+
+    // The backups are the recovery copies of an open trade, so they stay while one is open
+    @Test
+    void theBackupsStayWhileAnotherTradeIsOpen() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        service.getPersistableStore().addTrade(MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, false));
+        endTrade();
+        clearInvocations(persistence);
+
+        closeTrade();
+
+        verify(persistence).persistAsync(any());
+        verify(persistence, never()).deleteBackups();
+    }
+
+    // A failed trade with the write-ahead marker is kept in full as dispute evidence (rule 13a), so its backups stay
+    @Test
+    void theBackupsStayWhileTheStoreHoldsDisputeEvidence() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        trade.markDepositSigningStarted(System.currentTimeMillis());
+        endTrade();
+        clearInvocations(persistence);
+
+        closeTrade();
+
+        assertThat(service.getClosedTrades()).singleElement()
+                .satisfies(closedTrade -> assertThat(closedTrade.findDisputeEvidence()).isPresent());
+        verify(persistence).persistAsync(any());
+        verify(persistence, never()).deleteBackups();
+    }
+
     // A store of a build before the reduced closed trade holds the full trade of a completed close. The start writes the
     // store at once without it, so that its key and signature material does not wait for the next change of the store
     // (rule 13 of docs/specifications/trade/mu-sig/closed-trades.md)
     @Test
     void aStoredFullClosedTradeIsWrittenReducedAtTheStart() throws Exception {
+        byte[] outputKeyShare = new byte[32];
+        Arrays.fill(outputKeyShare, (byte) 0x5E);
+        trade.getMyself().setPeersOutputPrvKeyShare(new ByteArray(outputKeyShare));
         bisq.trade.protobuf.MuSigTradeStore storedByAnEarlierBuild = bisq.trade.protobuf.MuSigTradeStore.newBuilder()
                 .addTradeIds(trade.getId())
                 .addClosedTrades(bisq.trade.protobuf.MuSigClosedTrade.newBuilder()
@@ -1061,19 +1231,53 @@ class MuSigTradeServicePendingMessageHandoffTest {
                         .setMyUserProfile(userProfile(trade.getMyself().getNetworkId(), "me").toProto(false))
                         .setPeerUserProfile(userProfile(trade.getPeer().getNetworkId(), "peer").toProto(false)))
                 .build();
+        assertThat(containsBytes(storedByAnEarlierBuild.toByteArray(), outputKeyShare)).isTrue();
         when(persistence.read()).thenReturn(Optional.of(MuSigTradeStore.fromProto(storedByAnEarlierBuild)));
         clearInvocations(persistence);
 
         // The write happens in the load, before the service starts
         service.readPersisted();
 
+        // The reduced store is written, then the backups with the full record are deleted and a backup is seeded
+        // (closed-trades.md rule 13c)
+        InOrder inOrder = inOrder(persistence);
         ArgumentCaptor<MuSigTradeStore> written = ArgumentCaptor.forClass(MuSigTradeStore.class);
-        verify(persistence).persistAsync(written.capture());
+        inOrder.verify(persistence).persistAsync(written.capture());
+        inOrder.verify(persistence).deleteBackups();
+        inOrder.verify(persistence).persistAsync(any());
+        assertThat(containsBytes(written.getValue().toAny().toByteArray(), outputKeyShare)).isFalse();
         bisq.trade.protobuf.MuSigTradeStore writtenProto = written.getValue().toProto(false);
         assertThat(writtenProto.getClosedTradesList()).singleElement().satisfies(closedTrade -> {
             assertThat(closedTrade.hasTrade()).isFalse();
             assertThat(closedTrade.getReducedTrade().getId()).isEqualTo(trade.getId());
         });
+        service.initialize().get(5, SECONDS);
+    }
+
+    // A trade which the load cannot read is not loaded, and the next write drops it from the file. Its only copies are
+    // then in the backups, so they are not deleted, although the loaded store holds the history only
+    // (closed-trades.md rule 13c)
+    @Test
+    void theBackupsStayWhenTheLoadSkippedAnUnreadableTrade() throws Exception {
+        bisq.trade.protobuf.MuSigTradeStore stored = bisq.trade.protobuf.MuSigTradeStore.newBuilder()
+                .addTradeIds(trade.getId())
+                .addTradeIds("unreadable-trade")
+                .putTradeById("unreadable-trade", bisq.trade.protobuf.Trade.getDefaultInstance())
+                .addClosedTrades(bisq.trade.protobuf.MuSigClosedTrade.newBuilder()
+                        .setTrade(trade.toProto(false).toBuilder()
+                                .setState(MuSigTradeState.SELLER_CLOSED_TRADE.name()))
+                        .setMyUserProfile(userProfile(trade.getMyself().getNetworkId(), "me").toProto(false))
+                        .setPeerUserProfile(userProfile(trade.getPeer().getNetworkId(), "peer").toProto(false)))
+                .build();
+        MuSigTradeStore loaded = MuSigTradeStore.fromProto(stored);
+        assertThat(loaded.getTradeById()).isEmpty();
+        when(persistence.read()).thenReturn(Optional.of(loaded));
+        clearInvocations(persistence);
+
+        service.readPersisted();
+
+        verify(persistence).persistAsync(any());
+        verify(persistence, never()).deleteBackups();
         service.initialize().get(5, SECONDS);
     }
 
@@ -1091,6 +1295,31 @@ class MuSigTradeServicePendingMessageHandoffTest {
 
         verify(persistence, never()).persistAsync(any());
         service.initialize().get(5, SECONDS);
+    }
+
+    private static MuSigTradeStore written(Persistence<MuSigTradeStore> persistence) {
+        ArgumentCaptor<MuSigTradeStore> written = ArgumentCaptor.forClass(MuSigTradeStore.class);
+        verify(persistence, atLeastOnce()).persistAsync(written.capture());
+        return written.getValue();
+    }
+
+    private static List<MuSigTradeStore> writes(Persistence<MuSigTradeStore> persistence) {
+        ArgumentCaptor<MuSigTradeStore> written = ArgumentCaptor.forClass(MuSigTradeStore.class);
+        verify(persistence, atLeastOnce()).persistAsync(written.capture());
+        return written.getAllValues();
+    }
+
+    private static boolean containsBytes(byte[] data, byte[] pattern) {
+        outer:
+        for (int i = 0; i <= data.length - pattern.length; i++) {
+            for (int j = 0; j < pattern.length; j++) {
+                if (data[i + j] != pattern[j]) {
+                    continue outer;
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     // The protocol of this test does not run to a final state; the close checks the state of the trade only

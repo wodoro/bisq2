@@ -181,6 +181,7 @@ public class MuSigCreateOfferDirectionAndMarketView extends View<StackPane, MuSi
         paymentCurrencySearchBox.textProperty().unbindBidirectional(model.getPaymentCurrencySearchText());
 
         marketsTableView.setOnMouseClicked(null);
+        marketTypeTableView.setOnMouseClicked(null);
         tradePairBox.setOnMouseClicked(null);
 
         buyButton.disableProperty().unbind();

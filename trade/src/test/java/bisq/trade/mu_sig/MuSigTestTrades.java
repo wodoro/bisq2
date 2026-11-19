@@ -20,6 +20,7 @@ package bisq.trade.mu_sig;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
+import bisq.account.payment_method.crypto.CryptoPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.burningman.BurningmanService;
@@ -64,12 +65,19 @@ public final class MuSigTestTrades {
 
     public static MuSigTrade createTrade(long btcAmount, double depositFraction, Direction makersDirection,
                                          boolean isMaker) {
+        return createTrade(btcAmount, depositFraction, makersDirection, isMaker,
+                new Market("BTC", "EUR", "Bitcoin", "Euro"));
+    }
+
+    public static MuSigTrade createTrade(long btcAmount, double depositFraction, Direction makersDirection,
+                                         boolean isMaker, Market market) {
         KeyPair makerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
         KeyPair takerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
         NetworkId makerNetworkId = createNetworkId(makerKeyPair, 9997, "maker-key");
         NetworkId takerNetworkId = createNetworkId(takerKeyPair, 9998, "taker-key");
-        PaymentMethod<?> paymentMethod = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.NATIONAL_BANK);
-        Market market = new Market("BTC", "EUR", "Bitcoin", "Euro");
+        PaymentMethod<?> paymentMethod = market.isBaseCurrencyBitcoin()
+                ? FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.NATIONAL_BANK)
+                : new CryptoPaymentMethod(market.getBaseCurrencyCode());
         MarketPriceSpec priceSpec = new MarketPriceSpec();
         MuSigOffer offer = new MuSigOffer(
                 "test-offer",
@@ -82,7 +90,7 @@ public final class MuSigTestTrades {
                 List.of(new CollateralOption(depositFraction, depositFraction)),
                 MuSigProtocol.VERSION);
         PaymentMethodSpec<?> paymentMethodSpec =
-                PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod, market.getQuoteCurrencyCode());
+                PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod, market.getRelevantCurrencyCode());
         MuSigContract contract = new MuSigContract(
                 1_700_000_000_000L,
                 offer,

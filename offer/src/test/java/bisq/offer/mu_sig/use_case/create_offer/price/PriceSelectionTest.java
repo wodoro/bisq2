@@ -25,6 +25,7 @@ import bisq.common.monetary.PriceQuote;
 import bisq.common.observable.map.ObservableHashMap;
 import bisq.offer.LockWaits;
 import bisq.offer.mu_sig.use_case.create_offer.market.MarketSelection;
+import bisq.offer.mu_sig.use_case.create_offer.price.limits.PriceLimits;
 import bisq.offer.mu_sig.use_case.dependencies.CreateOfferDraftCookieStore;
 import bisq.offer.price.PriceUtil;
 import bisq.offer.price.spec.FixPriceSpec;
@@ -214,7 +215,6 @@ public class PriceSelectionTest {
         priceSelection.onSetUseFixPrice(true);
         priceSelection.onSetFixedPriceQuote(PriceQuote.fromFiatPrice(101_000, "USD"));
         PriceQuote fixedQuote = priceSelection.getPriceQuote();
-        double deviation = priceSelection.getPricePercentage();
         tick(usdMarket, 200_000);
         double deviationAfterTick = priceSelection.getPricePercentage();
 
@@ -497,5 +497,29 @@ public class PriceSelectionTest {
         assertEquals(PriceUtil.fromMarketPriceMarkup(marketQuote(usdMarket), 0.05), priceSelection.getPriceQuote(),
                 "the fixed quote is seeded from the persisted restoration percentage");
         assertEquals(1, quoteEmissions.size());
+    }
+
+    // #4442 (BU-17): on the XMR/BTC market a fixed price at 3 % above the market price was refused by the -10 % to
+    // 50 % range. With this price selection the fixed price starts at the market price, and a fixed price of 103 % of
+    // it is kept as given.
+    @Test
+    void anXmrFixedPriceStartsAtTheMarketPriceAndKeepsAPriceInsideTheRange() {
+        Market xmrMarket = MarketRepository.getXmrBtcMarket();
+        quotes.put(xmrMarket, PriceQuote.fromAltCoinPrice(0.0035, "XMR"));
+        marketSelection.onSetMarket(xmrMarket);
+        priceSelection.initialize();
+
+        priceSelection.onSetUseFixPrice(true);
+
+        assertEquals(marketQuote(xmrMarket), priceSelection.getPriceQuote());
+        assertEquals(0d, priceSelection.getPricePercentage());
+
+        PriceQuote threePercentAbove = PriceQuote.fromAltCoinPrice(0.003605, "XMR");
+        priceSelection.onSetFixedPriceQuote(threePercentAbove);
+
+        assertEquals(threePercentAbove, priceSelection.getPriceQuote());
+        assertEquals(0.03, priceSelection.getPricePercentage());
+        assertEquals(threePercentAbove, PriceLimits.clamp(threePercentAbove, PriceLimits.rangeFor(marketQuote(xmrMarket))),
+                "103 % of the market price is inside the range");
     }
 }

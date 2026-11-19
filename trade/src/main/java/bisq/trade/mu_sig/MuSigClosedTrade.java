@@ -21,6 +21,7 @@ import bisq.common.market.Market;
 import bisq.common.proto.PersistableProto;
 import bisq.common.proto.ProtobufUtils;
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.contract.TradeId;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.offer.Direction;
 import bisq.trade.TradeRole;
@@ -32,6 +33,8 @@ import lombok.Getter;
 import lombok.ToString;
 
 import java.util.Optional;
+
+import static com.google.common.base.Preconditions.checkArgument;
 
 /**
  * A MuSig trade which the user closed, for the trade history (docs/specifications/trade/mu-sig/closed-trades.md).
@@ -76,9 +79,10 @@ public final class MuSigClosedTrade implements PersistableProto {
 
     /**
      * A failed trade with the write-ahead marker may have a DepositTx on chain which no payout spent. A completed
-     * trade's DepositTx is spent by its payout, and before the marker no DepositTx was signed.
+     * trade's DepositTx is spent by its payout, and before the marker no DepositTx was signed. The close of such a
+     * trade keeps the full trade, which the confirmation of the close tells the user.
      */
-    static boolean isDisputeEvidence(MuSigTrade trade) {
+    public static boolean isDisputeEvidence(MuSigTrade trade) {
         MuSigTradeState state = trade.getTradeState();
         boolean failed = state == MuSigTradeState.FAILED || state == MuSigTradeState.FAILED_AT_PEER;
         return failed && trade.isCommitted();
@@ -129,7 +133,7 @@ public final class MuSigClosedTrade implements PersistableProto {
 
     /**
      * A stored full trade which is no dispute evidence is reduced here, so that a store of an earlier build loses its
-     * key and signature material at the next write (see {@link #isReducedFromStoredFullTrade}).
+     * key and signature material at the next write (see MuSigTradeStore.fromProto).
      */
     public static MuSigClosedTrade fromProto(bisq.trade.protobuf.MuSigClosedTrade proto)
             throws UnresolvableProtobufException {
@@ -140,9 +144,13 @@ public final class MuSigClosedTrade implements PersistableProto {
                 case TRADE -> of(MuSigTrade.fromProto(proto.getTrade()), myUserProfile, peerUserProfile);
                 case REDUCEDTRADE -> {
                     bisq.trade.protobuf.MuSigReducedTrade reduced = proto.getReducedTrade();
+                    MuSigContract contract = MuSigContract.fromProto(reduced.getContract());
+                    // The ID is derived from the contract; the history shows its first 8 characters
+                    checkArgument(TradeId.isIdOfContract(reduced.getId(), contract),
+                            "The ID of the closed trade is not the ID of its contract");
                     yield new MuSigClosedTrade(reduced.getId(),
                             TradeRole.fromProto(reduced.getTradeRole()),
-                            MuSigContract.fromProto(reduced.getContract()),
+                            contract,
                             ProtobufUtils.enumFromProto(MuSigTradeState.class, reduced.getState(),
                                     MuSigTradeState.UNSPECIFIED),
                             reduced.hasTradeCompletedDate()
@@ -159,14 +167,6 @@ public final class MuSigClosedTrade implements PersistableProto {
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }
-    }
-
-    /**
-     * Whether the stored form of this closed trade still holds the full trade, which this build does not keep.
-     */
-    static boolean isReducedFromStoredFullTrade(bisq.trade.protobuf.MuSigClosedTrade proto,
-                                                MuSigClosedTrade closedTrade) {
-        return proto.hasTrade() && closedTrade.findDisputeEvidence().isEmpty();
     }
 
     /**

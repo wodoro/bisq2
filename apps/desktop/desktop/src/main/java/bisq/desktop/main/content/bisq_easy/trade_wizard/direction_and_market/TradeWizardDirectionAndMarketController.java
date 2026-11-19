@@ -125,7 +125,9 @@ public class TradeWizardDirectionAndMarketController implements Controller {
                 .collect(Collectors.toList()));
 
         // Only a market with a market price can be selected, as the offer needs it (#4271). The selected channel is
-        // not changed here, as the user may be in a private channel.
+        // not changed here, as the user may be in a private channel. A market which the user chose stays selected when
+        // the user comes back to this step, also if it has no offerbook channel.
+        Optional<Market> chosenMarket = Optional.ofNullable(model.getSelectedMarket().get());
         Optional<Market> selectedChannelMarket = Optional.ofNullable(bisqEasyOfferbookSelectionService.getSelectedChannel().get())
                 .filter(channel -> channel instanceof BisqEasyOfferbookChannel)
                 .map(channel -> ((BisqEasyOfferbookChannel) channel).getMarket());
@@ -134,7 +136,7 @@ public class TradeWizardDirectionAndMarketController implements Controller {
         List<Market> pricedMarkets = model.getListItems().stream()
                 .map(TradeWizardDirectionAndMarketView.ListItem::getMarket)
                 .toList();
-        findMarketToSelect(pricedMarkets, selectedChannelMarket, defaultChannelMarket)
+        findMarketToSelect(pricedMarkets, chosenMarket, selectedChannelMarket, defaultChannelMarket)
                 .flatMap(market -> model.getListItems().stream()
                         .filter(item -> item.getMarket().equals(market))
                         .findAny())
@@ -238,12 +240,15 @@ public class TradeWizardDirectionAndMarketController implements Controller {
         model.getShowReputationInfo().set(true);
     }
 
-    // The market of the selected public channel, else of the default channel, else the first priced market
+    // The market which the user chose in this wizard, else the market of the selected public channel, else of the
+    // default channel, else the first priced market
     @VisibleForTesting
     static Optional<Market> findMarketToSelect(List<Market> pricedMarkets,
+                                               Optional<Market> chosenMarket,
                                                Optional<Market> selectedChannelMarket,
                                                Optional<Market> defaultChannelMarket) {
-        return selectedChannelMarket.filter(pricedMarkets::contains)
+        return chosenMarket.filter(pricedMarkets::contains)
+                .or(() -> selectedChannelMarket.filter(pricedMarkets::contains))
                 .or(() -> defaultChannelMarket.filter(pricedMarkets::contains))
                 .or(() -> pricedMarkets.stream().findFirst());
     }

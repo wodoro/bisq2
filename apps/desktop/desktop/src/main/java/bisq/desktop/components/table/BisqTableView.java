@@ -20,6 +20,7 @@ package bisq.desktop.components.table;
 import bisq.desktop.common.threading.UIScheduler;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
+import javafx.collections.ListChangeListener;
 import javafx.collections.ObservableList;
 import javafx.collections.transformation.SortedList;
 import javafx.geometry.Orientation;
@@ -84,11 +85,12 @@ public class BisqTableView<T> extends TableView<T> {
      * The constrained resize policy shows no horizontal scroll bar, so the columns which do not fit are cut off and
      * cannot be reached. With this, the table uses the unconstrained policy, which shows the scroll bar, while the min
      * widths of its visible columns exceed its width. The table then no longer takes the sum of the min widths as its
-     * own min width, so it stays inside its parent.
+     * own min width, so it stays inside its parent. The policy follows changes of the width and of the visible columns.
      */
     public void scrollHorizontallyWhenColumnsDoNotFit() {
         deriveMinWidthFromColumns = false;
         widthProperty().addListener((observable, oldValue, newValue) -> applyResizePolicyForWidth());
+        getVisibleLeafColumns().addListener((ListChangeListener<TableColumn<T, ?>>) change -> applyResizePolicyForWidth());
         applyResizePolicyForWidth();
     }
 

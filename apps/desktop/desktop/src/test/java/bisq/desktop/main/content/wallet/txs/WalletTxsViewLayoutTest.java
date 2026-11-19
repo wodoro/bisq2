@@ -21,12 +21,11 @@ import bisq.common.observable.Observable;
 import bisq.desktop.common.Transitions;
 import bisq.desktop.main.content.wallet.WalletTxListItem;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
+import bisq.desktop.testutil.TableScrolling;
 import bisq.settings.SettingsService;
 import bisq.wallet.vo.Transaction;
 import bisq.wallet.vo.TransactionOutput;
-import javafx.geometry.Orientation;
 import javafx.scene.Scene;
-import javafx.scene.control.ScrollBar;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TableView;
 import org.junit.jupiter.api.AfterEach;
@@ -81,12 +80,10 @@ class WalletTxsViewLayoutTest {
             assertThat(view.getRoot().getWidth()).isLessThanOrEqualTo(NARROW_TAB_WIDTH);
             assertThat(table.getColumns()).allSatisfy(column ->
                     assertThat(column.getWidth()).isGreaterThanOrEqualTo(column.getMinWidth()));
-            assertThat(table.lookupAll(".scroll-bar").stream()
-                    .filter(ScrollBar.class::isInstance)
-                    .map(ScrollBar.class::cast)
-                    .anyMatch(scrollBar -> scrollBar.getOrientation() == Orientation.HORIZONTAL
-                            && scrollBar.isVisible() && scrollBar.getMax() > scrollBar.getMin()))
-                    .isTrue();
+            assertThat(TableScrolling.findHorizontalScrollBar(table)).isPresent();
+            assertThat(TableScrolling.isLastColumnHeaderInside(table)).as("cut before the scroll").isFalse();
+            TableScrolling.scrollToTheRightEnd(table);
+            assertThat(TableScrolling.isLastColumnHeaderInside(table)).isTrue();
         });
     }
 }

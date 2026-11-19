@@ -23,6 +23,8 @@ dependencies {
     implementation("bisq:account")
     implementation("bisq:application")
     implementation("bisq:common")
+    // MuSigClosedTradeFixture builds the contracts of the closed trades
+    implementation("bisq:contract")
     implementation("bisq:java-se")
     implementation("bisq:offer")
     implementation("bisq:persistence")
@@ -31,6 +33,8 @@ dependencies {
     implementation("bisq:user")
     implementation("network:network")
     implementation("network:network-identity")
+    // MuSigClosedTradeFixture writes the store file as the persistence module does (a delimited Any)
+    implementation(libs.protobuf.java)
 
     testImplementation("bisq:chat")
     testImplementation("bisq:i18n")

@@ -17,7 +17,10 @@
 
 package bisq.trade.mu_sig;
 
+import bisq.account.accounts.fiat.NationalBankAccountPayload;
 import bisq.common.data.ByteArray;
+import bisq.common.encoding.Hex;
+import bisq.common.market.Market;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.network.identity.NetworkId;
 import bisq.offer.Direction;
@@ -26,19 +29,25 @@ import bisq.trade.mu_sig.messages.grpc.CloseTradeResponse;
 import bisq.trade.mu_sig.messages.grpc.CustomCloseTradeResponse;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.messages.grpc.DepositPsbt;
+import bisq.trade.mu_sig.messages.grpc.NonceSharesMessage;
 import bisq.trade.mu_sig.messages.grpc.PartialSignaturesMessage;
+import bisq.trade.mu_sig.messages.grpc.PubKeySharesResponse;
 import bisq.trade.mu_sig.messages.grpc.SwapTxSignatureResponse;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.SwapTxSignature;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.user.profile.UserProfile;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.Descriptors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 
@@ -57,7 +66,10 @@ class MuSigClosedTradeTest {
             throws UnresolvableProtobufException {
         TradeWithSecrets fixture = tradeWithSecrets();
         fixture.trade().setTradeCompletedDate(COMPLETED_DATE);
+        // Every trade which completed passed the write-ahead marker before its DepositTx was signed
+        fixture.trade().markDepositSigningStarted(COMPLETED_DATE - 1);
         MuSigTrade trade = inState(fixture.trade(), completedState);
+        assertThat(trade.isCommitted()).isTrue();
         MuSigTradeStore store = new MuSigTradeStore();
         store.addTrade(trade);
         assertThat(persistedBytes(store))
@@ -86,6 +98,21 @@ class MuSigClosedTradeTest {
         });
     }
 
+    // A log line with a trade, for example "Error exporting trade {}", must not write its secrets into the log file
+    @Test
+    void theTextOfATradeHasNoSecret() {
+        TradeWithSecrets fixture = tradeWithSecrets();
+
+        String text = fixture.trade().toString();
+
+        // Hex, text, Base64 and the decimal list which Lombok prints for a byte array
+        fixture.secrets().forEach(secret -> assertThat(text)
+                .doesNotContain(Hex.encode(secret))
+                .doesNotContain(new String(secret, StandardCharsets.UTF_8))
+                .doesNotContain(Base64.getEncoder().encodeToString(secret))
+                .doesNotContain(Arrays.toString(secret).replace("[", "").replace("]", "")));
+    }
+
     // Before the commit point no DepositTx can exist, so a failed trade without the marker is no evidence either
     @ParameterizedTest
     @EnumSource(value = MuSigTradeState.class, names = {"FAILED", "FAILED_AT_PEER"})
@@ -102,11 +129,13 @@ class MuSigClosedTradeTest {
         assertThat(closedTrade.getTradeCompletedDate()).isEmpty();
     }
 
-    @Test
-    void aFailedTradeWithTheMarkerKeepsTheFullTradeAsDisputeEvidence() throws UnresolvableProtobufException {
+    @ParameterizedTest
+    @EnumSource(value = MuSigTradeState.class, names = {"FAILED", "FAILED_AT_PEER"})
+    void aFailedTradeWithTheMarkerKeepsTheFullTradeAsDisputeEvidence(MuSigTradeState failedState)
+            throws UnresolvableProtobufException {
         TradeWithSecrets fixture = tradeWithSecrets();
         fixture.trade().markDepositSigningStarted(COMPLETED_DATE - 1);
-        MuSigTrade trade = inState(fixture.trade(), MuSigTradeState.FAILED);
+        MuSigTrade trade = inState(fixture.trade(), failedState);
         MuSigTradeStore store = new MuSigTradeStore();
         store.addClosedTrade(MuSigClosedTrade.of(trade, userProfile(trade.getMyself().getNetworkId(), "me"),
                 userProfile(trade.getPeer().getNetworkId(), "peer")));
@@ -151,6 +180,146 @@ class MuSigClosedTradeTest {
                 .isFalse();
     }
 
+    // A store of an earlier build can hold full records of a completed and of a failed committed trade. The load reduces
+    // the completed one only: the written bytes lose its secrets and keep those of the dispute evidence (rule 13a)
+    @Test
+    void aStoreWithEvidenceAndACompletedFullRecordReducesOnlyTheCompleted() throws UnresolvableProtobufException {
+        TradeWithSecrets completed = tradeWithSecrets(0xA0, 0xC0);
+        completed.trade().setTradeCompletedDate(COMPLETED_DATE);
+        completed.trade().markDepositSigningStarted(COMPLETED_DATE - 1);
+        TradeWithSecrets failed = tradeWithSecrets(0x10, 0x30);
+        failed.trade().markDepositSigningStarted(COMPLETED_DATE - 1);
+        bisq.trade.protobuf.MuSigTradeStore storedByAnEarlierBuild = bisq.trade.protobuf.MuSigTradeStore.newBuilder()
+                .addClosedTrades(fullRecord(inState(completed.trade(), MuSigTradeState.BUYER_CLOSED_TRADE)))
+                .addClosedTrades(fullRecord(inState(failed.trade(), MuSigTradeState.FAILED)))
+                .build();
+
+        MuSigTradeStore loaded = MuSigTradeStore.fromProto(storedByAnEarlierBuild);
+
+        assertThat(loaded.hasClosedTradesReducedAtLoad()).isTrue();
+        byte[] written = persistedBytes(loaded);
+        completed.secrets().forEach(secret -> assertThat(contains(written, secret)).isFalse());
+        failed.secrets().forEach(secret -> assertThat(contains(written, secret)).isTrue());
+        assertThat(loaded.getClosedTrades()).hasSize(2);
+    }
+
+    // A failed trade of an earlier build without the marker never signed a DepositTx, so its stored full record is
+    // reduced at load as well
+    @Test
+    void aStoredFullFailedRecordWithoutTheMarkerIsReducedAtLoad() throws UnresolvableProtobufException {
+        TradeWithSecrets fixture = tradeWithSecrets();
+        bisq.trade.protobuf.MuSigTradeStore storedByAnEarlierBuild = bisq.trade.protobuf.MuSigTradeStore.newBuilder()
+                .addClosedTrades(fullRecord(inState(fixture.trade(), MuSigTradeState.FAILED)))
+                .build();
+
+        MuSigTradeStore loaded = MuSigTradeStore.fromProto(storedByAnEarlierBuild);
+
+        assertThat(loaded.hasClosedTradesReducedAtLoad()).isTrue();
+        assertThat(loaded.getClosedTrades()).singleElement()
+                .satisfies(closedTrade -> assertThat(closedTrade.findDisputeEvidence()).isEmpty());
+        byte[] written = persistedBytes(loaded);
+        fixture.secrets().forEach(secret -> assertThat(contains(written, secret)).isFalse());
+    }
+
+    // The reduced record keeps the contract whole. Its messages hold public trade terms, the parties' network IDs and
+    // salted account hashes. A field added to them is kept in every closed trade, so it needs a review of rule 13.
+    @Test
+    void theContractWhichTheReducedTradeKeepsHasOnlyItsKnownFields() {
+        assertThat(fieldNames(bisq.contract.protobuf.Contract.getDescriptor()))
+                .containsExactlyInAnyOrder("takeOfferDate", "offer", "tradeProtocolType", "twoPartyContract",
+                        "multiPartyContract");
+        assertThat(fieldNames(bisq.contract.protobuf.TwoPartyContract.getDescriptor()))
+                .containsExactlyInAnyOrder("taker", "bisqEasyContract", "muSigContract");
+        assertThat(fieldNames(bisq.contract.protobuf.Party.getDescriptor()))
+                .containsExactlyInAnyOrder("role", "networkId", "saltedAccountPayloadHash");
+        assertThat(fieldNames(bisq.contract.protobuf.MuSigContract.getDescriptor()))
+                .containsExactlyInAnyOrder("baseSideAmount", "quoteSideAmount", "baseSidePaymentMethodSpec",
+                        "quoteSidePaymentMethodSpec", "mediator", "arbitrator", "priceSpec", "marketPrice",
+                        "burningmanSnapshotHeight", "burningmanSnapshotHash", "tradeProtocolVersion");
+    }
+
+    // The reduced record is a list of kept fields (rule 13): a field added to it must be named here and in the rule
+    @Test
+    void theReducedTradeHasOnlyTheFieldsWhichTheHistoryShows() {
+        assertThat(fieldNames(bisq.trade.protobuf.MuSigReducedTrade.getDescriptor()))
+                .containsExactlyInAnyOrder("id", "tradeRole", "contract", "state", "tradeCompletedDate");
+        assertThat(fieldNames(bisq.trade.protobuf.MuSigClosedTrade.getDescriptor()))
+                .containsExactlyInAnyOrder("trade", "reducedTrade", "myUserProfile", "peerUserProfile");
+    }
+
+    // MuSigClosedTrade repeats the rule of Trade.getDisplayOfferDirection, which needs the full trade
+    @ParameterizedTest
+    @CsvSource({"BTC, EUR, SELL, true", "BTC, EUR, SELL, false", "BTC, EUR, BUY, true", "BTC, EUR, BUY, false",
+            "XMR, BTC, SELL, true", "XMR, BTC, SELL, false", "XMR, BTC, BUY, true", "XMR, BTC, BUY, false"})
+    void theDisplayDirectionOfAClosedTradeIsThatOfTheTrade(String baseCurrency,
+                                                           String quoteCurrency,
+                                                           Direction makersDirection,
+                                                           boolean isMaker) {
+        MuSigTrade trade = MuSigTestTrades.createTrade(1_000_000, 0.25, makersDirection, isMaker,
+                new Market(baseCurrency, quoteCurrency, baseCurrency, quoteCurrency));
+
+        MuSigClosedTrade closedTrade = MuSigClosedTrade.of(trade, userProfile(trade.getMyself().getNetworkId(), "me"),
+                userProfile(trade.getPeer().getNetworkId(), "peer"));
+
+        assertThat(closedTrade.getDisplayOfferDirection()).isEqualTo(trade.getDisplayOfferDirection());
+    }
+
+    // The ID of a reduced record is derived from its contract (TradeId), and the history shows its first 8 characters.
+    // A store with such a record still loads its other closed trades (rule 11 of closed-trades.md).
+    @Test
+    void aReducedRecordWhoseIdIsNotTheIdOfItsContractIsSkipped() throws UnresolvableProtobufException {
+        MuSigTrade trade = inState(tradeWithSecrets().trade(), MuSigTradeState.BUYER_CLOSED_TRADE);
+        MuSigTrade otherTrade = inState(tradeWithSecrets().trade(), MuSigTradeState.SELLER_CLOSED_TRADE);
+        bisq.trade.protobuf.MuSigClosedTrade valid = MuSigClosedTrade.of(trade,
+                userProfile(trade.getMyself().getNetworkId(), "me"),
+                userProfile(trade.getPeer().getNetworkId(), "peer")).toProto(false);
+        bisq.trade.protobuf.MuSigClosedTrade otherValid = MuSigClosedTrade.of(otherTrade,
+                userProfile(otherTrade.getMyself().getNetworkId(), "me"),
+                userProfile(otherTrade.getPeer().getNetworkId(), "peer")).toProto(false);
+        bisq.trade.protobuf.MuSigClosedTrade shortId = valid.toBuilder()
+                .setReducedTrade(valid.getReducedTrade().toBuilder().setId("abc"))
+                .build();
+        bisq.trade.protobuf.MuSigClosedTrade idOfAnotherContract = valid.toBuilder()
+                .setReducedTrade(valid.getReducedTrade().toBuilder().setId(otherTrade.getId()))
+                .build();
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> MuSigClosedTrade.fromProto(shortId))
+                .isInstanceOf(UnresolvableProtobufException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> MuSigClosedTrade.fromProto(idOfAnotherContract))
+                .isInstanceOf(UnresolvableProtobufException.class);
+        MuSigTradeStore loaded = MuSigTradeStore.fromProto(bisq.trade.protobuf.MuSigTradeStore.newBuilder()
+                .addClosedTrades(shortId)
+                .addClosedTrades(otherValid)
+                .build());
+        assertThat(loaded.getClosedTrades()).singleElement()
+                .satisfies(closedTrade -> assertThat(closedTrade.getTradeId()).isEqualTo(otherTrade.getId()));
+    }
+
+    // A trade ID is closed once, so a file which holds it twice is damaged. The load keeps the dispute evidence, so that
+    // the full record of a failed trade is not lost to a reduced copy (rule 13a)
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void aStoreWithTwoRecordsOfOneTradeKeepsTheDisputeEvidence(boolean evidenceFirst)
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = tradeWithSecrets().trade();
+        UserProfile me = userProfile(trade.getMyself().getNetworkId(), "me");
+        UserProfile peer = userProfile(trade.getPeer().getNetworkId(), "peer");
+        bisq.trade.protobuf.MuSigClosedTrade reduced = MuSigClosedTrade.of(inState(trade, MuSigTradeState.FAILED), me,
+                peer).toProto(false);
+        trade.markDepositSigningStarted(COMPLETED_DATE - 1);
+        bisq.trade.protobuf.MuSigClosedTrade evidence = MuSigClosedTrade.of(inState(trade, MuSigTradeState.FAILED), me,
+                peer).toProto(false);
+        assertThat(evidence.hasTrade()).isTrue();
+
+        MuSigTradeStore loaded = MuSigTradeStore.fromProto(bisq.trade.protobuf.MuSigTradeStore.newBuilder()
+                .addClosedTrades(evidenceFirst ? evidence : reduced)
+                .addClosedTrades(evidenceFirst ? reduced : evidence)
+                .build());
+
+        assertThat(loaded.getClosedTrades()).singleElement()
+                .satisfies(closedTrade -> assertThat(closedTrade.findDisputeEvidence()).isPresent());
+    }
+
     @Test
     void aClosedTradeWithoutARecordIsUnreadable() {
         bisq.trade.protobuf.MuSigClosedTrade withoutRecord = bisq.trade.protobuf.MuSigClosedTrade.newBuilder()
@@ -170,6 +339,19 @@ class MuSigClosedTradeTest {
         }
     }
 
+    // A closed trade as a build before the reduced record stored it
+    private static bisq.trade.protobuf.MuSigClosedTrade fullRecord(MuSigTrade trade) {
+        return bisq.trade.protobuf.MuSigClosedTrade.newBuilder()
+                .setTrade(trade.toProto(false))
+                .setMyUserProfile(userProfile(trade.getMyself().getNetworkId(), "me").toProto(false))
+                .setPeerUserProfile(userProfile(trade.getPeer().getNetworkId(), "peer").toProto(false))
+                .build();
+    }
+
+    private static List<String> fieldNames(Descriptors.Descriptor descriptor) {
+        return descriptor.getFields().stream().map(Descriptors.FieldDescriptor::getName).toList();
+    }
+
     private static byte[] persistedBytes(MuSigTradeStore store) {
         // What PersistableStoreReaderWriter writes, without the length prefix
         return store.toAny().toByteArray();
@@ -178,12 +360,18 @@ class MuSigClosedTradeTest {
     private record TradeWithSecrets(MuSigTrade trade, List<byte[]> secrets) {
     }
 
-    // Every key and signature field of both parties gets its own pattern, and the identity's private keys are added
+    // Every key, signature and transaction field and the account data of both parties gets its own pattern, and the
+    // identity's private keys are added
     private static TradeWithSecrets tradeWithSecrets() {
+        return tradeWithSecrets(0xA0, 0xC0);
+    }
+
+    // Two trades of one test need other bases, so that their sentinels differ
+    private static TradeWithSecrets tradeWithSecrets(int myBase, int peerBase) {
         MuSigTrade trade = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, false);
         List<byte[]> secrets = new ArrayList<>();
-        fillSecrets(trade.getMyself(), 0xA0, secrets);
-        fillSecrets(trade.getPeer(), 0xC0, secrets);
+        fillSecrets(trade.getMyself(), myBase, secrets);
+        fillSecrets(trade.getPeer(), peerBase, secrets);
         bisq.security.protobuf.KeyBundle keyBundle = trade.getMyIdentity().getKeyBundle().toProto(false);
         secrets.add(keyBundle.getKeyPair().getPrivateKey().toByteArray());
         secrets.add(keyBundle.getTorKeyPair().getPrivateKey().toByteArray());
@@ -192,11 +380,22 @@ class MuSigClosedTradeTest {
     }
 
     private static void fillSecrets(MuSigTradeParty party, int base, List<byte[]> secrets) {
-        byte[][] s = new byte[16][];
+        byte[][] s = new byte[23][];
         for (int i = 0; i < s.length; i++) {
             s[i] = sentinel(base + i);
             secrets.add(s[i]);
         }
+        // The peer's key and nonce shares are validated points, which are public; the own messages hold the half
+        // DepositPsbt and are not validated
+        party.setMyPubKeySharesResponse(new PubKeySharesResponse(s[17], s[18], s[19], 100));
+        party.setMyNonceSharesMessage(nonceSharesMessage(s[20], s[21]));
+        party.setDepositTx(new ByteArray(s[22]));
+        // The account data of both traders is not kept either (rule 13)
+        String holderName = "Holder sentinel " + Integer.toHexString(base);
+        secrets.add(holderName.getBytes(StandardCharsets.UTF_8));
+        party.setAccountPayload(new NationalBankAccountPayload("account-" + base, "DE", "EUR",
+                Optional.of(holderName), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
+                "DE902" + base, Optional.empty(), Optional.empty()));
         party.setMyPartialSignaturesMessage(new PartialSignaturesMessage(s[0], s[1], s[2], s[3], Optional.of(s[4]),
                 Optional.empty(), Optional.empty(), Optional.empty()));
         party.setPeersPartialSignatures(partialSignatures(s[5], s[6], s[7], s[8], s[9]));
@@ -206,9 +405,18 @@ class MuSigClosedTradeTest {
         party.setMyCloseTradeResponse(new CloseTradeResponse(Optional.of(s[13]), Optional.empty(), Optional.empty()));
         party.setPeersOutputPrvKeyShare(new ByteArray(s[14]));
         party.setMyCustomPayoutPsbt(new CustomPayoutPsbt(s[15], "ab".repeat(32), 60_000, 40_000));
-        byte[] customCloseResponse = sentinel(base + 16);
-        secrets.add(customCloseResponse);
-        party.setMyCustomCloseTradeResponse(new CustomCloseTradeResponse(customCloseResponse));
+        party.setMyCustomCloseTradeResponse(new CustomCloseTradeResponse(s[16]));
+    }
+
+    private static NonceSharesMessage nonceSharesMessage(byte[] halfDepositPsbt, byte[] swapTxInputNonceShare) {
+        try {
+            return NonceSharesMessage.fromProto(bisq.trade.protobuf.NonceSharesMessage.newBuilder()
+                    .setHalfDepositPsbt(ByteString.copyFrom(halfDepositPsbt))
+                    .setSwapTxInputNonceShare(ByteString.copyFrom(swapTxInputNonceShare))
+                    .build());
+        } catch (UnresolvableProtobufException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static PartialSignatures partialSignatures(byte[] a, byte[] b, byte[] c, byte[] d, byte[] swap) {

@@ -30,6 +30,7 @@ import bisq.desktop.main.content.components.MarketImageComposition;
 import bisq.desktop.main.content.mu_sig.offer.listing.MarketType;
 import bisq.i18n.Res;
 import bisq.offer.Direction;
+import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigOfferbookService;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.direction.DirectionSelection;
@@ -42,6 +43,7 @@ import org.fxmisc.easybind.Subscription;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -111,12 +113,14 @@ public class MuSigCreateOfferDirectionAndMarketController implements Controller 
             } else {
                 markets = MarketRepository.getAllCryptoAssetMarkets();
             }
+            // We do not update num offers dynamically as the selection drop down is not expected to stay open long.
+            // One pass over the offers, not one per market, as this runs on the UI thread.
+            Map<Market, Long> numOffersByMarket = muSigOfferbookService.getOffers().stream()
+                    .collect(Collectors.groupingBy(MuSigOffer::getMarket, Collectors.counting()));
             List<MarketListItem> items = markets.stream()
                     .filter(marketPriceService::hasMarketPrice)
                     .map(market -> {
-                        // We do not update num offers dynamically as the selection drop down is not expected to
-                        // stay open long
-                        long numOffersInMarket = muSigOfferbookService.getOffersForMarket(market).size();
+                        long numOffersInMarket = numOffersByMarket.getOrDefault(market, 0L);
                         MarketListItem item = new MarketListItem(market, numOffersInMarket);
                         if (market.equals(selectedMarket)) {
                             model.getSelectedMarketListItem().set(item);

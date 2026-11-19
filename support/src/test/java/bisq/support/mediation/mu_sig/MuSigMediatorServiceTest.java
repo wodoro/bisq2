@@ -24,12 +24,8 @@ import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
-import bisq.bonded_roles.BondedRolesService;
-import bisq.bonded_roles.bonded_role.AuthorizedBondedRolesService;
 import bisq.chat.ChatMessageType;
-import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
-import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeMessage;
 import bisq.common.market.Market;
 import bisq.common.network.AddressByTransportTypeMap;
@@ -45,31 +41,22 @@ import bisq.offer.options.AccountOption;
 import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.offer.price.spec.PriceSpec;
-import bisq.persistence.DbSubDirectory;
-import bisq.persistence.PersistableStore;
-import bisq.persistence.Persistence;
-import bisq.persistence.PersistenceClient;
-import bisq.persistence.PersistenceService;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.security.pow.ProofOfWork;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsResponse;
 import bisq.support.dispute.mu_sig.MuSigDisputeCaseDataMessage;
-import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
-import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.nio.file.Path;
 import java.security.KeyPair;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -84,32 +71,13 @@ class MuSigMediatorServiceTest {
         Res.setAndApplyLanguageTag("en");
     }
 
+    // The verification methods under test take the banned user service only
     @BeforeEach
     void setUp() {
-        PersistenceService persistenceService = mock(PersistenceService.class);
-        @SuppressWarnings("unchecked")
-        Persistence<MuSigMediatorStore> persistence = mock(Persistence.class);
-        when(persistenceService.getOrCreatePersistence(any(PersistenceClient.class), any(DbSubDirectory.class), any(PersistableStore.class)))
-                .thenReturn(persistence);
-        when(persistence.persistAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
-        when(persistence.getStorePath()).thenReturn(Path.of("build/test/musig-mediator-service"));
-
-        ChatService chatService = mock(ChatService.class);
-        MuSigOpenTradeChannelService openTradeChannelService = mock(MuSigOpenTradeChannelService.class);
-        when(chatService.getMuSigOpenTradeChannelService()).thenReturn(openTradeChannelService);
-
-        UserService userService = mock(UserService.class);
-        UserIdentityService userIdentityService = mock(UserIdentityService.class);
-        when(userService.getUserIdentityService()).thenReturn(userIdentityService);
         bannedUserService = mock(BannedUserService.class);
-        when(userService.getBannedUserService()).thenReturn(bannedUserService);
         when(bannedUserService.isUserProfileBanned(any(String.class))).thenReturn(false);
         when(bannedUserService.isUserProfileBanned(any(UserProfile.class))).thenReturn(false);
         when(bannedUserService.isUserProfileBanned(any(NetworkId.class))).thenReturn(false);
-
-        BondedRolesService bondedRolesService = mock(BondedRolesService.class);
-        AuthorizedBondedRolesService authorizedBondedRolesService = mock(AuthorizedBondedRolesService.class);
-        when(bondedRolesService.getAuthorizedBondedRolesService()).thenReturn(authorizedBondedRolesService);
     }
 
     @Test

@@ -61,6 +61,7 @@ import bisq.offer.price.spec.PriceSpec;
 import bisq.persistence.DbSubDirectory;
 import bisq.persistence.Persistence;
 import bisq.persistence.RateLimitedPersistenceClient;
+import bisq.persistence.backup.BackupFileInfo;
 import bisq.settings.SettingsService;
 import bisq.support.arbitration.mu_sig.MuSigArbitrationStateChangeMessage;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsRequest;
@@ -932,7 +933,8 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                 "Only a trade in a final state can be closed. tradeId=%s, state=%s", trade.getId(), state);
         findProtocol(trade.getId()).ifPresent(MuSigProtocol::clearEventQueue);
         persistableStore.addClosedTrade(MuSigClosedTrade.of(trade, myUserProfile, peerUserProfile));
-        removeTrade(trade);
+        retireTrade(trade);
+        persistWithoutRateLimit();
     }
 
     public ReadOnlyObservableSet<MuSigClosedTrade> getClosedTrades() {
@@ -942,19 +944,61 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     // A store written between the two steps of closeTrade contains the trade also as an open trade
     @Override
     public MuSigTradeStore prunePersisted(MuSigTradeStore persisted) {
-        persistAfterLoad = persisted.hasClosedTradesReducedAtLoad();
-        return persisted.withoutOpenCopiesOfClosedTrades();
+        MuSigTradeStore pruned = persisted.withoutOpenCopiesOfClosedTrades();
+        // The open copy holds the key and signature material which the close removed
+        persistAfterLoad = persisted.hasClosedTradesReducedAtLoad() || pruned != persisted;
+        return pruned;
     }
 
-    // A store of an earlier build holds full closed trades, which the load reduced. The file is written at once, so
+    // A store of an earlier build holds full closed trades, which the load reduced, and a store written between the two
+    // steps of closeTrade holds an open copy of a closed trade, which the load removed. The file is written at once, so
     // that it does not keep their key and signature material until the next change (closed-trades.md rule 13).
     @Override
     public void onPersistedApplied(MuSigTradeStore persisted) {
         if (persistAfterLoad) {
             persistAfterLoad = false;
             log.info("We write the MuSig trade store without the key and signature material of closed trades");
-            persist();
+            persistWithoutRateLimit();
         }
+    }
+
+    // persist() drops a call within 1 s of the last write of the store, and the state then waits for the next change or
+    // the shutdown, which a crash skips. With this write the store loses the key and signature material of closed
+    // trades (closed-trades.md rule 13), so it is not dropped. A failed write is handed to persist(), which keeps the
+    // state as unsaved (store-write-results.md). It does not wait, as the close runs on the UI thread.
+    private void persistWithoutRateLimit() {
+        MuSigTradeStore written = persistableStore.getClone();
+        persistence.persistAsync(written)
+                .whenComplete((nil, throwable) -> {
+                    if (throwable != null) {
+                        // The backups stay: while the file is not written, they are its recovery copies
+                        persist();
+                    } else if (written.holdsHistoryOnly()) {
+                        deleteBackupsWithKeyMaterial();
+                    }
+                });
+    }
+
+    // Each write first copies the previous file into the backups, which are kept for a year and longer, so they still
+    // hold the key and signature material which the close or the load removed (closed-trades.md rule 13c). The written
+    // store holds no open trade and no dispute evidence, so the backups protect only the history. A write then seeds a
+    // backup of the written store. The persistence runs the deletion after every write submitted before it.
+    private void deleteBackupsWithKeyMaterial() {
+        log.info("We delete the backups of the MuSig trade store, as they hold key material of closed trades");
+        persistence.deleteBackups()
+                .thenCompose(nil -> {
+                    List<Path> remaining = persistence.getBackups().stream().map(BackupFileInfo::getPath).toList();
+                    if (!remaining.isEmpty()) {
+                        log.error("Backups of the MuSig trade store with key material of closed trades could not be "
+                                + "deleted, remove them manually: {}", remaining);
+                    }
+                    return persistence.persistAsync(persistableStore.getClone());
+                })
+                .whenComplete((nil, throwable) -> {
+                    if (throwable != null) {
+                        persist();
+                    }
+                });
     }
 
     public void requestMediation(MuSigTrade trade) {
@@ -1024,6 +1068,11 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     }
 
     public void removeTrade(MuSigTrade trade) {
+        retireTrade(trade);
+        persist();
+    }
+
+    private void retireTrade(MuSigTrade trade) {
         cancelStepRetry(trade.getId());
         stopDepositObservation(trade.getId());
         stopCloseTradeTimeout(trade);
@@ -1032,7 +1081,6 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         setupAdmissionDateByTradeId.remove(trade.getId());
         Optional.ofNullable(tradeProtocolById.remove(trade.getId())).ifPresent(MuSigProtocol::retire);
         muSigMediationCustomPayoutService.clearTrade(trade.getId());
-        persist();
     }
 
     // The tasks of a trade run one after the other in its lane, in the order of submission, and the lanes of the trades

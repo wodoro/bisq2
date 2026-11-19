@@ -23,15 +23,25 @@ import bisq.account.payment_method.crypto.CryptoPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.market.Market;
+import bisq.common.network.AddressByTransportTypeMap;
+import bisq.common.network.ClearnetAddress;
+import bisq.common.network.TransportType;
+import bisq.network.identity.NetworkId;
 import bisq.offer.Direction;
+import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigSecurityDeposits;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.OfferOption;
+import bisq.offer.price.spec.MarketPriceSpec;
+import bisq.offer.price.spec.PriceSpec;
+import bisq.security.keys.KeyGeneration;
+import bisq.security.keys.PubKey;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -41,6 +51,9 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class MuSigContractTest {
+    private static final NetworkId MAKER_NETWORK_ID = networkId("maker-key", 9997);
+    private static final NetworkId TAKER_NETWORK_ID = networkId("taker-key", 9998);
+    private static final PriceSpec PRICE_SPEC = new MarketPriceSpec();
     @Test
     void usesBaseAsBtcSideWhenBaseCurrencyIsBitcoin() {
         PaymentMethodSpec<?> baseSpec = PaymentMethodSpecUtil.createBitcoinMainChainPaymentMethodSpec().get(0);
@@ -78,14 +91,14 @@ class MuSigContractTest {
 
         MuSigContract contract = new MuSigContract(System.currentTimeMillis(),
                 offer,
-                null,
+                TAKER_NETWORK_ID,
                 111L,
                 222L,
                 selectedSpec,
                 new byte[20],
                 Optional.empty(),
                 Optional.empty(),
-                null,
+                PRICE_SPEC,
                 0,
                 1,
                 new byte[32]);
@@ -104,14 +117,14 @@ class MuSigContractTest {
 
         MuSigContract contract = new MuSigContract(System.currentTimeMillis(),
                 offer,
-                null,
+                TAKER_NETWORK_ID,
                 111L,
                 222L,
                 PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod, "USD"),
                 hash((byte) 9),
                 Optional.empty(),
                 Optional.empty(),
-                null,
+                PRICE_SPEC,
                 0,
                 1,
                 new byte[32]);
@@ -129,14 +142,14 @@ class MuSigContractTest {
 
         MuSigContract contract = new MuSigContract(System.currentTimeMillis(),
                 offer,
-                null,
+                TAKER_NETWORK_ID,
                 111L,
                 222L,
                 PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod, "XMR"),
                 hash((byte) 9),
                 Optional.empty(),
                 Optional.empty(),
-                null,
+                PRICE_SPEC,
                 0,
                 1,
                 new byte[32]);
@@ -154,14 +167,14 @@ class MuSigContractTest {
 
         MuSigContract contract = new MuSigContract(System.currentTimeMillis(),
                 offer,
-                null,
+                TAKER_NETWORK_ID,
                 111L,
                 222L,
                 PaymentMethodSpecUtil.createPaymentMethodSpec(offerPaymentMethod, "USD"),
                 hash((byte) 9),
                 Optional.empty(),
                 Optional.empty(),
-                null,
+                PRICE_SPEC,
                 0,
                 1,
                 new byte[32]);
@@ -185,7 +198,7 @@ class MuSigContractTest {
 
     // A contract has a positive amount on each side, and its price can be computed from the two amounts
     @Test
-    void contractWithoutAPriceCannotBeCreated() {
+    void contractAmountsMustBePositiveAndGiveAPriceWhichFitsALong() {
         PaymentMethodSpec<?> baseSpec = PaymentMethodSpecUtil.createBitcoinMainChainPaymentMethodSpec().get(0);
         PaymentMethodSpec<?> quoteSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(
                 FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ACH_TRANSFER), "USD");
@@ -291,14 +304,14 @@ class MuSigContractTest {
                                          byte[] takerSaltedAccountPayloadHash) {
         return new MuSigContract(1_700_000_000_000L,
                 offer,
-                null,
+                TAKER_NETWORK_ID,
                 111L,
                 222L,
                 paymentMethodSpec,
                 takerSaltedAccountPayloadHash,
                 Optional.empty(),
                 Optional.empty(),
-                null,
+                PRICE_SPEC,
                 0,
                 1,
                 new byte[32]);
@@ -335,14 +348,14 @@ class MuSigContractTest {
                 List.of());
         return new MuSigContract(System.currentTimeMillis(),
                 offer,
-                null,
+                TAKER_NETWORK_ID,
                 baseSideAmount,
                 quoteSideAmount,
                 nonBtcPaymentMethodSpec,
                 new byte[20],
                 Optional.empty(),
                 Optional.empty(),
-                null,
+                PRICE_SPEC,
                 marketPrice,
                 burningmanSnapshotHeight,
                 burningmanSnapshotHash);
@@ -358,11 +371,11 @@ class MuSigContractTest {
                                    List<bisq.account.payment_method.PaymentMethod<?>> paymentMethods,
                                    List<? extends OfferOption> offerOptions) {
         return new MuSigOffer("test-id",
-                null,
+                MAKER_NETWORK_ID,
                 Direction.BUY,
                 market,
-                null,
-                null,
+                new BaseSideFixedAmountSpec(111L),
+                PRICE_SPEC,
                 paymentMethods,
                 withCollateral(offerOptions),
                 "1.0.0");
@@ -399,4 +412,10 @@ class MuSigContractTest {
         return result;
     }
 
+
+    private static NetworkId networkId(String keyId, int port) {
+        AddressByTransportTypeMap addresses = new AddressByTransportTypeMap(Map.of(
+                TransportType.CLEAR, new ClearnetAddress("127.0.0.1", port)));
+        return new NetworkId(addresses, new PubKey(KeyGeneration.generateDefaultEcKeyPair().getPublic(), keyId));
+    }
 }

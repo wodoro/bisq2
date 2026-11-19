@@ -299,11 +299,7 @@ public class MuSigTradeStateController implements Controller {
     }
 
     void onCloseTrade() {
-        new Popup().information(Res.get("muSig.trade.closeTrade.info"))
-                .actionButtonText(Res.get("muSig.trade.closeTrade.info.actionButton"))
-                .onAction(this::doCloseTrade)
-                .closeButtonText(Res.get("action.cancel"))
-                .show();
+        MuSigPendingTTradesUtils.closeTradeConfirmation(model.getTrade().get(), this::doCloseTrade).show();
     }
 
     private void doCloseTrade() {

@@ -18,6 +18,8 @@
 package bisq.desktop.main.content.dashboard.musig;
 
 import bisq.account.protocol_type.TradeProtocolType;
+import bisq.common.monetary.Fiat;
+import bisq.common.mu_sig.MuSigReleasePhase;
 import bisq.common.observable.Pin;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.Icons;
@@ -29,6 +31,9 @@ import bisq.desktop.components.controls.BisqTooltip;
 import bisq.desktop.components.controls.WrappingText;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.i18n.Res;
+import bisq.offer.mu_sig.MuSigTradeAmountLimitsPolicy;
+import bisq.presentation.formatters.AmountFormatter;
+import com.google.common.annotations.VisibleForTesting;
 import de.jensd.fx.fontawesome.AwesomeIcon;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -68,7 +73,7 @@ public class MusigDashboardColumns {
             ProtocolListItem musig = new ProtocolListItem(TradeAppsAttributes.Type.MU_SIG,
                     NavigationTarget.MU_SIG,
                     TradeProtocolType.MU_SIG,
-                    "10 000 USD"
+                    formatMuSigMaxTradeLimit(MuSigReleasePhase.current())
             );
             ProtocolListItem bisqEasy = new ProtocolListItem(TradeAppsAttributes.Type.BISQ_EASY,
                     NavigationTarget.BISQ_EASY,
@@ -77,6 +82,13 @@ public class MusigDashboardColumns {
             );
             Model model = new Model(musig, bisqEasy);
             view = new View(model, this);
+        }
+
+        // The limit of the release phase, as the take and create offer screens apply it
+        @VisibleForTesting
+        static String formatMuSigMaxTradeLimit(MuSigReleasePhase phase) {
+            Fiat maxTradeLimit = MuSigTradeAmountLimitsPolicy.getMaxUsdTradeAmount(phase);
+            return AmountFormatter.formatAmount(maxTradeLimit, 0) + " " + maxTradeLimit.getCode();
         }
 
         @Override

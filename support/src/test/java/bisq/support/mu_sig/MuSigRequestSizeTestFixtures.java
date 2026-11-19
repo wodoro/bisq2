@@ -68,7 +68,8 @@ public final class MuSigRequestSizeTestFixtures {
 
     public static int findBoundaryTextLength(IntFunction<Message> innerProtoFactory) {
         int low = 1;
-        int high = 8_999;
+        // A text longer than the limit gives a larger proto
+        int high = MAX_SERIALIZED_SIZE;
         while (low <= high) {
             int candidate = (low + high) / 2;
             Message innerProto = innerProtoFactory.apply(candidate);
@@ -87,7 +88,8 @@ public final class MuSigRequestSizeTestFixtures {
 
     public static int findLargestAcceptedTextLength(IntFunction<Message> innerProtoFactory) {
         int low = 1;
-        int high = 8_999;
+        // A text longer than the limit gives a larger proto
+        int high = MAX_SERIALIZED_SIZE;
         int result = -1;
         while (low <= high) {
             int candidate = (low + high) / 2;
