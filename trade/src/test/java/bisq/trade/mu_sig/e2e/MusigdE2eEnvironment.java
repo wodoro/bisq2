@@ -1,0 +1,181 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package bisq.trade.mu_sig.e2e;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
+
+/**
+ * The regtest node and the two running musigd of an e2e run, as started by the toolchain script
+ * {@code e2e-java-musigd.sh}. {@link #DIR_VARIABLE} names the run directory:
+ * <ul>
+ *     <li>{@code btc-cli}: bitcoin-cli of the regtest node, with a loaded wallet {@code miner}</li>
+ *     <li>{@code <role>/data/musigd.cookie}: the cookie of the maker's and the taker's musigd</li>
+ *     <li>{@code <role>/musigd.log}: their logs</li>
+ * </ul>
+ */
+final class MusigdE2eEnvironment {
+    static final String DIR_VARIABLE = "BISQ_MUSIGD_E2E_DIR";
+    private static final Duration CLI_TIMEOUT = Duration.ofSeconds(60);
+    private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
+
+    private final Path dir;
+
+    private MusigdE2eEnvironment(Path dir) {
+        this.dir = dir;
+    }
+
+    static MusigdE2eEnvironment fromEnvironment() {
+        String value = System.getenv(DIR_VARIABLE);
+        if (value == null || value.isBlank()) {
+            throw new IllegalStateException(DIR_VARIABLE + " is not set");
+        }
+        Path dir = Path.of(value);
+        if (!Files.isExecutable(dir.resolve("btc-cli"))) {
+            throw new IllegalStateException(dir + " has no btc-cli; start the daemons with e2e-java-musigd.sh");
+        }
+        return new MusigdE2eEnvironment(dir);
+    }
+
+    Path cookieFile(String role) {
+        return dir.resolve(role).resolve("data").resolve("musigd.cookie");
+    }
+
+    Path logFile(String role) {
+        return dir.resolve(role).resolve("musigd.log");
+    }
+
+    void sendToAddress(String address, long sats) {
+        bitcoinCli("-rpcwallet=miner", "sendtoaddress", address, BigDecimal.valueOf(sats, 8).toPlainString());
+    }
+
+    void mine(int blocks) {
+        String address = bitcoinCli("-rpcwallet=miner", "getnewaddress");
+        bitcoinCli("generatetoaddress", String.valueOf(blocks), address);
+    }
+
+    int blockCount() {
+        return Integer.parseInt(bitcoinCli("getblockcount"));
+    }
+
+    boolean isInMempool(String txId) {
+        return run(List.of("getmempoolentry", txId)).exitCode() == 0;
+    }
+
+    String rawTransaction(String txId) {
+        return bitcoinCli("getrawtransaction", txId, "true");
+    }
+
+    String bitcoinCli(String... args) {
+        CliResult result = run(List.of(args));
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("bitcoin-cli " + String.join(" ", args) + " failed with exit code "
+                    + result.exitCode() + ": " + result.output());
+        }
+        return result.output();
+    }
+
+    /**
+     * The last lines of a daemon's log, for the report of a failed stage.
+     */
+    String logTail(String role, int lines) {
+        try {
+            List<String> all = Files.readAllLines(logFile(role), StandardCharsets.UTF_8);
+            return String.join("\n", all.subList(Math.max(0, all.size() - lines), all.size()));
+        } catch (IOException e) {
+            return "(no log: " + e.getMessage() + ")";
+        }
+    }
+
+    static <T> T await(String what, Duration timeout, Supplier<Optional<T>> check) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        RuntimeException lastError = null;
+        while (true) {
+            try {
+                Optional<T> result = check.get();
+                if (result.isPresent()) {
+                    return result.get();
+                }
+            } catch (RuntimeException e) {
+                lastError = e;
+            }
+            if (System.nanoTime() - deadline >= 0) {
+                AssertionError error = new AssertionError("Timed out after " + timeout.toSeconds() + " s waiting for "
+                        + what);
+                if (lastError != null) {
+                    error.initCause(lastError);
+                }
+                throw error;
+            }
+            try {
+                Thread.sleep(POLL_INTERVAL.toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Interrupted while waiting for " + what, e);
+            }
+        }
+    }
+
+    private record CliResult(int exitCode, String output) {
+    }
+
+    private CliResult run(List<String> args) {
+        List<String> command = new ArrayList<>();
+        command.add(dir.resolve("btc-cli").toString());
+        command.addAll(args);
+        try {
+            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            process.getOutputStream().close();
+            // Read while the process runs, so that an output above the pipe buffer cannot block it
+            CompletableFuture<String> output = CompletableFuture.supplyAsync(() -> readAll(process));
+            if (!process.waitFor(CLI_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly();
+                throw new IllegalStateException("bitcoin-cli " + String.join(" ", args) + " timed out");
+            }
+            return new CliResult(process.exitValue(), output.get(CLI_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS).trim());
+        } catch (ExecutionException | TimeoutException e) {
+            throw new IllegalStateException("The output of bitcoin-cli " + String.join(" ", args) + " was not read", e);
+        } catch (IOException e) {
+            throw new IllegalStateException("bitcoin-cli could not run", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted during bitcoin-cli", e);
+        }
+    }
+
+    private static String readAll(Process process) {
+        try {
+            return new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}
