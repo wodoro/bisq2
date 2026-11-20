@@ -66,6 +66,8 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
     private final transient Observable<Boolean> closeTradeDelayed = new Observable<>(false);
     // True while the DepositTx of a committed trade has no confirmation long after the marker (deposit-confirmation.md)
     private final transient Observable<Boolean> depositTxConfirmationOverdue = new Observable<>(false);
+    // The latest GetTradeStatus of a chain snapshot (deposit timeout, Swap Tx due); set again after a restart
+    private final transient Observable<MuSigDaemonTradeStatus> daemonTradeStatus = new Observable<>();
 
     // The own daemon's txid of the DepositTx (ContractualTxIds of GetPartialSignatures); null until it is known
     private final Observable<String> depositTxId = new Observable<>();
@@ -441,6 +443,14 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
 
     public ReadOnlyObservable<Boolean> closeTradeDelayedObservable() {
         return closeTradeDelayed;
+    }
+
+    public void setDaemonTradeStatus(MuSigDaemonTradeStatus status) {
+        daemonTradeStatus.set(status);
+    }
+
+    public ReadOnlyObservable<MuSigDaemonTradeStatus> daemonTradeStatusObservable() {
+        return daemonTradeStatus;
     }
 
     public void setDepositTxConfirmationOverdue(boolean overdue) {

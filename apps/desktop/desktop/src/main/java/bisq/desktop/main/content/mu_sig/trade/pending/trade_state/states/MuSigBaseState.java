@@ -148,9 +148,13 @@ public abstract class MuSigBaseState {
         protected void onViewDetached() {
         }
 
-        protected HBox createWaitingInfo(MuSigWaitingAnimation animation, WrappingText headline, WrappingText info) {
+        protected HBox createWaitingInfo(MuSigWaitingAnimation animation,
+                                         WrappingText headline,
+                                         WrappingText info,
+                                         WrappingText... moreInfo) {
             animation.setAlignment(Pos.CENTER);
             VBox text = new VBox(headline, info);
+            text.getChildren().addAll(moreInfo);
             text.setAlignment(Pos.CENTER_LEFT);
             text.setSpacing(10);
             return new HBox(20, animation, text);

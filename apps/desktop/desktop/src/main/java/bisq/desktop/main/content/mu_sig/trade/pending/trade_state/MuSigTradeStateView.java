@@ -146,7 +146,7 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         reportToMediatorButton.getStyleClass().add("outlined-button");
 
         closeTradeButton = new Button(Res.get("muSig.trade.pending.closeTrade"));
-        closeTradeButton.setMinWidth(160);
+        closeTradeButton.setMinWidth(Region.USE_PREF_SIZE);
         closeTradeButton.setDefaultButton(true);
 
         Label errorIcon = Icons.getIcon(AwesomeIcon.WARNING_SIGN);
@@ -154,6 +154,13 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         errorIcon.setMinWidth(16);
         errorMessage = new Label();
         errorMessage.getStyleClass().add("bisq-easy-trade-failed-headline");
+        // A failure text can be longer than one line (muSig.trade.pending.failed.DEPOSIT_TIMED_OUT); it wraps, and the
+        // buttons keep their labels
+        errorMessage.setWrapText(true);
+        errorMessage.setMinHeight(Region.USE_PREF_SIZE);
+        errorMessage.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(errorMessage, Priority.ALWAYS);
+        reportToMediatorButton.setMinWidth(Region.USE_PREF_SIZE);
         errorHBox = new HBox(10, errorIcon, errorMessage, Spacer.fillHBox(), reportToMediatorButton, exportButton, closeTradeButton);
         errorHBox.setAlignment(Pos.CENTER_LEFT);
 
@@ -274,5 +281,13 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         if (phaseAndInfoHBox.getChildren().size() == 2) {
             phaseAndInfoHBox.getChildren().remove(1);
         }
+    }
+
+    Label tradeAlertLabel() {
+        return tradeAlertLabel;
+    }
+
+    Label errorMessageLabel() {
+        return errorMessage;
     }
 }

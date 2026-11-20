@@ -135,6 +135,21 @@ class MuSigTradeAlertBannerTest {
         assertThat(Res.has("muSig.trade.pending.walletSyncing")).isTrue();
     }
 
+    // javafx-ui review: a trade on the Warning path needs other next steps than a daemon problem after a restart
+    @Test
+    void theDaemonStatusAlertOfTheWarningPathHasItsOwnText() {
+        String warningPath = MuSigTradeStateController.alertBannerTextKey(Optional.of(MuSigTradeAlert.DAEMON_STATUS),
+                true, true, false).orElseThrow();
+        String other = MuSigTradeStateController.alertBannerTextKey(Optional.of(MuSigTradeAlert.DAEMON_STATUS),
+                false, true, false).orElseThrow();
+
+        assertThat(Res.get(warningPath)).contains("warning transaction", "report the trade to the mediator now")
+                .doesNotContain("restart");
+        assertThat(Res.get(other)).contains("restart").doesNotContain("warning transaction");
+        assertThat(MuSigTradeStateController.alertBannerTextKey(Optional.of(MuSigTradeAlert.DEPOSIT_REORGED),
+                true, true, false)).contains("muSig.trade.pending.alert.DEPOSIT_REORGED");
+    }
+
     @Test
     void theBannerTellsThatTheWalletSyncsOnlyForAnOpenTradeWithoutAlert() {
         assertThat(MuSigTradeStateController.alertBannerTextKey(Optional.empty(), true, true))

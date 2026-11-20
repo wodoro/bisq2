@@ -35,6 +35,7 @@ import bisq.trade.mu_sig.messages.grpc.PubKeySharesResponse;
 import bisq.trade.mu_sig.messages.grpc.SwapTxSignatureResponse;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.SwapTxSignature;
+import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.user.profile.UserProfile;
 import com.google.protobuf.ByteString;
@@ -148,6 +149,37 @@ class MuSigClosedTradeTest {
                 .satisfies(closedTrade -> assertThat(closedTrade.findDisputeEvidence())
                         .hasValueSatisfying(evidence -> assertThat(evidence.getId()).isEqualTo(trade.getId())));
         assertThat(reloaded.hasClosedTradesReducedAtLoad()).isFalse();
+    }
+
+    // deposit-confirmation.md rule 13: musigd reported RECLAIMED, so a final spend of an own deposit input conflicts
+    // with the DepositTx, which can never confirm. Nothing of the trade can be on chain, so the trade is reduced. The
+    // peer's report of the same failure is not trusted for that: a failed trade at the peer stays evidence
+    @Test
+    void aTradeWhoseDepositMusigdReclaimedIsNoDisputeEvidence() {
+        TradeWithSecrets fixture = tradeWithSecrets();
+        fixture.trade().markDepositSigningStarted(COMPLETED_DATE - 1);
+        fixture.trade().setErrorData(TradeProtocolFailure.DEPOSIT_TIMED_OUT, "", "reclaimed");
+        MuSigTrade reclaimed = inState(fixture.trade(), MuSigTradeState.FAILED);
+
+        assertThat(reclaimed.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.DEPOSIT_TIMED_OUT);
+        assertThat(MuSigClosedTrade.isDisputeEvidence(reclaimed)).isFalse();
+        MuSigClosedTrade closedTrade = MuSigClosedTrade.of(reclaimed,
+                userProfile(reclaimed.getMyself().getNetworkId(), "me"),
+                userProfile(reclaimed.getPeer().getNetworkId(), "peer"));
+        assertThat(closedTrade.findDisputeEvidence()).isEmpty();
+        byte[] written = closedTrade.toProto(false).toByteArray();
+        fixture.secrets().forEach(secret -> assertThat(contains(written, secret)).isFalse());
+
+        TradeWithSecrets atPeer = tradeWithSecrets();
+        atPeer.trade().markDepositSigningStarted(COMPLETED_DATE - 1);
+        atPeer.trade().setPeersErrorData(TradeProtocolFailure.DEPOSIT_TIMED_OUT, "", "reclaimed");
+        assertThat(MuSigClosedTrade.isDisputeEvidence(inState(atPeer.trade(), MuSigTradeState.FAILED_AT_PEER)))
+                .isTrue();
+        TradeWithSecrets otherFailure = tradeWithSecrets();
+        otherFailure.trade().markDepositSigningStarted(COMPLETED_DATE - 1);
+        otherFailure.trade().setErrorData(TradeProtocolFailure.UNKNOWN, "", "failed");
+        assertThat(MuSigClosedTrade.isDisputeEvidence(inState(otherFailure.trade(), MuSigTradeState.FAILED)))
+                .isTrue();
     }
 
     // A build before the reduced record stored every closed trade with the full trade (field 1). The load reduces it,

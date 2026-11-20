@@ -36,6 +36,9 @@ import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.payment.MuSigCr
 import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.MuSigTakeOfferAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.amount.container.fix.MuSigTakeOfferFixAmountAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.listing.MuSigOfferbookAutomationBinder;
+import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.MuSigTradeStateAutomationBinder;
+import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigDepositWaitAutomationBinder;
+import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigSellerCloseWaitAutomationBinder;
 import bisq.desktop.main.content.trade_apps.overview.TradeOverviewAutomationBinder;
 import bisq.desktop.main.content.user.accounts.crypto_accounts.CryptoAssetAccountsAutomationBinder;
 import bisq.desktop.main.content.user.accounts.crypto_accounts.create.CreateCryptoAssetAccountAutomationBinder;
@@ -124,6 +127,9 @@ class DesktopAutomationViewObserverRegistrationTest extends DesktopAutomationBin
                         MuSigCreateOfferPriceAutomationBinder.class,
                         MuSigOfferbookAutomationBinder.class,
                         MuSigTakeOfferAutomationBinder.class,
+                        MuSigTradeStateAutomationBinder.class,
+                        MuSigDepositWaitAutomationBinder.class,
+                        MuSigSellerCloseWaitAutomationBinder.class,
                         PaymentMethodSelectionAutomationBinder.class,
                         PaymentSummaryAutomationBinder.class,
                         SetupWalletWizardAutomationBinder.class,

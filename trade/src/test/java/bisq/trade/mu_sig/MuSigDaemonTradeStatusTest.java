@@ -65,22 +65,67 @@ class MuSigDaemonTradeStatusTest {
 
     @Test
     void onlyTheForcedCloseStateIsAForcedClose() {
-        assertThat(new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "TradeClosed:Forced",
-                Optional.empty(), 9).isForceClosed()).isTrue();
-        assertThat(new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "TradeClosed:Cooperative",
-                Optional.empty(), 9).isForceClosed()).isFalse();
-        assertThat(new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "BuyerReadyToRelease",
-                Optional.empty(), 9).isForceClosed()).isFalse();
+        assertThat(live("TradeClosed:Forced").isForceClosed()).isTrue();
+        assertThat(live("TradeClosed:Cooperative").isForceClosed()).isFalse();
+        assertThat(live("BuyerReadyToRelease").isForceClosed()).isFalse();
     }
 
     @Test
     void everyClosedStateIsAClosure() {
-        assertThat(new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "TradeClosed:Forced",
-                Optional.empty(), 9).isClosed()).isTrue();
-        assertThat(new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "TradeClosed:Cooperative",
-                Optional.empty(), 9).isClosed()).isTrue();
-        assertThat(new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "SwapSigned",
-                Optional.empty(), 9).isClosed()).isFalse();
+        assertThat(live("TradeClosed:Forced").isClosed()).isTrue();
+        assertThat(live("TradeClosed:Cooperative").isClosed()).isTrue();
+        assertThat(live("SwapSigned").isClosed()).isFalse();
+        assertThat(live("TradeClosed:Penalty").isClosed()).isTrue();
+        assertThat(live("TradeClosed:Penalty").isForceClosed()).isFalse();
+    }
+
+    // musigd 13ed411 (bisq-musig WP-06): BuyersWarning and SellersWarning go on to TradeClosed:Penalty. No bisq2 step
+    // posts a Warning Tx or answers one, so every state which follows a Warning Tx is one that the user must be told of
+    @Test
+    void theWarningStatesAndTheirClosuresAreOnTheWarningPath() {
+        for (String state : List.of("BuyersWarning", "SellersWarning", "TradeClosed:Penalty", "TradeClosed:BuyersRedirect",
+                "TradeClosed:SellersRedirect", "TradeClosed:BuyersClaim", "TradeClosed:SellersClaim")) {
+            assertThat(live(state).isOnTheWarningPath()).as(state).isTrue();
+        }
+        for (String state : List.of("Init", "Deposit", "BuyerReadyToRelease", "SellerReadyToRelease",
+                "CustomPayoutSigned", "TradeClosed:Cooperative", "TradeClosed:Forced", "TradeClosed:Custom",
+                "TradeClosed:penalty", "")) {
+            assertThat(live(state).isOnTheWarningPath()).as(state).isFalse();
+        }
+    }
+
+    // TradeStatus field 7: a client fails the trade on the exact value RECLAIMED only and treats every other value as
+    // pending, as new values may be added
+    @Test
+    void onlyTheExactValueReclaimedMeansThatTheDepositTimedOut() {
+        assertThat(depositTimeout("RECLAIMED")).isEqualTo(MuSigDaemonTradeStatus.DepositTimeout.RECLAIMED);
+        assertThat(depositTimeout("RECLAIMING")).isEqualTo(MuSigDaemonTradeStatus.DepositTimeout.RECLAIMING);
+        assertThat(depositTimeout("")).isEqualTo(MuSigDaemonTradeStatus.DepositTimeout.NONE);
+        for (String value : List.of("reclaimed", "RECLAIMED ", " RECLAIMED", "RECLAIMED_AGAIN", "ABANDONED",
+                "RECLAIMED".repeat(1_000))) {
+            assertThat(depositTimeout(value)).as(value).isEqualTo(MuSigDaemonTradeStatus.DepositTimeout.UNKNOWN);
+        }
+        assertThat(statusWithDepositTimeout("RECLAIMED").isDepositReclaimed()).isTrue();
+        for (String value : List.of("RECLAIMING", "", "reclaimed", "RECLAIMED_AGAIN")) {
+            assertThat(statusWithDepositTimeout(value).isDepositReclaimed()).as(value).isFalse();
+        }
+        assertThat(MuSigDaemonTradeStatus.unknown().isDepositReclaimed()).isFalse();
+    }
+
+    // depositDeadline and swapDueTip are uint32 block heights; protobuf hands them to Java as a signed int
+    @Test
+    void theDepositDeadlineAndTheSwapDueTipAreUnsignedHeights() {
+        MuSigDaemonTradeStatus status = MuSigDaemonTradeStatus.fromProto(TradeStatus.newBuilder()
+                .setStatus("live").setDepositDeadline(800_144).setSwapDueTip(-1).build());
+        assertThat(status.depositDeadline()).isEqualTo(800_144);
+        assertThat(status.swapDueTip()).isEqualTo(4_294_967_295L);
+        assertThat(MuSigDaemonTradeStatus.fromProto(TradeStatus.newBuilder().setStatus("live")
+                .setDepositDeadline(Integer.MIN_VALUE).build()).depositDeadline()).isEqualTo(2_147_483_648L);
+        // 0 is the unset value: no deadline, no open Swap Tx obligation
+        MuSigDaemonTradeStatus unset = status("live");
+        assertThat(unset.depositDeadline()).isZero();
+        assertThat(unset.swapDueTip()).isZero();
+        assertThat(unset.depositTimeout()).isEqualTo(MuSigDaemonTradeStatus.DepositTimeout.NONE);
     }
 
     @Test
@@ -89,6 +134,20 @@ class MuSigDaemonTradeStatusTest {
         MuSigDaemonTradeStatus status = MuSigDaemonTradeStatus.fromProto(TradeStatus.newBuilder()
                 .setStatus("live").setState(longName).build());
         assertThat(status.state().length()).isLessThan(100);
+    }
+
+    private static MuSigDaemonTradeStatus live(String state) {
+        return MuSigDaemonTradeStatus.fromProto(TradeStatus.newBuilder().setStatus("live").setState(state)
+                .setStateSeq(9).build());
+    }
+
+    private static MuSigDaemonTradeStatus statusWithDepositTimeout(String depositTimeout) {
+        return MuSigDaemonTradeStatus.fromProto(TradeStatus.newBuilder().setStatus("live").setState("Deposit")
+                .setDepositTimeout(depositTimeout).build());
+    }
+
+    private static MuSigDaemonTradeStatus.DepositTimeout depositTimeout(String value) {
+        return statusWithDepositTimeout(value).depositTimeout();
     }
 
     private static MuSigDaemonTradeStatus status(String daemonStatus) {
@@ -104,7 +163,7 @@ class MuSigDaemonTradeStatusTest {
         assertThat(MuSigDaemonTradeStatus.fromProto(TradeStatus.newBuilder().setStatus("live").setStateSeq(7).build())
                 .stateSeq()).isEqualTo(7);
         assertThatThrownBy(() -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "", Optional.empty(),
-                -1)).isInstanceOf(IllegalArgumentException.class);
+                -1, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0)).isInstanceOf(IllegalArgumentException.class);
     }
 
     // ChrisSon15-r1-11: the names which bisq2 compares with are the ones of the pinned rpc.proto (MusigdProtoSyncTest
@@ -120,5 +179,9 @@ class MuSigDaemonTradeStatusTest {
             assertThat(text).contains(status);
         }
         assertThat(text).contains("TradeClosed:Cooperative").contains("Reorged");
+        for (String state : MuSigDaemonTradeStatus.WARNING_PATH_STATES) {
+            assertThat(text).contains(state);
+        }
+        assertThat(text).contains("\"RECLAIMING\"").contains("\"RECLAIMED\"");
     }
 }

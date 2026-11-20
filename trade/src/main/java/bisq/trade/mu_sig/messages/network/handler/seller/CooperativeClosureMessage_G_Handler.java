@@ -22,13 +22,16 @@ import bisq.common.proto.UnresolvableProtobufException;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeParty;
+import bisq.trade.mu_sig.handler.MuSigDaemonForcedClose;
 import bisq.trade.mu_sig.handler.MuSigDaemonStep;
+import bisq.trade.mu_sig.handler.MuSigStepObsoleteException;
 import bisq.trade.mu_sig.handler.MuSigTradeMessageHandler;
 import bisq.trade.mu_sig.messages.grpc.CloseTradeResponse;
 import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
 import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import bisq.trade.protobuf.CloseTradeRequest;
 import com.google.protobuf.ByteString;
+import io.grpc.StatusRuntimeException;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
@@ -56,9 +59,24 @@ public final class CooperativeClosureMessage_G_Handler extends MuSigTradeMessage
                     .setTradeId(trade.getId())
                     .setMyOutputPeersPrvKeyShare(ByteString.copyFrom(peersOutputPrvKeyShare.getBytes()))
                     .build();
-            myCloseTradeResponse = CloseTradeResponse.fromProto(blockingStub.closeTrade(closeTradeRequest));
+            myCloseTradeResponse = CloseTradeResponse.fromProto(closeTrade(closeTradeRequest));
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
+        }
+    }
+
+    // A G which comes after the daemon's own forced close changes nothing. It is dropped without an alert or a report,
+    // and the status check moves the trade to the forced closure
+    private bisq.trade.protobuf.CloseTradeResponse closeTrade(CloseTradeRequest closeTradeRequest) {
+        try {
+            return blockingStub.closeTrade(closeTradeRequest);
+        } catch (StatusRuntimeException e) {
+            if (!MuSigDaemonForcedClose.isRefusalAfterTheDaemonsForcedClose(blockingStub, trade.getId(), e)) {
+                throw e;
+            }
+            log.info("Message G of trade {} came after musigd closed the trade Forced. We drop it.", trade.getId());
+            tradeService.requestTradeStatusCheck(trade);
+            throw new MuSigStepObsoleteException("musigd closed the trade Forced before message G arrived");
         }
     }
 

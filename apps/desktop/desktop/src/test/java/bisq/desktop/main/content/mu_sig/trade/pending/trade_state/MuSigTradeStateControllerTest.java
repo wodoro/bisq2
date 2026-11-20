@@ -22,6 +22,7 @@ import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.MediationResultReason;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
+import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigTradeAlert;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import org.junit.jupiter.api.Test;
@@ -41,6 +42,49 @@ class MuSigTradeStateControllerTest {
         for (MuSigTradeAlert alert : MuSigTradeAlert.values()) {
             assertThat(Res.has(MuSigTradeStateController.alertTextKey(alert))).as("Text of %s", alert).isTrue();
         }
+    }
+
+    // A setup which the wallet cannot fund names the reserve, whose amount only musigd's description holds
+    @Test
+    void theAlertOfAMissingFundingNamesTheRedirectReserve() {
+        Res.setAndApplyLanguageTag("en");
+
+        assertThat(Res.get(MuSigTradeStateController.alertTextKey(MuSigTradeAlert.INSUFFICIENT_FUNDS)))
+                .contains("reserve", "redirect transaction", "add funds");
+    }
+
+    // The trade service writes the reason of a reclaimed deposit in English for the log; the user gets a text of its
+    // own, here and at the peer. The peer's report is unverified and can reach a live trade past the commit point, so
+    // its text only attributes the claim. Every other failure keeps its message
+    @Test
+    void aReclaimedDepositHasItsOwnFailureText() {
+        Res.setAndApplyLanguageTag("en");
+
+        assertThat(MuSigTradeStateController.findFailureText(TradeProtocolFailure.DEPOSIT_TIMED_OUT, false))
+                .hasValueSatisfying(text -> assertThat(text).contains("deadline", "No payment is due")
+                        .doesNotContain("musigd"));
+        assertThat(MuSigTradeStateController.findFailureText(TradeProtocolFailure.DEPOSIT_TIMED_OUT, true))
+                .hasValueSatisfying(text -> assertThat(text).startsWith("Your peer reports")
+                        .doesNotContain("No payment is due", "took their deposit funds back"));
+        for (TradeProtocolFailure failure : TradeProtocolFailure.values()) {
+            if (failure != TradeProtocolFailure.DEPOSIT_TIMED_OUT && failure != TradeProtocolFailure.INSUFFICIENT_FUNDS) {
+                assertThat(MuSigTradeStateController.findFailureText(failure, false)).as(failure.name()).isEmpty();
+            }
+        }
+        assertThat(MuSigTradeStateController.findFailureText(null, true)).isEmpty();
+    }
+
+    // step-failures.md rule 5: a setup which the wallet could not fund before SETUP_TTL is an expected failure with a
+    // text of its own instead of the English reason for the log
+    @Test
+    void anUnfundedSetupHasItsOwnFailureText() {
+        Res.setAndApplyLanguageTag("en");
+
+        assertThat(MuSigTradeStateController.findFailureText(TradeProtocolFailure.INSUFFICIENT_FUNDS, false))
+                .hasValueSatisfying(text -> assertThat(text).contains("enough funds", "reserve", "expired")
+                        .doesNotContain("SETUP_TTL"));
+        assertThat(MuSigTradeStateController.findFailureText(TradeProtocolFailure.INSUFFICIENT_FUNDS, true))
+                .hasValueSatisfying(text -> assertThat(text).startsWith("Your peer reports"));
     }
 
     @Test

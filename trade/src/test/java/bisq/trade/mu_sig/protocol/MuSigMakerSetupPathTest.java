@@ -46,11 +46,15 @@ import bisq.security.keys.KeyBundle;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.security.keys.TorKeyGeneration;
+import bisq.musigd.protobuf.Outcome;
+import bisq.musigd.protobuf.Reason;
 import bisq.trade.ServiceProvider;
+import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
 import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Range;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestPsbts;
+import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.MuSigWalletNotSyncedException;
@@ -72,6 +76,7 @@ import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
 import com.google.protobuf.ByteString;
+import io.grpc.Status;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -207,7 +212,7 @@ class MuSigMakerSetupPathTest {
         });
         when(blockingStub.getNonceShares(any(NonceSharesRequest.class))).thenAnswer(invocation -> {
             recordIfUnderMonitor(protocol, "getNonceShares", callsUnderTheMonitor);
-            return nonceSharesMessage();
+            return nonceSharesOfADaemonWhichRequiresTheBound(invocation.getArgument(0));
         });
         SetupTradeMessage_A request = createTakeOfferRequest(trade);
 
@@ -234,6 +239,10 @@ class MuSigMakerSetupPathTest {
         assertThat(nonceSharesRequest.getValue().getTradeAmount()).isEqualTo(100_000);
         assertThat(nonceSharesRequest.getValue().getDepositTxFeeRate()).isEqualTo(MAKERS_DEPOSIT_TX_FEE_RATE);
         assertThat(nonceSharesRequest.getValue().getPreparedTxFeeRate()).isEqualTo(MAKERS_PREPARED_TX_FEE_RATE);
+        // ADR-0003 D4 (e): the candidate count of the trade's snapshot sizes the maker's Redirect reserve
+        assertThat(nonceSharesRequest.getValue().getRedirectReceiverBound())
+                .isEqualTo(Math.min(MuSigTestTrades.SNAPSHOT.getReceivers().size(),
+                        DelayedPayoutTxReceiverService.MAX_REDIRECT_RECEIVERS));
 
         // The taker gets the maker's keys and nonces from the daemon in message B
         ArgumentCaptor<SetupTradeMessage_B> messageB = ArgumentCaptor.forClass(SetupTradeMessage_B.class);
@@ -316,6 +325,12 @@ class MuSigMakerSetupPathTest {
         ArgumentCaptor<NonceSharesRequest> nonceSharesRequests = ArgumentCaptor.forClass(NonceSharesRequest.class);
         verify(blockingStub, times(2)).getNonceShares(nonceSharesRequests.capture());
         assertThat(nonceSharesRequests.getAllValues().get(1)).isEqualTo(nonceSharesRequests.getAllValues().get(0));
+        // The redirect receiver bound is write-once per trade in musigd (CONFLICTING_REPLAY); the identity above holds
+        // it, and this names it: the retry sends the bound of the trade's snapshot again
+        assertThat(nonceSharesRequests.getAllValues()).extracting(NonceSharesRequest::getRedirectReceiverBound)
+                .containsOnly(DelayedPayoutTxReceiverService.redirectReceiverBound(
+                        trade.getBurningmanSnapshot().orElseThrow().getReceivers()))
+                .allMatch(bound -> bound > 0);
         verify(networkService, times(1)).confidentialSend(any(SetupTradeMessage_B.class), any(), any());
     }
 
@@ -379,6 +394,17 @@ class MuSigMakerSetupPathTest {
     }
 
     // The maker's nonce shares of the fixture, also used as the peer's by MuSigSetupWalletSyncTest
+    // As musigd 13ed411: GetNonceShares refuses a redirectReceiverBound outside 1..229, the unset 0 included, with
+    // INVALID_REQUEST before any change (ADR-0003 D4 (e))
+    static NonceSharesMessage nonceSharesOfADaemonWhichRequiresTheBound(NonceSharesRequest request) {
+        int bound = request.getRedirectReceiverBound();
+        if (bound < 1 || bound > DelayedPayoutTxReceiverService.MAX_REDIRECT_RECEIVERS) {
+            throw MusigdTestFailures.failure(Status.Code.INVALID_ARGUMENT, Reason.REASON_INVALID_REQUEST,
+                    Outcome.OUTCOME_NOT_APPLIED_PERMANENT);
+        }
+        return nonceSharesMessage();
+    }
+
     static NonceSharesMessage nonceSharesMessage() {
         return NonceSharesMessage.newBuilder()
                 .setWarningTxFeeBumpAddress(MuSigTestKeys.ADDRESS)
@@ -426,8 +452,8 @@ class MuSigMakerSetupPathTest {
                 Optional.empty(),
                 priceSpec,
                 0,
-                1,
-                new byte[32]);
+                MuSigTestTrades.SNAPSHOT.getHeight(),
+                MuSigTestTrades.SNAPSHOT.getHash());
         Identity makerIdentity = new Identity("maker-identity",
                 makerNetworkId,
                 new KeyBundle("maker-key-bundle",
@@ -442,6 +468,8 @@ class MuSigMakerSetupPathTest {
                 takerNetworkId,
                 makerNetworkId);
         trade.setProtocolVersion(MuSigProtocol.VERSION);
+        // Every trade fixes its burningman snapshot when the maker creates it (MuSigTradeService)
+        trade.setBurningmanSnapshot(MuSigTestTrades.SNAPSHOT);
         return trade;
     }
 

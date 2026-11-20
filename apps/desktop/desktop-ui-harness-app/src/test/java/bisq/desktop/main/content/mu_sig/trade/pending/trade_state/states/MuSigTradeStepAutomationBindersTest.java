@@ -1,0 +1,61 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+package bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states;
+
+import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
+import bisq.desktop.ServiceProvider;
+import bisq.desktop_ui_harness_app.DesktopAutomationBinderTestSupport;
+import bisq.trade.mu_sig.MuSigTrade;
+import org.junit.jupiter.api.Test;
+
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+
+// The views are built, not activated, so the trade is a mock: the states read its market only
+class MuSigTradeStepAutomationBindersTest extends DesktopAutomationBinderTestSupport {
+    @Test
+    void bindsTheDepositDeadline() {
+        MuSigState1bWaitForDepositTxConfirmation.View view = new MuSigState1bWaitForDepositTxConfirmation(
+                mock(ServiceProvider.class, RETURNS_DEEP_STUBS), trade(), mock(MuSigOpenTradeChannel.class))
+                .getController().getView();
+
+        assertNoId(view.depositDeadline());
+
+        new MuSigDepositWaitAutomationBinder().bind(view);
+
+        assertScope(view.getRoot(), "mu-sig-deposit-wait");
+        assertId(view.depositDeadline(), "deposit-deadline");
+    }
+
+    @Test
+    void bindsTheSwapDue() {
+        MuSigState3bSellerWaitForBuyerToCloseTrade.View view = new MuSigState3bSellerWaitForBuyerToCloseTrade(
+                mock(ServiceProvider.class, RETURNS_DEEP_STUBS), trade(), mock(MuSigOpenTradeChannel.class))
+                .getView();
+
+        assertNoId(view.swapDue());
+
+        new MuSigSellerCloseWaitAutomationBinder().bind(view);
+
+        assertScope(view.getRoot(), "mu-sig-seller-close-wait");
+        assertId(view.swapDue(), "swap-due");
+    }
+
+    private static MuSigTrade trade() {
+        return mock(MuSigTrade.class, RETURNS_DEEP_STUBS);
+    }
+}

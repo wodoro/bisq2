@@ -25,6 +25,7 @@ import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
+import bisq.common.data.ByteArray;
 import bisq.common.fsm.Event;
 import bisq.common.market.Market;
 import bisq.common.mu_sig.MusigdOutcome;
@@ -33,8 +34,11 @@ import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.common.util.StringUtils;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.identity.Identity;
+import bisq.musigd.protobuf.Outcome;
+import bisq.musigd.protobuf.Reason;
 import bisq.network.NetworkService;
 import bisq.network.SendMessageResult;
 import bisq.network.identity.NetworkId;
@@ -73,11 +77,13 @@ import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultRejectedEvent;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
+import bisq.trade.mu_sig.events.seller.SellersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
 import bisq.trade.mu_sig.handler.MuSigStepGuard;
 import bisq.trade.mu_sig.messages.grpc.CloseTradeResponse;
 import bisq.trade.mu_sig.messages.grpc.CustomCloseTradeResponse;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
+import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
@@ -90,10 +96,12 @@ import bisq.trade.protobuf.CloseTradeRequest;
 import bisq.trade.protobuf.CustomCloseTradeRequest;
 import bisq.trade.protobuf.CustomPayoutPsbtRequest;
 import bisq.trade.protobuf.DepositTxSignatureRequest;
+import bisq.trade.protobuf.GetTradeStatusRequest;
 import bisq.trade.protobuf.MusigGrpc;
 import bisq.trade.protobuf.PartialSignaturesRequest;
 import bisq.trade.protobuf.PublishDepositTxRequest;
 import bisq.trade.protobuf.SwapTxSignatureRequest;
+import bisq.trade.protobuf.TradeStatus;
 import bisq.trade.protobuf.TxConfirmationStatus;
 import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
@@ -103,6 +111,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
@@ -134,6 +143,7 @@ import static bisq.trade.mu_sig.protocol.MuSigTradeState.FAILED_AT_PEER;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT;
+import static bisq.trade.mu_sig.protocol.MuSigTradeState.SELLER_FORCE_CLOSED_TRADE;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_RECEIVED_ACCOUNT_PAYLOAD;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES;
@@ -1968,6 +1978,101 @@ class MuSigProtocolTest {
                         true,
                         SELLER_CONFIRMED_PAYMENT_RECEIPT,
                         MuSigSellerAsTakerProtocol::new));
+    }
+
+    // close-timeouts.md rule 11: musigd sent the seller's Swap Tx itself when it was due and closed the trade Forced.
+    // A late message G then gets ILLEGAL_STATE (musigd stores the share first, Forced and Cooperative do not follow
+    // each other). The message is dropped without an alert or a report, and the trade service checks the status, which
+    // moves the trade to the forced closure
+    @Test
+    void aLateMessageGAfterTheDaemonsForcedCloseIsDropped() throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(false, false), SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        MuSigProtocol protocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+        stubRefusedCloseTradeOfADaemonIn("TradeClosed:Forced");
+
+        protocol.handle(createCooperativeClosureMessage(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.getMyself().getMyCloseTradeResponse()).isEmpty();
+        verify(tradeService).requestTradeStatusCheck(trade);
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+    }
+
+    // The seller's keyless CloseTrade after a late G takes the stored share and gets ILLEGAL_STATE too. The daemon
+    // closed the trade Forced, so the forced closure is done; it stores no close response
+    @Test
+    void theSellersForcedCloseAfterTheDaemonsOwnIsDone() throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(false, true), SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        stubRefusedCloseTradeOfADaemonIn("TradeClosed:Forced");
+
+        protocol.handle(new SellersCloseTradeTimeoutEvent());
+
+        assertThat(trade.getTradeState()).isEqualTo(SELLER_FORCE_CLOSED_TRADE);
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        assertThat(trade.getMyself().getMyCloseTradeResponse()).isEmpty();
+    }
+
+    // ILLEGAL_STATE in any other daemon state is a refusal past the commit point, as before: the step is kept with the
+    // alert. Only the daemon's own forced close makes it done
+    @ParameterizedTest
+    @ValueSource(strings = {"SellerReadyToRelease", "TradeClosed:SellersRedirect", "TradeClosed:Cooperative"})
+    void anIllegalStateInAnotherDaemonStateStaysARefusal(String daemonState) throws UnresolvableProtobufException {
+        MuSigTrade sellerTrade = copyTradeWithState(createTrade(false, false), SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        MuSigProtocol sellerProtocol = new MuSigSellerAsMakerProtocol(serviceProvider, sellerTrade);
+        stubRefusedCloseTradeOfADaemonIn(daemonState);
+
+        sellerProtocol.handle(createCooperativeClosureMessage(sellerTrade));
+
+        assertThat(sellerTrade.getTradeState()).isEqualTo(SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        assertThat(sellerTrade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision)
+                .contains(MuSigStepDecision.ALERT);
+
+        MuSigTrade timedOutTrade = copyTradeWithState(createTrade(false, false), SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        MuSigProtocol timedOutProtocol = new MuSigSellerAsMakerProtocol(serviceProvider, timedOutTrade);
+
+        timedOutProtocol.handle(new SellersCloseTradeTimeoutEvent());
+
+        assertThat(timedOutTrade.getTradeState()).isEqualTo(SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        assertThat(timedOutTrade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision)
+                .contains(MuSigStepDecision.ALERT);
+        verify(tradeService, never()).requestTradeStatusCheck(any());
+    }
+
+    // A status call which fails must neither drop the message nor alert: the step runs again
+    @Test
+    void aFailedStatusCallAfterTheRefusalRetriesTheStep() throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(false, false), SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        MuSigProtocol protocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+        when(blockingStub.closeTrade(any(CloseTradeRequest.class))).thenThrow(MusigdTestFailures.failure(
+                Status.Code.FAILED_PRECONDITION, Reason.REASON_ILLEGAL_STATE, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+        when(blockingStub.getTradeStatus(any(GetTradeStatusRequest.class)))
+                .thenThrow(Status.UNAVAILABLE.asRuntimeException());
+
+        protocol.handle(createCooperativeClosureMessage(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        assertThat(trade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision)
+                .contains(MuSigStepDecision.RETRY);
+        assertThat(trade.getEventQueue()).hasSize(1);
+    }
+
+    private void stubRefusedCloseTradeOfADaemonIn(String daemonState) {
+        when(blockingStub.closeTrade(any(CloseTradeRequest.class))).thenThrow(MusigdTestFailures.failure(
+                Status.Code.FAILED_PRECONDITION, Reason.REASON_ILLEGAL_STATE, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+        when(blockingStub.getTradeStatus(any(GetTradeStatusRequest.class)))
+                .thenReturn(TradeStatus.newBuilder().setStatus("live").setState(daemonState).build());
+    }
+
+    private static CooperativeClosureMessage_G createCooperativeClosureMessage(MuSigTrade trade) {
+        return new CooperativeClosureMessage_G(StringUtils.createUid(),
+                trade.getId(),
+                trade.getProtocolVersion(),
+                trade.getPeer().getNetworkId(),
+                trade.getMyself().getNetworkId(),
+                new ByteArray(MuSigTestKeys.scalar(5)));
     }
 
     private CloseTradeResponse stubNormalTradeClosure() {

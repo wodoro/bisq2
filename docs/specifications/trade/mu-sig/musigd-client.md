@@ -9,8 +9,8 @@ it keeps them in step with musigd, and which fields it must carry between the tr
 ## Interface definitions
 
 1. bisq2 uses the musigd protos of one pinned bisq-musig commit. The pinned commit is
-   `bdea968ae535a5317aea870b0acde18a4e377879` (feat/musig-completion, with the fee rate negotiation of bisq-musig
-   WP-05b). Its daemon reports API 1.0 (`apiMajor` 1, `apiMinor` 0) and has every call this client uses. The check of
+   `13ed4114a3a4e0c823aa0676635bf040de41b958` (feat/musig-completion, with the forced closures, the Redirect reserve,
+   the Swap Tx sent when due and the deposit timeout of bisq-musig WP-06, WP-06b and WP-06c). Its daemon reports API 1.0 (`apiMajor` 1, `apiMinor` 0) and has every call this client uses. The check of
    rule 11 accepts any API 1.x and checks no minimum minor version. Unreleased bisq-musig branch builds from before the
    pinned commit can also report API 1.0 without `RestoreWallet`, `SubscribeWalletEvents`, `SubscribeTradeChainStatus`
    or `GetTradeStatus`; such a daemon answers those calls with `UNIMPLEMENTED`, and the wallet uses the fallbacks of
@@ -36,7 +36,12 @@ it keeps them in step with musigd, and which fields it must carry between the tr
    when a listed edit is missing, or when a listed edit occurs more than once.
 4. To move to a new musigd commit, a developer copies the upstream files, applies the listed edits, updates the commit
    and the hashes in the sync test, and adapts the bisq2 wrappers of every changed message in the same change. A new
-   upstream field that bisq2 does not carry yet is recorded in the change description. The sync test proves only
+   upstream field that bisq2 does not carry yet is recorded in the change description. The developer also compares
+   the trade state names in the comment of `TradeStatus.state` with the names that bisq2 reads
+   (`MuSigDaemonTradeStatus.WARNING_PATH_STATES`, `TradeClosed:Forced`, the prefix `TradeClosed`): a new state of
+   the Warning path that is not in the list takes the normal path without an alert. The names are in the proto
+   text, so a new name changes the upstream hash, and a move to that commit always passes through this step. The
+   sync test proves only
    that each copy equals the pinned upstream text; it cannot notice that upstream moved on, so moving to a new commit
    stays a manual step.
 5. A copy must also stay compatible with the protos of the last bisq2 release (see `docs/dev/backward-compatibility.md`).
@@ -157,6 +162,12 @@ it keeps them in step with musigd, and which fields it must carry between the tr
    stores the response or sends message G. The seller refuses a message G whose key share is not a musigd `Scalar`
    (32 bytes, not zero, below the group order) when it reads the message, before it calls `CloseTrade`; the same
    check applies to the key share of message F.
+25a. `CloseTrade` and `CustomCloseTrade` send their closing tx by the retry contract of RW-24 (the comments in the
+    pinned `rpc.proto`): with a chain engine musigd queues the tx and resubmits it at every block; without one it sends
+    the tx once per call, so after an error whose outcome is unknown the client must call again with the same
+    request. bisq2 meets it by the step rules: MAYBE_APPLIED is reconciled with `GetTradeStatus`, and a live trade,
+    closed ones included, runs the kept step again with the request built from stored data
+    (`step-failures.md` rules 11 and 12, `MuSigStepFailurePolicyTest`).
 26. bisq2 does not set `CloseTradeRequest.penaltyTxFeeRate` yet, so musigd uses its default fee rate for the Penalty Tx.
    The Penalty Tx rate is not part of the fee rate agreement of `fee-rate-agreement.md`.
 
@@ -190,6 +201,13 @@ it keeps them in step with musigd, and which fields it must carry between the tr
    (`step-failures.md` rules 21 to 25); only the mediation handlers still call it under the monitor. A deadline that
    expires without a detail is MAYBE_APPLIED for a step that changes state (rule 20). No handler waits or loops for a
    retry under the monitor.
+33. bisq2 reads `TradeStatus` (`GetTradeStatus`) into `MuSigDaemonTradeStatus`. Names are cut to 64 characters, and
+   a status name that bisq2 does not know is `UNKNOWN`. `depositDeadline` and `swapDueTip` are uint32 heights, which
+   protobuf hands to Java as a signed int, so bisq2 reads them as unsigned; 0 means none. `depositTimeout` is
+   `RECLAIMED` only for that exact value; every other value, an unknown one included, is pending
+   (`DepositTimeout.UNKNOWN`), as the proto asks. State names that bisq2 compares with are those of the pinned
+   `rpc.proto` (`MuSigDaemonTradeStatusTest`): `TradeClosed:Forced`, the closed prefix `TradeClosed`, and the states
+   of the Warning path (`step-failures.md` rule 13).
 
 ## Known limitations
 

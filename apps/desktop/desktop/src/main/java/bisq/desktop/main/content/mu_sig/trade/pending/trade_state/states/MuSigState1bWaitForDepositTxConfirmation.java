@@ -32,6 +32,7 @@ import bisq.desktop.components.controls.validator.BitcoinTransactionValidator;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingAnimation;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingState;
 import bisq.i18n.Res;
+import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigTrade;
 import com.google.common.annotations.VisibleForTesting;
@@ -47,7 +48,6 @@ import javafx.scene.control.Button;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import lombok.Getter;
-import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
@@ -100,6 +100,47 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         return Math.min(MAX_EXPLORER_RETRY_SECONDS, MIN_EXPLORER_RETRY_SECONDS << exponent);
     }
 
+    /**
+     * The deposit timeout of the daemon (ADR-0005 D7, deposit-confirmation.md rule 13): from the depositDeadline tip on
+     * it takes the trader's deposit funds back if the DepositTx is in no block at that tip (musigd timeouts.rs: a tip
+     * at or above the deadline with 0 confirmations), so block depositDeadline is the last one which still counts.
+     * While a reclaim is reported the line only names the deadline block: the headline and the info say what the
+     * reclaim means (see isReclaimReported); an unknown value is pending, so the deadline stays. The block numbers are
+     * given without grouping.
+     */
+    @VisibleForTesting
+    static Optional<String> depositDeadlineText(@Nullable MuSigDaemonTradeStatus daemonStatus,
+                                                @Nullable MuSigDepositTxStatus snapshot) {
+        if (daemonStatus == null || daemonStatus.depositDeadline() == 0
+                || (snapshot != null && snapshot.confirmations() > 0)) {
+            return Optional.empty();
+        }
+        String deadline = String.valueOf(daemonStatus.depositDeadline());
+        if (isReclaimReported(daemonStatus, snapshot)) {
+            return Optional.of(Res.get("muSig.trade.state.phase1b.depositDeadline.reclaim", deadline));
+        }
+        if (snapshot != null && snapshot.tipHeight() > 0 && snapshot.tipHeight() < daemonStatus.depositDeadline()) {
+            long blocksLeft = daemonStatus.depositDeadline() - snapshot.tipHeight();
+            return Optional.of(Res.get("muSig.trade.state.phase1b.depositDeadline.remaining", deadline,
+                    String.valueOf(blocksLeft), MuSigFormUtils.approximateTimeForBlocks(blocksLeft)));
+        }
+        return Optional.of(Res.get("muSig.trade.state.phase1b.depositDeadline", deadline));
+    }
+
+    /**
+     * Whether the daemon reports a spend of the deposit funds other than the DepositTx (RECLAIMING or RECLAIMED) while
+     * the DepositTx is in no block. The screen then says that the deposit may never be confirmed and that no payment
+     * is due, instead of the wait for the first confirmation, so that it does not contradict the alert
+     * (MuSigTradeAlert.DEPOSIT_TIMED_OUT). The block explorer lookup stays: it can show that the DepositTx got into a
+     * block first, which ends the timeout.
+     */
+    @VisibleForTesting
+    static boolean isReclaimReported(@Nullable MuSigDaemonTradeStatus daemonStatus,
+                                     @Nullable MuSigDepositTxStatus snapshot) {
+        return daemonStatus != null && daemonStatus.isDepositReclaimStarted()
+                && (snapshot == null || snapshot.confirmations() == 0);
+    }
+
     @VisibleForTesting
     static class Controller extends MuSigBaseState.Controller<Model, View> {
         private final static Map<String, Tx> CONFIRMED_TX_CACHE = new ConcurrentHashMap<>();
@@ -119,8 +160,9 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         @Nullable
         private CompletableFuture<Tx> requestFuture;
         @Nullable
-        private Pin depositTxIdPin, depositTxStatusPin, observationAvailablePin;
+        private Pin depositTxIdPin, depositTxStatusPin, observationAvailablePin, daemonTradeStatusPin;
         private int failedLookups;
+        private String waitingInfo = "";
 
         private Controller(ServiceProvider serviceProvider,
                            MuSigTrade trade,
@@ -146,16 +188,19 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
 
             MuSigTrade trade = model.getTrade();
             if (trade.isBuyer()) {
-                model.setInfo(Res.get("muSig.trade.state.phase1b.info.buyer", model.getNonBtcCurrencyCode()));
+                waitingInfo = Res.get("muSig.trade.state.phase1b.info.buyer", model.getNonBtcCurrencyCode());
             } else {
-                model.setInfo(trade.getOffer().getMarket().isBaseCurrencyBitcoin()
+                waitingInfo = trade.getOffer().getMarket().isBaseCurrencyBitcoin()
                         ? Res.get("muSig.trade.state.phase1b.info.fiat", model.getNonBtcCurrencyCode())
-                        : Res.get("muSig.trade.state.phase1b.info.crypto", model.getNonBtcCurrencyCode()));
+                        : Res.get("muSig.trade.state.phase1b.info.crypto", model.getNonBtcCurrencyCode());
             }
+            updateHeadlineAndInfo();
 
             failedLookups = 0;
             depositTxIdPin = trade.depositTxId().addObserver(txId -> UIThread.run(() -> onDepositTxId(txId)));
             depositTxStatusPin = trade.depositTxStatusObservable().addObserver(status ->
+                    UIThread.run(this::updateChainStatus));
+            daemonTradeStatusPin = trade.daemonTradeStatusObservable().addObserver(status ->
                     UIThread.run(this::updateChainStatus));
             observationAvailablePin = trade.depositTxObservationAvailableObservable().addObserver(available ->
                     UIThread.run(this::updateChainStatus));
@@ -167,9 +212,11 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             Optional.ofNullable(depositTxIdPin).ifPresent(Pin::unbind);
             Optional.ofNullable(depositTxStatusPin).ifPresent(Pin::unbind);
             Optional.ofNullable(observationAvailablePin).ifPresent(Pin::unbind);
+            Optional.ofNullable(daemonTradeStatusPin).ifPresent(Pin::unbind);
             depositTxIdPin = null;
             depositTxStatusPin = null;
             observationAvailablePin = null;
+            daemonTradeStatusPin = null;
             stopLookup();
             // A new activation sees the txid again and starts the lookup again (onDepositTxId skips a known txid)
             model.getTxId().set(null);
@@ -212,8 +259,20 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             requestTx();
         }
 
-        private void updateChainStatus() {
+        private void updateHeadlineAndInfo() {
             MuSigTrade trade = model.getTrade();
+            boolean reclaim = isReclaimReported(trade.daemonTradeStatusObservable().get(),
+                    trade.depositTxStatusObservable().get());
+            model.getHeadline().set(Res.get(reclaim ? "muSig.trade.state.phase1b.headline.reclaim"
+                    : "muSig.trade.state.phase1b.headline"));
+            model.getInfo().set(reclaim ? Res.get("muSig.trade.state.phase1b.info.reclaim") : waitingInfo);
+        }
+
+        private void updateChainStatus() {
+            updateHeadlineAndInfo();
+            MuSigTrade trade = model.getTrade();
+            model.getDepositDeadlineInfo().set(depositDeadlineText(trade.daemonTradeStatusObservable().get(),
+                    trade.depositTxStatusObservable().get()).orElse(null));
             if (!Boolean.TRUE.equals(trade.depositTxObservationAvailableObservable().get())) {
                 model.getChainStatusInfo().set(Res.get("muSig.trade.state.phase1b.chainStatus.unavailable"));
                 return;
@@ -292,12 +351,12 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             FAILED,
         }
 
-        @Setter
-        private String info;
-
+        private final StringProperty headline = new SimpleStringProperty();
+        private final StringProperty info = new SimpleStringProperty();
         private final StringProperty txId = new SimpleStringProperty();
         private final StringProperty confirmationInfo = new SimpleStringProperty();
         private final StringProperty chainStatusInfo = new SimpleStringProperty();
+        private final StringProperty depositDeadlineInfo = new SimpleStringProperty();
         private final ObjectProperty<ConfirmationState> confirmationState = new SimpleObjectProperty<>();
         private final BooleanProperty explorerLookupStarted = new SimpleBooleanProperty();
 
@@ -310,18 +369,19 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         private final MaterialTextField txId;
         private final Button explorerLookupButton;
         private final MuSigWaitingAnimation waitingAnimation;
-        private final WrappingText info, chainStatus;
+        private final WrappingText headline, info, chainStatus, depositDeadline;
         private Subscription confirmationStatePin, txIdPin;
 
         private View(Model model, Controller controller) {
             super(model, controller);
 
-            WrappingText headline = MuSigFormUtils.getHeadline(Res.get("muSig.trade.state.phase1b.headline"));
+            headline = MuSigFormUtils.getHeadline(Res.get("muSig.trade.state.phase1b.headline"));
             info = MuSigFormUtils.getInfo();
             waitingAnimation = new MuSigWaitingAnimation(MuSigWaitingState.BITCOIN_CONFIRMATION);
             HBox waitingInfo = createWaitingInfo(waitingAnimation, headline, info);
 
             chainStatus = MuSigFormUtils.getInfo();
+            depositDeadline = MuSigFormUtils.getInfo();
 
             txId = MuSigFormUtils.getTextField(Res.get("muSig.trade.state.phase1b.txId"), "", false);
             txId.setPromptText(Res.get("muSig.trade.state.phase1b.txId.prompt"));
@@ -334,15 +394,23 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             explorerLookupButton.getStyleClass().add("outlined-button");
 
             VBox.setMargin(txId, new Insets(10, 0, 5, 0));
-            root.getChildren().addAll(waitingInfo, chainStatus, txId, explorerLookupButton);
+            root.getChildren().addAll(waitingInfo, chainStatus, depositDeadline, txId, explorerLookupButton);
+        }
+
+        WrappingText depositDeadline() {
+            return depositDeadline;
         }
 
         @Override
         protected void onViewAttached() {
             super.onViewAttached();
 
-            info.setText(model.getInfo());
+            headline.textProperty().bind(model.getHeadline());
+            info.textProperty().bind(model.getInfo());
             chainStatus.textProperty().bind(model.getChainStatusInfo());
+            depositDeadline.textProperty().bind(model.getDepositDeadlineInfo());
+            depositDeadline.visibleProperty().bind(model.getDepositDeadlineInfo().isNotNull());
+            depositDeadline.managedProperty().bind(depositDeadline.visibleProperty());
             txId.helpProperty().bind(model.getConfirmationInfo());
             txIdPin = EasyBind.subscribe(model.getTxId(), value -> {
                 txId.setText(value);
@@ -378,7 +446,12 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         protected void onViewDetached() {
             super.onViewDetached();
 
+            headline.textProperty().unbind();
+            info.textProperty().unbind();
             chainStatus.textProperty().unbind();
+            depositDeadline.textProperty().unbind();
+            depositDeadline.visibleProperty().unbind();
+            depositDeadline.managedProperty().unbind();
             txId.helpProperty().unbind();
             txIdPin.unsubscribe();
             confirmationStatePin.unsubscribe();

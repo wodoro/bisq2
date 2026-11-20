@@ -481,8 +481,8 @@ class MuSigFeeRateAgreementPathTest {
     void theTakerPassesTheRatesOfMessageBToGetNonceSharesAndKeepsThem(Rates rates) throws Exception {
         MuSigTrade trade = createTakersTrade(MuSigTradeState.TAKER_INITIALIZED_TRADE);
         MuSigProtocol protocol = new MuSigBuyerAsTakerProtocol(serviceProvider, trade);
-        when(blockingStub.getNonceShares(any(NonceSharesRequest.class)))
-                .thenReturn(MuSigMakerSetupPathTest.nonceSharesMessage());
+        when(blockingStub.getNonceShares(any(NonceSharesRequest.class))).thenAnswer(invocation ->
+                MuSigMakerSetupPathTest.nonceSharesOfADaemonWhichRequiresTheBound(invocation.getArgument(0)));
         when(blockingStub.getPartialSignatures(any(PartialSignaturesRequest.class)))
                 .thenReturn(partialSignaturesMessage());
 
@@ -503,6 +503,9 @@ class MuSigFeeRateAgreementPathTest {
                 .isEqualTo(DelayedPayoutTxReceiverService.computeReceivers(MuSigTestTrades.SNAPSHOT.getReceivers(),
                         MuSigMakerSetupPathTest.nonceSharesMessage().getRedirectionAmountMsat(),
                         rates.preparedTxFeeRate()));
+        // ADR-0003 D4 (e): the list is never longer than the bound that sized the taker's Redirect reserve
+        assertThat(partialSignatures.getValue().getRedirectionReceiversCount())
+                .isLessThanOrEqualTo(nonceSharesRequest.getRedirectReceiverBound());
         verify(networkService).confidentialSend(any(SetupTradeMessage_C.class), any(), any());
     }
 

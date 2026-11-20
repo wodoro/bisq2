@@ -36,14 +36,16 @@ errors in `musigd-client.md` (rules 18 to 20).
    | Failure | Before the commit point | Marker written | Past the commit point |
    |---|---|---|---|
    | the step failed its checks (rule 6) | FAIL | DROP | DROP |
+   | the daemon's state made the step obsolete (rule 6a) | FAIL | DROP | DROP |
    | `NOT_APPLIED_PERMANENT` | FAIL | RECONCILE | ALERT |
    | `NOT_APPLIED_RETRYABLE` | RETRY | RETRY | RETRY |
    | `MAYBE_APPLIED` | RECONCILE | RECONCILE | RECONCILE |
    | reason `SETUP_ABORTED` | FAIL | FAIL | by its outcome |
+   | reason `DEPOSIT_TIMED_OUT` | by its outcome | RETRY | RETRY |
    | failed completed write before the call | RETRY | RETRY | RETRY |
    | any other local failure | FAIL | ALERT | ALERT |
 
-5. Before the commit point, a step that would be retried or reconciled fails instead once the trade is older than `SETUP_TTL` (24 h after the take offer date, ADR-0002 D2). The policy decides it when a step fails. The trade service also checks it before it runs a kept step of a setup again (at the retry timer and at a resume), so a step which does not fail again, for example one held by rule 16, ends its setup there instead of running. The taker chooses the take offer date, but the contract does not parse with a date more than two hours after the clock of the receiver (`Contract.verify`, `NetworkDataValidation.validateDate`). So a setup of the maker reaches `SETUP_TTL` at most 26 h after the maker received the request. A setup which ends so while its step waits for a fresh fee estimate (the reason `FEE_ESTIMATE_STALE`, at the failing call or in the kept daemon problem) fails with `FEE_RATE_NOT_AGREED`, an expected failure (`fee-rate-agreement.md` rule 9); any other ends with `UNKNOWN`.
+5. Before the commit point, a step that would be retried or reconciled fails instead once the trade is older than `SETUP_TTL` (24 h after the take offer date, ADR-0002 D2). The policy decides it when a step fails. The trade service also checks it before it runs a kept step of a setup again (at the retry timer and at a resume), so a step which does not fail again, for example one held by rule 16, ends its setup there instead of running. The taker chooses the take offer date, but the contract does not parse with a date more than two hours after the clock of the receiver (`Contract.verify`, `NetworkDataValidation.validateDate`). So a setup of the maker reaches `SETUP_TTL` at most 26 h after the maker received the request. A setup which ends so while its step waits for a fresh fee estimate (the reason `FEE_ESTIMATE_STALE`, at the failing call or in the kept daemon problem) fails with `FEE_RATE_NOT_AGREED`, an expected failure (`fee-rate-agreement.md` rule 9). A setup which ends so while its step waits for wallet funds (the reason `INSUFFICIENT_FUNDS`, at the failing call or in the kept daemon problem) fails with `INSUFFICIENT_FUNDS` (`trade.proto` 13), an expected failure: the user gets the failure popup and a text of its own (`muSig.trade.pending.failed.INSUFFICIENT_FUNDS`), not the error popup with the stack trace. The peer's report of it shows an attributed text ("Your peer reports ..."). Any other ends with `UNKNOWN`.
 6. A step fails its checks when the verification of a peer message (`verify` and the trade ID and sender checks) or
    the preconditions of a local event (`verifyIntegrity`) throw. The handler has then changed nothing and called no
    daemon; the MuSig handler bases mark it with `MuSigStepRefusedException`. Before the commit point such a step fails
@@ -53,6 +55,11 @@ errors in `musigd-client.md` (rules 18 to 20).
    other local failure, for example an unreadable daemon response after `SignDepositTx`, may follow a daemon call
    whose effect is unknown: from the marker on it raises the ALERT, with the reason `UNKNOWN` and the outcome
    `MAYBE_APPLIED` in the daemon problem.
+6a. A step is obsolete when the handler called musigd and the daemon's own state made the step unnecessary, so the
+    refusal changed nothing which the trade relies on. The only case is a message G after the daemon's own forced
+    close (`close-timeouts.md` rule 11), which the handler marks with `MuSigStepObsoleteException` only after
+    `GetTradeStatus` confirmed `TradeClosed:Forced`. It is not a refusal of rule 6, as the handler called the daemon,
+    but it is decided the same way: DROP from the marker on, with no daemon problem and no report.
 7. FAIL moves the trade to `FAILED` and reports the error to the peer (`peer-error-reports.md` rules 7 and 8).
 8. RETRY, RECONCILE and ALERT keep the state, put the event back into the event queue and fire no error event, so the
    peer gets no report (`Fsm.decideFailedEvent` returns KEEP). DROP keeps the state too, but discards the event. The trade records the daemon problem
@@ -63,8 +70,11 @@ errors in `musigd-client.md` (rules 18 to 20).
 ## Retry and reconciliation
 
 9. The trade service runs a kept step again outside of `Fsm.handle`, in a task of the trade executor. The delay is
-   1 s for the first attempt and doubles up to 60 s. An ALERT schedules no retry: the step runs again only when the
-   trade service resumes the open trades (rule 14).
+   1 s for the first attempt and doubles up to 60 s. A step kept for `DEPOSIT_TIMED_OUT` (rule 4,
+   `deposit-confirmation.md` rule 13) waits 10 min instead: its answer changes with a block at most, and `RECLAIMING`
+   can last until the reclaim is final, so a retry per minute would only repeat the refusal and its log line. A trade
+   which reaches a final state cancels its retry timer (`MuSigTradeService.onTradeStateChanged`). An ALERT schedules
+   no retry: the step runs again only when the trade service resumes the open trades (rule 14).
 10. While trading is halted or the version is below the minimum, the retry waits 60 s and checks again.
 11. RECONCILE asks the daemon for the trade status (`GetTradeStatus`, with the call deadline) before the step runs
     again. `MuSigStepFailurePolicy.decideAfterStatus` decides:
@@ -86,12 +96,28 @@ errors in `musigd-client.md` (rules 18 to 20).
     - Before the commit point: `aborted` fails the trade (the daemon ended the setup); any other answer, also
       `TRADE_NOT_FOUND`, lets it go on, and the next step decides by rule 4.
     - From the marker on: as rule 11 for a step that was not refused. A trade which the daemon does not know, cannot
-      load or reports as `aborted` past the commit point, and a trade reported as `degraded` or with an error state
-      such as `Reorged` or `StaleStore`, raises the alert. The alert is not persisted: it is the transient
-      `MuSigTrade.daemonStatusAlertObservable()` and a log line, and the next resume sets it again or clears it. The
-      trade keeps its state and goes on, as a degraded trade is not watched and cannot answer a Warning of the peer
-      without the user (RP-03, RP-07).
+      load or reports as `aborted` past the commit point, a trade reported as `degraded` or with an error state
+      such as `Reorged` or `StaleStore`, and a trade in a daemon state on the Warning path
+      (`MuSigDaemonTradeStatus.isOnTheWarningPath`: `BuyersWarning`, `SellersWarning`, and the closures
+      `TradeClosed:Penalty`, `:BuyersRedirect`, `:SellersRedirect`, `:BuyersClaim`, `:SellersClaim`) raises the alert.
+      The alert is not persisted: it is the transient `MuSigTrade.daemonStatusAlertObservable()` and a log line, and
+      the next resume sets it again or clears it. The trade keeps its state and goes on. The user must know of a
+      degraded trade because musigd still sends its stored txs and answers the peer's moves, but refuses every own
+      step which signs or releases a key share (rule 13a). The user must know of the Warning path because no bisq2
+      step posts or answers a Warning Tx and bisq2 has no state for it: musigd moves `BuyersWarning` and
+      `SellersWarning` on to `TradeClosed:Penalty` (a late key share) or to a Redirect or Claim closure by itself
+      (RP-03, RP-07). The closures which a bisq2 step makes (`TradeClosed:Cooperative`, `:Forced`, `:Custom`) raise
+      no alert: the kept step of the trade replays them.
     - If `GetTradeStatus` fails, the trade goes on without it.
+13a. musigd refuses each step of a degraded trade which signs or releases a key share with `TRADE_DEGRADED`
+    (FAILED_PRECONDITION, NOT_APPLIED_PERMANENT). At bisq-musig 13ed411 the gate is on ten handlers of
+    `rpc/src/server.rs`: `GetNonceShares`, `GetPartialSignatures`, `SignDepositTx`, `PublishDepositTx`, `SignSwapTx`,
+    `CloseTrade`, `PublishWarningTx`, `BumpFee`, `SignCustomPayoutTx` and `CustomCloseTrade`; a completed step is
+    answered from the store before the gate. The seller's `CloseTrade` without a key share (the forced close of `close-timeouts.md`) is
+    exempt, as it only queues the stored Swap Tx. A setup is never degraded, so the refusal reaches a committed trade:
+    from the marker on it is reconciled (rule 11) and raises the ALERT, past the commit point it raises the ALERT at
+    once. It never fails a committed trade. A degraded buyer that cannot close after message F is closed by musigd
+    from the seller's Swap Tx (`close-timeouts.md`).
 
 ## Daemon not ready (BI-24)
 
@@ -173,7 +199,21 @@ errors in `musigd-client.md` (rules 18 to 20).
     the most severe one first:
     - `STEP_REFUSED`: a daemon problem with the decision ALERT (rule 4 and 11). The user is asked to report the trade
       to the mediator.
-    - `DAEMON_STATUS`: the daemon's trade status at the last resume raised the alert (rule 13).
+    - `DEPOSIT_TIMED_OUT`: before `DEPOSIT_TX_CONFIRMED`, the daemon reports the deposit timeout `RECLAIMING` or
+      `RECLAIMED` (not an unknown value), or a kept `PublishDepositTx` was refused with `DEPOSIT_TIMED_OUT`
+      (`deposit-confirmation.md` rule 13). Shown at once, and above `DAEMON_STATUS`, as its "do not send any payment"
+      is the more urgent message.
+    - `DAEMON_STATUS`: the daemon's trade status at the last resume raised the alert (rule 13), or the status check of
+      a chain snapshot or a close timeout found the trade on the Warning path (`close-timeouts.md` rules 7, 8 and 10),
+      or the status check of a snapshot found `RECLAIMED` for a trade past `DEPOSIT_TX_CONFIRMED`
+      (`deposit-confirmation.md` rule 13).
+      The user is asked to report the trade to the mediator if the problem stays after a restart of the wallet. While
+      the daemon's last trade status is on the Warning path, the banner has a text of its own
+      (`muSig.trade.pending.alert.DAEMON_STATUS.warningPath`): a restart does not help there, so the user is asked to
+      keep Bisq running and online and to report the trade to the mediator now. The text also tells both roles not
+      to send or confirm a payment until the mediator has answered, as the payment screen below it stays usable. Every path that raises the alert from
+      a daemon status (the resume, the status check of a snapshot, the close timeouts) keeps that status on the trade. The text claims nothing about what
+      the daemon does on that path; its handling is WP-15's.
     - `DEPOSIT_REORGED`: the trade moved on after the confirmation, and the daemon's chain watch shows the DepositTx
       without a confirmation (`deposit-confirmation.md` rule 9). The buyer cannot confirm the payment meanwhile:
       `MuSigTradeService.paymentInitiated` throws `MuSigDepositTxNotConfirmedException` with its reason, and the view
@@ -183,6 +223,15 @@ errors in `musigd-client.md` (rules 18 to 20).
       (`deposit-confirmation.md` rule 12).
     - `CLOSE_DELAYED`: the buyer's close timeout passed and the daemon has not closed the trade from the seller's
       SwapTx (`MuSigTrade.closeTradeDelayedObservable()`); the trade service logs it as a warning at every check.
+    - `INSUFFICIENT_FUNDS`: before the commit point (`MuSigTrade.isCommitted`), a kept step (decision RETRY) whose
+      daemon problem has the reason `INSUFFICIENT_FUNDS`, at once. `GetNonceShares` answers it (NOT_APPLIED_RETRYABLE)
+      when the wallet cannot fund the deposit, its fee and, with a chain engine, the Redirect reserve (ADR-0003 D4
+      (e)). The setup waits for funds until `SETUP_TTL` (rule 5) and then fails with `INSUFFICIENT_FUNDS`. The text
+      names the setup expiry, which a committed trade does not have, so a committed step with that reason (a fee bump
+      child, which no bisq2 step calls yet) shows `STEP_DELAYED` after its time. The text names the reserve without
+      its amount: only the daemon's description holds the amount R, and bisq2 does not parse descriptions. The take
+      offer check (`MuSigTakerFunding`) does not count the reserve either; its warning says that the reserve comes on
+      top.
     - `FEE_ESTIMATE_STALE`: a kept step (decision RETRY) whose daemon problem has the reason `FEE_ESTIMATE_STALE`, at
       once: the daemon has no fresh fee estimate (`fee-rate-agreement.md` rule 9), for example at the taker's
       `InitTrade`.
@@ -191,7 +240,7 @@ errors in `musigd-client.md` (rules 18 to 20).
     - `STEP_DELAYED`: a kept step which is retried or reconciled has failed for 5 min or more (the first and the last
       date of the daemon problem), so a short outage of the daemon stays quiet.
     A final trade shows no alert. The view recomputes it when the daemon problem, the daemon status alert, the
-    deposit status, the overdue deposit confirmation, the close delay or the trade state changes.
+    daemon trade status of the last snapshot, the deposit status, the overdue deposit confirmation, the close delay or the trade state changes.
 
 ## Daemon calls (BI-22)
 

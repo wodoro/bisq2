@@ -38,6 +38,38 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DelayedPayoutTxReceiverServiceTest {
+    // ADR-0003 D4 (e), ADR-0007 D6: the bound is the candidate count, at most 229 and at least 1, as musigd refuses 0.
+    // A usable snapshot is never empty; an empty list still gives a bound that musigd takes, and computeReceivers then
+    // refuses to build a list
+    @Test
+    void theRedirectReceiverBoundIsTheCandidateCountWithinOneTo229() {
+        BurningmanReceiver receiver = BurningmanReceiver.create("bcrt1qwk6p86mzqmstcsg99qlu2mhsp3766u68jktv6k",
+                BitcoinNetwork.REGTEST, 0.5);
+        Map<Integer, Integer> boundByCandidates = ImmutableMap.of(0, 1, 1, 1, 5, 5, 228, 228, 229, 229, 230, 229,
+                1_000, 229);
+        boundByCandidates.forEach((candidates, bound) -> assertEquals(bound,
+                DelayedPayoutTxReceiverService.redirectReceiverBound(Collections.nCopies(candidates, receiver)),
+                candidates + " candidates"));
+        assertThrows(IllegalArgumentException.class,
+                () -> DelayedPayoutTxReceiverService.computeReceivers(List.of(), 256_115_000, 2_500));
+    }
+
+    // Above the cap, the bound which the trade sends in NonceSharesRequest and the list which it later sends in
+    // PartialSignaturesRequest meet at 229: an ample amount fills the list to the bound, never beyond it, which musigd
+    // would refuse with INVALID_RECEIVER_LIST after both halves were exchanged
+    @Test
+    void aSnapshotAboveTheCapGivesAListOfExactlyTheBound() {
+        List<BurningmanReceiver> candidates = Collections.nCopies(230, BurningmanReceiver.create(
+                "bcrt1qwk6p86mzqmstcsg99qlu2mhsp3766u68jktv6k", BitcoinNetwork.REGTEST, 1.0));
+        int bound = DelayedPayoutTxReceiverService.redirectReceiverBound(candidates);
+
+        List<ReceiverAddressAndAmount> receivers = DelayedPayoutTxReceiverService.computeReceivers(candidates,
+                20_000_000_000L, 2_500);
+
+        assertEquals(DelayedPayoutTxReceiverService.MAX_REDIRECT_RECEIVERS, bound);
+        assertEquals(bound, receivers.size());
+    }
+
     @Test
     void testComputeReceivers_noneFiltered() {
         // These are the same available msat amount, fee rate & absolute receiver amounts used in the test trades of

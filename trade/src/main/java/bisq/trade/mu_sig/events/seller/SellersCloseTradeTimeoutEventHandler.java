@@ -20,15 +20,26 @@ package bisq.trade.mu_sig.events.seller;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.handler.MuSigDaemonForcedClose;
 import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandler;
 import bisq.trade.mu_sig.messages.grpc.CloseTradeResponse;
 import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import bisq.trade.protobuf.CloseTradeRequest;
+import io.grpc.StatusRuntimeException;
+import lombok.extern.slf4j.Slf4j;
 
+import java.util.Optional;
+
+/**
+ * The seller's forced close with its Swap Tx (close-timeouts.md rule 7): a CloseTrade without a key share, which
+ * queues the stored Swap Tx. After the daemon's own forced close it answers with the stored Swap Tx, or, with the share
+ * of a late message G stored, with ILLEGAL_STATE; the closure is then done and stores no close response.
+ */
+@Slf4j
 public final class SellersCloseTradeTimeoutEventHandler extends MuSigTradeEventHandler<MuSigTrade, SellersCloseTradeTimeoutEvent>
         implements MuSigDaemonStep<SellersCloseTradeTimeoutEvent> {
-    private CloseTradeResponse myCloseTradeResponse;
+    private Optional<CloseTradeResponse> myCloseTradeResponse = Optional.empty();
 
     public SellersCloseTradeTimeoutEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {
         super(serviceProvider, model);
@@ -42,7 +53,14 @@ public final class SellersCloseTradeTimeoutEventHandler extends MuSigTradeEventH
             CloseTradeRequest closeTradeRequest = CloseTradeRequest.newBuilder()
                     .setTradeId(trade.getId())
                     .build();
-            myCloseTradeResponse = CloseTradeResponse.fromProto(blockingStub.closeTrade(closeTradeRequest));
+            myCloseTradeResponse = Optional.of(CloseTradeResponse.fromProto(blockingStub.closeTrade(closeTradeRequest)));
+        } catch (StatusRuntimeException e) {
+            if (!MuSigDaemonForcedClose.isRefusalAfterTheDaemonsForcedClose(blockingStub, trade.getId(), e)) {
+                throw e;
+            }
+            log.info("musigd closed trade {} Forced already and holds the buyer's key share of a late message G.",
+                    trade.getId());
+            myCloseTradeResponse = Optional.empty();
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
         }
@@ -50,7 +68,7 @@ public final class SellersCloseTradeTimeoutEventHandler extends MuSigTradeEventH
 
     @Override
     protected void commit() {
-        trade.getMyself().setMyCloseTradeResponse(myCloseTradeResponse);
+        myCloseTradeResponse.ifPresent(trade.getMyself()::setMyCloseTradeResponse);
     }
 
     @Override

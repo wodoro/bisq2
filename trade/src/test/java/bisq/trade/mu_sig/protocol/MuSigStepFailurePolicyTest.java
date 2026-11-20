@@ -17,6 +17,7 @@
 
 package bisq.trade.mu_sig.protocol;
 
+import bisq.common.mu_sig.MusigdReason;
 import bisq.musigd.protobuf.Outcome;
 import bisq.musigd.protobuf.Reason;
 import bisq.trade.mu_sig.MuSigCommitPosition;
@@ -25,8 +26,10 @@ import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTradePersistenceException;
 import bisq.trade.mu_sig.MuSigWalletNotSyncedException;
 import bisq.trade.mu_sig.MusigdTestFailures;
+import bisq.trade.mu_sig.handler.MuSigStepObsoleteException;
 import bisq.trade.mu_sig.handler.MuSigStepRefusedException;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -124,6 +127,16 @@ class MuSigStepFailurePolicyTest {
         assertThat(decide(PAST_COMMIT_POINT, refused)).isEqualTo(DROP);
     }
 
+    // step-failures.md rule 6a: a step which the daemon's own state made obsolete (a late message G after the daemon's
+    // forced close) called the daemon, so it is no refusal, but it is dropped like one
+    @Test
+    void anObsoleteStepIsDroppedFromTheMarkerOn() {
+        Exception obsolete = new MuSigProtocolException(new MuSigStepObsoleteException("closed Forced before G"));
+        assertThat(decide(BEFORE_COMMIT_POINT, obsolete)).isEqualTo(FAIL);
+        assertThat(decide(MARKER_WRITTEN, obsolete)).isEqualTo(DROP);
+        assertThat(decide(PAST_COMMIT_POINT, obsolete)).isEqualTo(DROP);
+    }
+
     // INV-0009-31: a failed completed write happens before the call, so the step can run again
     @Test
     void aFailedWriteBeforeTheCallIsRetried() {
@@ -207,6 +220,10 @@ class MuSigStepFailurePolicyTest {
         assertThat(MuSigStepFailurePolicy.retryDelay(1)).isEqualTo(Duration.ofSeconds(1));
         assertThat(MuSigStepFailurePolicy.retryDelay(2)).isEqualTo(Duration.ofSeconds(2));
         assertThat(MuSigStepFailurePolicy.retryDelay(6)).isEqualTo(Duration.ofSeconds(32));
+        assertThat(MuSigStepFailurePolicy.retryDelay(MusigdReason.STORE_LOCKED, 2)).isEqualTo(Duration.ofSeconds(2));
+        // A publish refused past the deposit deadline can change only with a block
+        assertThat(MuSigStepFailurePolicy.retryDelay(MusigdReason.DEPOSIT_TIMED_OUT, 1))
+                .isEqualTo(Duration.ofMinutes(10));
         assertThat(MuSigStepFailurePolicy.retryDelay(7)).isEqualTo(Duration.ofSeconds(60));
         assertThat(MuSigStepFailurePolicy.retryDelay(Integer.MAX_VALUE)).isEqualTo(Duration.ofSeconds(60));
         assertThat(MuSigStepFailurePolicy.retryDelay(0)).isEqualTo(Duration.ofSeconds(1));
@@ -221,7 +238,7 @@ class MuSigStepFailurePolicyTest {
     }
 
     private static MuSigDaemonTradeStatus status(MuSigDaemonTradeStatus.Status status) {
-        return new MuSigDaemonTradeStatus(status, "Init", Optional.empty(), 1);
+        return statusInState(status, "Init");
     }
 
     // step-failures.md rule 13: the resume of a trade without a kept step
@@ -254,7 +271,86 @@ class MuSigStepFailurePolicyTest {
         assertThat(MuSigStepFailurePolicy.decideOnResume(PAST_COMMIT_POINT, reorged)).isEqualTo(ALERT);
     }
 
+    // musigd 13ed411: the Warning states and the closures after a Warning Tx, which no bisq2 step makes, raise the
+    // alert at the resume; the closures that a bisq2 step can make, and its kept step then replays, do not
+    @Test
+    void theResumeRaisesTheAlertForADaemonStateOnTheWarningPath() {
+        for (String state : MuSigDaemonTradeStatus.WARNING_PATH_STATES) {
+            Optional<MuSigDaemonTradeStatus> status =
+                    Optional.of(statusInState(MuSigDaemonTradeStatus.Status.LIVE, state));
+            assertThat(MuSigStepFailurePolicy.decideOnResume(PAST_COMMIT_POINT, status)).as(state).isEqualTo(ALERT);
+            assertThat(MuSigStepFailurePolicy.decideOnResume(MARKER_WRITTEN, status)).as(state).isEqualTo(ALERT);
+        }
+        for (String state : new String[]{"Deposit", "SellerReadyToRelease", "TradeClosed:Cooperative",
+                "TradeClosed:Forced", "TradeClosed:Custom"}) {
+            assertThat(MuSigStepFailurePolicy.decideOnResume(PAST_COMMIT_POINT,
+                    Optional.of(statusInState(MuSigDaemonTradeStatus.Status.LIVE, state)))).as(state).isEqualTo(RETRY);
+        }
+    }
+
+    // TRADE_DEGRADED (FAILED_PRECONDITION, permanent) answers every step of a degraded trade which signs or releases a
+    // key share: GetNonceShares, GetPartialSignatures, SignDepositTx, PublishDepositTx, SignSwapTx, CloseTrade (but the
+    // seller's keyless forced close), PublishWarningTx, BumpFee, SignCustomPayoutTx and CustomCloseTrade. Only a live
+    // trade is degraded, so the step keeps its state and the user is alerted; it never fails a committed trade
+    @Test
+    void aStepOfADegradedTradeIsAlertedAndNeverFailsACommittedTrade() {
+        StatusRuntimeException degraded = MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                Reason.REASON_TRADE_DEGRADED, Outcome.OUTCOME_NOT_APPLIED_PERMANENT);
+        Optional<MuSigDaemonTradeStatus> degradedStatus =
+                Optional.of(status(MuSigDaemonTradeStatus.Status.DEGRADED, null));
+
+        assertThat(decide(PAST_COMMIT_POINT, degraded)).isEqualTo(ALERT);
+        assertThat(decide(MARKER_WRITTEN, degraded)).isEqualTo(RECONCILE);
+        assertThat(MuSigStepFailurePolicy.decideAfterStatus(MARKER_WRITTEN, degradedStatus, true)).isEqualTo(ALERT);
+        assertThat(MuSigStepFailurePolicy.decideAfterStatus(PAST_COMMIT_POINT, degradedStatus, true)).isEqualTo(ALERT);
+        // A setup is never degraded; a daemon which answered so anyway refused the step for good
+        assertThat(decide(BEFORE_COMMIT_POINT, degraded)).isEqualTo(FAIL);
+    }
+
+    // DEPOSIT_TIMED_OUT (FAILED_PRECONDITION, permanent): PublishDepositTx from the deposit deadline on, with the
+    // DepositTx in no block. It never fails the trade by itself, only the trade status RECLAIMED does. The step is
+    // kept and runs again, so that the DepositTx goes out if it confirms first (deposit-confirmation.md rule 13)
+    @Test
+    void aPublishPastTheDepositDeadlineIsRetriedAndNeverFailsTheTrade() {
+        StatusRuntimeException timedOut = MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                Reason.REASON_DEPOSIT_TIMED_OUT, Outcome.OUTCOME_NOT_APPLIED_PERMANENT);
+
+        assertThat(decide(PAST_COMMIT_POINT, timedOut)).isEqualTo(RETRY);
+        assertThat(decide(MARKER_WRITTEN, timedOut)).isEqualTo(RETRY);
+        assertThat(MuSigStepFailurePolicy.decide(MARKER_WRITTEN, timedOut, true)).isEqualTo(RETRY);
+    }
+
+    // GetNonceShares answers INSUFFICIENT_FUNDS (retryable) when the wallet cannot fund the deposit, its fee and the
+    // Redirect reserve (ADR-0003 D4 (e)): the setup waits for funds until it expires, then it fails
+    @Test
+    void aSetupWhichTheWalletCannotFundWaitsUntilItExpires() {
+        StatusRuntimeException noFunds = MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                Reason.REASON_INSUFFICIENT_FUNDS, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE);
+
+        assertThat(decide(BEFORE_COMMIT_POINT, noFunds)).isEqualTo(RETRY);
+        assertThat(MuSigStepFailurePolicy.decide(BEFORE_COMMIT_POINT, noFunds, true)).isEqualTo(FAIL);
+    }
+
+    // RW-24 (musigd-client.md rule 25a): without a chain engine CloseTrade and CustomCloseTrade send their tx once per
+    // call, so a close in doubt must be called again with the same request, also when the daemon already reports the
+    // trade as closed
+    @Test
+    void aCloseInDoubtIsCalledAgainAlsoWhenTheDaemonReportsTheTradeClosed() {
+        assertThat(decide(PAST_COMMIT_POINT, MusigdTestFailures.maybeApplied())).isEqualTo(RECONCILE);
+        for (String closed : new String[]{"TradeClosed:Cooperative", "TradeClosed:Forced", "TradeClosed:Custom"}) {
+            assertThat(MuSigStepFailurePolicy.decideAfterStatus(PAST_COMMIT_POINT,
+                    Optional.of(statusInState(MuSigDaemonTradeStatus.Status.LIVE, closed)), false))
+                    .as(closed).isEqualTo(RETRY);
+        }
+    }
+
+    private static MuSigDaemonTradeStatus statusInState(MuSigDaemonTradeStatus.Status status, String state) {
+        return new MuSigDaemonTradeStatus(status, state, Optional.empty(), 1, 0,
+                MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
+    }
+
     private static MuSigDaemonTradeStatus status(MuSigDaemonTradeStatus.Status status, String errorState) {
-        return new MuSigDaemonTradeStatus(status, "Deposit", Optional.ofNullable(errorState), 1);
+        return new MuSigDaemonTradeStatus(status, "Deposit", Optional.ofNullable(errorState), 1, 0,
+                MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
     }
 }

@@ -52,6 +52,8 @@ import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.mu_sig.MuSigMediationRequest;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
+import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeAlert;
 import bisq.trade.mu_sig.MuSigTradeService;
@@ -64,12 +66,17 @@ import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
 import javax.annotation.Nullable;
+import java.util.EnumSet;
 import java.util.Optional;
+import java.util.Set;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
 @Slf4j
 public class MuSigTradeStateController implements Controller {
+    private static final Set<TradeProtocolFailure> FAILURES_WITH_OWN_TEXT = EnumSet.of(
+            TradeProtocolFailure.DEPOSIT_TIMED_OUT, TradeProtocolFailure.INSUFFICIENT_FUNDS);
+
     @Getter
     private final MuSigTradeStateView view;
     private final MuSigTradeStateModel model;
@@ -81,16 +88,18 @@ public class MuSigTradeStateController implements Controller {
     private final MuSigService muSigService;
     private final DontShowAgainService dontShowAgainService;
     private final Optional<ResendMessageService> resendMessageService;
+
     private Pin tradeStatePin, errorMessagePin, peersErrorMessagePin, disputeStatePin,
             requestMediationDeliveryStatusPin, requestArbitrationDeliveryStatusPin,
             messageDeliveryStatusByMessageIdPin, myMediationResultRejectedPin, peerMediationResultRejectedPin,
-            daemonProblemPin, daemonStatusAlertPin, depositTxStatusPin, closeTradeDelayedPin, walletSyncingPin,
-            depositTxConfirmationOverduePin;
+            daemonProblemPin, daemonStatusAlertPin, daemonTradeStatusPin, depositTxStatusPin, closeTradeDelayedPin,
+            walletSyncingPin, depositTxConfirmationOverduePin;
     private Subscription channelPin;
     private long tradeSelectionVersion;
     private final Optional<WalletService> walletService;
     // Read and written on the UI thread
     private Optional<MuSigTradeAlert> tradeAlert = Optional.empty();
+    private boolean tradeOnTheWarningPath;
     private boolean walletSyncing;
 
     public MuSigTradeStateController(ServiceProvider serviceProvider) {
@@ -167,6 +176,8 @@ public class MuSigTradeStateController implements Controller {
                     updateTradeAlert(trade, selectionVersion));
             daemonStatusAlertPin = trade.daemonStatusAlertObservable().addObserver(alert ->
                     updateTradeAlert(trade, selectionVersion));
+            daemonTradeStatusPin = trade.daemonTradeStatusObservable().addObserver(status ->
+                    updateTradeAlert(trade, selectionVersion));
             depositTxStatusPin = trade.depositTxStatusObservable().addObserver(status ->
                     updateTradeAlert(trade, selectionVersion));
             closeTradeDelayedPin = trade.closeTradeDelayedObservable().addObserver(delayed ->
@@ -181,7 +192,7 @@ public class MuSigTradeStateController implements Controller {
                         return;
                     }
                     model.getTradeState().set(state);
-                    applyTradeAlert(MuSigTradeAlert.find(trade));
+                    applyTradeAlert(MuSigTradeAlert.find(trade), isOnTheWarningPath(trade));
                     if (myCustomPayoutSigned) {
                         model.getMyMediationResultDecisionMade().set(true);
                     }
@@ -223,12 +234,9 @@ public class MuSigTradeStateController implements Controller {
                                                 .dontShowAgainId(key)
                                                 .show();
                                     } else {
-                                        new Popup().headline(Res.get("muSig.trade.pending.failure.popup.headline"))
-                                                .failure(Res.get("muSig.trade.pending.failure.popup.message.header"),
-                                                        errorMessage,
-                                                        Res.get("muSig.trade.pending.failure.popup.message.footer"))
-                                                .dontShowAgainId(key)
-                                                .show();
+                                        showFailurePopup(Res.get("muSig.trade.pending.failure.popup.headline"),
+                                                findFailureText(trade.getTradeProtocolFailure(), false), errorMessage,
+                                                key);
                                     }
                                 });
                             }
@@ -248,9 +256,11 @@ public class MuSigTradeStateController implements Controller {
                                                 .dontShowAgainId(key)
                                                 .show();
                                     } else {
+                                        // The peer's report is unverified and can reach a trade past the commit point,
+                                        // so the hint to request mediation stays, also for a failure with its own text
                                         new Popup().headline(Res.get("muSig.trade.pending.failure.popup.headline.atPeer"))
                                                 .failure(Res.get("muSig.trade.pending.failure.popup.message.header"),
-                                                        peersErrorMessage,
+                                                        findFailureText(trade.getPeersTradeProtocolFailure(), true).orElse(peersErrorMessage),
                                                         Res.get("muSig.trade.pending.failure.popup.message.footer"))
                                                 .dontShowAgainId(key)
                                                 .show();
@@ -569,15 +579,16 @@ public class MuSigTradeStateController implements Controller {
                 model.getPhaseAndInfoVisible().set(false);
                 model.getError().set(true);
                 model.getShowReportToMediatorButton().set(false);
-                model.getErrorMessage().set(Res.get("muSig.trade.pending.failed.errorMessage",
-                        model.getTrade().get().getErrorMessage()));
+                model.getErrorMessage().set(findFailureText(trade.getTradeProtocolFailure(), false)
+                        .orElseGet(() -> Res.get("muSig.trade.pending.failed.errorMessage", trade.getErrorMessage())));
             }
             case FAILED_AT_PEER -> {
                 model.getPhaseAndInfoVisible().set(false);
                 model.getShowReportToMediatorButton().set(false);
                 model.getError().set(true);
-                model.getErrorMessage().set(Res.get("muSig.trade.pending.failedAtPeer.errorMessage",
-                        model.getTrade().get().getPeersErrorMessage()));
+                model.getErrorMessage().set(findFailureText(trade.getPeersTradeProtocolFailure(), true)
+                        .orElseGet(() -> Res.get("muSig.trade.pending.failedAtPeer.errorMessage",
+                                trade.getPeersErrorMessage())));
             }
 
             default -> log.error("State {} not handled", state.name());
@@ -587,26 +598,69 @@ public class MuSigTradeStateController implements Controller {
     // Called on the thread which changed the trade
     private void updateTradeAlert(MuSigTrade trade, long selectionVersion) {
         Optional<MuSigTradeAlert> alert = MuSigTradeAlert.find(trade);
+        boolean onTheWarningPath = isOnTheWarningPath(trade);
         UIThread.run(() -> {
             if (isSelectedTrade(trade, selectionVersion)) {
-                applyTradeAlert(alert);
+                applyTradeAlert(alert, onTheWarningPath);
             }
         });
     }
 
-    private void applyTradeAlert(Optional<MuSigTradeAlert> alert) {
+    private static boolean isOnTheWarningPath(MuSigTrade trade) {
+        return Optional.ofNullable(trade.daemonTradeStatusObservable().get())
+                .filter(MuSigDaemonTradeStatus::isOnTheWarningPath)
+                .isPresent();
+    }
+
+    private void applyTradeAlert(Optional<MuSigTradeAlert> alert, boolean onTheWarningPath) {
         tradeAlert = alert;
+        tradeOnTheWarningPath = onTheWarningPath;
         updateAlertBanner();
+    }
+
+    // An own failure with a text of its own is a known situation which the text explains, not an error: the popup shows
+    // the text without the error frame and without the hint to request mediation. Other expected failures keep both
+    private static void showFailurePopup(String headline,
+                                         Optional<String> ownText,
+                                         String errorMessage,
+                                         String dontShowAgainId) {
+        Popup popup = new Popup().headline(headline);
+        ownText.map(popup::warning)
+                .orElseGet(() -> popup.failure(Res.get("muSig.trade.pending.failure.popup.message.header"),
+                        errorMessage,
+                        Res.get("muSig.trade.pending.failure.popup.message.footer")))
+                .dontShowAgainId(dontShowAgainId)
+                .show();
+    }
+
+    // The text of a failure which the user should understand without the technical message: the trade service writes
+    // the message of a reclaimed deposit (deposit-confirmation.md rule 13) and of an unfunded setup (step-failures.md
+    // rule 5) in English for the log
+    @VisibleForTesting
+    static Optional<String> findFailureText(@Nullable TradeProtocolFailure failure, boolean atPeer) {
+        if (failure == null || !FAILURES_WITH_OWN_TEXT.contains(failure)) {
+            return Optional.empty();
+        }
+        return Optional.of(Res.get((atPeer ? "muSig.trade.pending.failedAtPeer." : "muSig.trade.pending.failed.")
+                + failure.name()));
     }
 
     static String alertTextKey(MuSigTradeAlert alert) {
         return "muSig.trade.pending.alert." + alert.name();
     }
 
+    // The Warning path has next steps of its own, which the general daemon status text (a problem after a restart)
+    // does not give
+    @VisibleForTesting
+    static String alertTextKey(MuSigTradeAlert alert, boolean onTheWarningPath) {
+        return alertTextKey(alert) + (alert == MuSigTradeAlert.DAEMON_STATUS && onTheWarningPath ? ".warningPath" : "");
+    }
+
     private void updateAlertBanner() {
         MuSigTrade trade = model.getTrade().get();
         boolean tradeOpen = trade != null && trade.getTradeState() != null && !trade.getTradeState().isFinalState();
-        Optional<String> text = alertBannerTextKey(tradeAlert, tradeOpen, walletSyncing).map(Res::get);
+        Optional<String> text = alertBannerTextKey(tradeAlert, tradeOnTheWarningPath, tradeOpen, walletSyncing)
+                .map(Res::get);
         model.getShowTradeAlert().set(text.isPresent());
         model.getTradeAlertText().set(text.orElse(null));
     }
@@ -616,7 +670,15 @@ public class MuSigTradeStateController implements Controller {
     static Optional<String> alertBannerTextKey(Optional<MuSigTradeAlert> tradeAlert,
                                                boolean tradeOpen,
                                                boolean walletSyncing) {
-        return tradeAlert.map(MuSigTradeStateController::alertTextKey)
+        return alertBannerTextKey(tradeAlert, false, tradeOpen, walletSyncing);
+    }
+
+    @VisibleForTesting
+    static Optional<String> alertBannerTextKey(Optional<MuSigTradeAlert> tradeAlert,
+                                               boolean onTheWarningPath,
+                                               boolean tradeOpen,
+                                               boolean walletSyncing) {
+        return tradeAlert.map(alert -> alertTextKey(alert, onTheWarningPath))
                 .or(() -> tradeOpen && walletSyncing
                         ? Optional.of("muSig.trade.pending.walletSyncing")
                         : Optional.empty());
@@ -626,6 +688,7 @@ public class MuSigTradeStateController implements Controller {
         // Ignore queued observer callbacks from a previous selection.
         tradeSelectionVersion++;
         tradeAlert = Optional.empty();
+        tradeOnTheWarningPath = false;
         if (daemonProblemPin != null) {
             daemonProblemPin.unbind();
             daemonProblemPin = null;
@@ -633,6 +696,10 @@ public class MuSigTradeStateController implements Controller {
         if (daemonStatusAlertPin != null) {
             daemonStatusAlertPin.unbind();
             daemonStatusAlertPin = null;
+        }
+        if (daemonTradeStatusPin != null) {
+            daemonTradeStatusPin.unbind();
+            daemonTradeStatusPin = null;
         }
         if (depositTxStatusPin != null) {
             depositTxStatusPin.unbind();

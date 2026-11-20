@@ -20,7 +20,6 @@ package bisq.trade.mu_sig.events;
 import bisq.common.fsm.FsmErrorEvent;
 import bisq.common.fsm.FsmException;
 import bisq.common.mu_sig.MusigdException;
-import bisq.common.mu_sig.MusigdReason;
 import bisq.common.util.ExceptionUtil;
 import bisq.trade.ServiceProvider;
 import bisq.trade.exceptions.TradeProtocolException;
@@ -58,15 +57,19 @@ public final class MuSigFsmErrorEventHandler extends MuSigTradeEventHandlerAsMes
     }
 
     // A refused step wraps the TradeProtocolException of its check (MuSigStepRefusedException). A stale fee estimate
-    // fails a setup only at its expiry (ADR-0003 D1): the traders could not agree the fee rates in time
+    // and missing wallet funds are retryable, so they fail a setup only at its expiry (ADR-0002 D2): the traders could
+    // not agree the fee rates in time (ADR-0003 D1), or the wallet could not fund the trade in time
     static TradeProtocolFailure toTradeProtocolFailure(Throwable throwable) {
         return Throwables.getCausalChain(throwable).stream()
                 .filter(TradeProtocolException.class::isInstance)
                 .map(cause -> ((TradeProtocolException) cause).getTradeProtocolFailure())
                 .findFirst()
                 .orElseGet(() -> MuSigStepFailurePolicy.findMusigdException(throwable)
-                        .filter(error -> error.getReason() == MusigdReason.FEE_ESTIMATE_STALE)
-                        .map(error -> TradeProtocolFailure.FEE_RATE_NOT_AGREED)
+                        .map(error -> switch (error.getReason()) {
+                            case FEE_ESTIMATE_STALE -> TradeProtocolFailure.FEE_RATE_NOT_AGREED;
+                            case INSUFFICIENT_FUNDS -> TradeProtocolFailure.INSUFFICIENT_FUNDS;
+                            default -> TradeProtocolFailure.UNKNOWN;
+                        })
                         .orElse(TradeProtocolFailure.UNKNOWN));
     }
 

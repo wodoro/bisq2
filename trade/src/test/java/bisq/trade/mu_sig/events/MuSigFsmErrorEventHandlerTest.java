@@ -154,10 +154,16 @@ class MuSigFsmErrorEventHandlerTest {
                 .setOutcome(Outcome.OUTCOME_NOT_APPLIED_RETRYABLE).build();
         ErrorDetail notOpen = ErrorDetail.newBuilder().setReason(Reason.REASON_WALLET_NOT_OPEN)
                 .setOutcome(Outcome.OUTCOME_NOT_APPLIED_RETRYABLE).build();
+        ErrorDetail unfunded = ErrorDetail.newBuilder().setReason(Reason.REASON_INSUFFICIENT_FUNDS)
+                .setOutcome(Outcome.OUTCOME_NOT_APPLIED_RETRYABLE).build();
 
         assertThat(MuSigFsmErrorEventHandler.toTradeProtocolFailure(new FsmException(
                 daemonFailure(Status.Code.FAILED_PRECONDITION, "no fresh fee estimate", stale), null)))
                 .isEqualTo(TradeProtocolFailure.FEE_RATE_NOT_AGREED);
+        // step-failures.md rule 5: the wallet could not fund the setup before it expired, also an expected failure
+        assertThat(MuSigFsmErrorEventHandler.toTradeProtocolFailure(new FsmException(
+                daemonFailure(Status.Code.FAILED_PRECONDITION, "more is needed", unfunded), null)))
+                .isEqualTo(TradeProtocolFailure.INSUFFICIENT_FUNDS);
         assertThat(MuSigFsmErrorEventHandler.toTradeProtocolFailure(new FsmException(
                 daemonFailure(Status.Code.FAILED_PRECONDITION, "wallet not open", notOpen), null)))
                 .isEqualTo(TradeProtocolFailure.UNKNOWN);

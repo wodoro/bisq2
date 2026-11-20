@@ -25,6 +25,7 @@ import bisq.contract.TradeId;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.offer.Direction;
 import bisq.trade.TradeRole;
+import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.user.profile.UserProfile;
 import lombok.AccessLevel;
@@ -80,12 +81,15 @@ public final class MuSigClosedTrade implements PersistableProto {
     /**
      * A failed trade with the write-ahead marker may have a DepositTx on chain which no payout spent. A completed
      * trade's DepositTx is spent by its payout, and before the marker no DepositTx was signed. The close of such a
-     * trade keeps the full trade, which the confirmation of the close tells the user.
+     * trade keeps the full trade, which the confirmation of the close tells the user. A trade which failed because
+     * the own daemon reclaimed the deposit inputs has no DepositTx on chain; the peer's report of it is not trusted.
      */
     public static boolean isDisputeEvidence(MuSigTrade trade) {
         MuSigTradeState state = trade.getTradeState();
         boolean failed = state == MuSigTradeState.FAILED || state == MuSigTradeState.FAILED_AT_PEER;
-        return failed && trade.isCommitted();
+        boolean depositReclaimed = state == MuSigTradeState.FAILED
+                && trade.getTradeProtocolFailure() == TradeProtocolFailure.DEPOSIT_TIMED_OUT;
+        return failed && trade.isCommitted() && !depositReclaimed;
     }
 
     private MuSigClosedTrade(String tradeId,

@@ -124,6 +124,10 @@ enum Reason {
   REASON_ILLEGAL_STATE = 11;
   REASON_CONFLICTING_REPLAY = 12;
   REASON_SETUP_ABORTED = 13;
+  // The trade loaded degraded (GetTradeStatus) and is watch-only: a call that signs, releases a
+  // key share or decides to post the Warning Tx is refused; the seller's keyless forced close,
+  // which queues the stored Swap Tx, is served. A retried call is answered from the step store
+  // only within the run that completed it, which a trade degraded at load never has.
   REASON_TRADE_DEGRADED = 14;
   // A fault (a panic) left the trade in an unknown state: every later call on the trade gets this
   // until a restart, which loses the in-memory trade (ADR-0004). Other trades go on.
@@ -165,4 +169,9 @@ enum Reason {
   // floor. The same request can succeed once the fee market falls: PublishWarningTx, whose target
   // follows the market. BumpFee, whose target is the client's, answers INVALID_REQUEST instead.
   REASON_FEES_TOO_HIGH = 43;
+  // 44 and 45 are taken by WP-06b.
+  // FAILED_PRECONDITION, permanent: PublishDepositTx from the deposit deadline on
+  // (TradeStatus.depositDeadline) with the Deposit Tx in no block, when the daemon reclaims this
+  // trader's deposit inputs instead.
+  REASON_DEPOSIT_TIMED_OUT = 46;
 }

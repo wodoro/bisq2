@@ -1163,6 +1163,8 @@ public class DtoMappings {
                 case PROTOCOL_VERSION_MISMATCH -> TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH;
                 case SETUP_ALREADY_PENDING -> TradeProtocolFailure.SETUP_ALREADY_PENDING;
                 case FEE_RATE_NOT_AGREED -> TradeProtocolFailure.FEE_RATE_NOT_AGREED;
+                case DEPOSIT_TIMED_OUT -> TradeProtocolFailure.DEPOSIT_TIMED_OUT;
+                case INSUFFICIENT_FUNDS -> TradeProtocolFailure.INSUFFICIENT_FUNDS;
             };
         }
 
@@ -1182,6 +1184,8 @@ public class DtoMappings {
                 case PROTOCOL_VERSION_MISMATCH -> TradeProtocolFailureDto.PROTOCOL_VERSION_MISMATCH;
                 case SETUP_ALREADY_PENDING -> TradeProtocolFailureDto.SETUP_ALREADY_PENDING;
                 case FEE_RATE_NOT_AGREED -> TradeProtocolFailureDto.FEE_RATE_NOT_AGREED;
+                case DEPOSIT_TIMED_OUT -> TradeProtocolFailureDto.DEPOSIT_TIMED_OUT;
+                case INSUFFICIENT_FUNDS -> TradeProtocolFailureDto.INSUFFICIENT_FUNDS;
             };
         }
     }

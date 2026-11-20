@@ -25,6 +25,7 @@ import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTradePersistenceException;
 import bisq.trade.mu_sig.MuSigWalletNotSyncedException;
+import bisq.trade.mu_sig.handler.MuSigStepObsoleteException;
 import bisq.trade.mu_sig.handler.MuSigStepRefusedException;
 import bisq.wallet.musigd.MusigdErrors;
 import com.google.common.base.Throwables;
@@ -47,6 +48,10 @@ public final class MuSigStepFailurePolicy {
     // ADR-0009 R3: the retry timer backs off from 1 s to 60 s
     static final Duration MIN_RETRY_DELAY = Duration.ofSeconds(1);
     static final Duration MAX_RETRY_DELAY = Duration.ofSeconds(60);
+    // A PublishDepositTx refused past the deposit deadline (DEPOSIT_TIMED_OUT) can go through only once the DepositTx
+    // is in a block, and RECLAIMING can last until the reclaim is final (days with a low fee). Its answer changes with
+    // a block at most, so one call per block interval is enough instead of one per minute
+    static final Duration DEPOSIT_TIMED_OUT_RETRY_DELAY = Duration.ofMinutes(10);
     // The handler does not know which call failed
     static final String UNKNOWN_RPC = "A musigd call";
 
@@ -58,6 +63,10 @@ public final class MuSigStepFailurePolicy {
         if (isRefusedStep(failure)) {
             // The refused message or event changed nothing. Past the commit point the peer can publish the DepositTx,
             // so a refusal must not end the trade (ADR-0009 R2); the peer can still send a valid message
+            return committed ? MuSigStepDecision.DROP : MuSigStepDecision.FAIL;
+        }
+        if (isObsoleteStep(failure)) {
+            // The daemon's own state made the step obsolete (step-failures.md rule 6a), so it is dropped like a refusal
             return committed ? MuSigStepDecision.DROP : MuSigStepDecision.FAIL;
         }
         if (isLocalWriteFailure(failure) || isHeldForWalletSync(failure)) {
@@ -73,6 +82,11 @@ public final class MuSigStepFailurePolicy {
             return committed ? MuSigStepDecision.ALERT : MuSigStepDecision.FAIL;
         }
         MusigdException error = daemonError.get();
+        if (error.getReason() == MusigdReason.DEPOSIT_TIMED_OUT && committed) {
+            // PublishDepositTx past the deposit deadline with the DepositTx in no block. Only the trade status
+            // RECLAIMED ends the trade; until then the step runs again, so that a DepositTx which confirms first goes on
+            return MuSigStepDecision.RETRY;
+        }
         if (error.getReason() == MusigdReason.SETUP_ABORTED && position != MuSigCommitPosition.PAST_COMMIT_POINT) {
             // The daemon ended the setup before its SignDepositTx was committed, so no own deposit signature exists
             return MuSigStepDecision.FAIL;
@@ -116,10 +130,12 @@ public final class MuSigStepFailurePolicy {
             return decision;
         }
         // decideAfterStatus gives RETRY only for a known trade, so the status is present here.
-        // A degraded trade is not watched, so the daemon cannot answer a Warning of the peer (RP-03, RP-07)
+        // A degraded trade signs nothing anew and releases no key share (TRADE_DEGRADED), so its next own step fails;
+        // the daemon still sends its stored txs and answers the peer's moves. A trade on the Warning path has no
+        // bisq2 state. The user must know of both
         MuSigDaemonTradeStatus known = status.orElseThrow();
         boolean degraded = known.status() == MuSigDaemonTradeStatus.Status.DEGRADED || known.errorState().isPresent();
-        return degraded ? MuSigStepDecision.ALERT : MuSigStepDecision.RETRY;
+        return degraded || known.isOnTheWarningPath() ? MuSigStepDecision.ALERT : MuSigStepDecision.RETRY;
     }
 
     /**
@@ -148,6 +164,14 @@ public final class MuSigStepFailurePolicy {
             return committed ? MuSigStepDecision.ALERT : MuSigStepDecision.FAIL;
         }
         return stepWasRefused && committed ? MuSigStepDecision.ALERT : MuSigStepDecision.RETRY;
+    }
+
+    /**
+     * The delay before the retry of a step kept for the given reason: DEPOSIT_TIMED_OUT_RETRY_DELAY for a deposit
+     * timeout, else {@link #retryDelay(int)}.
+     */
+    public static Duration retryDelay(MusigdReason reason, int attempt) {
+        return reason == MusigdReason.DEPOSIT_TIMED_OUT ? DEPOSIT_TIMED_OUT_RETRY_DELAY : retryDelay(attempt);
     }
 
     /**
@@ -183,6 +207,10 @@ public final class MuSigStepFailurePolicy {
 
     private static boolean isRefusedStep(Throwable failure) {
         return Throwables.getCausalChain(failure).stream().anyMatch(MuSigStepRefusedException.class::isInstance);
+    }
+
+    private static boolean isObsoleteStep(Throwable failure) {
+        return Throwables.getCausalChain(failure).stream().anyMatch(MuSigStepObsoleteException.class::isInstance);
     }
 
     private static boolean isHeldForWalletSync(Throwable failure) {

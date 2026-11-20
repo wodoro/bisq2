@@ -87,6 +87,11 @@ public enum MusigdReason {
     // FAILED_PRECONDITION, retryable: a tx and its CPFP child would pass their spend cap while the tx alone pays less
     // than the relay floor; the same request can succeed once the fee market falls
     FEES_TOO_HIGH(43),
+    // 44 and 45 are reserved by musigd.
+    // FAILED_PRECONDITION, permanent: PublishDepositTx from the deposit deadline on (TradeStatus.depositDeadline) with
+    // the DepositTx in no block; musigd then reclaims the trader's deposit inputs instead (ADR-0005 D7). It must not
+    // fail the trade by itself; the trade status RECLAIMED does
+    DEPOSIT_TIMED_OUT(46),
     // No daemon.proto reason: the reason number is unknown to this client, which then decides by the outcome
     UNKNOWN(-1),
     // No daemon.proto reason: the client did not send the call, for example because it found no cookie

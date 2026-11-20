@@ -31,7 +31,10 @@ import java.util.Optional;
 public enum MuSigTradeAlert {
     // A step cannot complete past the commit point (daemon problem with the decision ALERT)
     STEP_REFUSED,
-    // The daemon's trade status at the resume needs attention, for example a degraded trade
+    // The DepositTx was in no block at its deadline: the daemon reclaims the trader's deposit inputs, and the trade
+    // fails once that is final (ADR-0005 D7). Above DAEMON_STATUS: its "do not pay" is the more urgent message
+    DEPOSIT_TIMED_OUT,
+    // The daemon's trade status needs attention, for example a degraded trade or one on the Warning path
     DAEMON_STATUS,
     // The DepositTx lost its confirmation after the trade moved on (INV-0005-28)
     DEPOSIT_REORGED,
@@ -42,6 +45,9 @@ public enum MuSigTradeAlert {
     DEPOSIT_NOT_CONFIRMED,
     // The buyer's close timeout passed and the daemon has not seen the seller's SwapTx yet
     CLOSE_DELAYED,
+    // A kept step of the setup waits for wallet funds: musigd cannot fund the deposit, its fee and, with a chain engine,
+    // the Redirect reserve (ADR-0003 D4 (e)). Only the description of the refusal names the reserve's amount
+    INSUFFICIENT_FUNDS,
     // A kept step waits for a fresh fee estimate of the daemon (ADR-0003 D1), for example to start a trade
     FEE_ESTIMATE_STALE,
     // A kept step waits for lower fees: the fee it needs would pass the spend cap (ADR-0003 D4). Only PublishWarningTx
@@ -65,6 +71,10 @@ public enum MuSigTradeAlert {
         if (problem.filter(value -> value.getDecision() == MuSigStepDecision.ALERT).isPresent()) {
             return Optional.of(STEP_REFUSED);
         }
+        // Before the chain alert, which the reclaim tx raises as it conflicts with the DepositTx
+        if (isDepositTimedOut(trade, problem)) {
+            return Optional.of(DEPOSIT_TIMED_OUT);
+        }
         if (Boolean.TRUE.equals(trade.daemonStatusAlertObservable().get())) {
             return Optional.of(DAEMON_STATUS);
         }
@@ -86,6 +96,12 @@ public enum MuSigTradeAlert {
         Optional<MusigdReason> retriedReason = problem
                 .filter(value -> value.getDecision() == MuSigStepDecision.RETRY)
                 .map(MuSigDaemonProblem::getReason);
+        // Its text names the setup expiry, which only a trade before the commit point has. A committed step with the
+        // reason (a fee bump child, which no bisq2 step calls yet) shows STEP_DELAYED after its time
+        if (retriedReason.filter(reason -> reason == MusigdReason.INSUFFICIENT_FUNDS).isPresent()
+                && !trade.isCommitted()) {
+            return Optional.of(INSUFFICIENT_FUNDS);
+        }
         if (retriedReason.filter(reason -> reason == MusigdReason.FEE_ESTIMATE_STALE).isPresent()) {
             return Optional.of(FEE_ESTIMATE_STALE);
         }
@@ -96,5 +112,21 @@ public enum MuSigTradeAlert {
                 .filter(value -> value.getLastDate() - value.getFirstDate() >= STEP_DELAYED_AFTER.toMillis())
                 .isPresent();
         return delayed ? Optional.of(STEP_DELAYED) : Optional.empty();
+    }
+
+    // A reclaim which the daemon reports as started or done. An unknown value, which a newer daemon may add, is pending
+    // but not known to be a reclaim, so the text that the deposit funds are spent would claim too much
+    private static boolean isDepositTimedOut(MuSigTrade trade, Optional<MuSigDaemonProblem> problem) {
+        if (trade.getTradeState().isAfterDepositConfirmation()) {
+            return false;
+        }
+        boolean publishTimedOut = problem
+                .filter(value -> value.getDecision() == MuSigStepDecision.RETRY)
+                .filter(value -> value.getReason() == MusigdReason.DEPOSIT_TIMED_OUT)
+                .isPresent();
+        boolean reclaiming = Optional.ofNullable(trade.daemonTradeStatusObservable().get())
+                .filter(MuSigDaemonTradeStatus::isDepositReclaimStarted)
+                .isPresent();
+        return publishTimedOut || reclaiming;
     }
 }

@@ -30,17 +30,23 @@ import bisq.security.keys.I2PKeyGeneration;
 import bisq.security.keys.KeyBundle;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.TorKeyGeneration;
+import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
+import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
+import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.events.MuSigTradeEvent;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
+import bisq.trade.mu_sig.events.seller.SellersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
+import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.user.identity.UserIdentity;
 import bisq.user.profile.UserProfile;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -65,6 +71,15 @@ final class MuSigOpenTradeFixture {
     static final String STAGE_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOpenTrade";
     static final String PEER_ACCOUNT_DATA_PROPERTY = STAGE_PROPERTY + ".peerAccountData";
     static final String ALERT_PROPERTY = STAGE_PROPERTY + ".alert";
+    static final String DAEMON_STATUS_PROPERTY = STAGE_PROPERTY + ".daemonStatus";
+    // The reasons of a stored daemon problem which a stage can show as its alert
+    static final List<MusigdReason> ALERT_REASONS = List.of(MusigdReason.FEE_ESTIMATE_STALE,
+            MusigdReason.FEES_TOO_HIGH,
+            MusigdReason.INSUFFICIENT_FUNDS,
+            MusigdReason.DEPOSIT_TIMED_OUT);
+    // The chain tip of the snapshot which a daemon status comes with
+    static final int TIP_HEIGHT = 800_100;
+    static final String DEPOSIT_TX_ID = "4d".repeat(32);
     static final long USD_AMOUNT = 500;
 
     // The step of the trade which the screen shows, with the user's side
@@ -74,7 +89,19 @@ final class MuSigOpenTradeFixture {
         // The deposit is confirmed and the buyer sends the payment
         BUYER(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED, DepositTxConfirmedEvent.class),
         // The buyer reported the payment and the seller confirms its receipt
-        SELLER(false, MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE, DepositTxConfirmedEvent.class);
+        SELLER(false, MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE, DepositTxConfirmedEvent.class),
+        // The deposit transaction is published and the buyer waits for its block
+        DEPOSIT_WAIT(true, MuSigTradeState.TAKER_RECEIVED_ACCOUNT_PAYLOAD, PublishDepositTxEvent.class),
+        // The seller confirmed the payment's receipt and waits for the buyer's key (message G)
+        SELLER_CLOSING(false, MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT, SellersCloseTradeTimeoutEvent.class),
+        // musigd took the deposit funds back after the deposit deadline, which failed the trade
+        DEPOSIT_TIMED_OUT(true, MuSigTradeState.FAILED, PublishDepositTxEvent.class),
+        // The wallet could not fund the setup before it expired, which failed the trade before the commit point
+        SETUP_UNFUNDED(true, MuSigTradeState.FAILED, MuSigTakeOfferEvent.class),
+        // The peer reported that its wallet could not fund the setup, which failed the trade before the commit point
+        PEER_SETUP_UNFUNDED(true, MuSigTradeState.FAILED_AT_PEER, MuSigTakeOfferEvent.class),
+        // The peer reported a deposit timeout before the commit point (an unverified claim of the peer)
+        PEER_DEPOSIT_TIMED_OUT(true, MuSigTradeState.FAILED_AT_PEER, MuSigTakeOfferEvent.class);
 
         final boolean isBuyer;
         final MuSigTradeState state;
@@ -89,13 +116,45 @@ final class MuSigOpenTradeFixture {
             this.state = state;
             this.keptStep = keptStep.getSimpleName();
         }
+
+        boolean isCommitted() {
+            return this != SETUP && this != SETUP_UNFUNDED && this != PEER_SETUP_UNFUNDED
+                    && this != PEER_DEPOSIT_TIMED_OUT;
+        }
     }
 
-    record Request(Stage stage, boolean hasPeerAccountData, Optional<MusigdReason> alertReason) {
+    // A trade status of musigd, which the trade only holds at runtime (MuSigTrade.setDaemonTradeStatus): the fixture
+    // sets it once the trade chat is open, with a snapshot at TIP_HEIGHT
+    enum DaemonStatus {
+        // The deposit deadline, 144 blocks ahead
+        DEPOSIT_DEADLINE,
+        // The daemon sends the seller's SwapTx by itself, 44 blocks ahead
+        SWAP_DUE,
+        // The tip of the snapshot passed the swap due tip by one block
+        SWAP_DUE_REACHED,
+        // The daemon no longer watches the trade, which raises DAEMON_STATUS outside of the Warning path
+        DEGRADED,
+        // A Warning Tx was published, which raises DAEMON_STATUS
+        WARNING,
+        // The deposit deadline passed 6 blocks ago and the daemon takes the deposit inputs back, which raises
+        // DEPOSIT_TIMED_OUT
+        RECLAIMING
+    }
+
+    record Request(Stage stage,
+                   boolean hasPeerAccountData,
+                   Optional<MusigdReason> alertReason,
+                   Optional<DaemonStatus> daemonStatus) {
+        Request(Stage stage, boolean hasPeerAccountData, Optional<MusigdReason> alertReason) {
+            this(stage, hasPeerAccountData, alertReason, Optional.empty());
+        }
     }
 
     // The stored trade and what the trade chat needs at runtime
-    record OpenTrade(String tradeId, bisq.trade.protobuf.Trade trade, UserProfile peerUserProfile) {
+    record OpenTrade(String tradeId,
+                     bisq.trade.protobuf.Trade trade,
+                     UserProfile peerUserProfile,
+                     Optional<DaemonStatus> daemonStatus) {
     }
 
     private MuSigOpenTradeFixture() {
@@ -110,7 +169,8 @@ final class MuSigOpenTradeFixture {
         try {
             parsedStage = Stage.valueOf(stage.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
-            throw new IllegalStateException("Invalid system property: " + STAGE_PROPERTY + " (SETUP, BUYER or SELLER)", e);
+            throw new IllegalStateException("Invalid system property: " + STAGE_PROPERTY + " (one of "
+                    + List.of(Stage.values()) + ")", e);
         }
         String peerAccountData = propertyReader.apply(PEER_ACCOUNT_DATA_PROPERTY);
         boolean hasPeerAccountData = peerAccountData == null || peerAccountData.isBlank()
@@ -121,13 +181,25 @@ final class MuSigOpenTradeFixture {
             alertReason = Optional.empty();
         } else {
             String name = alert.trim().toUpperCase(Locale.ROOT);
-            if (!name.equals(MusigdReason.FEE_ESTIMATE_STALE.name()) && !name.equals(MusigdReason.FEES_TOO_HIGH.name())) {
-                throw new IllegalStateException("Invalid system property: " + ALERT_PROPERTY
-                        + " (FEE_ESTIMATE_STALE or FEES_TOO_HIGH)");
+            alertReason = ALERT_REASONS.stream().filter(reason -> reason.name().equals(name)).findFirst();
+            if (alertReason.isEmpty()) {
+                throw new IllegalStateException("Invalid system property: " + ALERT_PROPERTY + " (one of "
+                        + ALERT_REASONS + ")");
             }
-            alertReason = Optional.of(MusigdReason.valueOf(name));
         }
-        return Optional.of(new Request(parsedStage, hasPeerAccountData, alertReason));
+        String daemonStatus = propertyReader.apply(DAEMON_STATUS_PROPERTY);
+        Optional<DaemonStatus> parsedDaemonStatus;
+        if (daemonStatus == null || daemonStatus.isBlank()) {
+            parsedDaemonStatus = Optional.empty();
+        } else {
+            try {
+                parsedDaemonStatus = Optional.of(DaemonStatus.valueOf(daemonStatus.trim().toUpperCase(Locale.ROOT)));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException("Invalid system property: " + DAEMON_STATUS_PROPERTY + " (one of "
+                        + List.of(DaemonStatus.values()) + ")", e);
+            }
+        }
+        return Optional.of(new Request(parsedStage, hasPeerAccountData, alertReason, parsedDaemonStatus));
     }
 
     // The user took the peer's offer an hour ago. The peer's account data arrives with the deposit messages; without it
@@ -171,18 +243,69 @@ final class MuSigOpenTradeFixture {
                 now - TimeUnit.MINUTES.toMillis(2),
                 now,
                 Optional.empty())));
+        if (stage == Stage.DEPOSIT_WAIT) {
+            trade.setDepositTxId(DEPOSIT_TX_ID);
+        }
+        if (stage == Stage.DEPOSIT_TIMED_OUT) {
+            // The English reason of the trade service, which the screen replaces with its own text
+            trade.setErrorData(TradeProtocolFailure.DEPOSIT_TIMED_OUT, "",
+                    "musigd reclaimed the deposit inputs of the trade after the deposit deadline at block "
+                            + (TIP_HEIGHT - 6));
+        }
+        if (stage == Stage.SETUP_UNFUNDED) {
+            trade.setErrorData(TradeProtocolFailure.INSUFFICIENT_FUNDS, "",
+                    "The setup passed SETUP_TTL while its step MuSigTakeOfferEvent was kept for wallet funds");
+        }
+        if (stage == Stage.PEER_SETUP_UNFUNDED) {
+            trade.setPeersErrorData(TradeProtocolFailure.INSUFFICIENT_FUNDS, "",
+                    "The setup passed SETUP_TTL while its step SetupTradeMessage_A was kept for wallet funds");
+        }
+        if (stage == Stage.PEER_DEPOSIT_TIMED_OUT) {
+            trade.setPeersErrorData(TradeProtocolFailure.DEPOSIT_TIMED_OUT, "",
+                    "The deposit transaction was not confirmed before its deadline");
+        }
 
         bisq.trade.protobuf.Trade proto = trade.toProto(false);
         bisq.trade.protobuf.MuSigTrade.Builder muSigTrade = proto.getMuSigTrade().toBuilder();
         // A trade past the setup has written the marker before it signed the deposit (ADR-0009 R1)
-        if (stage != Stage.SETUP) {
+        if (stage.isCommitted()) {
             muSigTrade.setDepositSigningStartedDate(takeOfferDate + TimeUnit.MINUTES.toMillis(5));
         }
         bisq.trade.protobuf.Trade stored = proto.toBuilder()
                 .setState(stage.state.name())
                 .setMuSigTrade(muSigTrade)
                 .build();
-        return new OpenTrade(trade.getId(), stored, peerUserProfile);
+        return new OpenTrade(trade.getId(), stored, peerUserProfile, request.daemonStatus());
+    }
+
+    static MuSigDaemonTradeStatus toDaemonTradeStatus(DaemonStatus daemonStatus) {
+        return switch (daemonStatus) {
+            case DEPOSIT_DEADLINE -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "Deposit",
+                    Optional.empty(), 2, TIP_HEIGHT + 144, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
+            case SWAP_DUE -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "SellerReadyToRelease",
+                    Optional.empty(), 5, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, TIP_HEIGHT + 44);
+            case SWAP_DUE_REACHED -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE,
+                    "SellerReadyToRelease", Optional.empty(), 5, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE,
+                    TIP_HEIGHT - 1);
+            case DEGRADED -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.DEGRADED, "BuyerReadyToRelease",
+                    Optional.empty(), 4, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
+            case WARNING -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "BuyersWarning",
+                    Optional.empty(), 6, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
+            case RECLAIMING -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "Deposit",
+                    Optional.empty(), 2, TIP_HEIGHT - 6, MuSigDaemonTradeStatus.DepositTimeout.RECLAIMING, 0);
+        };
+    }
+
+    // What a resume and a chain snapshot would set: no musigd answers in the harness, so nothing overwrites it
+    static void applyDaemonStatus(MuSigTrade trade, DaemonStatus daemonStatus) {
+        MuSigDaemonTradeStatus status = toDaemonTradeStatus(daemonStatus);
+        trade.setDepositTxStatus(new MuSigDepositTxStatus(DEPOSIT_TX_ID,
+                trade.getTradeState().isAfterDepositConfirmation() ? 120 : 0, TIP_HEIGHT));
+        trade.setDaemonTradeStatus(status);
+        // As the resume decides for a committed trade (MuSigStepFailurePolicy.decideOnResume)
+        if (status.isOnTheWarningPath() || status.status() == MuSigDaemonTradeStatus.Status.DEGRADED) {
+            trade.setDaemonStatusAlert(true);
+        }
     }
 
     static void addTo(bisq.trade.protobuf.MuSigTradeStore.Builder store, OpenTrade openTrade) {
@@ -211,6 +334,11 @@ final class MuSigOpenTradeFixture {
                     Optional.empty(),
                     Optional.empty());
             log.info("Harness fixture: opened the trade chat of open MuSig trade {}", openTrade.tradeId());
+            openTrade.daemonStatus().ifPresent(daemonStatus -> serviceProvider.getTradeService()
+                    .getMuSigTradeService()
+                    .findOpenTrade(openTrade.tradeId())
+                    .ifPresentOrElse(trade -> applyDaemonStatus(trade, daemonStatus),
+                            () -> log.error("Harness fixture: open MuSig trade {} not found", openTrade.tradeId())));
         } catch (RuntimeException e) {
             log.error("Harness fixture: the trade chat of the open MuSig trade could not be opened", e);
         }

@@ -38,6 +38,7 @@ public final class NonceSharesRequest implements Proto {
     private final long buyersSecurityDeposit;
     private final long sellersSecurityDeposit;
     private final Optional<ReceiverAddressAndAmount> tradeFeeReceiver;
+    private final int redirectReceiverBound;
 
     public NonceSharesRequest(String tradeId,
                               byte[] buyerOutputPeersPubKeyShare,
@@ -48,7 +49,8 @@ public final class NonceSharesRequest implements Proto {
                               long tradeAmount,
                               long buyersSecurityDeposit,
                               long sellersSecurityDeposit,
-                              Optional<ReceiverAddressAndAmount> tradeFeeReceiver) {
+                              Optional<ReceiverAddressAndAmount> tradeFeeReceiver,
+                              int redirectReceiverBound) {
         this.tradeId = tradeId;
         this.buyerOutputPeersPubKeyShare = buyerOutputPeersPubKeyShare;
         this.sellerOutputPeersPubKeyShare = sellerOutputPeersPubKeyShare;
@@ -59,6 +61,7 @@ public final class NonceSharesRequest implements Proto {
         this.buyersSecurityDeposit = buyersSecurityDeposit;
         this.sellersSecurityDeposit = sellersSecurityDeposit;
         this.tradeFeeReceiver = tradeFeeReceiver;
+        this.redirectReceiverBound = redirectReceiverBound;
     }
 
     @Override
@@ -72,7 +75,8 @@ public final class NonceSharesRequest implements Proto {
                 .setPreparedTxFeeRate(preparedTxFeeRate)
                 .setTradeAmount(tradeAmount)
                 .setBuyersSecurityDeposit(buyersSecurityDeposit)
-                .setSellersSecurityDeposit(sellersSecurityDeposit);
+                .setSellersSecurityDeposit(sellersSecurityDeposit)
+                .setRedirectReceiverBound(redirectReceiverBound);
         tradeFeeReceiver.ifPresent(e -> builder.setTradeFeeReceiver(e.toProto(serializeForHash)));
         return builder;
     }
@@ -96,7 +100,8 @@ public final class NonceSharesRequest implements Proto {
                     proto.getSellersSecurityDeposit(),
                     proto.hasTradeFeeReceiver()
                             ? Optional.of(ReceiverAddressAndAmount.fromProto(proto.getTradeFeeReceiver()))
-                            : Optional.empty());
+                            : Optional.empty(),
+                    proto.getRedirectReceiverBound());
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }
@@ -111,6 +116,7 @@ public final class NonceSharesRequest implements Proto {
                 tradeAmount == that.tradeAmount &&
                 buyersSecurityDeposit == that.buyersSecurityDeposit &&
                 sellersSecurityDeposit == that.sellersSecurityDeposit &&
+                redirectReceiverBound == that.redirectReceiverBound &&
                 Objects.equals(tradeId, that.tradeId) &&
                 Arrays.equals(buyerOutputPeersPubKeyShare, that.buyerOutputPeersPubKeyShare) &&
                 Arrays.equals(sellerOutputPeersPubKeyShare, that.sellerOutputPeersPubKeyShare) &&
@@ -130,6 +136,7 @@ public final class NonceSharesRequest implements Proto {
         result = 31 * result + Long.hashCode(buyersSecurityDeposit);
         result = 31 * result + Long.hashCode(sellersSecurityDeposit);
         result = 31 * result + Objects.hashCode(tradeFeeReceiver);
+        result = 31 * result + redirectReceiverBound;
         return result;
     }
 }

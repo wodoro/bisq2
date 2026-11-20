@@ -85,6 +85,53 @@ specification defines how bisq2 learns the confirmation and what it shows.
     alert. The alert only informs: the trade keeps its state, and the user is asked not to pay and to report the
     trade to the mediator if the DepositTx stays unconfirmed.
 
+## Deposit timeout (ADR-0005 D7)
+
+13. musigd gives each trader a deposit deadline when it signs the DepositTx (`TradeStatus.depositDeadline`). If the
+    DepositTx is in no block at that tip, the daemon reclaims this trader's deposit inputs with another tx and reports
+    `depositTimeout` `RECLAIMING`, then `RECLAIMED` once that spend is final (6 confirmations). The daemon reports
+    the same values for a spend of a deposit input which it did not build, for example by a wallet restored from the
+    same seed, also before the deadline. The texts therefore name a final spend of the deposit funds and do not claim
+    that the own wallet made it. A DepositTx which confirms first ends the timeout. The chain stream has no deadline fields, so every snapshot of an open trade (before
+    `DEPOSIT_TX_CONFIRMED` for this rule; later for the Warning path, `step-failures.md` rule 13) asks for the trade
+    status (`GetTradeStatus`, outside of the monitor of the trade, at most
+    one waiting check per trade). The trade keeps the latest status (`MuSigTrade.daemonTradeStatusObservable()`,
+    transient, set again by the first snapshot after a restart):
+    - `RECLAIMING` and `RECLAIMED` show the alert `DEPOSIT_TIMED_OUT` while the trade is before
+      `DEPOSIT_TX_CONFIRMED` (`step-failures.md` rule 20). It ranks above `CHAIN_ALERT`, which the reclaim tx raises
+      as it conflicts with the DepositTx. An unknown value is pending (the trade goes on) but not known to be a
+      reclaim: it raises no alert, the deadline stays shown, and the trade service logs it as a warning, since the
+      alert text says that the deposit funds are spent.
+    - Only the exact value `RECLAIMED` ends the trade: after any step in flight, a trade still before
+      `DEPOSIT_TX_CONFIRMED` fails with `TradeProtocolFailure.DEPOSIT_TIMED_OUT` (`trade.proto` 12), and the peer gets
+      the report. A trade which saw its DepositTx confirmed is never failed by this report. The report contradicts
+      the confirmation (a reorg which dropped the DepositTx, or a daemon fault), so the status check of the snapshot
+      raises `DAEMON_STATUS` (`step-failures.md` rule 20) and logs an error when the report starts. The failure is final, so the chain observation and the close timeout of the trade stop.
+      musigd releases the Redirect reserve and the locks of the inputs itself. MuSig offers are not claimed per take,
+      so no offer needs a release.
+    - Such a failed trade is no dispute evidence (`closed-trades.md` rule 13a): its DepositTx can never be on chain.
+      A peer's report of the same failure (`FAILED_AT_PEER`) is not trusted for that.
+    - `PublishDepositTx` from the deadline on with the DepositTx in no block is refused with `DEPOSIT_TIMED_OUT`
+      (FAILED_PRECONDITION, permanent). The refusal never fails the trade: the step is kept and runs again
+      (`MuSigStepFailurePolicy`, decision RETRY), so the DepositTx goes out and the maker gets the deposit message if
+      the DepositTx confirms first, and the trade fails by `RECLAIMED` otherwise. The kept step shows
+      `DEPOSIT_TIMED_OUT` at once. Its answer can change only with a block, so its retry waits one block interval
+      (10 min, `step-failures.md` rule 9). A confirmed snapshot without a conflict ends the timeout, so it runs
+      the kept step at once instead of waiting for the timer; the queued confirmation applies after it.
+    - A daemon without a chain engine gives no deadline (0) and reclaims nothing; its half deposit has no Redirect
+      reserve output. No bisq2 code reads the outputs of a deposit by count or position.
+    - The deposit wait (`MuSigState1bWaitForDepositTxConfirmation`) shows the deadline while no reclaim is reported
+      (none or an unknown value) and the DepositTx is in no block: the block number as the last block which counts
+      ("in block N at the latest": musigd reclaims at a tip at or above the deadline with 0 confirmations), and the
+      blocks left to the tip of the last snapshot with an approximate time at 10 min per block, when that tip is below
+      the deadline. Once a reclaim is reported (`RECLAIMING` or `RECLAIMED`) while the DepositTx is in no block, the
+      headline says that the deposit transaction may never be confirmed, the info names the spend of the deposit
+      funds (usually the wallet's own reclaim after the deadline) and says that no payment should be sent, and the
+      line names only the deadline block. So the waiting screen does not contradict the `DEPOSIT_TIMED_OUT` alert
+      above it. The block explorer lookup stays, as it can show that the DepositTx got into a block first. Without a deadline (0) it shows nothing. The failed trade shows a text of
+      its own (`muSig.trade.pending.failed.DEPOSIT_TIMED_OUT`, and `failedAtPeer` for the peer's report, which only attributes the claim: "Your peer reports that ...". The report is unverified and, past the commit point, reaches a trade which goes on, so the text claims neither a reclaim nor that no payment is due) instead of
+      the English reason which the trade service writes for the log.
+
 ## Residual risks
 
 - **The maker does not publish the DepositTx.** Only the taker calls `PublishDepositTx`. ADR-0005 also has the maker
@@ -96,14 +143,12 @@ specification defines how bisq2 learns the confirmation and what it shows.
   until the user starts it for the trade (rule 10), and the view says which explorer learns the txid. Why it is not
   removed: the lookup is the user's own check of the wallet's report. Who decides about a persisted setting or the
   removal of the lookup: the developers.
-- **A withheld DepositTx has no exit in bisq2.** The taker holds the only fully signed DepositTx and can withhold the
-  broadcast, or publish it later, after the price moved. The maker sees `DEPOSIT_NOT_CONFIRMED` (rule 12), but its
-  trade cannot end: a committed trade ends only through the deposit timeout and the reclaim of ADR-0005 D7, which have
-  no bisq2 event yet, and the maker does not publish (first residual). Whether musigd releases the reservation of the
-  maker's deposit inputs for such a trade is not checked here. What removes it: the deposit timeout event of ADR-0005
-  D7 and the maker's own publish. This is an open release blocker, not an accepted risk. Who decides: the developers,
-  with ADR-0005.
-- **A conflicted deposit does not end the trade.** bisq2 keeps and logs the daemon's alerts and a `DepositConflicted`
-  spend (rule 5), but it does not move the trade to `FAILED`: a committed trade ends only through the deposit timeout
-  and the reclaim of ADR-0005 D7, which have no bisq2 event yet. What removes it: a deposit timeout event in the trade
-  protocol. Who decides: the developers, with ADR-0005.
+- **A withheld DepositTx ends only at the deposit deadline.** The taker holds the only fully signed DepositTx and can
+  withhold the broadcast, or publish it later, after the price moved, until the deposit deadline. The maker sees
+  `DEPOSIT_NOT_CONFIRMED` (rule 12), then the deposit timeout ends its trade (rule 13), and musigd frees its inputs.
+  What is left is the option of the taker inside that window, as the maker does not publish (first residual). What
+  removes it: the maker's own publish. Who decides: the developers, with ADR-0005.
+- **A conflicted deposit ends only through the own deposit timeout.** bisq2 keeps and logs the daemon's alerts and a
+  `DepositConflicted` spend (rule 5). A conflict by the peer's inputs leaves the own inputs unspent, so the trade ends
+  when the own daemon reclaims them at its deadline (rule 13), not at the conflict. What removes it: a daemon report
+  that the DepositTx can no longer confirm for any input. Who decides: the bisq-musig developers.

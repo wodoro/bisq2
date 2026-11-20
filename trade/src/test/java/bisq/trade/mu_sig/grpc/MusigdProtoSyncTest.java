@@ -41,8 +41,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * docs/specifications/trade/mu-sig/musigd-client.md.
  */
 class MusigdProtoSyncTest {
-    // bisq-network/bisq-musig feat/musig-completion, merge of WP-05b (fee rate negotiation, estimate push, BumpFee)
-    static final String MUSIG_COMMIT = "bdea968ae535a5317aea870b0acde18a4e377879";
+    // bisq-network/bisq-musig feat/musig-completion, merge of WP-06c (forced closures, Redirect reserve, swap_due, deposit
+    // timeout)
+    static final String MUSIG_COMMIT = "13ed4114a3a4e0c823aa0676635bf040de41b958";
 
     private static final String LICENSE_HEADER = """
             /*
@@ -87,7 +88,7 @@ class MusigdProtoSyncTest {
     @Test
     void rpcProtoIsTheUpstreamFileOfThePinnedCommit() throws IOException {
         assertThat(upstreamHash(Path.of("src/main/proto/rpc.proto"), RPC_PROTO_EDITS))
-                .isEqualTo("935585de642abe2033abc79a900de2cd854d0d2927b40cc6f613eaffd40c53e4");
+                .isEqualTo("dfd45c3c8366085668b3937858f7d66d311de8c932ed7b6efeba0bd7b25394b4");
     }
 
     @Test
@@ -99,7 +100,7 @@ class MusigdProtoSyncTest {
     @Test
     void daemonProtoIsByteIdenticalToTheUpstreamFileOfThePinnedCommit() throws IOException {
         assertThat(upstreamHash(Path.of("../wallet/src/main/proto/daemon.proto"), List.of()))
-                .isEqualTo("0eb257744bdc19649e0b60191f1bdcd5dde655b2cc6eed7e07fdb870bde143c7");
+                .isEqualTo("ef3288f6d694f1094b8307a8a81bdb1db5caee788f7544317a0755f675f85891");
     }
 
     // The hashes are the pins; the commit id names them for a reader. A resync which updates one and not the other, or

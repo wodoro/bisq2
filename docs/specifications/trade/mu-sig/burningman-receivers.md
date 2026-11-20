@@ -44,6 +44,15 @@ into the same RedirectTx receivers and trade fee receiver, and when no MuSig tra
     CompactSize step is paid by the receiver at index `MAX_ONE_BYTE_COMPACT_SIZE - NON_RECEIVER_OUTPUTS` (251).
 11. If the included shares sum below `MIN_INCLUDED_SHARE_SUM`, the receivers are refused and the trade cannot
     continue. The result does not depend on the order of the input.
+11a. Both traders send `redirectReceiverBound` in `NonceSharesRequest` (ADR-0003 D4 (e)):
+    `DelayedPayoutTxReceiverService.redirectReceiverBound` gives the receiver count of the stored snapshot (rule 15),
+    capped at `MAX_REDIRECT_RECEIVERS` and at least 1. The list of rule 10 can never be longer, whatever amount and
+    rate the trade later uses. musigd sizes the Redirect reserve for this bound, refuses 0 or a value above 229 with
+    `INVALID_REQUEST`, refuses a later longer list with `INVALID_RECEIVER_LIST`, and keeps the first bound of a trade
+    (`CONFLICTING_REPLAY` for another one). The bound comes from the stored snapshot and not from a new count, so a
+    retry and a restored trade send the same bound. A trade without a stored snapshot sends no `NonceSharesRequest`.
+    The bound is the candidate count and not the length of the later list, which needs the redirection amount that
+    `GetNonceShares` returns. The reserve can therefore be a little larger than the RedirectTx needs.
 
 ## Trade fee receiver
 

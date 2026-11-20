@@ -123,6 +123,69 @@ class MuSigTradeAlertTest {
         assertThat(MuSigTradeAlert.find(refused)).contains(MuSigTradeAlert.STEP_REFUSED);
     }
 
+    // deposit-confirmation.md rule 13: a reclaim which the daemon started or completed, or a publish refused past the
+    // deadline, shows at once. It wins over the chain alert, which the reclaim tx raises as it conflicts with the
+    // DepositTx. Only a trade before the confirmation shows it. An unknown value is pending but not known to be a
+    // reclaim, so it shows no text which claims one
+    @Test
+    void aDepositTimeoutShowsAtOnceBeforeTheConfirmation() throws Exception {
+        MuSigTrade refusedPublish = trade(MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        refusedPublish.setDaemonProblem(problem(MusigdReason.DEPOSIT_TIMED_OUT, MuSigStepDecision.RETRY, 0));
+        assertThat(MuSigTradeAlert.find(refusedPublish)).contains(MuSigTradeAlert.DEPOSIT_TIMED_OUT);
+
+        for (String started : List.of("RECLAIMING", "RECLAIMED")) {
+            MuSigTrade reclaiming = trade(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+            reclaiming.setDaemonTradeStatus(daemonStatus(started));
+            reclaiming.setDepositTxStatus(new MuSigDepositTxStatus(TX_ID, 0, 100, List.of(), true));
+            assertThat(MuSigTradeAlert.find(reclaiming)).as(started).contains(MuSigTradeAlert.DEPOSIT_TIMED_OUT);
+        }
+
+        for (String unknown : List.of("RECLAIMED_LATER", "PAUSED")) {
+            MuSigTrade pending = trade(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+            pending.setDaemonTradeStatus(daemonStatus(unknown));
+            assertThat(MuSigTradeAlert.find(pending)).as(unknown).isEmpty();
+        }
+
+        MuSigTrade noTimeout = trade(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+        noTimeout.setDaemonTradeStatus(daemonStatus(""));
+        assertThat(MuSigTradeAlert.find(noTimeout)).isEmpty();
+
+        MuSigTrade confirmed = trade(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        confirmed.setDaemonTradeStatus(daemonStatus("RECLAIMING"));
+        confirmed.setDepositTxStatus(new MuSigDepositTxStatus(TX_ID, 2, 100));
+        assertThat(MuSigTradeAlert.find(confirmed)).isEmpty();
+    }
+
+    // The setup keeps a GetNonceShares which the wallet cannot fund (MuSigStepFailurePolicyTest), and the user is told
+    // at once to fund the wallet. The same reason at a later step (a fee bump child, which bisq2 does not call yet) is
+    // no setup problem
+    @Test
+    void aSetupWhichTheWalletCannotFundShowsAtOnce() throws Exception {
+        MuSigTrade setup = trade(MuSigTradeState.TAKER_INITIALIZED_TRADE);
+        setup.setDaemonProblem(problem(MusigdReason.INSUFFICIENT_FUNDS, MuSigStepDecision.RETRY, 0));
+        assertThat(MuSigTradeAlert.find(setup)).contains(MuSigTradeAlert.INSUFFICIENT_FUNDS);
+
+        MuSigTrade confirmed = trade(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        confirmed.setDaemonProblem(problem(MusigdReason.INSUFFICIENT_FUNDS, MuSigStepDecision.RETRY, 0));
+        assertThat(MuSigTradeAlert.find(confirmed)).isEmpty();
+
+        // The text names the setup expiry: a committed trade before the confirmation has none
+        MuSigTrade committed = trade(MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        committed.setDaemonProblem(problem(MusigdReason.INSUFFICIENT_FUNDS, MuSigStepDecision.RETRY, 0));
+        assertThat(committed.isCommitted()).isTrue();
+        assertThat(MuSigTradeAlert.find(committed)).isEmpty();
+    }
+
+    // The deposit timeout's "do not pay" wins over the generic daemon status alert of the same trade
+    @Test
+    void aDepositTimeoutWinsOverTheDaemonStatusAlert() throws Exception {
+        MuSigTrade trade = trade(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+        trade.setDaemonStatusAlert(true);
+        trade.setDaemonTradeStatus(daemonStatus("RECLAIMING"));
+
+        assertThat(MuSigTradeAlert.find(trade)).contains(MuSigTradeAlert.DEPOSIT_TIMED_OUT);
+    }
+
     // Before the confirmation an unconfirmed DepositTx is the normal case, not a reorg
     @Test
     void anUnconfirmedDepositBeforeTheConfirmationIsNoReorg() throws Exception {
@@ -154,6 +217,11 @@ class MuSigTradeAlertTest {
         trade.setDepositTxStatus(new MuSigDepositTxStatus(TX_ID, 0, 101));
         assertThat(trade.findDepositPaymentBlocker())
                 .contains(MuSigDepositTxNotConfirmedException.Reason.REORGED_BACK);
+    }
+
+    private static MuSigDaemonTradeStatus daemonStatus(String depositTimeout) {
+        return MuSigDaemonTradeStatus.fromProto(bisq.trade.protobuf.TradeStatus.newBuilder().setStatus("live")
+                .setState("Deposit").setDepositDeadline(800_144).setDepositTimeout(depositTimeout).build());
     }
 
     private static MuSigTrade trade(MuSigTradeState state) throws Exception {

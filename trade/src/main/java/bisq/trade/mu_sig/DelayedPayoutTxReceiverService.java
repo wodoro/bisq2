@@ -55,6 +55,18 @@ public final class DelayedPayoutTxReceiverService {
     }
 
     /**
+     * The redirectReceiverBound of NonceSharesRequest (ADR-0003 D4 (e)): the most receivers which
+     * {@link #computeReceivers(List, long, long)} can return for these candidates, whatever amount
+     * and fee rate the trade later uses. musigd sizes the Redirect reserve for it, refuses a longer
+     * list and refuses 0, so an empty list gives 1. That case is defensive only: a BurningmanSnapshot
+     * rejects an empty list, and there is no fallback receiver, so if it ever came the trade would
+     * fail later in {@link #computeReceivers(List, long, long)}, after both nonce halves were sent.
+     */
+    public static int redirectReceiverBound(List<BurningmanReceiver> receivers) {
+        return Math.max(1, Math.min(receivers.size(), MAX_REDIRECT_RECEIVERS));
+    }
+
+    /**
      * @param receivers the usable receivers of the trade's burningman snapshot
      * @throws IllegalArgumentException if no receiver can be included economically, or the included
      *                                  shares sum below {@link BurningmanSnapshots#MIN_INCLUDED_SHARE_SUM}

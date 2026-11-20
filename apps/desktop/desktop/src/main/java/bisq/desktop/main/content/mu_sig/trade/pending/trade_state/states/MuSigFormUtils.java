@@ -21,12 +21,23 @@ import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.components.controls.MaterialTextArea;
 import bisq.desktop.components.controls.MaterialTextField;
 import bisq.desktop.components.controls.WrappingText;
+import bisq.presentation.formatters.TimeFormatter;
 import javafx.geometry.Insets;
 import javafx.scene.layout.VBox;
 
 import javax.annotation.Nullable;
 
 public class MuSigFormUtils {
+    // Bitcoin's target block interval; the real one varies, so the texts say "about" and that block times vary
+    private static final long TARGET_BLOCK_INTERVAL_MS = 10 * 60 * 1000;
+
+    /**
+     * The approximate time for the given number of blocks at the target block interval, for example "7h 20min".
+     */
+    public static String approximateTimeForBlocks(long blocks) {
+        return TimeFormatter.formatAgeCompact(Math.max(1, blocks) * TARGET_BLOCK_INTERVAL_MS);
+    }
+
     public static WrappingText getHeadline() {
         return getHeadline(null);
     }

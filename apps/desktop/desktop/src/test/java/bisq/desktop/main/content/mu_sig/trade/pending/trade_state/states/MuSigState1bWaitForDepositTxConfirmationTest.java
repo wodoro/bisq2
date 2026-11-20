@@ -28,6 +28,8 @@ import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.desktop.testutil.ViewSnapshots;
 import bisq.i18n.Res;
 import bisq.settings.SettingsService;
+import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
+import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigTrade;
 import javafx.scene.control.Button;
 import javafx.scene.layout.StackPane;
@@ -39,6 +41,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -175,6 +178,109 @@ class MuSigState1bWaitForDepositTxConfirmationTest {
                     .isEqualTo(MuSigState1bWaitForDepositTxConfirmation.Model.ConfirmationState.CONFIRMED);
             second.onDeactivate();
         });
+    }
+
+    // deposit-confirmation.md rule 13: the daemon's deposit deadline is shown while the DepositTx waits for its block
+    @Test
+    void theDepositDeadlineIsShownWhileTheDepositWaitsForItsBlock() {
+        Res.setAndApplyLanguageTag("en");
+        MuSigDepositTxStatus unconfirmed = new MuSigDepositTxStatus(TX_ID, 0, 800_100);
+
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.depositDeadlineText(waiting(800_244), unconfirmed))
+                .hasValueSatisfying(text -> assertThat(text)
+                        .contains("in block 800244 at the latest", "blocks left: 144", "about 1d 0h")
+                        .doesNotContain("block(s)"));
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.depositDeadlineText(waiting(800_244), null))
+                .hasValueSatisfying(text -> assertThat(text).contains("block 800244").doesNotContain("from now"));
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.depositDeadlineText(waiting(800_100), unconfirmed))
+                .hasValueSatisfying(text -> assertThat(text).doesNotContain("from now"));
+        // No deadline: no chain engine, not signed yet, an older daemon; a block ends it
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.depositDeadlineText(null, unconfirmed)).isEmpty();
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.depositDeadlineText(waiting(0), unconfirmed)).isEmpty();
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.depositDeadlineText(waiting(800_244),
+                new MuSigDepositTxStatus(TX_ID, 1, 800_101))).isEmpty();
+        // A reported reclaim: the line only names the deadline block, without the threat of a reclaim ahead. The
+        // headline and the info say what the reclaim means (theScreenSaysThatTheDepositMayNeverConfirmDuringAReclaim)
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.depositDeadlineText(reclaiming(800_244), unconfirmed))
+                .hasValueSatisfying(text -> assertThat(text).contains("block 800244")
+                        .doesNotContain("at the latest", "Otherwise"));
+        // A value of a newer daemon is pending and not known to be a reclaim, so the deadline stays
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.depositDeadlineText(
+                status(800_244, MuSigDaemonTradeStatus.DepositTimeout.UNKNOWN), unconfirmed))
+                .hasValueSatisfying(text -> assertThat(text).contains("block 800244"));
+
+        ExplorerService explorerService = mock(ExplorerService.class);
+        when(explorerService.getSelectedProviderBaseUrl()).thenReturn("https://explorer.example");
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState1bWaitForDepositTxConfirmation.Controller controller = controller(explorerService, TX_ID);
+            controller.onActivate();
+            assertThat(controller.model.getDepositDeadlineInfo().get()).isNull();
+
+            controller.model.getTrade().setDaemonTradeStatus(waiting(800_244));
+            controller.model.getTrade().setDepositTxStatus(unconfirmed);
+
+            assertThat(controller.model.getDepositDeadlineInfo().get()).contains("blocks left: 144");
+            controller.onDeactivate();
+        });
+    }
+
+    // deposit-confirmation.md rule 13: while musigd reports a spend of the deposit funds (RECLAIMING or RECLAIMED) and
+    // the DepositTx is in no block, the headline and the info stop inviting the payment after the first confirmation,
+    // so that the screen does not contradict the DEPOSIT_TIMED_OUT alert. The texts name the spend without claiming
+    // that the own wallet made it. A block, or a reclaim which is not reported, gives the waiting texts back
+    @Test
+    void theScreenSaysThatTheDepositMayNeverConfirmDuringAReclaim() {
+        Res.setAndApplyLanguageTag("en");
+        MuSigDepositTxStatus unconfirmed = new MuSigDepositTxStatus(TX_ID, 0, 800_250);
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.isReclaimReported(reclaiming(800_244), unconfirmed)).isTrue();
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.isReclaimReported(reclaiming(800_244), null)).isTrue();
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.isReclaimReported(
+                status(800_244, MuSigDaemonTradeStatus.DepositTimeout.RECLAIMED), unconfirmed)).isTrue();
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.isReclaimReported(waiting(800_244), unconfirmed)).isFalse();
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.isReclaimReported(
+                status(800_244, MuSigDaemonTradeStatus.DepositTimeout.UNKNOWN), unconfirmed)).isFalse();
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.isReclaimReported(null, unconfirmed)).isFalse();
+        assertThat(MuSigState1bWaitForDepositTxConfirmation.isReclaimReported(reclaiming(800_244),
+                new MuSigDepositTxStatus(TX_ID, 1, 800_250))).isFalse();
+
+        ExplorerService explorerService = mock(ExplorerService.class);
+        when(explorerService.getSelectedProviderBaseUrl()).thenReturn("https://explorer.example");
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState1bWaitForDepositTxConfirmation.Controller controller = controller(explorerService, TX_ID);
+            controller.onActivate();
+            String waitingHeadline = controller.model.getHeadline().get();
+            String waitingInfo = controller.model.getInfo().get();
+            assertThat(waitingInfo).contains("at least 1");
+
+            controller.model.getTrade().setDaemonTradeStatus(reclaiming(800_244));
+            controller.model.getTrade().setDepositTxStatus(unconfirmed);
+
+            assertThat(controller.model.getHeadline().get()).contains("may never be confirmed")
+                    .isNotEqualTo(waitingHeadline);
+            assertThat(controller.model.getInfo().get()).contains("No payment should be sent")
+                    .doesNotContain("at least 1", "took");
+            assertThat(controller.model.getDepositDeadlineInfo().get()).contains("block 800244");
+
+            controller.model.getTrade().setDepositTxStatus(new MuSigDepositTxStatus(TX_ID, 1, 800_251));
+
+            assertThat(controller.model.getHeadline().get()).isEqualTo(waitingHeadline);
+            assertThat(controller.model.getInfo().get()).isEqualTo(waitingInfo);
+            controller.onDeactivate();
+        });
+    }
+
+    private static MuSigDaemonTradeStatus waiting(long depositDeadline) {
+        return status(depositDeadline, MuSigDaemonTradeStatus.DepositTimeout.NONE);
+    }
+
+    private static MuSigDaemonTradeStatus reclaiming(long depositDeadline) {
+        return status(depositDeadline, MuSigDaemonTradeStatus.DepositTimeout.RECLAIMING);
+    }
+
+    private static MuSigDaemonTradeStatus status(long depositDeadline,
+                                                 MuSigDaemonTradeStatus.DepositTimeout depositTimeout) {
+        return new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "Deposit", Optional.empty(), 3,
+                depositDeadline, depositTimeout, 0);
     }
 
     private static MuSigState1bWaitForDepositTxConfirmation.Controller controller(ExplorerService explorerService,

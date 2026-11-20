@@ -22,6 +22,7 @@ import bisq.offer.Direction;
 import bisq.offer.mu_sig.MuSigSecurityDeposits;
 import bisq.offer.mu_sig.MuSigTradeFee;
 import bisq.support.mediation.mu_sig.MuSigMediationPayoutResolver;
+import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
 import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.MuSigDepositParams;
@@ -29,11 +30,16 @@ import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Rates;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PubKeyShares;
 import bisq.trade.protobuf.NonceSharesRequest;
+import bisq.trade.protobuf.ReceiverAddressAndAmount;
 import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -158,6 +164,81 @@ class NonceSharesRequestUtilTest {
             assertThat(request.getPreparedTxFeeRate()).isEqualTo(56_250);
             assertThat(request.getDepositTxFeeRate()).isEqualTo(3_100);
         }
+    }
+
+    // ADR-0003 D4 (e): both traders send the candidate count of the snapshot that the trade fixed at take time, so
+    // that musigd sizes the Redirect reserve for every list the trade can later send
+    @ParameterizedTest
+    @EnumSource(Direction.class)
+    void bothRequestsCarryTheRedirectReceiverBoundOfTheTradesSnapshot(Direction makersDirection)
+            throws UnresolvableProtobufException {
+        MuSigTrade makerTrade = MuSigTestTrades.createTrade(1_230_000, 0.25, makersDirection, true);
+        MuSigTrade takerTrade = MuSigTestTrades.createPeersTrade(makerTrade);
+        PubKeyShares peersPubKeyShares = pubKeyShares();
+        int candidates = MuSigTestTrades.SNAPSHOT.getReceivers().size();
+
+        NonceSharesRequest makerRequest = NonceSharesRequestUtil.createNonceSharesRequest(makerTrade, peersPubKeyShares,
+                AGREED);
+        NonceSharesRequest takerRequest = NonceSharesRequestUtil.createNonceSharesRequest(takerTrade, peersPubKeyShares,
+                AGREED);
+
+        assertThat(makerRequest.getRedirectReceiverBound())
+                .isEqualTo(Math.min(candidates, DelayedPayoutTxReceiverService.MAX_REDIRECT_RECEIVERS))
+                .isBetween(1, DelayedPayoutTxReceiverService.MAX_REDIRECT_RECEIVERS);
+        assertThat(takerRequest.getRedirectReceiverBound()).isEqualTo(makerRequest.getRedirectReceiverBound());
+    }
+
+    // The list of PartialSignaturesRequest comes from the same snapshot after GetNonceShares. Whatever redirection
+    // amount the daemon answers, the list is never longer than the bound, which musigd would refuse with
+    // INVALID_RECEIVER_LIST after both halves were exchanged
+    @ParameterizedTest
+    @ValueSource(longs = {50_000_000L, 256_115_000L, 1_000_000_000L, 20_000_000_000L})
+    void theRedirectReceiversSentLaterNeverExceedTheBound(long redirectionAmountMsat)
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = MuSigTestTrades.createTrade(1_230_000, 0.25, Direction.SELL, true);
+        int bound = NonceSharesRequestUtil.createNonceSharesRequest(trade, pubKeyShares(), AGREED)
+                .getRedirectReceiverBound();
+
+        List<ReceiverAddressAndAmount> receivers = new ArrayList<>();
+        PartialSignaturesRequestUtil.getBurningMenDPTReceivers(trade, redirectionAmountMsat,
+                AGREED.preparedTxFeeRate()).forEach(receivers::add);
+
+        assertThat(receivers).isNotEmpty().hasSizeLessThanOrEqualTo(bound);
+    }
+
+    // The bound is write-once per trade in musigd (CONFLICTING_REPLAY): a retry and a restored trade send the same
+    // bound, as it comes from the persisted snapshot and never from a recount
+    @Test
+    void aRetryAndARestoredTradeSendTheSameRedirectReceiverBound() throws UnresolvableProtobufException {
+        MuSigTrade trade = MuSigTestTrades.createTrade(1_230_000, 0.25, Direction.BUY, false);
+        MuSigTrade restored = MuSigTrade.fromProto(trade.toProto(false));
+        PubKeyShares peersPubKeyShares = pubKeyShares();
+
+        int first = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares, AGREED)
+                .getRedirectReceiverBound();
+        int retry = NonceSharesRequestUtil.createNonceSharesRequest(trade, peersPubKeyShares, AGREED)
+                .getRedirectReceiverBound();
+        int afterRestart = NonceSharesRequestUtil.createNonceSharesRequest(restored, peersPubKeyShares, AGREED)
+                .getRedirectReceiverBound();
+
+        assertThat(first).isPositive();
+        assertThat(retry).isEqualTo(first);
+        assertThat(afterRestart).isEqualTo(first);
+    }
+
+    // Without the snapshot no bound exists, so the request fails before any nonce, also for a trade without a fee
+    @Test
+    void aTradeWithoutASnapshotGetsNoRequest() throws UnresolvableProtobufException {
+        MuSigTrade trade = MuSigTestTrades.createTrade(1_230_000, 0.25, Direction.SELL, true);
+        bisq.trade.protobuf.Trade proto = trade.toProto(false);
+        MuSigTrade withoutSnapshot = MuSigTrade.fromProto(proto.toBuilder()
+                .setMuSigTrade(proto.getMuSigTrade().toBuilder().clearBurningmanSnapshot())
+                .build());
+
+        assertThatThrownBy(() -> NonceSharesRequestUtil.createNonceSharesRequest(withoutSnapshot, pubKeyShares(),
+                AGREED))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("no burningman snapshot");
     }
 
     private static PubKeyShares pubKeyShares() throws UnresolvableProtobufException {
