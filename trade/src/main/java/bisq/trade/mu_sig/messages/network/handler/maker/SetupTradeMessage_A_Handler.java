@@ -100,7 +100,8 @@ public final class SetupTradeMessage_A_Handler extends MuSigTradeMessageHandlerA
                 myContract,
                 myContractSignatureData,
                 peersContract,
-                peersContractSignatureData);
+                peersContractSignatureData,
+                myContract.getTaker().getNetworkId().getPubKey().getPublicKey());
     }
 
     @Override

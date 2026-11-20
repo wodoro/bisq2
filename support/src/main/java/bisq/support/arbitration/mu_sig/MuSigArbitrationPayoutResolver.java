@@ -93,6 +93,25 @@ public final class MuSigArbitrationPayoutResolver {
         return Optional.of(new PayoutAmounts(buyerAmountAsSats, sellerAmountAsSats));
     }
 
+    /**
+     * The check of the arbitrator's close, for a trader which receives the result (DR-12, INV-0006-14). Untrusted
+     * input: any failure is a false. A result may pay less than the pot, never more (ADR-0006 D10).
+     */
+    public static boolean hasValidPayouts(MuSigContract contract, MuSigArbitrationResult result) {
+        try {
+            return createPayoutContext(contract)
+                    .map(context -> {
+                        checkPayoutAmounts(result.getArbitrationPayoutDistributionType(), context,
+                                result.getBuyerPayoutAmount(), result.getSellerPayoutAmount());
+                        return true;
+                    })
+                    .orElse(false);
+        } catch (RuntimeException e) {
+            log.warn("MuSigArbitrationResult has invalid payouts: {}", e.getMessage());
+            return false;
+        }
+    }
+
     public static void checkPayoutAmounts(ArbitrationPayoutDistributionType payoutDistributionType,
                                           PayoutContext context,
                                           long buyerPayoutAmountAsSats,

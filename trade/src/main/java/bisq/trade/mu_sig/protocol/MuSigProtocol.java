@@ -27,13 +27,15 @@ import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigCommitPosition;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigStepDecision;
+import bisq.trade.mu_sig.MuSigCustomPayoutEligibility;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeTaskLanes;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEvent;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEventHandler;
 import bisq.trade.mu_sig.events.MuSigReportErrorMessageHandler;
 import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
-import bisq.trade.mu_sig.handler.MuSigDaemonCallUnderMonitor;
+import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
+import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigStepGuard;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
@@ -215,9 +217,7 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         Event routedEvent = toEventOfCommitPosition(event);
         Optional<Class<? extends EventHandler<? extends Event>>> handlerClass = findEventHandlerClass(routedEvent);
         boolean isDaemonStep = handlerClass.filter(MuSigDaemonStep.class::isAssignableFrom).isPresent();
-        boolean callsDaemonUnderMonitor = handlerClass.filter(MuSigDaemonCallUnderMonitor.class::isAssignableFrom)
-                .isPresent();
-        if (!isDaemonStep && !(callsDaemonUnderMonitor && stepInFlight != null)) {
+        if (!isDaemonStep) {
             applyEvent(routedEvent, null);
             return Optional.empty();
         }
@@ -228,7 +228,7 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         }
         if (stepInFlight != null || nested) {
             // The raw event, so that it is routed by the commit position when it runs
-            if (!isWaitingOrInFlight(event, isDaemonStep)) {
+            if (!isWaitingOrInFlight(event.getClass())) {
                 deferredSteps.add(event);
             }
             return Optional.empty();
@@ -252,15 +252,15 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
 
     // Under the monitor. A daemon step changes the state, so a second one of its type which waits for it would run
     // from the new state and be dropped. Keeping one per type, as the event queue of Fsm does, bounds the steps which
-    // copies of a peer message with other message IDs can defer. The steps of MuSigDaemonCallUnderMonitor handlers keep
-    // their own equality.
-    private boolean isWaitingOrInFlight(Event event, boolean isDaemonStep) {
-        if (!isDaemonStep) {
-            return stepInFlight != null && stepInFlight.event().equals(event);
-        }
-        Class<? extends Event> type = event.getClass();
+    // copies of a peer message with other message IDs can defer.
+    private boolean isWaitingOrInFlight(Class<? extends Event> type) {
         return (stepInFlight != null && stepInFlight.event().getClass() == type)
                 || deferredSteps.stream().anyMatch(deferred -> deferred.getClass() == type);
+    }
+
+    // Under the monitor. Whether an event of the type waits in the queue of the Fsm or for the monitor, or runs
+    private boolean isPending(Class<? extends Event> type) {
+        return isWaitingOrInFlight(type) || getModel().getEventQueue().stream().anyMatch(type::isInstance);
     }
 
     @VisibleForTesting
@@ -364,16 +364,30 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         runDeferredSteps();
     }
 
-    // The taker publishes in a step of its own after signing (ADR-0009 R1). A kept PublishDepositTxEvent waits in the
-    // queue for the retry, so it is not fired a second time.
-    private void fireAutomaticStep() {
+    /**
+     * Fires the step which the protocol runs by itself in the current state, unless one of its type is pending: the
+     * taker publishes in a step of its own after signing (ADR-0009 R1), and a trader finalizes the custom payout once
+     * both PSBTs of the same tx are stored (ADR-0006 D5), which happens on the commit of its own signature or on the
+     * peer's PSBT. A kept step waits in the queue for the retry, so it is not fired a second time. The trade service
+     * calls it after a peer message which changed the trade without a transition.
+     */
+    public synchronized void fireAutomaticStep() {
         MuSigTrade trade = getModel();
         if (trade.isTaker()
                 && trade.getTradeState() == MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX
-                && trade.getEventQueue().stream().noneMatch(PublishDepositTxEvent.class::isInstance)
-                && deferredSteps.stream().noneMatch(PublishDepositTxEvent.class::isInstance)
-                && (stepInFlight == null || !(stepInFlight.event() instanceof PublishDepositTxEvent))) {
+                && !isPending(PublishDepositTxEvent.class)) {
             handle(new PublishDepositTxEvent());
+        }
+        // musigd signed a custom payout which the trade has not stored, as a restart or a state change lost the
+        // response: the step replays the stored PSBT (ADR-0006 D4). It does not sign anew, so it needs no user action
+        if (MuSigCustomPayoutEligibility.hasUnrecordedSignature(trade)
+                && !isPending(MediationResultAcceptedEvent.class)) {
+            handle(new MediationResultAcceptedEvent());
+        }
+        if (trade.getTradeState() == MuSigTradeState.CUSTOM_PAYOUT_SIGNED
+                && MuSigCustomPayoutEligibility.canFinalize(trade)
+                && !isPending(CustomPayoutFinalizationEvent.class)) {
+            handle(new CustomPayoutFinalizationEvent());
         }
     }
 

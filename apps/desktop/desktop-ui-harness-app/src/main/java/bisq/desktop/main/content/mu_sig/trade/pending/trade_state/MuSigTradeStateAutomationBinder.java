@@ -30,5 +30,7 @@ public final class MuSigTradeStateAutomationBinder extends AbstractDesktopAutoma
         // The banner of a MuSigTradeAlert and the text of a failed trade
         id(view.tradeAlertLabel(), "trade-alert");
         id(view.errorMessageLabel(), "error-message");
+        // The mediation banner, which also shows the state of a signed custom payout
+        id(view.mediationBannerLabel(), "mediation-banner");
     }
 }

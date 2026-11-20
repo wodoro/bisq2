@@ -22,6 +22,7 @@ import bisq.common.data.ByteArray;
 import bisq.common.observable.Observable;
 import bisq.common.observable.ReadOnlyObservable;
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.contract.ContractSignatureData;
 import bisq.network.identity.NetworkId;
 import bisq.trade.TradeParty;
 import bisq.trade.mu_sig.messages.grpc.CloseTradeResponse;
@@ -140,7 +141,7 @@ public final class MuSigTradeParty extends TradeParty {
     public static MuSigTradeParty fromProto(bisq.trade.protobuf.TradeParty proto) throws UnresolvableProtobufException {
         try {
             bisq.trade.protobuf.MuSigTradeParty muSigTradePartyProto = proto.getMuSigTradeParty();
-            return new MuSigTradeParty(
+            MuSigTradeParty tradeParty = new MuSigTradeParty(
                     NetworkId.fromProto(proto.getNetworkId()),
                     muSigTradePartyProto.hasMyPubKeySharesResponse()
                             ? Optional.of(PubKeySharesResponse.fromProto(muSigTradePartyProto.getMyPubKeySharesResponse()))
@@ -186,6 +187,11 @@ public final class MuSigTradeParty extends TradeParty {
                             : Optional.empty(),
                     muSigTradePartyProto.getMediationResultRejected()
             );
+            // The dispute requests carry both contract signatures (MuSigContractSignatures)
+            if (proto.hasContractSignatureData()) {
+                tradeParty.getContractSignatureData().set(ContractSignatureData.fromProto(proto.getContractSignatureData()));
+            }
+            return tradeParty;
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }

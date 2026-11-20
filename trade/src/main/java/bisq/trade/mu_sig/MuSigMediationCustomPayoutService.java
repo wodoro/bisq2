@@ -17,138 +17,28 @@
 
 package bisq.trade.mu_sig;
 
-import bisq.support.mediation.MediationPayoutDistributionType;
-import bisq.support.mediation.mu_sig.MuSigMediationPayoutResolver;
-import bisq.support.mediation.mu_sig.MuSigMediationResult;
-import bisq.support.mediation.mu_sig.MuSigMediationResultService;
-import bisq.trade.MuSigDisputeState;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
 import bisq.trade.mu_sig.messages.network.MuSigTradeMessage;
-import bisq.trade.mu_sig.protocol.MuSigTradeState;
-import bisq.user.profile.UserProfile;
 import lombok.extern.slf4j.Slf4j;
 
-import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 @Slf4j
 final class MuSigMediationCustomPayoutService {
-    private static final Set<MuSigTradeState> CUSTOM_PAYOUT_SIGNING_STATES = Set.of(
-            MuSigTradeState.DEPOSIT_TX_CONFIRMED,
-            MuSigTradeState.BUYER_INITIATED_PAYMENT,
-            MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
-
     private final Map<String, CopyOnWriteArrayList<MuSigTradeMessage>> pendingMessagesByTradeId =
             new ConcurrentHashMap<>();
 
     boolean canSignCustomPayout(MuSigTrade trade) {
-        if (!CUSTOM_PAYOUT_SIGNING_STATES.contains(trade.getTradeState())) {
-            return false;
-        }
-
-        MuSigTradeDispute tradeDispute = trade.getTradeDispute();
-        if (tradeDispute.getDisputeState() != MuSigDisputeState.MEDIATION_CLOSED) {
-            return false;
-        }
-
-        Optional<MuSigMediationResult> optionalMediationResult = tradeDispute.getMuSigMediationResult();
-        Optional<byte[]> optionalMediationResultSignature = tradeDispute.getMediationResultSignature();
-        if (optionalMediationResult.isEmpty() || optionalMediationResultSignature.isEmpty()) {
-            return false;
-        }
-
-        MuSigMediationResult mediationResult = optionalMediationResult.orElseThrow();
-        if (mediationResult.getMediationPayoutDistributionType() == MediationPayoutDistributionType.NO_PAYOUT ||
-                trade.getMyself().isMediationResultRejected() ||
-                trade.getPeer().isMediationResultRejected() ||
-                trade.getMyself().getCustomPayoutData().isPresent()) {
-            return false;
-        }
-
-        Optional<UserProfile> optionalMediator = trade.getContract().getMediator();
-        if (optionalMediator.isEmpty()) {
-            log.warn("Cannot sign custom payout for trade {} because the mediator is missing from the contract.",
-                    trade.getId());
-            return false;
-        }
-        if (!isMediationResultValid(
-                trade,
-                mediationResult,
-                optionalMediationResultSignature.orElseThrow(),
-                optionalMediator.orElseThrow())) {
-            return false;
-        }
-
-        try {
-            Optional<MuSigMediationPayoutResolver.PayoutContext> optionalPayoutContext =
-                    MuSigMediationPayoutResolver.createPayoutContext(trade.getContract());
-            if (optionalPayoutContext.isEmpty()) {
-                log.warn("Cannot sign custom payout for trade {} because the payout context is unavailable.",
-                        trade.getId());
-                return false;
-            }
-            MuSigMediationPayoutResolver.checkPayoutAmounts(
-                    mediationResult.getMediationPayoutDistributionType(),
-                    optionalPayoutContext.orElseThrow(),
-                    mediationResult.getProposedBuyerPayoutAmount(),
-                    mediationResult.getProposedSellerPayoutAmount(),
-                    mediationResult.getPayoutAdjustmentPercentage());
-        } catch (IllegalArgumentException e) {
-            log.warn("Cannot sign custom payout for trade {} because the mediation payout is invalid.",
-                    trade.getId(), e);
-            return false;
-        }
-
-        return true;
+        return MuSigCustomPayoutEligibility.canSign(trade);
     }
 
     boolean canFinalizeCustomPayout(MuSigTrade trade) {
-        if (trade.getTradeState() != MuSigTradeState.CUSTOM_PAYOUT_SIGNED) {
-            return false;
-        }
-
-        MuSigTradeDispute tradeDispute = trade.getTradeDispute();
-        if (tradeDispute.getDisputeState() != MuSigDisputeState.MEDIATION_CLOSED ||
-                tradeDispute.getMediationResultSignature().isEmpty()) {
-            return false;
-        }
-
-        Optional<MuSigMediationResult> optionalMediationResult = tradeDispute.getMuSigMediationResult();
-        if (optionalMediationResult.isEmpty() ||
-                optionalMediationResult.orElseThrow().getMediationPayoutDistributionType() ==
-                        MediationPayoutDistributionType.NO_PAYOUT ||
-                trade.getMyself().isMediationResultRejected() ||
-                trade.getPeer().isMediationResultRejected()) {
-            return false;
-        }
-
-        Optional<MuSigCustomPayoutPartyData> optionalLocalData = trade.getMyself().getCustomPayoutData();
-        Optional<MuSigCustomPayoutPartyData> optionalPeerData = trade.getPeer().getCustomPayoutData();
-        if (optionalLocalData.isEmpty() || optionalPeerData.isEmpty()) {
-            return false;
-        }
-
-        MuSigCustomPayoutPartyData localData = optionalLocalData.orElseThrow();
-        MuSigCustomPayoutPartyData peerData = optionalPeerData.orElseThrow();
-        if (localData.getMyCustomCloseTradeResponse().isPresent()) {
-            return false;
-        }
-
-        Optional<String> optionalLocalTxId = localData.getMyCustomPayoutPsbt()
-                .map(customPayoutPsbt -> customPayoutPsbt.getTxId());
-        Optional<String> optionalPeerTxId = peerData.getPeersCustomPayoutPsbt()
-                .map(peersCustomPayoutPsbt -> peersCustomPayoutPsbt.getTxId());
-        if (optionalLocalTxId.isEmpty() || optionalPeerTxId.isEmpty()) {
-            return false;
-        }
-        return optionalLocalTxId.orElseThrow().equals(optionalPeerTxId.orElseThrow());
+        return MuSigCustomPayoutEligibility.canFinalize(trade);
     }
 
     boolean hasRequiredMessageContext(MuSigTrade trade) {
@@ -201,26 +91,5 @@ final class MuSigMediationCustomPayoutService {
         });
     }
 
-    private boolean isMediationResultValid(MuSigTrade trade,
-                                           MuSigMediationResult mediationResult,
-                                           byte[] mediationResultSignature,
-                                           UserProfile mediator) {
-        try {
-            if (MuSigMediationResultService.verifyMediationResult(
-                    mediationResult,
-                    mediationResultSignature,
-                    trade.getContract(),
-                    mediator.getPublicKey())) {
-                return true;
-            }
-        } catch (GeneralSecurityException | IllegalArgumentException e) {
-            log.warn("Cannot sign custom payout for trade {} because mediation result verification failed.",
-                    trade.getId(), e);
-            return false;
-        }
-
-        log.warn("Cannot sign custom payout for trade {} because the mediation result is invalid.", trade.getId());
-        return false;
-    }
 
 }

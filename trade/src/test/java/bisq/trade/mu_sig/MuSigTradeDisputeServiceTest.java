@@ -24,16 +24,19 @@ import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.chat.mu_sig.open_trades.MuSigDisputeAgentType;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
-import bisq.chat.mu_sig.open_trades.MuSigDisputeAgentType;
 import bisq.common.market.Market;
 import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.TransportType;
 import bisq.common.network.clear_net_address_types.LocalHostAddressTypeFacade;
+import bisq.contract.ContractService;
+import bisq.contract.ContractSignatureData;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.identity.Identity;
 import bisq.network.identity.NetworkId;
+import bisq.network.p2p.message.EnvelopePayloadMessage;
 import bisq.offer.Direction;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
@@ -43,14 +46,21 @@ import bisq.offer.options.OfferOption;
 import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.offer.price.spec.PriceSpec;
+import bisq.security.SignatureUtil;
 import bisq.security.keys.I2PKeyGeneration;
-import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.KeyBundle;
+import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.security.keys.TorKeyGeneration;
 import bisq.security.pow.ProofOfWork;
 import bisq.support.arbitration.ArbitrationCaseState;
+import bisq.support.arbitration.ArbitrationPayoutDistributionType;
+import bisq.support.arbitration.ArbitrationResultReason;
+import bisq.support.arbitration.mu_sig.MuSigArbitrationPayoutResolver;
+import bisq.support.arbitration.mu_sig.MuSigArbitrationResult;
+import bisq.support.arbitration.mu_sig.MuSigArbitrationResultService;
 import bisq.support.arbitration.mu_sig.MuSigArbitrationStateChangeMessage;
+import bisq.support.dispute.mu_sig.MuSigContractSignatures;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsRequest;
 import bisq.support.mediation.MediationCaseState;
 import bisq.support.mediation.MediationPayoutDistributionType;
@@ -67,6 +77,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.security.KeyPair;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -125,7 +136,38 @@ class MuSigTradeDisputeServiceTest {
                 fixture.peer(),
                 fixture.mediator().orElseThrow(),
                 fixture.contract(),
+                Optional.empty(),
                 channel);
+    }
+
+    // DR-11: the request carries the contract signatures of both traders, the maker's first
+    @Test
+    void givenBothContractSignatures_whenRequestMediation_thenTheRequestCarriesThemByRole() throws Exception {
+        TradeFixture fixture = createTradeFixture(MuSigDisputeState.NO_DISPUTE, true, false);
+        MuSigOpenTradeChannel channel = stubOpenTradeChannel(fixture);
+        ContractSignatureData makers = contractSignature();
+        ContractSignatureData takers = contractSignature();
+        fixture.myself().getContractSignatureData().set(makers);
+        assertThat(MuSigTradeDisputeService.findContractSignatures(fixture.trade())).isEmpty();
+        fixture.peer().getContractSignatureData().set(takers);
+
+        service.requestMediation(fixture.trade());
+
+        verify(muSigTraderMediationService).requestMediation(
+                fixture.tradeId(),
+                fixture.identity(),
+                fixture.peer(),
+                fixture.mediator().orElseThrow(),
+                fixture.contract(),
+                Optional.of(new MuSigContractSignatures(makers, takers)),
+                channel);
+    }
+
+    private static ContractSignatureData contractSignature() throws Exception {
+        KeyPair keyPair = KeyGeneration.generateDefaultEcKeyPair();
+        byte[] contractHash = new byte[20];
+        return new ContractSignatureData(contractHash, SignatureUtil.sign(contractHash, keyPair.getPrivate()),
+                keyPair.getPublic());
     }
 
     @Test
@@ -172,6 +214,7 @@ class MuSigTradeDisputeServiceTest {
                 fixture.contract(),
                 fixture.tradeDispute().getMuSigMediationResult().orElseThrow(),
                 mediationResultSignature,
+                Optional.empty(),
                 channel);
     }
 
@@ -265,6 +308,62 @@ class MuSigTradeDisputeServiceTest {
                 channel);
     }
 
+    // DR-07: any peer can send dispute messages of made-up trade ids; the buffer of messages of unknown trades is bounded
+    @Test
+    void givenManyPendingDisputeMessages_whenTheBoundsAreReached_thenTheOldestAreDropped() {
+        List<EnvelopePayloadMessage> messages = new ArrayList<>();
+        for (int i = 0; i <= MuSigTradeDisputeService.MAX_PENDING_DISPUTE_MESSAGES_PER_TRADE; i++) {
+            EnvelopePayloadMessage message = mock(EnvelopePayloadMessage.class);
+            messages.add(message);
+            service.addPendingDisputeMessage("trade-flooded", message);
+        }
+        service.addPendingDisputeMessage("trade-flooded", messages.getLast());
+
+        assertThat(service.getPendingDisputeMessages("trade-flooded"))
+                .hasSize(MuSigTradeDisputeService.MAX_PENDING_DISPUTE_MESSAGES_PER_TRADE)
+                .doesNotContain(messages.getFirst())
+                .endsWith(messages.getLast());
+
+        for (int i = 0; i < MuSigTradeDisputeService.MAX_TRADES_WITH_PENDING_DISPUTE_MESSAGES; i++) {
+            service.addPendingDisputeMessage("trade-" + i, mock(EnvelopePayloadMessage.class));
+        }
+
+        assertThat(service.getPendingDisputeMessages("trade-flooded")).isEmpty();
+        assertThat(service.getPendingDisputeMessages("trade-0")).hasSize(1);
+        assertThat(service.getPendingDisputeMessages("trade-"
+                + (MuSigTradeDisputeService.MAX_TRADES_WITH_PENDING_DISPUTE_MESSAGES - 1))).hasSize(1);
+    }
+
+    // DR-12: a trader takes an arbitration result only with amounts which the arbitrator's close would have accepted:
+    // at most the pot (ADR-0006 D10), never more
+    @Test
+    void givenSignedArbitrationResult_whenItPaysMoreThanThePot_thenItIsInvalid() throws Exception {
+        KeyPair arbitratorKeyPair = KeyGeneration.generateDefaultEcKeyPair();
+        UserProfile arbitrator = createUserProfile(24_001, arbitratorKeyPair);
+        MuSigContract contract = createContract(createUserProfile(24_002), createUserProfile(24_003),
+                Optional.of(createUserProfile(24_004)), Optional.of(arbitrator), "offer-arbitration-result",
+                createNationalBankPayload("taker-dr12", "DE2401"), createNationalBankPayload("maker-dr12", "DE2402"));
+        long pot = MuSigArbitrationPayoutResolver.createPayoutContext(contract).orElseThrow().totalPayoutAmount();
+
+        assertThat(MuSigTradeDisputeService.isArbitrationResultMessageValid(contract,
+                closedMessage(contract, arbitrator, arbitratorKeyPair, pot / 2, pot / 4))).isTrue();
+        assertThat(MuSigTradeDisputeService.isArbitrationResultMessageValid(contract,
+                closedMessage(contract, arbitrator, arbitratorKeyPair, pot, 1))).isFalse();
+    }
+
+    private static MuSigArbitrationStateChangeMessage closedMessage(MuSigContract contract,
+                                                                    UserProfile arbitrator,
+                                                                    KeyPair arbitratorKeyPair,
+                                                                    long buyerPayout,
+                                                                    long sellerPayout) throws Exception {
+        MuSigArbitrationResult result = new MuSigArbitrationResult(ContractService.getContractHash(contract),
+                ArbitrationResultReason.OTHER, ArbitrationPayoutDistributionType.CUSTOM_PAYOUT, buyerPayout,
+                sellerPayout, Optional.empty());
+        return new MuSigArbitrationStateChangeMessage("msg-dr12", "trade-dr12", arbitrator.getNetworkId(),
+                ArbitrationCaseState.CLOSED, Optional.of(result),
+                Optional.of(MuSigArbitrationResultService.signArbitrationResult(result, arbitratorKeyPair)));
+    }
+
     private TradeFixture createTradeFixture(MuSigDisputeState disputeState,
                                             boolean includeMediator,
                                             boolean includeArbitrator) {
@@ -354,7 +453,10 @@ class MuSigTradeDisputeServiceTest {
     }
 
     private UserProfile createUserProfile(int port) {
-        KeyPair keyPair = KeyGeneration.generateDefaultEcKeyPair();
+        return createUserProfile(port, KeyGeneration.generateDefaultEcKeyPair());
+    }
+
+    private UserProfile createUserProfile(int port, KeyPair keyPair) {
         PubKey pubKey = new PubKey(keyPair.getPublic(), "key-" + port);
         AddressByTransportTypeMap addresses = new AddressByTransportTypeMap(
                 Map.of(TransportType.CLEAR, LocalHostAddressTypeFacade.toLocalHostAddress(port))

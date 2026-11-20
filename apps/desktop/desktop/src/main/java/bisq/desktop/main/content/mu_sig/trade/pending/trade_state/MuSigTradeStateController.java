@@ -20,6 +20,7 @@ package bisq.desktop.main.content.mu_sig.trade.pending.trade_state;
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.common.monetary.Coin;
+import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.common.observable.Observable;
 import bisq.common.observable.Pin;
 import bisq.common.observable.map.HashMapObserver;
@@ -53,10 +54,13 @@ import bisq.support.mediation.mu_sig.MuSigMediationRequest;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
+import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeAlert;
 import bisq.trade.mu_sig.MuSigTradeService;
+import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.wallet.WalletService;
 import com.google.common.annotations.VisibleForTesting;
@@ -65,10 +69,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
-import javax.annotation.Nullable;
 import java.util.EnumSet;
 import java.util.Optional;
 import java.util.Set;
+import javax.annotation.Nullable;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
@@ -176,8 +180,15 @@ public class MuSigTradeStateController implements Controller {
                     updateTradeAlert(trade, selectionVersion));
             daemonStatusAlertPin = trade.daemonStatusAlertObservable().addObserver(alert ->
                     updateTradeAlert(trade, selectionVersion));
-            daemonTradeStatusPin = trade.daemonTradeStatusObservable().addObserver(status ->
-                    updateTradeAlert(trade, selectionVersion));
+            daemonTradeStatusPin = trade.daemonTradeStatusObservable().addObserver(status -> {
+                updateTradeAlert(trade, selectionVersion);
+                // The custom payout text follows the daemon's sending and closure of the payout
+                UIThread.run(() -> {
+                    if (isSelectedTrade(trade, selectionVersion)) {
+                        updateMediationBannerText();
+                    }
+                });
+            });
             depositTxStatusPin = trade.depositTxStatusObservable().addObserver(status ->
                     updateTradeAlert(trade, selectionVersion));
             closeTradeDelayedPin = trade.closeTradeDelayedObservable().addObserver(delayed ->
@@ -421,6 +432,15 @@ public class MuSigTradeStateController implements Controller {
     private void updateMediationBannerText() {
         MuSigTrade trade = model.getTrade().get();
         if (trade != null) {
+            Optional<String> customPayoutText = customPayoutBannerText(trade.getTradeState(),
+                    Optional.ofNullable(trade.daemonTradeStatusObservable().get()),
+                    trade.getMyself().getCustomPayoutData()
+                            .flatMap(MuSigCustomPayoutPartyData::getMyCustomPayoutPsbt)
+                            .map(CustomPayoutPsbt::getTxId));
+            if (customPayoutText.isPresent()) {
+                model.getMediationBannerText().set(customPayoutText.get());
+                return;
+            }
             MuSigDisputeState disputeState = model.getDisputeState().get();
             MuSigMediationResult result = model.getMediationResult().get();
             if (disputeState == MuSigDisputeState.MEDIATION_CLOSED) {
@@ -456,6 +476,36 @@ public class MuSigTradeStateController implements Controller {
                 model.getMediationBannerText().set(Res.get("muSig.trade.pending.inMediation.requestSent", deliveryStatus));
             }
         }
+    }
+
+    // The state of the custom payout which this trader signed (ADR-0006): sent and waiting for its confirmation, or how
+    // the trade ended when the payout lost a conflict. The daemon's status tells, the trade's own txid stands in for a
+    // status which did not arrive yet.
+    @VisibleForTesting
+    static Optional<String> customPayoutBannerText(@Nullable MuSigTradeState state,
+                                                   Optional<MuSigDaemonTradeStatus> daemonStatus,
+                                                   Optional<String> myCustomPayoutTxId) {
+        if (daemonStatus.filter(MuSigDaemonTradeStatus::isConflictingSwap).isPresent()) {
+            return Optional.of(Res.get("muSig.trade.pending.customPayout.conflictingSwap"));
+        }
+        if (daemonStatus.filter(MuSigDaemonTradeStatus::isConflictingCustomPayout).isPresent()) {
+            return Optional.of(Res.get("muSig.trade.pending.customPayout.conflictingCustomPayout"));
+        }
+        if (state != MuSigTradeState.CUSTOM_PAYOUT_SIGNED && state != MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE) {
+            return Optional.empty();
+        }
+        Optional<MuSigDaemonTradeStatus.CustomPayout> customPayout = daemonStatus
+                .flatMap(MuSigDaemonTradeStatus::customPayout);
+        String txId = customPayout.map(MuSigDaemonTradeStatus.CustomPayout::txId)
+                .or(() -> myCustomPayoutTxId)
+                .orElse(Res.get("data.na"));
+        if (state == MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE) {
+            return Optional.of(Res.get("muSig.trade.pending.customPayout.closed", txId));
+        }
+        boolean sent = customPayout.filter(MuSigDaemonTradeStatus.CustomPayout::finalized).isPresent();
+        return Optional.of(Res.get(sent
+                ? "muSig.trade.pending.customPayout.sent"
+                : "muSig.trade.pending.customPayout.signed", txId));
     }
 
     private void updateArbitrationBannerText() {
@@ -659,10 +709,29 @@ public class MuSigTradeStateController implements Controller {
     private void updateAlertBanner() {
         MuSigTrade trade = model.getTrade().get();
         boolean tradeOpen = trade != null && trade.getTradeState() != null && !trade.getTradeState().isFinalState();
-        Optional<String> text = alertBannerTextKey(tradeAlert, tradeOnTheWarningPath, tradeOpen, walletSyncing)
-                .map(Res::get);
+        Optional<MusigdReserveShortfall> reserveShortfall = Optional.ofNullable(trade)
+                .flatMap(MuSigTrade::findDaemonProblem)
+                .flatMap(MuSigDaemonProblem::getReserveShortfall);
+        Optional<String> text = alertBannerText(tradeAlert, tradeOnTheWarningPath, tradeOpen, walletSyncing,
+                reserveShortfall);
         model.getShowTradeAlert().set(text.isPresent());
         model.getTradeAlertText().set(text.orElse(null));
+    }
+
+    // RP-30: an unfunded setup names the reserve and what the wallet lacks, when the daemon gave them
+    @VisibleForTesting
+    static Optional<String> alertBannerText(Optional<MuSigTradeAlert> tradeAlert,
+                                            boolean onTheWarningPath,
+                                            boolean tradeOpen,
+                                            boolean walletSyncing,
+                                            Optional<MusigdReserveShortfall> reserveShortfall) {
+        if (tradeAlert.filter(MuSigTradeAlert.INSUFFICIENT_FUNDS::equals).isPresent() && reserveShortfall.isPresent()) {
+            MusigdReserveShortfall shortfall = reserveShortfall.get();
+            return Optional.of(Res.get("muSig.trade.pending.alert.INSUFFICIENT_FUNDS.amounts",
+                    AmountFormatter.formatBaseAmountWithCode(Coin.asBtcFromValue(shortfall.missing())),
+                    AmountFormatter.formatBaseAmountWithCode(Coin.asBtcFromValue(shortfall.reserve()))));
+        }
+        return alertBannerTextKey(tradeAlert, onTheWarningPath, tradeOpen, walletSyncing).map(Res::get);
     }
 
     // A trade alert comes first; otherwise an open trade tells that the wallet still syncs (BI-24)

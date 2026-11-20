@@ -28,6 +28,7 @@ import bisq.network.p2p.message.SenderPublicKeyProvidingPayload;
 import bisq.network.p2p.services.data.storage.MetaData;
 import bisq.network.p2p.services.data.storage.StoragePriority;
 import bisq.network.p2p.services.data.storage.mailbox.MailboxMessage;
+import bisq.support.dispute.SerializedSizeExceededException;
 import com.google.protobuf.InvalidProtocolBufferException;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -37,6 +38,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.security.PublicKey;
 
 import static bisq.network.p2p.services.data.storage.MetaData.TTL_10_DAYS;
+import static bisq.support.dispute.ChatMessagePruning.MAX_SERIALIZED_SIZE;
 
 @Slf4j
 @Getter
@@ -64,6 +66,11 @@ public final class MuSigDisputeCasePaymentDetailsResponse implements MailboxMess
     @Override
     public void verify() {
         NetworkDataValidation.validateTradeId(tradeId);
+        // DR-13: the account payloads come from a trader; the bound of the dispute requests applies
+        if (getSerializedSize() > MAX_SERIALIZED_SIZE) {
+            throw new SerializedSizeExceededException(
+                    "Serialized payment details response size must not exceed " + MAX_SERIALIZED_SIZE + " bytes");
+        }
     }
 
     @Override

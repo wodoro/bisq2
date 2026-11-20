@@ -33,6 +33,7 @@ import bisq.network.p2p.services.data.storage.MetaData;
 import bisq.network.p2p.services.data.storage.StoragePriority;
 import bisq.network.p2p.services.data.storage.mailbox.MailboxMessage;
 import bisq.support.dispute.SerializedSizeExceededException;
+import bisq.support.dispute.mu_sig.MuSigContractSignatures;
 import bisq.user.profile.UserProfile;
 import com.google.protobuf.InvalidProtocolBufferException;
 import lombok.EqualsAndHashCode;
@@ -44,6 +45,7 @@ import java.security.PublicKey;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 import static bisq.network.p2p.services.data.storage.MetaData.TTL_10_DAYS;
@@ -71,6 +73,8 @@ public final class MuSigMediationRequest implements MailboxMessage, ExternalNetw
     private final List<MuSigOpenTradeMessage> chatMessages;
     @EqualsAndHashCode.Exclude
     private final NetworkId mediatorNetworkId;
+    @EqualsAndHashCode.Exclude
+    private final Optional<MuSigContractSignatures> contractSignatures;
 
     public MuSigMediationRequest(String tradeId,
                                  MuSigContract contract,
@@ -78,6 +82,17 @@ public final class MuSigMediationRequest implements MailboxMessage, ExternalNetw
                                  UserProfile peer,
                                  List<MuSigOpenTradeMessage> chatMessages,
                                  NetworkId mediatorNetworkId) {
+        this(tradeId, contract, requester, peer, chatMessages, mediatorNetworkId, Optional.empty());
+    }
+
+    public MuSigMediationRequest(String tradeId,
+                                 MuSigContract contract,
+                                 UserProfile requester,
+                                 UserProfile peer,
+                                 List<MuSigOpenTradeMessage> chatMessages,
+                                 NetworkId mediatorNetworkId,
+                                 Optional<MuSigContractSignatures> contractSignatures) {
+        this.contractSignatures = contractSignatures;
         this.tradeId = tradeId;
         this.contract = contract;
         this.requester = requester;
@@ -106,7 +121,9 @@ public final class MuSigMediationRequest implements MailboxMessage, ExternalNetw
 
     @Override
     public bisq.support.protobuf.MuSigMediationRequest.Builder getValueBuilder(boolean serializeForHash) {
-        return bisq.support.protobuf.MuSigMediationRequest.newBuilder()
+        bisq.support.protobuf.MuSigMediationRequest.Builder builder = bisq.support.protobuf.MuSigMediationRequest.newBuilder();
+        contractSignatures.ifPresent(signatures -> builder.setContractSignatures(signatures.toProto(serializeForHash)));
+        return builder
                 .setTradeId(tradeId)
                 .setContract(contract.toProto(serializeForHash))
                 .setRequester(requester.toProto(serializeForHash))
@@ -135,7 +152,10 @@ public final class MuSigMediationRequest implements MailboxMessage, ExternalNetw
                     ProtobufUtils.fromProtoStreamSkippingInvalid(proto.getChatMessagesList(),
                                     MuSigOpenTradeMessage::fromProto)
                             .collect(Collectors.toList()),
-                    NetworkId.fromProto(proto.getMediatorNetworkId()));
+                    NetworkId.fromProto(proto.getMediatorNetworkId()),
+                    proto.hasContractSignatures()
+                            ? MuSigContractSignatures.fromProtoOrEmpty(proto.getContractSignatures())
+                            : Optional.empty());
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }

@@ -27,6 +27,8 @@ import bisq.trade.mu_sig.events.buyer.BuyersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.buyer.BuyersCloseTradeTimeoutEventHandler;
 import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
 import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEventHandler;
+import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEvent;
+import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEventHandler;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEventHandler;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
@@ -161,5 +163,18 @@ public final class MuSigBuyerAsMakerProtocol extends MuSigProtocol {
                 .on(CustomPayoutFinalizationEvent.class)
                 .run(CustomPayoutFinalizationEventHandler.class)
                 .to(CUSTOM_PAYOUT_CLOSED_TRADE);
+
+        // musigd closed the trade on the custom payout which the peer finalized (ADR-0006 D5)
+        from(CUSTOM_PAYOUT_SIGNED)
+                .on(CustomPayoutClosedEvent.class)
+                .run(CustomPayoutClosedEventHandler.class)
+                .to(CUSTOM_PAYOUT_CLOSED_TRADE);
+
+        // DR-06: the seller confirmed the receipt instead of signing the custom payout, and its Swap Tx confirmed;
+        // musigd closed the trade Forced (MuSigDaemonClosure)
+        from(CUSTOM_PAYOUT_SIGNED)
+                .on(BuyersCloseTradeTimeoutEvent.class)
+                .run(BuyersCloseTradeTimeoutEventHandler.class)
+                .to(BUYER_FORCE_CLOSED_TRADE);
     }
 }

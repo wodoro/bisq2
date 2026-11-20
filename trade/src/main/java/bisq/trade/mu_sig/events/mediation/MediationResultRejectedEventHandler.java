@@ -62,6 +62,10 @@ public final class MediationResultRejectedEventHandler
         }
 
         trade.getMyself().setMediationResultRejected();
+        // A kept acceptance would be refused from now on; its problem and retry end with the rejection
+        trade.findDaemonProblem()
+                .filter(problem -> problem.getStep().equals(MediationResultAcceptedEvent.class.getSimpleName()))
+                .ifPresent(problem -> tradeService.cancelKeptStep(trade));
     }
 
     @Override

@@ -23,6 +23,7 @@ import bisq.offer.mu_sig.MuSigSecurityDeposits;
 import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
+import bisq.trade.protobuf.CustomPayoutPreview;
 
 import java.util.List;
 
@@ -100,10 +101,36 @@ public final class MuSigCustomPayoutValidation {
                         response.getBuyersPayoutAmountIncludingFee(), response.getSellersPayoutAmountIncludingFee())),
                 "The PSBT outputs are not the returned buyer and seller payouts");
 
-        long buyerFee = mediationResult.getProposedBuyerPayoutAmount().orElseThrow()
-                - response.getBuyersPayoutAmountIncludingFee();
-        long sellerFee = mediationResult.getProposedSellerPayoutAmount().orElseThrow()
-                - response.getSellersPayoutAmountIncludingFee();
+        checkPayouts(response.getBuyersPayoutAmountIncludingFee(), response.getSellersPayoutAmountIncludingFee(),
+                contract, mediationResult);
+    }
+
+    /**
+     * The checks of the PreviewCustomPayoutTx answer before the trader signs (ADR-0006 A1): the payouts of
+     * {@link #checkSigningResponse} and a fee which is what the payouts leave of the pot. A failure here leaves the
+     * daemon without a signature, so the single shot is not used up by a payout which would fail its checks.
+     *
+     * @throws IllegalArgumentException if the trader must not sign
+     */
+    public static void checkPreview(CustomPayoutPreview preview, MuSigContract contract,
+                                    MuSigMediationResult mediationResult) {
+        long buyerPayout = preview.getBuyersPayoutAmountIncludingFee();
+        long sellerPayout = preview.getSellersPayoutAmountIncludingFee();
+        // A uint64 above the long range arrives negative
+        checkArgument(buyerPayout >= 0 && sellerPayout >= 0 && preview.getFee() >= 0,
+                "The preview has an amount out of range");
+        checkArgument(!preview.getTxId().isEmpty(), "The preview has no transaction ID");
+        checkPayouts(buyerPayout, sellerPayout, contract, mediationResult);
+        long fee = getPot(contract) - buyerPayout - sellerPayout;
+        checkArgument(preview.getFee() == fee, "The preview fee " + preview.getFee() + " is not the " + fee
+                + " which the payouts leave of the pot");
+    }
+
+    // f_b and f_s are the gross amount minus the payout of buyer and seller
+    private static void checkPayouts(long buyerPayout, long sellerPayout, MuSigContract contract,
+                                     MuSigMediationResult mediationResult) {
+        long buyerFee = mediationResult.getProposedBuyerPayoutAmount().orElseThrow() - buyerPayout;
+        long sellerFee = mediationResult.getProposedSellerPayoutAmount().orElseThrow() - sellerPayout;
         checkArgument(sellerFee >= 0 && (buyerFee - sellerFee == 0 || buyerFee - sellerFee == 1),
                 "The returned payouts do not split the fee as agreed: buyer " + buyerFee + ", seller " + sellerFee);
         long feeBudget = getPot(contract) * FEE_BUDGET_BASIS_POINTS / 10_000;

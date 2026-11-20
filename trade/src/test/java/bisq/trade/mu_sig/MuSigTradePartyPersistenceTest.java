@@ -21,12 +21,15 @@ import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.contract.ContractSignatureData;
 import bisq.network.identity.NetworkId;
+import bisq.security.SignatureUtil;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.trade.mu_sig.messages.grpc.DepositPsbt;
 import org.junit.jupiter.api.Test;
 
+import java.security.KeyPair;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -55,6 +58,24 @@ class MuSigTradePartyPersistenceTest {
 
         assertThat(proto.getMuSigTradeParty().hasMyDepositPsbt()).isFalse();
         assertThat(restored.getMyDepositPsbt()).isEmpty();
+    }
+
+    // DR-11: the dispute requests carry both contract signatures, which a restart dropped
+    @Test
+    void aPersistedContractSignatureIsRestored() throws Exception {
+        MuSigTradeParty party = new MuSigTradeParty(createNetworkId());
+        KeyPair keyPair = KeyGeneration.generateDefaultEcKeyPair();
+        byte[] contractHash = new byte[20];
+        contractHash[0] = 1;
+        ContractSignatureData signatureData = new ContractSignatureData(contractHash,
+                SignatureUtil.sign(contractHash, keyPair.getPrivate()), keyPair.getPublic());
+        party.getContractSignatureData().set(signatureData);
+
+        MuSigTradeParty restored = MuSigTradeParty.fromProto(party.toProto(false));
+
+        assertThat(restored.getContractSignatureData().get()).isEqualTo(signatureData);
+        assertThat(MuSigTradeParty.fromProto(new MuSigTradeParty(createNetworkId()).toProto(false))
+                .getContractSignatureData().get()).isNull();
     }
 
     private static NetworkId createNetworkId() {

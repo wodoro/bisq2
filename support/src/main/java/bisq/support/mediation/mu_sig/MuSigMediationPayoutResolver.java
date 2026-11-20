@@ -119,6 +119,26 @@ public final class MuSigMediationPayoutResolver {
         }
     }
 
+    /**
+     * The check of the mediator's close, for a receiver of the result (DR-12, INV-0006-14): the arbitrator. Untrusted
+     * input: any failure is a false.
+     */
+    public static boolean hasValidPayouts(MuSigContract contract, MuSigMediationResult result) {
+        try {
+            return createPayoutContext(contract)
+                    .map(context -> {
+                        checkPayoutAmounts(result.getMediationPayoutDistributionType(), context,
+                                result.getProposedBuyerPayoutAmount(), result.getProposedSellerPayoutAmount(),
+                                result.getPayoutAdjustmentPercentage());
+                        return true;
+                    })
+                    .orElse(false);
+        } catch (RuntimeException e) {
+            log.warn("MuSigMediationResult has invalid payouts: {}", e.getMessage());
+            return false;
+        }
+    }
+
     public static void checkPayoutAmounts(MediationPayoutDistributionType payoutDistributionType,
                                           PayoutContext context,
                                           Optional<Long> buyerPayoutAmountAsSats,

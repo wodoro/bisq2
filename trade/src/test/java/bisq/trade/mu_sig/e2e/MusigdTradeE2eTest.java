@@ -54,9 +54,16 @@ import bisq.security.keys.KeyBundle;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.security.keys.TorKeyGeneration;
+import bisq.security.pow.ProofOfWork;
 import bisq.settings.SettingsService;
+import bisq.support.mediation.MediationPayoutDistributionType;
+import bisq.support.mediation.MediationResultReason;
+import bisq.support.mediation.mu_sig.MuSigMediationResult;
+import bisq.support.mediation.mu_sig.MuSigMediationResultService;
+import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
+import bisq.trade.mu_sig.MuSigDaemonClosure;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigStepDecision;
@@ -66,6 +73,7 @@ import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.MuSigWalletNotSyncedException;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
+import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
 import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
 import bisq.trade.mu_sig.grpc.MuSigDaemonInfoProvider;
@@ -79,6 +87,8 @@ import bisq.trade.mu_sig.protocol.MuSigBuyerAsTakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigSellerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.trade.protobuf.CustomCloseTradeRequest;
+import bisq.trade.protobuf.CustomPayoutPsbtRequest;
 import bisq.trade.protobuf.GetTradeStatusRequest;
 import bisq.trade.protobuf.NonceSharesRequest;
 import bisq.trade.protobuf.PartialSignaturesMessage;
@@ -118,9 +128,9 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
+import java.nio.file.Path;
 import java.security.KeyPair;
 import java.time.Duration;
-import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
@@ -183,6 +193,9 @@ class MusigdTradeE2eTest {
     private boolean previousStagePassed = true;
     private long makersBalanceBeforeTrade;
     private long takersBalanceBeforeTrade;
+    // The mediator of the second trade, whose result the traders settle with a custom payout
+    private final KeyPair mediatorKeyPair = KeyGeneration.generateDefaultEcKeyPair();
+    private MuSigMediationResult mediationResult;
 
     @BeforeAll
     void startClients() {
@@ -477,9 +490,13 @@ class MusigdTradeE2eTest {
             assertThat(releaseSignatures.getPeersClaimTxInputPartialSignature())
                     .isEqualTo(setupSignatures.getPeersClaimTxInputPartialSignature());
             assertThat(releaseSignatures.getSwapTxInputPartialSignature().size()).isEqualTo(32);
-            // Current behaviour, tracked by BT-58: musigd sends the contractual txids only with the setup answer, and
-            // PaymentInitiatedEventHandler.commit replaces that answer, so the buyer's trade loses them
-            assertThat(releaseSignatures.hasContractualTxIds()).as("BT-58: txids in the release answer").isFalse();
+            // BT-58: musigd sends the contractual txids only with the setup answer; the buyer keeps them when it stores
+            // the release answer
+            var releaseAnswers = taker.answers("GetPartialSignatures", PartialSignaturesMessage.class);
+            assertThat(releaseAnswers.get(releaseAnswers.size() - 1).hasContractualTxIds())
+                    .as("txids in musigd's release answer").isFalse();
+            assertThat(releaseSignatures.getContractualTxIds()).as("BT-58: the buyer keeps the setup txids")
+                    .isEqualTo(setupSignatures.getContractualTxIds());
 
             byte[] swapSignature = releaseSignatures.getSwapTxInputPartialSignature().toByteArray();
             List<TradeMessage> beforePayment = maker.received.subList(0, receivedBeforePayment);
@@ -543,6 +560,162 @@ class MusigdTradeE2eTest {
         });
     }
 
+    // --- Custom payout (ADR-0006): a second trade, mediated, settled by the mediator's split ---
+
+    // The setup and the deposit confirmation of a trade whose contract names a mediator
+    @Test
+    @Order(9)
+    void aMediatedTradeReachesTheConfirmedDeposit() throws Exception {
+        stage("mediated trade setup", () -> {
+            for (Trader trader : List.of(maker, taker)) {
+                trader.stopChainStatusSubscription();
+                trader.exchanges.clear();
+                trader.received.clear();
+            }
+            makersBalanceBeforeTrade = join(maker.wallet.requestBalance()).getConfirmed();
+            takersBalanceBeforeTrade = join(taker.wallet.requestBalance()).getConfirmed();
+            createTrades(Optional.of(mediatorProfile()));
+
+            taker.protocol.handle(new MuSigTakeOfferEvent());
+            pumpMessages();
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+            assertThat(taker.trade.getTradeState()).as(describe(taker))
+                    .isEqualTo(MuSigTradeState.TAKER_RECEIVED_ACCOUNT_PAYLOAD);
+            String depositTxId = maker.trade.getDepositTxId();
+            MusigdE2eEnvironment.await("deposit tx " + depositTxId + " in the mempool", WAIT,
+                    () -> Optional.of(env.isInMempool(depositTxId)).filter(Boolean::booleanValue));
+
+            for (Trader trader : List.of(maker, taker)) {
+                trader.startChainStatusSubscription();
+            }
+            env.mine(1);
+            for (Trader trader : List.of(maker, taker)) {
+                MusigdE2eEnvironment.await(trader.role + " deposit confirmed", WAIT,
+                        () -> trader.depositStatuses.stream()
+                                .filter(status -> status.txId().equals(depositTxId))
+                                .filter(MuSigDepositTxStatus::isConfirmed)
+                                .findAny());
+                trader.protocol.handle(new DepositTxConfirmedEvent());
+                assertThat(trader.trade.getTradeState()).as(describe(trader))
+                        .isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            }
+        });
+    }
+
+    // The mediator's result reaches both traders (as MuSigTradeDisputeService stores it), the preview shows what the
+    // signature would be, and each trader signs on its own acceptance and sends the peer its PSBT. Then the seller
+    // finalizes with the buyer's PSBT; the buyer's daemon closes on the payout's first confirmation
+    @Test
+    @Order(10)
+    void bothTradersSettleWithTheCustomPayout() throws Exception {
+        stage("custom payout", () -> {
+            long pot = maker.trade.getContract().getSecurityDeposits().getBuyerSecurityDeposit()
+                    + maker.trade.getContract().getSecurityDeposits().getSellerSecurityDeposit() + TRADE_AMOUNT;
+            long buyerGross = TRADE_AMOUNT / 2 + maker.trade.getContract().getSecurityDeposits().getBuyerSecurityDeposit();
+            mediationResult = new MuSigMediationResult(ContractService.getContractHash(maker.trade.getContract()),
+                    MediationResultReason.OTHER, MediationPayoutDistributionType.CUSTOM_PAYOUT,
+                    Optional.of(buyerGross), Optional.of(pot - buyerGross), Optional.empty(), Optional.empty());
+            byte[] signature = MuSigMediationResultService.signMediationResult(mediationResult, mediatorKeyPair);
+            for (Trader trader : List.of(maker, taker)) {
+                synchronized (trader.protocol) {
+                    trader.trade.getTradeDispute().setMuSigMediationResult(mediationResult);
+                    trader.trade.getTradeDispute().setMediationResultSignature(signature);
+                    trader.trade.getTradeDispute().setDisputeState(MuSigDisputeState.MEDIATION_CLOSED);
+                }
+            }
+
+            taker.protocol.handle(new MediationResultAcceptedEvent());
+            assertThat(taker.trade.getTradeState()).as(describe(taker)).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+            pumpMessages();
+            assertThat(maker.trade.getPeer().getCustomPayoutData()).as("the seller stored the buyer's PSBT").isPresent();
+            // The seller holds the buyer's PSBT of the same tx, so the commit of its own signature fires the
+            // finalization step (ADR-0006 D5): CustomCloseTrade verifies, stores, sends and closes
+            maker.protocol.handle(new MediationResultAcceptedEvent());
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE);
+            assertThat(maker.sentRequests("CustomCloseTrade", CustomCloseTradeRequest.class)).hasSize(1);
+            pumpMessages();
+
+            for (Trader trader : List.of(maker, taker)) {
+                List<CustomPayoutPsbtRequest> previewed = trader.sentRequests("PreviewCustomPayoutTx",
+                        CustomPayoutPsbtRequest.class);
+                List<CustomPayoutPsbtRequest> signed = trader.sentRequests("SignCustomPayoutTx",
+                        CustomPayoutPsbtRequest.class);
+                log.info("TC02 {} SignCustomPayoutTx requests {}", trader.role, signed.stream()
+                        .map(MusigdTradeE2eTest::oneLine).toList());
+                // ADR-0006 A1: the request which is signed was previewed first, with the same values
+                assertThat(previewed).as("%s previews once", trader.role).hasSize(1);
+                assertThat(signed).as("%s signs once", trader.role).hasSize(1);
+                assertThat(previewed.get(0)).isEqualTo(signed.get(0));
+                assertThat(signed.get(0).getSellersPayoutAmountExcludingFee()).isEqualTo(pot - buyerGross);
+                assertThat(signed.get(0).getFeeRate())
+                        .isEqualTo(trader.trade.getAgreedFeeRates().orElseThrow().preparedTxFeeRate());
+                assertThat(trader.tradeStatus().customPayout()).as("%s customPayout", trader.role).isPresent();
+            }
+            String makersTxId = maker.trade.getMyself().getCustomPayoutData().orElseThrow().getMyCustomPayoutPsbt()
+                    .orElseThrow().getTxId();
+            String takersTxId = taker.trade.getMyself().getCustomPayoutData().orElseThrow().getMyCustomPayoutPsbt()
+                    .orElseThrow().getTxId();
+            assertThat(takersTxId).as("both traders sign the same tx").isEqualTo(makersTxId);
+            MusigdE2eEnvironment.await("custom payout " + makersTxId + " in the mempool", WAIT,
+                    () -> Optional.of(env.isInMempool(makersTxId)).filter(Boolean::booleanValue));
+            assertThat(maker.tradeStatus().isCustomClosed()).isTrue();
+            assertThat(maker.tradeStatus().customPayout().map(MuSigDaemonTradeStatus.CustomPayout::finalized))
+                    .contains(true);
+
+            // The buyer does not finalize: its daemon closes the trade once the payout confirms, and the trade
+            // follows as the trade service does on the next snapshot (MuSigDaemonClosure, DR-06)
+            env.mine(1);
+            MuSigDaemonTradeStatus takersStatus = MusigdE2eEnvironment.await("buyer's daemon closes on the payout",
+                    WAIT, () -> Optional.of(taker.tradeStatus()).filter(MuSigDaemonTradeStatus::isCustomClosed));
+            log.info("TC02 taker daemon trade status after the payout confirmed: {}", takersStatus);
+            assertThat(takersStatus.customPayout().map(MuSigDaemonTradeStatus.CustomPayout::txId))
+                    .contains(makersTxId);
+            assertThat(taker.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+            taker.protocol.handle(MuSigDaemonClosure.findClosureEvent(taker.trade.getTradeState(), true, takersStatus)
+                    .orElseThrow());
+            assertThat(taker.trade.getTradeState()).as(describe(taker))
+                    .isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE);
+            assertThat(taker.sentRequests("CustomCloseTrade", CustomCloseTradeRequest.class)).isEmpty();
+        });
+    }
+
+    @Test
+    @Order(11)
+    void eachWalletHoldsItsCustomPayout() throws Exception {
+        stage("custom payouts in the wallets", () -> {
+            long deposit = maker.trade.getContract().getSecurityDeposits().getBuyerSecurityDeposit();
+            long buyerGross = mediationResult.getProposedBuyerPayoutAmount().orElseThrow();
+            long sellerGross = mediationResult.getProposedSellerPayoutAmount().orElseThrow();
+            // musigd holds the Redirect reserve of a custom payout until the payout is final (FINAL_DEPTH 6, ADR-0006
+            // D5: a Warning Tx can still replace an unconfirmed payout); the payout has one confirmation
+            env.mine(5);
+            for (Trader trader : List.of(maker, taker)) {
+                boolean isBuyer = trader == taker;
+                long before = isBuyer ? takersBalanceBeforeTrade : makersBalanceBeforeTrade;
+                // The buyer put in its deposit, the seller its deposit and the trade amount; each gets its gross
+                // payout less its share of the payout fee and of the deposit tx fee
+                long expectedAround = isBuyer ? before - deposit + buyerGross
+                        : before - deposit - TRADE_AMOUNT + sellerGross;
+                log.info("TC02 {} expects a balance around {}", trader.role, expectedAround);
+                GetBalanceResponse balance = MusigdE2eEnvironment.await(trader.role + " custom payout in the balance",
+                        WAIT, () -> Optional.of(join(trader.wallet.requestBalance()))
+                                .filter(b -> Math.abs(b.getConfirmed() - expectedAround) < deposit / 10)
+                                .filter(b -> b.getBalance() == b.getConfirmed()));
+                log.info("TC02 {} balance after the custom payout {} (before {})", trader.role, oneLine(balance),
+                        before);
+            }
+        });
+    }
+
+    private UserProfile mediatorProfile() {
+        NetworkId mediatorNetworkId = new NetworkId(new AddressByTransportTypeMap(Map.of(TransportType.CLEAR,
+                new ClearnetAddress("127.0.0.1", 9996))), new PubKey(mediatorKeyPair.getPublic(), "mediator-key"));
+        ProofOfWork proofOfWork = new ProofOfWork(mediatorNetworkId.getPubKey().getHash(), 0, null, 1.0, new byte[72], 0);
+        return new UserProfile(1, "mediator", proofOfWork, 0, mediatorNetworkId, "", "", "1.0.0");
+    }
+
     // --- Fixture ---
 
     private void stage(String name, ThrowingRunnable body) throws Exception {
@@ -584,6 +757,10 @@ class MusigdTradeE2eTest {
     }
 
     private void createTrades() {
+        createTrades(Optional.empty());
+    }
+
+    private void createTrades(Optional<UserProfile> mediator) {
         PaymentMethod<?> paymentMethod = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.NATIONAL_BANK);
         Market market = new Market("BTC", "EUR", "Bitcoin", "Euro");
         MarketPriceSpec priceSpec = new MarketPriceSpec();
@@ -615,7 +792,7 @@ class MusigdTradeE2eTest {
                 QUOTE_AMOUNT,
                 paymentMethodSpec,
                 OfferOptionUtil.createSaltedAccountPayloadHash(takersAccount, offerId),
-                Optional.empty(),
+                mediator,
                 Optional.empty(),
                 priceSpec,
                 0,
@@ -843,6 +1020,14 @@ class MusigdTradeE2eTest {
                         return () -> future.cancel(false);
                     });
             chainStatus.start();
+        }
+
+        private void stopChainStatusSubscription() {
+            if (chainStatus != null) {
+                chainStatus.stop();
+                chainStatus = null;
+            }
+            depositStatuses.clear();
         }
 
         private void stop() {

@@ -224,6 +224,9 @@ class MuSigStepFailurePolicyTest {
         // A publish refused past the deposit deadline can change only with a block
         assertThat(MuSigStepFailurePolicy.retryDelay(MusigdReason.DEPOSIT_TIMED_OUT, 1))
                 .isEqualTo(Duration.ofMinutes(10));
+        // SignCustomPayoutTx while the deposit inputs are reclaimed: the answer changes with a block at most
+        assertThat(MuSigStepFailurePolicy.retryDelay(MusigdReason.DEPOSIT_RECLAIMING, 1))
+                .isEqualTo(Duration.ofMinutes(10));
         assertThat(MuSigStepFailurePolicy.retryDelay(7)).isEqualTo(Duration.ofSeconds(60));
         assertThat(MuSigStepFailurePolicy.retryDelay(Integer.MAX_VALUE)).isEqualTo(Duration.ofSeconds(60));
         assertThat(MuSigStepFailurePolicy.retryDelay(0)).isEqualTo(Duration.ofSeconds(1));
@@ -318,6 +321,31 @@ class MuSigStepFailurePolicyTest {
         assertThat(decide(PAST_COMMIT_POINT, timedOut)).isEqualTo(RETRY);
         assertThat(decide(MARKER_WRITTEN, timedOut)).isEqualTo(RETRY);
         assertThat(MuSigStepFailurePolicy.decide(MARKER_WRITTEN, timedOut, true)).isEqualTo(RETRY);
+    }
+
+    // ADR-0006 D5, D7: a conflict of the custom payout is an outcome of the chain which the screen explains, not a
+    // daemon fault; another error state still alerts
+    @Test
+    void aCustomPayoutConflictOnResumeIsNoAlert() {
+        for (String conflict : new String[]{"ConflictingCustomPayout", "ConflictingSwap"}) {
+            MuSigDaemonTradeStatus status = new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE,
+                    "TradeClosed:Custom", Optional.of(conflict), 3, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
+            assertThat(MuSigStepFailurePolicy.decideOnResume(PAST_COMMIT_POINT, Optional.of(status)))
+                    .as(conflict).isEqualTo(RETRY);
+        }
+        MuSigDaemonTradeStatus other = new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE,
+                "DepositTxConfirmed", Optional.of("SomethingElse"), 3, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
+        assertThat(MuSigStepFailurePolicy.decideOnResume(PAST_COMMIT_POINT, Optional.of(other))).isEqualTo(ALERT);
+    }
+
+    // SignCustomPayoutTx answers DEPOSIT_RECLAIMING (retryable) while the deposit inputs are reclaimed: the DepositTx
+    // may still confirm and then the same request signs, so the step is kept and retried; it never fails the trade
+    @Test
+    void aCustomPayoutSignatureRefusedDuringTheReclaimIsRetried() {
+        StatusRuntimeException reclaiming = MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                Reason.REASON_DEPOSIT_RECLAIMING, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE);
+
+        assertThat(decide(PAST_COMMIT_POINT, reclaiming)).isEqualTo(RETRY);
     }
 
     // GetNonceShares answers INSUFFICIENT_FUNDS (retryable) when the wallet cannot fund the deposit, its fee and the

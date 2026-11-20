@@ -20,6 +20,7 @@ package bisq.desktop_ui_harness_app;
 import bisq.account.accounts.fiat.ZelleAccountPayload;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
+import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.common.observable.ReadOnlyObservable;
 import bisq.common.util.StringUtils;
 import bisq.contract.mu_sig.MuSigContract;
@@ -30,6 +31,7 @@ import bisq.security.keys.I2PKeyGeneration;
 import bisq.security.keys.KeyBundle;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.TorKeyGeneration;
+import bisq.trade.MuSigDisputeState;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
@@ -38,9 +40,11 @@ import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.events.MuSigTradeEvent;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
+import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.events.seller.SellersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
 import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
+import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.user.identity.UserIdentity;
 import bisq.user.profile.UserProfile;
@@ -80,7 +84,11 @@ final class MuSigOpenTradeFixture {
     // The chain tip of the snapshot which a daemon status comes with
     static final int TIP_HEIGHT = 800_100;
     static final String DEPOSIT_TX_ID = "4d".repeat(32);
+    static final String CUSTOM_PAYOUT_TX_ID = "c7".repeat(32);
     static final long USD_AMOUNT = 500;
+    // The Redirect reserve and the missing amount of an INSUFFICIENT_FUNDS alert
+    static final long RESERVE_SATS = 4_620;
+    static final long MISSING_SATS = 61_234;
 
     // The step of the trade which the screen shows, with the user's side
     enum Stage {
@@ -101,7 +109,9 @@ final class MuSigOpenTradeFixture {
         // The peer reported that its wallet could not fund the setup, which failed the trade before the commit point
         PEER_SETUP_UNFUNDED(true, MuSigTradeState.FAILED_AT_PEER, MuSigTakeOfferEvent.class),
         // The peer reported a deposit timeout before the commit point (an unverified claim of the peer)
-        PEER_DEPOSIT_TIMED_OUT(true, MuSigTradeState.FAILED_AT_PEER, MuSigTakeOfferEvent.class);
+        PEER_DEPOSIT_TIMED_OUT(true, MuSigTradeState.FAILED_AT_PEER, MuSigTakeOfferEvent.class),
+        // The buyer accepted the mediator's custom payout and signed it; the seller completes and publishes it
+        CUSTOM_PAYOUT_SIGNED(true, MuSigTradeState.CUSTOM_PAYOUT_SIGNED, MediationResultAcceptedEvent.class);
 
         final boolean isBuyer;
         final MuSigTradeState state;
@@ -242,7 +252,11 @@ final class MuSigOpenTradeFixture {
                 3,
                 now - TimeUnit.MINUTES.toMillis(2),
                 now,
-                Optional.empty())));
+                Optional.empty(),
+                // musigd with a chain engine names what the wallet lacks (RP-30)
+                reason == MusigdReason.INSUFFICIENT_FUNDS
+                        ? Optional.of(new MusigdReserveShortfall(RESERVE_SATS, MISSING_SATS))
+                        : Optional.empty())));
         if (stage == Stage.DEPOSIT_WAIT) {
             trade.setDepositTxId(DEPOSIT_TX_ID);
         }
@@ -259,6 +273,15 @@ final class MuSigOpenTradeFixture {
         if (stage == Stage.PEER_SETUP_UNFUNDED) {
             trade.setPeersErrorData(TradeProtocolFailure.INSUFFICIENT_FUNDS, "",
                     "The setup passed SETUP_TTL while its step SetupTradeMessage_A was kept for wallet funds");
+        }
+        if (stage == Stage.CUSTOM_PAYOUT_SIGNED) {
+            long pot = contract.getSecurityDeposits().getBuyerSecurityDeposit()
+                    + contract.getSecurityDeposits().getSellerSecurityDeposit() + contract.getCheckedBtcSideAmount();
+            long buyersPayout = pot * 3 / 5;
+            // The banner of the custom payout replaces the one of the mediation result, which the stage leaves out
+            trade.getTradeDispute().setDisputeState(MuSigDisputeState.MEDIATION_CLOSED);
+            trade.getMyself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(new byte[]{0x70, 0x73, 0x62, 0x74, (byte) 0xff},
+                    CUSTOM_PAYOUT_TX_ID, buyersPayout, pot - buyersPayout));
         }
         if (stage == Stage.PEER_DEPOSIT_TIMED_OUT) {
             trade.setPeersErrorData(TradeProtocolFailure.DEPOSIT_TIMED_OUT, "",

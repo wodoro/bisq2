@@ -27,8 +27,10 @@ import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.contract.ContractService;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.identity.Identity;
+import bisq.network.NetworkService;
 import bisq.network.identity.NetworkId;
 import bisq.offer.Direction;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
@@ -40,29 +42,43 @@ import bisq.security.keys.KeyBundle;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.security.keys.TorKeyGeneration;
+import bisq.security.pow.ProofOfWork;
 import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.MediationResultReason;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
+import bisq.support.mediation.mu_sig.MuSigMediationResultService;
+import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
+import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigFeeRateNegotiation;
 import bisq.trade.mu_sig.MuSigFeeRateProvider;
 import bisq.trade.mu_sig.MuSigTestPsbts;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
+import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
+import bisq.trade.mu_sig.handler.MuSigStepRefusedException;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbtRequest;
+import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
+import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.trade.protobuf.CustomPayoutPreview;
 import bisq.trade.protobuf.MusigGrpc;
+import bisq.user.UserService;
+import bisq.user.banned.BannedUserService;
+import bisq.user.profile.UserProfile;
 import io.grpc.Status;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -76,6 +92,7 @@ class MediationResultAcceptedEventHandlerTest {
     private static final String TX_ID = MuSigTestPsbts.TX_ID;
     private static final long BUYER_GROSS_PAYOUT = 120_000;
     private static final long SELLER_GROSS_PAYOUT = 80_000;
+    private static final KeyPair MEDIATOR_KEY_PAIR = KeyGeneration.generateDefaultEcKeyPair();
 
     private ServiceProvider serviceProvider;
     private MusigGrpc.MusigBlockingStub blockingStub;
@@ -93,9 +110,26 @@ class MediationResultAcceptedEventHandlerTest {
         handler = createHandler(customPayout(BUYER_GROSS_PAYOUT));
     }
 
-    private MediationResultAcceptedEventHandler createHandler(MuSigMediationResult mediationResult) {
+    // A trade which may sign (MuSigCustomPayoutEligibility.canSign): a signing state, a closed mediation and the
+    // result signed by the mediator of the contract
+    private MediationResultAcceptedEventHandler createHandler(MuSigMediationResult unboundResult) {
         trade = createTrade();
+        MuSigMediationResult mediationResult = new MuSigMediationResult(
+                ContractService.getContractHash(trade.getContract()),
+                unboundResult.getMediationResultReason(),
+                unboundResult.getMediationPayoutDistributionType(),
+                unboundResult.getProposedBuyerPayoutAmount(),
+                unboundResult.getProposedSellerPayoutAmount(),
+                unboundResult.getPayoutAdjustmentPercentage(),
+                Optional.empty());
         trade.getTradeDispute().setMuSigMediationResult(mediationResult);
+        trade.getTradeDispute().setDisputeState(MuSigDisputeState.MEDIATION_CLOSED);
+        try {
+            trade.getTradeDispute().setMediationResultSignature(
+                    MuSigMediationResultService.signMediationResult(mediationResult, MEDIATOR_KEY_PAIR));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
         return new MediationResultAcceptedEventHandler(serviceProvider, trade);
     }
 
@@ -110,6 +144,12 @@ class MediationResultAcceptedEventHandlerTest {
                 Optional.empty());
     }
 
+    // The step as the protocol runs it: the checks under the monitor, then the daemon calls
+    private void prepareAndCallDaemon() {
+        handler.verifyIntegrity(new MediationResultAcceptedEvent());
+        handler.process(new MediationResultAcceptedEvent());
+    }
+
     @Test
     void givenValidSigningResponse_whenProcessingAcceptance_thenBuildsRequestAndCommitsResponse()
             throws UnresolvableProtobufException {
@@ -120,7 +160,7 @@ class MediationResultAcceptedEventHandlerTest {
                 79_900);
         stubSigningResponse(response);
 
-        handler.process(new MediationResultAcceptedEvent());
+        prepareAndCallDaemon();
 
         assertThat(trade.getMyself().getCustomPayoutData()).isEmpty();
         ArgumentCaptor<bisq.trade.protobuf.CustomPayoutPsbtRequest> requestCaptor =
@@ -146,7 +186,7 @@ class MediationResultAcceptedEventHandlerTest {
         trade.setAgreedFeeRates(new MuSigFeeRateNegotiation.Rates(1_200, 1_000));
         stubSigningResponse(new CustomPayoutPsbt(MuSigTestPsbts.psbt(), TX_ID, 119_900, 79_900));
 
-        handler.process(new MediationResultAcceptedEvent());
+        prepareAndCallDaemon();
 
         ArgumentCaptor<bisq.trade.protobuf.CustomPayoutPsbtRequest> requestCaptor =
                 ArgumentCaptor.forClass(bisq.trade.protobuf.CustomPayoutPsbtRequest.class);
@@ -216,15 +256,137 @@ class MediationResultAcceptedEventHandlerTest {
         when(blockingStub.signCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class)))
                 .thenThrow(rpcFailure);
 
-        assertThatThrownBy(() -> handler.process(new MediationResultAcceptedEvent()))
+        stubPreview(TX_ID, 119_900, 79_900);
+
+        assertThatThrownBy(this::prepareAndCallDaemon)
                 .isSameAs(rpcFailure);
         assertThat(trade.getMyself().getCustomPayoutData()).isEmpty();
+    }
+
+    // ADR-0006 A1: the daemon previews the payout before it signs, and a payout which it refuses signs nothing. The
+    // step is refused, so the failure policy drops it past the commit point and keeps nothing which would sign later
+    @Test
+    void givenRefusedPreview_whenAccepting_thenTheStepIsRefusedAndNothingIsSigned() {
+        when(blockingStub.previewCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class)))
+                .thenThrow(Status.FAILED_PRECONDITION.asRuntimeException());
+
+        assertThatThrownBy(this::prepareAndCallDaemon).isInstanceOf(MuSigStepRefusedException.class);
+        verify(blockingStub, never()).signCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class));
+        assertThat(trade.getMyself().getCustomPayoutData()).isEmpty();
+    }
+
+    @Test
+    void givenPreviewWhichFailsTheChecks_whenAccepting_thenTheStepIsRefusedAndNothingIsSigned() {
+        // The seller's payout is above its gross amount; then a fee which is not what the payouts leave of the pot
+        stubPreview(TX_ID, 119_900, SELLER_GROSS_PAYOUT + 1);
+        assertThatThrownBy(this::prepareAndCallDaemon).isInstanceOf(MuSigStepRefusedException.class);
+
+        when(blockingStub.previewCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class)))
+                .thenReturn(preview(TX_ID, 119_900, 79_900).toBuilder().setFee(1).build());
+        assertThatThrownBy(this::prepareAndCallDaemon).isInstanceOf(MuSigStepRefusedException.class);
+
+        verify(blockingStub, never()).signCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class));
+    }
+
+    // Once signed the step is no refusal: the daemon holds a signature, so the failure is kept and alerts
+    @Test
+    void givenSignatureOfAnotherTxThanThePreview_whenAccepting_thenTheResponseIsRejected() {
+        CustomPayoutPsbt response = new CustomPayoutPsbt(MuSigTestPsbts.psbt(), TX_ID, 119_900, 79_900);
+        when(blockingStub.signCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class)))
+                .thenReturn(response.toProto(false));
+        stubPreview("ab".repeat(32), 119_900, 79_900);
+
+        assertThatThrownBy(this::prepareAndCallDaemon)
+                .isInstanceOf(IllegalArgumentException.class)
+                .isNotInstanceOf(MuSigStepRefusedException.class);
+    }
+
+    // ADR-0006 D4, BI-28: a daemon which reports its signature replays it for the same request, also after a
+    // restart. A preview is skipped, as it could refuse the replay after a change of the relay floor
+    @Test
+    void givenDaemonWhichSignedAlready_whenAccepting_thenTheStoredPsbtIsReplayedWithoutPreview()
+            throws UnresolvableProtobufException {
+        CustomPayoutPsbt response = new CustomPayoutPsbt(MuSigTestPsbts.psbt(), TX_ID, 119_900, 79_900);
+        when(blockingStub.signCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class)))
+                .thenReturn(response.toProto(false));
+        trade.setDaemonTradeStatus(statusWithCustomPayout(TX_ID));
+
+        prepareAndCallDaemon();
+        handler.commit();
+
+        verify(blockingStub, never()).previewCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class));
+        assertThat(trade.getMyself().getCustomPayoutData())
+                .flatMap(MuSigCustomPayoutPartyData::getMyCustomPayoutPsbt)
+                .contains(response);
+    }
+
+    // The checks of the trade service run in the step too, so that a retry or a replay after a restart cannot sign
+    // for a mediation which is not closed
+    @Test
+    void givenMediationWhichIsNotClosed_whenPreparing_thenTheStepIsRefusedBeforeAnyCall() {
+        trade.getTradeDispute().setDisputeState(MuSigDisputeState.MEDIATION_OPEN);
+
+        assertThatThrownBy(() -> handler.verifyIntegrity(new MediationResultAcceptedEvent()))
+                .isInstanceOf(IllegalStateException.class);
+        verify(blockingStub, never()).previewCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class));
+    }
+
+    // ADR-0006 D1: with a peer PSBT of another tx the own PSBT is stored but not sent
+    @Test
+    void givenPeerPsbtOfAnotherTx_whenSending_thenNoMessageIsSent() {
+        NetworkService networkService = mock(NetworkService.class);
+        stubNetwork(networkService);
+        CustomPayoutPsbt response = new CustomPayoutPsbt(MuSigTestPsbts.psbt(), TX_ID, 119_900, 79_900);
+        stubSigningResponse(response);
+        trade.getPeer().setPeersCustomPayoutPsbt(new PeerCustomPayoutPsbt("cd".repeat(32), MuSigTestPsbts.psbt()));
+
+        prepareAndCallDaemon();
+        handler.commit();
+        handler.sendMessage();
+
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+        assertThat(trade.getMyself().getCustomPayoutData()
+                .flatMap(MuSigCustomPayoutPartyData::getMyCustomPayoutPsbt)).contains(response);
+    }
+
+    @Test
+    void givenPeerPsbtOfTheSameTx_whenSending_thenTheMessageIsSent() {
+        NetworkService networkService = mock(NetworkService.class);
+        stubNetwork(networkService);
+        stubSigningResponse(new CustomPayoutPsbt(MuSigTestPsbts.psbt(), TX_ID, 119_900, 79_900));
+        trade.getPeer().setPeersCustomPayoutPsbt(new PeerCustomPayoutPsbt(TX_ID, MuSigTestPsbts.psbt()));
+
+        prepareAndCallDaemon();
+        handler.commit();
+        handler.sendMessage();
+
+        verify(networkService).confidentialSend(any(MuSigCustomPayoutPsbtMessage.class), any(), any());
+    }
+
+    private void stubNetwork(NetworkService networkService) {
+        UserService userService = mock(UserService.class);
+        when(serviceProvider.getUserService()).thenReturn(userService);
+        when(userService.getBannedUserService()).thenReturn(mock(BannedUserService.class));
+        when(serviceProvider.getNetworkService()).thenReturn(networkService);
+        when(networkService.confidentialSend(any(), any(), any())).thenReturn(new CompletableFuture<>());
+    }
+
+    private static MuSigDaemonTradeStatus statusWithCustomPayout(String txId) {
+        return new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE,
+                "CustomPayoutSigned",
+                Optional.empty(),
+                1,
+                0,
+                MuSigDaemonTradeStatus.DepositTimeout.NONE,
+                0,
+                Optional.of(new MuSigDaemonTradeStatus.CustomPayout(txId, 119_900, 79_900, 250, false,
+                        MuSigDaemonTradeStatus.SendState.SIGNED)));
     }
 
     private void assertInvalidSigningResponse(CustomPayoutPsbt response) {
         stubSigningResponse(response);
 
-        assertThatThrownBy(() -> handler.process(new MediationResultAcceptedEvent()))
+        assertThatThrownBy(this::prepareAndCallDaemon)
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(trade.getMyself().getCustomPayoutData()).isEmpty();
     }
@@ -235,9 +397,25 @@ class MediationResultAcceptedEventHandlerTest {
         return new CustomPayoutPsbt(fixture.psbt(), fixture.txId(), buyerOutput, sellerOutput);
     }
 
+    // A valid preview of the same tx, so that the checks of the signing response itself are reached
     private void stubSigningResponse(CustomPayoutPsbt response) {
+        stubPreview(response.getTxId(), 119_900, 79_900);
         when(blockingStub.signCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class)))
                 .thenReturn(response.toProto(false));
+    }
+
+    private void stubPreview(String txId, long buyerPayout, long sellerPayout) {
+        when(blockingStub.previewCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class)))
+                .thenReturn(preview(txId, buyerPayout, sellerPayout));
+    }
+
+    private static CustomPayoutPreview preview(String txId, long buyerPayout, long sellerPayout) {
+        return CustomPayoutPreview.newBuilder()
+                .setTxId(txId)
+                .setBuyersPayoutAmountIncludingFee(buyerPayout)
+                .setSellersPayoutAmountIncludingFee(sellerPayout)
+                .setFee(BUYER_GROSS_PAYOUT + SELLER_GROSS_PAYOUT - buyerPayout - sellerPayout)
+                .build();
     }
 
     private static MuSigTrade createTrade() {
@@ -267,7 +445,7 @@ class MediationResultAcceptedEventHandlerTest {
                 3_500_000,
                 paymentMethodSpec,
                 new byte[20],
-                Optional.empty(),
+                Optional.of(createMediator()),
                 Optional.empty(),
                 priceSpec,
                 0,
@@ -281,7 +459,7 @@ class MediationResultAcceptedEventHandlerTest {
                         makerKeyPair,
                         TorKeyGeneration.generateKeyPair(),
                         I2PKeyGeneration.generateKeyPair()));
-        return new MuSigTrade(
+        MuSigTrade initialTrade = new MuSigTrade(
                 contract,
                 true,
                 false,
@@ -289,6 +467,19 @@ class MediationResultAcceptedEventHandlerTest {
                 offer,
                 takerNetworkId,
                 makerNetworkId);
+        try {
+            return MuSigTrade.fromProto(initialTrade.toProto(false).toBuilder()
+                    .setState(MuSigTradeState.DEPOSIT_TX_CONFIRMED.name())
+                    .build());
+        } catch (UnresolvableProtobufException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static UserProfile createMediator() {
+        NetworkId networkId = createNetworkId(MEDIATOR_KEY_PAIR, 9996, "mediator-key");
+        ProofOfWork proofOfWork = new ProofOfWork(networkId.getPubKey().getHash(), 0, null, 1.0, new byte[72], 0);
+        return new UserProfile(1, "mediator", proofOfWork, 0, networkId, "", "", "1.0.0");
     }
 
     private static NetworkId createNetworkId(KeyPair keyPair, int port, String keyId) {

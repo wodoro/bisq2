@@ -19,6 +19,7 @@ package bisq.support.arbitration.mu_sig;
 
 import bisq.bonded_roles.BondedRoleType;
 import bisq.bonded_roles.BondedRolesService;
+import bisq.bonded_roles.bonded_role.AuthorizedBondedRole;
 import bisq.bonded_roles.bonded_role.AuthorizedBondedRolesService;
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigDisputeAgentType;
@@ -46,10 +47,12 @@ import bisq.persistence.RateLimitedPersistenceClient;
 import bisq.support.arbitration.ArbitrationCaseState;
 import bisq.support.arbitration.ArbitrationPayoutDistributionType;
 import bisq.support.arbitration.ArbitrationResultReason;
+import bisq.support.dispute.mu_sig.MuSigContractSignatures;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsRequest;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsResponse;
 import bisq.support.dispute.mu_sig.MuSigDisputePaymentDetailsVerifier;
 import bisq.support.dispute.mu_sig.MuSigDisputeRoleIdentityResolver;
+import bisq.support.mediation.mu_sig.MuSigMediationPayoutResolver;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.user.UserService;
@@ -64,8 +67,10 @@ import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static bisq.support.dispute.mu_sig.MuSigDisputeContractIdentityChecks.hasMatchingContractDisputeAgent;
@@ -138,6 +143,7 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
         if (envelopePayloadMessage instanceof MuSigArbitrationRequest message) {
             synchronized (arbitrationCaseLock) {
                 verifyArbitrationRequest(message, bannedUserService)
+                        .filter(requester -> isContractSignedByBothTraders(message))
                         .ifPresent(requester -> processArbitrationRequest(message, requester));
             }
         } else if (envelopePayloadMessage instanceof MuSigDisputeCasePaymentDetailsResponse message) {
@@ -291,6 +297,17 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
         return Optional.of(requester);
     }
 
+    // DR-11: a request of a contract which both traders did not sign is refused, so no trader opens a case with a
+    // contract, mediator and mediation result of its own making
+    static boolean isContractSignedByBothTraders(MuSigArbitrationRequest request) {
+        if (MuSigContractSignatures.areValidFor(request.getContractSignatures(), request.getContract())) {
+            return true;
+        }
+        log.warn("Ignoring MuSigArbitrationRequest for trade {} because the contract signatures of both traders are missing or invalid.",
+                request.getTradeId());
+        return false;
+    }
+
     private static boolean hasValidChatMessages(MuSigArbitrationRequest message,
                                                 UserProfile requester,
                                                 UserProfile peer) {
@@ -326,6 +343,9 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
         }
 
         if (!isMediationResultValid(message)) {
+            return;
+        }
+        if (!hasAuthorizedMediator(message.getContract(), findAuthorizedMediatorProfileIds())) {
             return;
         }
 
@@ -444,7 +464,43 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
                 .findAny();
     }
 
-    private boolean isMediationResultValid(MuSigArbitrationRequest message) {
+    // Banned mediators count: a ban after the trade must not block the arbitration which the traders are owed. A role
+    // which the network no longer holds (a retired mediator, or data not received yet) does not count.
+    private Set<String> findAuthorizedMediatorProfileIds() {
+        return authorizedBondedRolesService.getAuthorizedBondedRoleStream(true)
+                .filter(role -> role.getBondedRoleType() == BondedRoleType.MEDIATOR)
+                .map(AuthorizedBondedRole::getProfileId)
+                .collect(Collectors.toSet());
+    }
+
+    // DR-10, SR-30: a mediation result counts only from an authorized bonded mediator which is not a party of the
+    // trade: not one of the traders and not the arbitrator
+    static boolean hasAuthorizedMediator(MuSigContract contract, Set<String> authorizedMediatorProfileIds) {
+        String tradeId = contract.getOffer().getId();
+        Optional<UserProfile> mediator = contract.getMediator();
+        if (mediator.isEmpty()) {
+            log.warn("Ignoring MuSigArbitrationRequest of offer {} because the contract has no mediator.",
+                    StringUtils.sanitizeForLog(tradeId));
+            return false;
+        }
+        String mediatorId = mediator.get().getId();
+        boolean isParty = mediatorId.equals(contract.getMaker().getNetworkId().getId()) ||
+                mediatorId.equals(contract.getTaker().getNetworkId().getId()) ||
+                contract.getArbitrator().map(arbitrator -> arbitrator.getId().equals(mediatorId)).orElse(false);
+        if (isParty) {
+            log.warn("Ignoring MuSigArbitrationRequest of offer {} because its mediator is a trader or the arbitrator.",
+                    StringUtils.sanitizeForLog(tradeId));
+            return false;
+        }
+        if (!authorizedMediatorProfileIds.contains(mediatorId)) {
+            log.warn("Ignoring MuSigArbitrationRequest of offer {} because its mediator {} is no authorized mediator.",
+                    StringUtils.sanitizeForLog(tradeId), mediatorId);
+            return false;
+        }
+        return true;
+    }
+
+    static boolean isMediationResultValid(MuSigArbitrationRequest message) {
         String tradeId = message.getTradeId();
         MuSigContract contract = message.getContract();
         MuSigMediationResult mediationResult = message.getMuSigMediationResult();
@@ -469,9 +525,15 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
                         tradeId);
                 return false;
             }
-        } catch (GeneralSecurityException e) {
+        } catch (GeneralSecurityException | RuntimeException e) {
             log.warn("Ignoring MuSigArbitrationRequest for trade {} because MuSigMediationResult signature verification failed.",
                     tradeId, e);
+            return false;
+        }
+        // DR-12: the mediator's close checked the amounts; the arbitrator does not trust that the mediator did
+        if (!MuSigMediationPayoutResolver.hasValidPayouts(contract, mediationResult)) {
+            log.warn("Ignoring MuSigArbitrationRequest for trade {} because the MuSigMediationResult payouts are invalid.",
+                    tradeId);
             return false;
         }
         return true;

@@ -20,9 +20,11 @@ package bisq.wallet.musigd;
 import bisq.common.mu_sig.MusigdException;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
+import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.musigd.protobuf.ErrorDetail;
 import bisq.musigd.protobuf.Outcome;
 import bisq.musigd.protobuf.Reason;
+import bisq.musigd.protobuf.ReserveShortfall;
 import com.google.protobuf.ByteString;
 import io.grpc.Metadata;
 import io.grpc.Status;
@@ -93,6 +95,28 @@ class MusigdErrorsTest {
         assertThat(exception.getField()).hasValue("swapTx");
         assertThat(exception.getFaultCause()).hasValue("lock poisoned");
         assertThat(exception.getReason()).isEqualTo(MusigdReason.TX_NOT_YET_VALID);
+    }
+
+    // RP-30: INSUFFICIENT_FUNDS of GetNonceShares names the reserve and what is missing, for the user's banner
+    @Test
+    void theReserveShortfallOfTheDetailIsKept() {
+        ErrorDetail detail = ErrorDetail.newBuilder().setReason(Reason.REASON_INSUFFICIENT_FUNDS)
+                .setOutcome(Outcome.OUTCOME_NOT_APPLIED_RETRYABLE)
+                .setReserveShortfall(ReserveShortfall.newBuilder().setReserve(12_345).setMissing(67_890)).build();
+
+        MusigdException exception = MusigdErrors.toMusigdException("GetNonceShares",
+                failure(Status.Code.FAILED_PRECONDITION, detail), true);
+
+        assertThat(exception.getReserveShortfall()).contains(new MusigdReserveShortfall(12_345, 67_890));
+
+        ErrorDetail overflow = detail.toBuilder()
+                .setReserveShortfall(ReserveShortfall.newBuilder().setReserve(-1).setMissing(1)).build();
+        assertThat(MusigdErrors.toMusigdException("GetNonceShares",
+                failure(Status.Code.FAILED_PRECONDITION, overflow), true).getReserveShortfall())
+                .contains(new MusigdReserveShortfall(Long.MAX_VALUE, 1));
+        ErrorDetail without = detail.toBuilder().clearReserveShortfall().build();
+        assertThat(MusigdErrors.toMusigdException("GetNonceShares",
+                failure(Status.Code.FAILED_PRECONDITION, without), true).getReserveShortfall()).isEmpty();
     }
 
     // The status code table without a detail (statuses which grpc-java produces itself)

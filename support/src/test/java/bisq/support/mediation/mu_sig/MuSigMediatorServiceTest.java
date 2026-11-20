@@ -80,6 +80,37 @@ class MuSigMediatorServiceTest {
         when(bannedUserService.isUserProfileBanned(any(NetworkId.class))).thenReturn(false);
     }
 
+    // TC-14: a banned trader opens no mediation case
+    @Test
+    void verifyMediationRequestRejectsABannedRequester() {
+        UserProfile requester = createUserProfile(1071);
+        UserProfile peer = createUserProfile(1072);
+        UserProfile mediator = createUserProfile(1073);
+        MuSigContract contract = createContract(requester, peer, mediator, "offer-71",
+                createNationalBankPayload("taker-account-71", "DE711"),
+                createNationalBankPayload("maker-account-71", "DE712"));
+        MuSigMediationRequest request = new MuSigMediationRequest("trade-71", contract, requester, peer, List.of(),
+                mediator.getNetworkId());
+        when(bannedUserService.isUserProfileBanned(requester)).thenReturn(true);
+
+        assertThat(MuSigMediatorService.verifyMediationRequest(request, bannedUserService)).isEmpty();
+    }
+
+    // DR-11: without the contract signatures of both traders a request is refused (MuSigContractSignaturesTest)
+    @Test
+    void aRequestWithoutTheContractSignaturesOfBothTradersIsRefused() {
+        UserProfile requester = createUserProfile(1061);
+        UserProfile peer = createUserProfile(1062);
+        UserProfile mediator = createUserProfile(1063);
+        MuSigContract contract = createContract(requester, peer, mediator, "offer-61",
+                createNationalBankPayload("taker-account-61", "DE611"),
+                createNationalBankPayload("maker-account-61", "DE612"));
+        MuSigMediationRequest request = new MuSigMediationRequest("trade-61", contract, requester, peer, List.of(),
+                mediator.getNetworkId());
+
+        assertThat(MuSigMediatorService.isContractSignedByBothTraders(request)).isFalse();
+    }
+
     @Test
     void verifyMediationRequestMatchesAndPartiesAndMediatorAreConsistent() {
         UserProfile requester = createUserProfile(1001);

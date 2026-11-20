@@ -20,30 +20,48 @@ package bisq.trade.mu_sig.events.mediation;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.util.StringUtils;
+import bisq.contract.mu_sig.MuSigContract;
 import bisq.i18n.Res;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.trade.ServiceProvider;
+import bisq.trade.mu_sig.MuSigCustomPayoutEligibility;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigCustomPayoutValidation;
+import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
-import bisq.trade.mu_sig.handler.MuSigDaemonCallUnderMonitor;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
+import bisq.trade.mu_sig.handler.MuSigStepRefusedException;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbtRequest;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.protocol.MuSigProtocolException;
+import bisq.trade.protobuf.CustomPayoutPreview;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
-// TODO(WP-14): SignCustomPayoutTx still runs under the monitor of the trade (BI-22 residual, step-failures.md); split
-//  this handler into a MuSigDaemonStep
+/**
+ * The trader signs the custom payout of the accepted mediation result (ADR-0006 D1 to D4, A1) in a step whose daemon
+ * calls run outside of the monitor of the trade (BI-22). It previews the payout first and signs only a payout which
+ * passes the checks, so that a refused result does not use up the single signature. A daemon which signed already
+ * answers the same request with its stored PSBT, also after a restart (D4), so the step can always run again.
+ */
 @Slf4j
 public final class MediationResultAcceptedEventHandler
         extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, MediationResultAcceptedEvent>
-        implements MuSigDaemonCallUnderMonitor {
+        implements MuSigDaemonStep<MediationResultAcceptedEvent> {
+    // Read under the monitor in prepare, used by the daemon calls without it
+    private MuSigContract contract;
+    private MuSigMediationResult mediationResult;
+    private CustomPayoutPsbtRequest request;
+    private boolean daemonSignedAlready;
     private CustomPayoutPsbt customPayoutPsbt;
 
     public MediationResultAcceptedEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {
@@ -52,29 +70,48 @@ public final class MediationResultAcceptedEventHandler
 
     @Override
     protected void verifyIntegrity(MediationResultAcceptedEvent event) {
+        checkState(trade.getTradeDispute().getMuSigMediationResult().isPresent(),
+                "Cannot sign custom payout without a mediation result");
         checkState(!trade.getMyself().isMediationResultRejected(),
                 "Cannot sign custom payout after rejecting the mediation result");
         checkState(trade.getMyself().getCustomPayoutData().isEmpty(),
                 "Cannot sign custom payout when local custom-payout data already exists");
-        MuSigCustomPayoutValidation.checkBeforeSigning(trade.getContract(),
-                trade.getTradeDispute().getMuSigMediationResult().orElseThrow(
-                        () -> new IllegalStateException("Cannot sign custom payout without a mediation result")));
+        contract = trade.getContract();
+        mediationResult = trade.getTradeDispute().getMuSigMediationResult().orElseThrow();
+        long sellersPayoutAmountExcludingFee = MuSigCustomPayoutValidation.checkBeforeSigning(contract,
+                mediationResult);
+        // The rules of the trade service, also for a step which runs as a retry or after a restart
+        checkState(MuSigCustomPayoutEligibility.canSign(trade), "The custom payout cannot be signed now");
+        // ADR-0003 D7: the prepared tx rate which both traders agreed at the setup, so both sign the same tx
+        request = new CustomPayoutPsbtRequest(trade.getId(),
+                sellersPayoutAmountExcludingFee,
+                trade.getFeeRates().preparedTxFeeRate());
+        // The daemon's status says that it signed, for example before a restart which lost the response: the request
+        // only replays the stored PSBT, which a preview could refuse after a change of the relay floor
+        daemonSignedAlready = Optional.ofNullable(trade.daemonTradeStatusObservable().get())
+                .flatMap(MuSigDaemonTradeStatus::customPayout)
+                .isPresent();
     }
 
     @Override
     protected void process(MediationResultAcceptedEvent event) {
         try {
-            MuSigMediationResult mediationResult = trade.getTradeDispute()
-                    .getMuSigMediationResult()
-                    .orElseThrow();
-            long sellersPayoutAmountExcludingFee = mediationResult.getProposedSellerPayoutAmount().orElseThrow();
-            CustomPayoutPsbtRequest request = new CustomPayoutPsbtRequest(
-                    trade.getId(),
-                    sellersPayoutAmountExcludingFee,
-                    trade.getFeeRates().preparedTxFeeRate());
-            customPayoutPsbt = CustomPayoutPsbt.fromProto(
-                    blockingStub.signCustomPayoutTx(request.toProto(false)));
-            MuSigCustomPayoutValidation.checkSigningResponse(customPayoutPsbt, trade.getContract(), mediationResult);
+            Optional<String> previewTxId = Optional.empty();
+            if (!daemonSignedAlready) {
+                // Nothing is signed yet, so a refused preview, or one which fails the checks, is dropped like a refused
+                // event: the trade keeps its state and nothing is kept which would sign later without the user. The
+                // user accepts again, for example after the mediator readjusted the result (ADR-0006 A1)
+                AtomicReference<CustomPayoutPreview> preview = new AtomicReference<>();
+                MuSigStepRefusedException.wrap(() -> {
+                    preview.set(blockingStub.previewCustomPayoutTx(request.toProto(false)));
+                    MuSigCustomPayoutValidation.checkPreview(preview.get(), contract, mediationResult);
+                });
+                previewTxId = Optional.of(preview.get().getTxId());
+            }
+            customPayoutPsbt = CustomPayoutPsbt.fromProto(blockingStub.signCustomPayoutTx(request.toProto(false)));
+            MuSigCustomPayoutValidation.checkSigningResponse(customPayoutPsbt, contract, mediationResult);
+            previewTxId.ifPresent(txId -> checkArgument(txId.equals(customPayoutPsbt.getTxId()),
+                    "musigd signed another custom payout tx than it previewed"));
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
         }
@@ -85,18 +122,19 @@ public final class MediationResultAcceptedEventHandler
         trade.getMyself().setMyCustomPayoutPsbt(customPayoutPsbt);
     }
 
+    // ADR-0006 D1: a peer PSBT of another tx means that the two traders signed different payouts. The local PSBT is
+    // stored, but not sent, as it could only give the peer a second payout to choose from; the screen shows the
+    // mismatch and the exit is D6
     @Override
     protected void sendMessage() {
-        MuSigMediationResult mediationResult = trade.getTradeDispute()
-                .getMuSigMediationResult()
-                .orElseThrow();
-        trade.getPeer().getCustomPayoutData()
+        Optional<String> peersTxId = trade.getPeer().getCustomPayoutData()
                 .flatMap(MuSigCustomPayoutPartyData::getPeersCustomPayoutPsbt)
-                .map(PeerCustomPayoutPsbt::getTxId)
-                .filter(peerTxId -> !peerTxId.equals(customPayoutPsbt.getTxId()))
-                .ifPresent(peerTxId -> log.warn(
-                        "Sending custom payout PSBT for trade {} despite mismatching peer transaction ID {}.",
-                        trade.getId(), peerTxId));
+                .map(PeerCustomPayoutPsbt::getTxId);
+        if (peersTxId.filter(txId -> !txId.equals(customPayoutPsbt.getTxId())).isPresent()) {
+            log.warn("We do not send our custom payout PSBT of trade {}, as the peer signed another transaction ({}).",
+                    trade.getId(), peersTxId.get());
+            return;
+        }
         send(new MuSigCustomPayoutPsbtMessage(
                 StringUtils.createUid(),
                 trade.getId(),

@@ -228,10 +228,12 @@ errors in `musigd-client.md` (rules 18 to 20).
       when the wallet cannot fund the deposit, its fee and, with a chain engine, the Redirect reserve (ADR-0003 D4
       (e)). The setup waits for funds until `SETUP_TTL` (rule 5) and then fails with `INSUFFICIENT_FUNDS`. The text
       names the setup expiry, which a committed trade does not have, so a committed step with that reason (a fee bump
-      child, which no bisq2 step calls yet) shows `STEP_DELAYED` after its time. The text names the reserve without
-      its amount: only the daemon's description holds the amount R, and bisq2 does not parse descriptions. The take
-      offer check (`MuSigTakerFunding`) does not count the reserve either; its warning says that the reserve comes on
-      top.
+      child, which no bisq2 step calls yet) shows `STEP_DELAYED` after its time. musigd names the reserve R and what
+      one new confirmed coin must hold (`ErrorDetail.reserveShortfall`, RP-30); the daemon problem stores both
+      (`MuSigDaemonProblem.reserveShortfall`, the latest answer, as a change of the wallet's coins changes it) and the
+      text names both amounts (`muSig.trade.pending.alert.INSUFFICIENT_FUNDS.amounts`). Without them, from a daemon
+      without a chain engine, the text names the reserve without its amount. The take offer check
+      (`MuSigTakerFunding`) does not count the reserve; its warning says that the reserve comes on top.
     - `FEE_ESTIMATE_STALE`: a kept step (decision RETRY) whose daemon problem has the reason `FEE_ESTIMATE_STALE`, at
       once: the daemon has no fresh fee estimate (`fee-rate-agreement.md` rule 9), for example at the taker's
       `InitTrade`.
@@ -282,11 +284,11 @@ errors in `musigd-client.md` (rules 18 to 20).
     dropped; it is dropped when it arrives. This bounds what copies of a peer message with other message IDs can
     defer, as the one-event-per-type rule of the `Fsm` event queue does. A deferred step is kept in memory only: a
     queued message among them stays in the event queue, and the publish is fired again when the trade continues after
-    a start. Other events, such as a peer's error report, a chain event or a timeout, run at once. The mediation
-    handlers, which still call musigd under the monitor (`MuSigDaemonCallUnderMonitor`), wait for a step in flight as
-    a step does. The tasks of the trade service which check the trade under its monitor and then act on it (the
-    mediation and dispute tasks, the resume of rule 13 and the reconciliation of rule 11) wait until no step is in
-    flight, so that they see its result. A mediation settlement message (the custom payout PSBT or the rejection of
+    a start, as is the finalization of a custom payout (both PSBTs of the same tx stored). Other events, such as a
+    peer's error report, a chain event or a timeout, run at once. Every handler which calls musigd is a step, the
+    signing and the finalization of a custom payout included (`custom-payout-settlement.md`). The tasks of the trade
+    service which check the trade under its monitor and then act on it (the mediation and dispute tasks, the resume
+    of rule 13 and the reconciliation of rule 11) wait until no step is in flight, so that they see its result. A mediation settlement message (the custom payout PSBT or the rejection of
     the mediation result) whose sender is not the peer of the trade is dropped before this wait, so that only the
     peer can make a task of its trade wait for a step (and hold the second worker of rule 21).
 
@@ -298,11 +300,6 @@ errors in `musigd-client.md` (rules 18 to 20).
   with the trade once agreed, or are read from the queued message B (`fee-rate-agreement.md` rules 6 and 7), so no
   live estimate enters a rebuilt request. Another input which changes between two attempts would still give
   CONFLICTING_REPLAY. What removes it: the stored requests of ADR-0009 D4. Who decides: the bisq2 developers.
-- **The mediation handlers call musigd under the monitor of the trade.** `MediationResultAcceptedEventHandler` and
-  `CustomPayoutFinalizationEventHandler` are not split by rule 22 yet. While their call waits, up to its deadline of
-  60 s, the other tasks and events of the same trade wait; other trades go on (rule 21). A peer gains little: these
-  steps start from the user's or the mediator's action. What removes it: the split of both handlers into a
-  `MuSigDaemonStep`, with the mediation work of WP-14. Who decides: the bisq2 developers.
 - **A user event is retried without a bound.** A kept user action, such as the seller's payment receipt
   confirmation, runs again on the retry timer until it completes; the user cannot cancel it. What removes it: a
   bound on the retry of a user event, after which the user confirms again. Who decides: the bisq2 developers.

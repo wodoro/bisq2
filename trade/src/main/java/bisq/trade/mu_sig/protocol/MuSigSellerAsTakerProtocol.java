@@ -23,6 +23,8 @@ import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.events.MuSigFsmErrorEventHandler;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEventHandler;
+import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEvent;
+import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEventHandler;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEventHandler;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
@@ -194,6 +196,12 @@ public final class MuSigSellerAsTakerProtocol extends MuSigProtocol {
         from(CUSTOM_PAYOUT_SIGNED)
                 .on(CustomPayoutFinalizationEvent.class)
                 .run(CustomPayoutFinalizationEventHandler.class)
+                .to(CUSTOM_PAYOUT_CLOSED_TRADE);
+
+        // musigd closed the trade on the custom payout which the peer finalized (ADR-0006 D5)
+        from(CUSTOM_PAYOUT_SIGNED)
+                .on(CustomPayoutClosedEvent.class)
+                .run(CustomPayoutClosedEventHandler.class)
                 .to(CUSTOM_PAYOUT_CLOSED_TRADE);
     }
 }

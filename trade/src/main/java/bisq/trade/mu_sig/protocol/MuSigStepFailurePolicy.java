@@ -134,7 +134,11 @@ public final class MuSigStepFailurePolicy {
         // the daemon still sends its stored txs and answers the peer's moves. A trade on the Warning path has no
         // bisq2 state. The user must know of both
         MuSigDaemonTradeStatus known = status.orElseThrow();
-        boolean degraded = known.status() == MuSigDaemonTradeStatus.Status.DEGRADED || known.errorState().isPresent();
+        // A conflict of the custom payout is an outcome which the chain decided and the screen explains, not a fault:
+        // ConflictingCustomPayout closes the trade Custom, ConflictingSwap Forced (ADR-0006 D5, D7)
+        boolean conflictOutcome = known.isConflictingCustomPayout() || known.isConflictingSwap();
+        boolean degraded = known.status() == MuSigDaemonTradeStatus.Status.DEGRADED
+                || (known.errorState().isPresent() && !conflictOutcome);
         return degraded || known.isOnTheWarningPath() ? MuSigStepDecision.ALERT : MuSigStepDecision.RETRY;
     }
 
@@ -168,10 +172,13 @@ public final class MuSigStepFailurePolicy {
 
     /**
      * The delay before the retry of a step kept for the given reason: DEPOSIT_TIMED_OUT_RETRY_DELAY for a deposit
-     * timeout, else {@link #retryDelay(int)}.
+     * timeout and for a custom payout signature refused while the deposit inputs are reclaimed (DEPOSIT_RECLAIMING),
+     * whose answers change with a block at most, else {@link #retryDelay(int)}.
      */
     public static Duration retryDelay(MusigdReason reason, int attempt) {
-        return reason == MusigdReason.DEPOSIT_TIMED_OUT ? DEPOSIT_TIMED_OUT_RETRY_DELAY : retryDelay(attempt);
+        return reason == MusigdReason.DEPOSIT_TIMED_OUT || reason == MusigdReason.DEPOSIT_RECLAIMING
+                ? DEPOSIT_TIMED_OUT_RETRY_DELAY
+                : retryDelay(attempt);
     }
 
     /**

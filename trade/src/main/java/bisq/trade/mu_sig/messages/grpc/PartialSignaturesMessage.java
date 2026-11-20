@@ -71,6 +71,24 @@ public final class PartialSignaturesMessage implements Proto {
         this.contractualTxIds = contractualTxIds;
     }
 
+    /**
+     * This message with the given contractual txids where it has none. musigd sends them only with the setup answer
+     * (BT-58), so the buyer's later release answer keeps those of the setup.
+     */
+    public PartialSignaturesMessage withContractualTxIdsIfAbsent(Optional<ContractualTxIds> setupTxIds) {
+        if (contractualTxIds.isPresent() || setupTxIds.isEmpty()) {
+            return this;
+        }
+        return new PartialSignaturesMessage(peersWarningTxBuyerInputPartialSignature,
+                peersWarningTxSellerInputPartialSignature,
+                peersRedirectTxInputPartialSignature,
+                peersClaimTxInputPartialSignature,
+                swapTxInputPartialSignature,
+                swapTxInputSighash,
+                swapTxOutputsHash,
+                setupTxIds);
+    }
+
     @Override
     public bisq.trade.protobuf.PartialSignaturesMessage.Builder getBuilder(boolean serializeForHash) {
         bisq.trade.protobuf.PartialSignaturesMessage.Builder builder = bisq.trade.protobuf.PartialSignaturesMessage.newBuilder()

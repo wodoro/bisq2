@@ -290,4 +290,8 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
     Label errorMessageLabel() {
         return errorMessage;
     }
+
+    Label mediationBannerLabel() {
+        return mediationBannerLabel;
+    }
 }

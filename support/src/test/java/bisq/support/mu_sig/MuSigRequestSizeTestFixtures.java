@@ -132,8 +132,11 @@ public final class MuSigRequestSizeTestFixtures {
     }
 
     public static UserProfile createUserProfile(String nickName) {
+        return createUserProfile(nickName, KeyGeneration.generateDefaultEcKeyPair());
+    }
+
+    public static UserProfile createUserProfile(String nickName, KeyPair keyPair) {
         int port = NEXT_PORT.incrementAndGet();
-        KeyPair keyPair = KeyGeneration.generateDefaultEcKeyPair();
         PubKey pubKey = new PubKey(keyPair.getPublic(), "key-" + port);
         Address address = Address.from("127.0.0.1", port);
         NetworkId networkId = new NetworkId(new AddressByTransportTypeMap(Map.of(address.getTransportType(), address)),

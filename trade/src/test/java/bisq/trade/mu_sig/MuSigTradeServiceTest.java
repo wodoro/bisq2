@@ -96,6 +96,7 @@ import bisq.trade.protobuf.CloseTradeRequest;
 import bisq.trade.protobuf.CloseTradeResponse;
 import bisq.trade.protobuf.CustomCloseTradeRequest;
 import bisq.trade.protobuf.CustomCloseTradeResponse;
+import bisq.trade.protobuf.CustomPayoutPreview;
 import bisq.trade.protobuf.CustomPayoutPsbtRequest;
 import bisq.trade.protobuf.GetTradeStatusRequest;
 import bisq.trade.protobuf.MusigGrpc;
@@ -224,6 +225,59 @@ class MuSigTradeServiceTest {
             fixture.finishProcessing();
             assertThat(fixture.trade.getMyself().isMediationResultRejected()).isFalse();
             assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE);
+        }
+    }
+
+    // BI-22: the signing and the finalization of a custom payout are steps, so their musigd calls run without the
+    // monitor of the trade; another task can take it while a call waits
+    @Test
+    void theMonitorOfTheTradeIsFreeWhileTheCustomPayoutIsSignedAndFinalized() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.enableConcurrentProcessing(2);
+            fixture.trade.getPeer().setPeersCustomPayoutPsbt(
+                    new PeerCustomPayoutPsbt(CUSTOM_PAYOUT_TX_ID, MuSigTestPsbts.psbtOfOtherSigner()));
+            MuSigProtocol protocol = fixture.service.findProtocol(fixture.trade.getId()).orElseThrow();
+            fixture.service.acceptMediationResult(fixture.trade);
+            StreamObserver<bisq.trade.protobuf.CustomPayoutPsbt> signing = fixture.rpc.signing.get(5, SECONDS);
+
+            assertMonitorIsFree(fixture, protocol);
+            completeSigning(signing);
+            StreamObserver<CustomCloseTradeResponse> closing = fixture.rpc.closing.get(5, SECONDS);
+            assertMonitorIsFree(fixture, protocol);
+            completeClosing(closing);
+
+            fixture.finishProcessing();
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE);
+            assertThat(fixture.rpc.previewCalls).hasValue(1);
+            assertThat(fixture.rpc.closingCalls).hasValue(1);
+        }
+    }
+
+    private static void assertMonitorIsFree(MediationFixture fixture, MuSigProtocol protocol) throws Exception {
+        assertThat(fixture.caller.submit(() -> {
+            synchronized (protocol) {
+                return "free";
+            }
+        }).get(5, SECONDS)).isEqualTo("free");
+    }
+
+    // A kept acceptance would sign on its retry; the rejection ends it, with its problem and its timer
+    @Test
+    void aRejectionEndsAKeptAcceptance() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.service.acceptMediationResult(fixture.trade);
+            fixture.rpc.signing.get(5, SECONDS).onError(Status.INTERNAL
+                    .withDescription("Test signing failure").asRuntimeException());
+            awaitCondition(() -> fixture.service.hasStepRetry(fixture.trade.getId()));
+            assertThat(fixture.trade.findDaemonProblem()).isPresent();
+
+            fixture.service.rejectMediationResult(fixture.trade);
+            fixture.finishProcessing();
+
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isTrue();
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isFalse();
+            assertThat(fixture.trade.getMyself().getCustomPayoutData()).isEmpty();
         }
     }
 
@@ -2335,6 +2389,34 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // DR-06, ADR-0006 D5: a trader in CUSTOM_PAYOUT_SIGNED whose peer finalized the payout ends when musigd closes the
+    // trade Custom; a buyer whose seller's Swap Tx confirmed instead ends with the forced closure
+    @Test
+    void aSnapshotMovesASignedCustomPayoutToTheClosureOfTheDaemon() throws Exception {
+        try (MediationFixture seller = new MediationFixture(false, MuSigTradeState.CUSTOM_PAYOUT_SIGNED)) {
+            seller.service.awaitTradeTasks(Duration.ofSeconds(5));
+            seller.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("TradeClosed:Custom")
+                    .build());
+
+            seller.service.onDepositTxStatus(seller.trade, new MuSigDepositTxTracker(true),
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 150, 800_150));
+
+            awaitCondition(() -> seller.trade.getTradeState() == MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE);
+            assertThat(seller.rpc.closingCalls).hasValue(0);
+        }
+        try (MediationFixture buyer = new MediationFixture(true, MuSigTradeState.CUSTOM_PAYOUT_SIGNED)) {
+            buyer.service.awaitTradeTasks(Duration.ofSeconds(5));
+            buyer.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("TradeClosed:Forced")
+                    .build());
+
+            buyer.service.onDepositTxStatus(buyer.trade, new MuSigDepositTxTracker(true),
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 150, 800_150));
+
+            awaitCondition(() -> buyer.trade.getTradeState() == MuSigTradeState.BUYER_FORCE_CLOSED_TRADE);
+            assertThat(buyer.rpc.closeTradeCalls).hasValue(0);
+        }
+    }
+
     // A snapshot comes with each block while musigd reports the trade Forced. A kept forced close (here the keyless
     // CloseTrade fails retryable) must not pile up events, and the trade still ends in the forced closure
     @Test
@@ -3139,6 +3221,22 @@ class MuSigTradeServiceTest {
             } else {
                 responseObserver.onError((StatusRuntimeException) answer);
             }
+        }
+
+        private final AtomicInteger previewCalls = new AtomicInteger();
+
+        // ADR-0006 A1: the preview of the payout which completeSigning signs
+        @Override
+        public void previewCustomPayoutTx(CustomPayoutPsbtRequest request,
+                                          StreamObserver<CustomPayoutPreview> responseObserver) {
+            previewCalls.incrementAndGet();
+            responseObserver.onNext(CustomPayoutPreview.newBuilder()
+                    .setTxId(CUSTOM_PAYOUT_TX_ID)
+                    .setBuyersPayoutAmountIncludingFee(119_900)
+                    .setSellersPayoutAmountIncludingFee(79_900)
+                    .setFee(200)
+                    .build());
+            responseObserver.onCompleted();
         }
 
         // The call of the latest SignCustomPayoutTx; signing keeps the first one

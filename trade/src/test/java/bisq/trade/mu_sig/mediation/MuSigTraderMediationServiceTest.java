@@ -133,6 +133,7 @@ class MuSigTraderMediationServiceTest {
                 new MuSigTradeParty(taker.getNetworkId()),
                 mediator,
                 createContract(),
+                Optional.empty(),
                 channel);
 
         ArgumentCaptor<MuSigMediationRequest> request = ArgumentCaptor.forClass(MuSigMediationRequest.class);

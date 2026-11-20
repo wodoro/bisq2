@@ -78,7 +78,6 @@ import bisq.trade.mu_sig.events.MuSigTradeEvent;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.events.buyer.BuyersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
-import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultRejectedEvent;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
@@ -1043,8 +1042,9 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                             protocolTrade.getId(), protocolTrade.getTradeState());
                     return;
                 }
+                // A daemon step, deferred to the end of the task; its commit fires the finalization when the peer's
+                // PSBT is stored already
                 protocol.handle(new MediationResultAcceptedEvent());
-                maybeFinalizeCustomPayout(protocol);
             }
         });
     }
@@ -1379,11 +1379,12 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                     }
                 })
                 .host(this)
-                .runnableName("depositConfirmationOverdue")
-                .after(delay);
+                .runnableName("depositConfirmationOverdue");
+        // Registered before it starts: a deadline which already passed runs at once, and the task finds itself
         self.set(scheduler);
         Optional.ofNullable(depositConfirmationOverdueSchedulerByTradeId.put(tradeId, scheduler))
                 .ifPresent(Scheduler::stop);
+        scheduler.after(delay);
     }
 
     @VisibleForTesting
@@ -1554,27 +1555,38 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         // A confirmed trade is never failed by the report; failTradeWithReclaimedDeposit checks it again under the monitor
         if (known.isDepositReclaimed() && beforeDepositConfirmation) {
             failTradeWithReclaimedDeposit(protocol.get(), known);
-        } else if (known.isForceClosed() && isWaitingForClosure(trade)) {
-            moveToTheDaemonsForcedClose(protocol.get());
+        } else {
+            followTheDaemonsClosure(protocol.get(), known);
         }
     }
 
-    // The daemon closed the trade Forced: the buyer's from the seller's Swap Tx on the chain, the seller's when it sent
-    // the Swap Tx itself at swapDueTip (ADR-0002 D4). The event of the close timeout moves the trade to its forced
-    // closure: the buyer's handler calls nothing, the seller's keyless CloseTrade gets the stored Swap Tx. The trade
-    // restrictions hold it back as they hold back the close timeout; the next snapshot asks again
-    private void moveToTheDaemonsForcedClose(MuSigProtocol protocol) {
+    // The daemon closed the trade from the chain, and the waiting trade follows (MuSigDaemonClosure): the Forced close
+    // of the buyer from the seller's Swap Tx and of the seller when it sent the Swap Tx itself at swapDueTip (ADR-0002
+    // D4), and the Custom close of a signed custom payout (ADR-0006 D5). The buyer's handlers call nothing, the
+    // seller's keyless CloseTrade gets the stored Swap Tx. The trade restrictions hold it back as they hold back the
+    // close timeout; the next snapshot or resume asks again. Checked again under the monitor, so that a step which
+    // moved the trade meanwhile is not followed by a stale closure
+    private void followTheDaemonsClosure(MuSigProtocol protocol, MuSigDaemonTradeStatus status) {
         MuSigTrade trade = protocol.getTrade();
+        if (MuSigDaemonClosure.findClosureEvent(trade.getTradeState(), trade.isBuyer(), status).isEmpty()) {
+            return;
+        }
         try {
             verifyTradingNotOnHalt();
             verifyMinVersionForTrading();
         } catch (TradeRestrictedException e) {
-            log.warn("musigd closed trade {} Forced, which the trade follows once trading is allowed: {}",
-                    trade.getId(), e.getMessage());
+            log.warn("musigd closed trade {} ({}), which the trade follows once trading is allowed: {}",
+                    trade.getId(), status.state(), e.getMessage());
             return;
         }
-        log.info("musigd closed trade {} Forced. The trade moves to its forced closure.", trade.getId());
-        protocol.handle(trade.isBuyer() ? new BuyersCloseTradeTimeoutEvent() : new SellersCloseTradeTimeoutEvent());
+        synchronized (protocol) {
+            protocol.awaitNoStepInFlight();
+            MuSigDaemonClosure.findClosureEvent(trade.getTradeState(), trade.isBuyer(), status).ifPresent(event -> {
+                log.info("musigd closed trade {} ({}). The trade in state {} follows with {}.", trade.getId(),
+                        status.state(), trade.getTradeState(), event.getClass().getSimpleName());
+                protocol.handle(event);
+            });
+        }
     }
 
     // RECLAIMED: a spend of an own deposit input which conflicts with the DepositTx is final (ADR-0005 D7), so the
@@ -1679,9 +1691,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     }
 
     private static boolean isWaitingForClosure(MuSigTrade trade) {
-        MuSigTradeState state = trade.getTradeState();
-        return trade.isBuyer() ? state == MuSigTradeState.BUYER_INITIATED_PAYMENT
-                : state == MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT;
+        return MuSigDaemonClosure.isWaitingForClosure(trade.getTradeState(), trade.isBuyer());
     }
 
     // A stored trade which waits for the closure gets its timeout again after a restart
@@ -1944,6 +1954,15 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         return Optional.ofNullable(stepRetryByTradeId.get(tradeId)).map(StepRetry::delay);
     }
 
+    /**
+     * Ends the kept step of the trade, which the user withdrew, for example a kept acceptance of a mediation result
+     * which the user rejected then. Under the monitor of the trade.
+     */
+    public void cancelKeptStep(MuSigTrade trade) {
+        trade.clearDaemonProblem();
+        cancelStepRetry(trade.getId());
+    }
+
     private void cancelStepRetry(String tradeId) {
         Optional.ofNullable(stepRetryByTradeId.remove(tradeId)).ifPresent(retry -> retry.scheduler().stop());
     }
@@ -2001,9 +2020,12 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                 case ALERT -> {
                     log.error("musigd reports trade {} as {}. The trade keeps its state. A mediator can help with "
                             + "the funds of the trade.", tradeId, statusText);
+                    status.ifPresent(value -> followTheDaemonsClosure(protocol, value));
                     return true;
                 }
                 default -> {
+                    // A closure which the daemon reached while the trade was not running, as no snapshot follows it
+                    status.ifPresent(value -> followTheDaemonsClosure(protocol, value));
                     return true;
                 }
             }
@@ -2434,14 +2456,8 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
 
             muSigMediationCustomPayoutService.removePendingMessage(message);
             protocol.handle(message);
-            maybeFinalizeCustomPayout(protocol);
-        }
-    }
-
-    // Must be called while holding the protocol monitor so readiness and event dispatch are atomic.
-    private void maybeFinalizeCustomPayout(MuSigProtocol protocol) {
-        if (muSigMediationCustomPayoutService.canFinalizeCustomPayout(protocol.getTrade())) {
-            protocol.handle(new CustomPayoutFinalizationEvent());
+            // The peer's PSBT changes no state, so the finalization is fired here
+            protocol.fireAutomaticStep();
         }
     }
 

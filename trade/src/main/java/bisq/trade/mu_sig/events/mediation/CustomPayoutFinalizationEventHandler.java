@@ -25,7 +25,7 @@ import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
-import bisq.trade.mu_sig.handler.MuSigDaemonCallUnderMonitor;
+import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandler;
 import bisq.trade.mu_sig.messages.grpc.CustomCloseTradeRequest;
 import bisq.trade.mu_sig.messages.grpc.CustomCloseTradeResponse;
@@ -35,11 +35,16 @@ import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
-// TODO(WP-14): CustomCloseTrade still runs under the monitor of the trade (BI-22 residual, step-failures.md); split
-//  this handler into a MuSigDaemonStep
+/**
+ * The trader finalizes the custom payout with the peer's PSBT (ADR-0006 D5, A3) in a step whose daemon call runs
+ * outside of the monitor of the trade (BI-22). musigd verifies the peer's signatures, stores and sends the tx and then
+ * closes the trade; a repeated call answers the same tx.
+ */
 public final class CustomPayoutFinalizationEventHandler
         extends MuSigTradeEventHandler<MuSigTrade, CustomPayoutFinalizationEvent>
-        implements MuSigDaemonCallUnderMonitor {
+        implements MuSigDaemonStep<CustomPayoutFinalizationEvent> {
+    // Read under the monitor in prepare, used by the daemon call without it
+    private CustomCloseTradeRequest request;
     private CustomCloseTradeResponse customCloseTradeResponse;
 
     public CustomPayoutFinalizationEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {
@@ -73,23 +78,16 @@ public final class CustomPayoutFinalizationEventHandler
                 .orElseThrow(() -> new IllegalStateException("Cannot finalize custom payout without the peer PSBT"));
         checkState(myCustomPayoutPsbt.getTxId().equals(peersCustomPayoutPsbt.getTxId()),
                 "Cannot finalize custom payout with mismatching transaction IDs");
+        request = new CustomCloseTradeRequest(trade.getId(), peersCustomPayoutPsbt.getPsbt());
     }
 
     @Override
     protected void process(CustomPayoutFinalizationEvent event) {
         try {
-            PeerCustomPayoutPsbt peersCustomPayoutPsbt = trade.getPeer().getCustomPayoutData()
-                    .flatMap(MuSigCustomPayoutPartyData::getPeersCustomPayoutPsbt)
-                    .orElseThrow();
-            CustomCloseTradeRequest request = new CustomCloseTradeRequest(
-                    trade.getId(),
-                    peersCustomPayoutPsbt.getPsbt());
             customCloseTradeResponse = CustomCloseTradeResponse.fromProto(
                     blockingStub.customCloseTrade(request.toProto(false)));
             checkArgument(customCloseTradeResponse.getCustomPayoutTx().length > 0,
                     "Custom payout transaction must not be empty");
-
-            tradeService.stopCloseTradeTimeout(trade);
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
         }
@@ -98,6 +96,7 @@ public final class CustomPayoutFinalizationEventHandler
     @Override
     protected void commit() {
         trade.getMyself().setMyCustomCloseTradeResponse(customCloseTradeResponse);
+        tradeService.stopCloseTradeTimeout(trade);
     }
 
     @Override

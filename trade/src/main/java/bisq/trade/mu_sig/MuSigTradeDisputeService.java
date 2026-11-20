@@ -19,13 +19,17 @@ package bisq.trade.mu_sig;
 
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
+import bisq.common.util.StringUtils;
+import bisq.contract.ContractSignatureData;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.network.identity.NetworkId;
 import bisq.network.p2p.message.EnvelopePayloadMessage;
 import bisq.support.arbitration.ArbitrationCaseState;
+import bisq.support.arbitration.mu_sig.MuSigArbitrationPayoutResolver;
 import bisq.support.arbitration.mu_sig.MuSigArbitrationResult;
 import bisq.support.arbitration.mu_sig.MuSigArbitrationResultService;
 import bisq.support.arbitration.mu_sig.MuSigArbitrationStateChangeMessage;
+import bisq.support.dispute.mu_sig.MuSigContractSignatures;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsRequest;
 import bisq.support.mediation.MediationCaseState;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
@@ -36,15 +40,19 @@ import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.user.banned.BannedUserService;
 import bisq.user.profile.UserProfile;
+import com.google.common.annotations.VisibleForTesting;
 import lombok.extern.slf4j.Slf4j;
 
 import java.security.GeneralSecurityException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.function.Function;
 
 import static bisq.trade.MuSigDisputeState.isArbitrationState;
@@ -60,7 +68,13 @@ final class MuSigTradeDisputeService {
     private final Function<String, Optional<MuSigTrade>> findTrade;
     private final Runnable persist;
 
-    private final Map<String, Set<EnvelopePayloadMessage>> pendingDisputeMessagesByTradeId = new ConcurrentHashMap<>();
+    // DR-07: any peer can send a dispute message of any trade id, and the node keeps a message of a trade it does not
+    // know yet. The buffer is bounded per trade and in trades; the oldest message or trade goes first.
+    static final int MAX_PENDING_DISPUTE_MESSAGES_PER_TRADE = 20;
+    static final int MAX_TRADES_WITH_PENDING_DISPUTE_MESSAGES = 100;
+    // Insertion order is the arrival order. All access holds the monitor of the map, which is the innermost lock: no
+    // code runs under it which takes another lock.
+    private final Map<String, Set<EnvelopePayloadMessage>> pendingDisputeMessagesByTradeId = new LinkedHashMap<>();
 
     MuSigTradeDisputeService(BannedUserService bannedUserService,
                              MuSigOpenTradeChannelService muSigOpenTradeChannelService,
@@ -94,7 +108,10 @@ final class MuSigTradeDisputeService {
             tradeDispute.setDisputeState(MuSigDisputeState.MEDIATION_REQUESTED);
             persist.run();
             muSigTraderMediationService.requestMediation(trade.getId(), trade.getMyIdentity(),
-                    trade.getPeer(), mediator.get(), contract, channel);
+                    trade.getPeer(), mediator.get(), contract, findContractSignatures(trade), channel);
+        } else {
+            // DR-24: the UI offers no request without a mediator; a call without one is a bug, not a silent no-op
+            log.warn("Cannot request mediation for trade {} because its contract has no mediator.", trade.getId());
         }
     }
 
@@ -120,8 +137,25 @@ final class MuSigTradeDisputeService {
                     arbitrator.get(), contract,
                     tradeDispute.getMuSigMediationResult().orElseThrow(),
                     tradeDispute.getMediationResultSignature().orElseThrow(),
+                    findContractSignatures(trade),
                     channel);
+        } else {
+            log.warn("Cannot request arbitration for trade {} because its contract has no arbitrator.", trade.getId());
         }
+    }
+
+    // DR-11: the dispute agents require the contract signatures of both traders. A trade which lost them (a restart on
+    // a build before they were restored) sends its request without them, and the agent refuses it.
+    static Optional<MuSigContractSignatures> findContractSignatures(MuSigTrade trade) {
+        ContractSignatureData mine = trade.getMyself().getContractSignatureData().get();
+        ContractSignatureData peers = trade.getPeer().getContractSignatureData().get();
+        if (mine == null || peers == null) {
+            log.warn("Trade {} has not both contract signatures; a dispute agent will refuse its request.", trade.getId());
+            return Optional.empty();
+        }
+        return Optional.of(trade.isMaker()
+                ? new MuSigContractSignatures(mine, peers)
+                : new MuSigContractSignatures(peers, mine));
     }
 
     // Must be called while holding the trade's protocol monitor.
@@ -143,7 +177,10 @@ final class MuSigTradeDisputeService {
 
     // Must be called while holding the trade's protocol monitor.
     public void maybeProcessPendingDisputeMessages(String tradeId) {
-        Set<EnvelopePayloadMessage> pendingMessages = pendingDisputeMessagesByTradeId.remove(tradeId);
+        Set<EnvelopePayloadMessage> pendingMessages;
+        synchronized (pendingDisputeMessagesByTradeId) {
+            pendingMessages = pendingDisputeMessagesByTradeId.remove(tradeId);
+        }
         if (pendingMessages != null) {
             pendingMessages.forEach(this::onDisputeMessage);
         }
@@ -411,8 +448,8 @@ final class MuSigTradeDisputeService {
         }
     }
 
-    private boolean isArbitrationResultMessageValid(MuSigContract contract,
-                                                    MuSigArbitrationStateChangeMessage message) {
+    static boolean isArbitrationResultMessageValid(MuSigContract contract,
+                                                   MuSigArbitrationStateChangeMessage message) {
         try {
             if (message.getArbitrationResultSignature().isEmpty()) {
                 log.warn("Ignoring MuSigArbitrationResult for trade {} because arbitrator signature is missing.",
@@ -424,6 +461,12 @@ final class MuSigTradeDisputeService {
                     contract,
                     contract.getArbitrator().orElseThrow().getPublicKey())) {
                 log.warn("Ignoring MuSigArbitrationResult for trade {} because arbitrator signature verification failed.",
+                        message.getTradeId());
+                return false;
+            }
+            // DR-12: the arbitrator's close checked the amounts; the trader does not trust that the arbitrator did
+            if (!MuSigArbitrationPayoutResolver.hasValidPayouts(contract, message.getMuSigArbitrationResult().orElseThrow())) {
+                log.warn("Ignoring MuSigArbitrationResult for trade {} because its payouts are invalid.",
                         message.getTradeId());
                 return false;
             }
@@ -466,16 +509,49 @@ final class MuSigTradeDisputeService {
     // Before protocol registration, the caller holds pendingMessagesLock; afterwards it holds
     // the trade's protocol monitor. Registration coordinates the handoff between those locks.
     void addPendingDisputeMessage(String tradeId, EnvelopePayloadMessage message) {
-        pendingDisputeMessagesByTradeId
-                .computeIfAbsent(tradeId, key -> new CopyOnWriteArraySet<>())
-                .add(message);
+        synchronized (pendingDisputeMessagesByTradeId) {
+            if (!pendingDisputeMessagesByTradeId.containsKey(tradeId) &&
+                    pendingDisputeMessagesByTradeId.size() >= MAX_TRADES_WITH_PENDING_DISPUTE_MESSAGES) {
+                Iterator<String> oldestTrade = pendingDisputeMessagesByTradeId.keySet().iterator();
+                String droppedTradeId = oldestTrade.next();
+                oldestTrade.remove();
+                log.warn("Dropping the pending dispute messages of trade {}: messages of {} trades are pending.",
+                        StringUtils.sanitizeForLog(droppedTradeId), MAX_TRADES_WITH_PENDING_DISPUTE_MESSAGES);
+            }
+            Set<EnvelopePayloadMessage> pendingMessages = pendingDisputeMessagesByTradeId
+                    .computeIfAbsent(tradeId, key -> new LinkedHashSet<>());
+            if (pendingMessages.contains(message)) {
+                return;
+            }
+            if (pendingMessages.size() >= MAX_PENDING_DISPUTE_MESSAGES_PER_TRADE) {
+                Iterator<EnvelopePayloadMessage> oldestMessage = pendingMessages.iterator();
+                EnvelopePayloadMessage dropped = oldestMessage.next();
+                oldestMessage.remove();
+                log.warn("Dropping the oldest pending dispute message {} of trade {}: {} messages are pending.",
+                        dropped.getClass().getSimpleName(), StringUtils.sanitizeForLog(tradeId),
+                        MAX_PENDING_DISPUTE_MESSAGES_PER_TRADE);
+            }
+            pendingMessages.add(message);
+        }
+    }
+
+    @VisibleForTesting
+    List<EnvelopePayloadMessage> getPendingDisputeMessages(String tradeId) {
+        synchronized (pendingDisputeMessagesByTradeId) {
+            return new ArrayList<>(pendingDisputeMessagesByTradeId.getOrDefault(tradeId, Set.of()));
+        }
     }
 
     private void removePendingDisputeMessage(String tradeId, EnvelopePayloadMessage message) {
-        pendingDisputeMessagesByTradeId.computeIfPresent(tradeId, (key, pendingMessages) -> {
-            pendingMessages.remove(message);
-            return pendingMessages.isEmpty() ? null : pendingMessages;
-        });
+        synchronized (pendingDisputeMessagesByTradeId) {
+            Set<EnvelopePayloadMessage> pendingMessages = pendingDisputeMessagesByTradeId.get(tradeId);
+            if (pendingMessages != null) {
+                pendingMessages.remove(message);
+                if (pendingMessages.isEmpty()) {
+                    pendingDisputeMessagesByTradeId.remove(tradeId);
+                }
+            }
+        }
     }
 
     private record MuSigTradeAndChannel(MuSigTrade trade, MuSigOpenTradeChannel channel) {

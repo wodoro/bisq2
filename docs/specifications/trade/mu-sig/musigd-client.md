@@ -9,8 +9,10 @@ it keeps them in step with musigd, and which fields it must carry between the tr
 ## Interface definitions
 
 1. bisq2 uses the musigd protos of one pinned bisq-musig commit. The pinned commit is
-   `13ed4114a3a4e0c823aa0676635bf040de41b958` (feat/musig-completion, with the forced closures, the Redirect reserve,
-   the Swap Tx sent when due and the deposit timeout of bisq-musig WP-06, WP-06b and WP-06c). Its daemon reports API 1.0 (`apiMajor` 1, `apiMinor` 0) and has every call this client uses. The check of
+   `899687105c54b00732267c2c30f1735513229e06` (feat/musig-completion, with the forced closures, the Redirect reserve,
+   the Swap Tx sent when due and the deposit timeout of bisq-musig WP-06, WP-06b and WP-06c, and the disputes and
+   custom payouts of WP-09: `PreviewCustomPayoutTx`, `TradeStatus.customPayout`, the reserve shortfall of
+   `INSUFFICIENT_FUNDS` and the reason `DEPOSIT_RECLAIMING`). Its daemon reports API 1.0 (`apiMajor` 1, `apiMinor` 0) and has every call this client uses. The check of
    rule 11 accepts any API 1.x and checks no minimum minor version. Unreleased bisq-musig branch builds from before the
    pinned commit can also report API 1.0 without `RestoreWallet`, `SubscribeWalletEvents`, `SubscribeTradeChainStatus`
    or `GetTradeStatus`; such a daemon answers those calls with `UNIMPLEMENTED`, and the wallet uses the fallbacks of

@@ -30,8 +30,9 @@ import bisq.i18n.Res;
 import bisq.identity.Identity;
 import bisq.network.NetworkService;
 import bisq.network.identity.NetworkId;
-import bisq.support.dispute.ChatMessagePruning;
 import bisq.support.arbitration.mu_sig.MuSigArbitrationRequest;
+import bisq.support.dispute.ChatMessagePruning;
+import bisq.support.dispute.mu_sig.MuSigContractSignatures;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.mu_sig.MuSigTradeParty;
@@ -98,6 +99,7 @@ public class MuSigTraderArbitrationService {
                                    MuSigContract contract,
                                    MuSigMediationResult mediationResult,
                                    byte[] mediationResultSignature,
+                                   Optional<MuSigContractSignatures> contractSignatures,
                                    MuSigOpenTradeChannel channel) {
         String encoded = Res.encode("muSig.arbitration.requester.tradeLogMessage", channel.getMyUserIdentity().getUserName());
         muSigOpenTradeChannelService.sendTradeLogMessage(encoded, channel);
@@ -119,7 +121,8 @@ public class MuSigTraderArbitrationService {
                         requester,
                         peerUserProfile,
                         chatMessages,
-                        arbitratorNetworkId));
+                        arbitratorNetworkId,
+                        contractSignatures));
         networkService.confidentialSend(muSigArbitrationRequest,
                 arbitratorNetworkId,
                 myIdentity.getNetworkIdWithKeyPair());

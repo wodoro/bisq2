@@ -44,6 +44,7 @@ import bisq.persistence.DbSubDirectory;
 import bisq.persistence.Persistence;
 import bisq.persistence.PersistenceService;
 import bisq.persistence.RateLimitedPersistenceClient;
+import bisq.support.dispute.mu_sig.MuSigContractSignatures;
 import bisq.support.dispute.mu_sig.MuSigDisputeCaseDataMessage;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsRequest;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsResponse;
@@ -138,6 +139,7 @@ public class MuSigMediatorService extends RateLimitedPersistenceClient<MuSigMedi
         if (envelopePayloadMessage instanceof MuSigMediationRequest message) {
             synchronized (mediationCaseLock) {
                 verifyMediationRequest(message, bannedUserService)
+                        .filter(sender -> isContractSignedByBothTraders(message))
                         .ifPresent(sender -> processMediationRequest(message, sender));
             }
         } else if (envelopePayloadMessage instanceof MuSigDisputeCaseDataMessage message) {
@@ -320,6 +322,17 @@ public class MuSigMediatorService extends RateLimitedPersistenceClient<MuSigMedi
             return Optional.empty();
         }
         return Optional.of(requester);
+    }
+
+    // DR-11: a request of a contract which both traders did not sign is refused. So no trader opens a case with a
+    // contract of its own making, and none locks out the request of its peer with a forged contract of the same trade.
+    static boolean isContractSignedByBothTraders(MuSigMediationRequest request) {
+        if (MuSigContractSignatures.areValidFor(request.getContractSignatures(), request.getContract())) {
+            return true;
+        }
+        log.warn("Ignoring MuSigMediationRequest for trade {} because the contract signatures of both traders are missing or invalid.",
+                request.getTradeId());
+        return false;
     }
 
     private static boolean hasValidChatMessages(MuSigMediationRequest muSigMediationRequest,

@@ -32,11 +32,13 @@ class MuSigTradeStateAutomationBinderTest extends DesktopAutomationBinderTestSup
         assertNoScope(view.getRoot());
         assertNoId(view.tradeAlertLabel());
         assertNoId(view.errorMessageLabel());
+        assertNoId(view.mediationBannerLabel());
 
         new MuSigTradeStateAutomationBinder().bind(view);
 
         assertScope(view.getRoot(), "mu-sig-trade-state");
         assertId(view.tradeAlertLabel(), "trade-alert");
         assertId(view.errorMessageLabel(), "error-message");
+        assertId(view.mediationBannerLabel(), "mediation-banner");
     }
 }

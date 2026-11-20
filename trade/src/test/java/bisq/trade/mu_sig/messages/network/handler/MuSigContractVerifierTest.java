@@ -67,7 +67,8 @@ class MuSigContractVerifierTest {
                         contract,
                         mySignature,
                         contract,
-                        peerSignature));
+                        peerSignature,
+                        peerKeyPair.getPublic()));
     }
 
     @Test
@@ -83,7 +84,8 @@ class MuSigContractVerifierTest {
                         contract,
                         mySignature,
                         contract,
-                        tamperedPeerSignature));
+                        tamperedPeerSignature,
+                        peerKeyPair.getPublic()));
     }
 
     @Test
@@ -99,7 +101,8 @@ class MuSigContractVerifierTest {
                         contract,
                         mySignature,
                         contract,
-                        mismatchedPeerSignatureData));
+                        mismatchedPeerSignatureData,
+                        peerKeyPair.getPublic()));
     }
 
     @Test
@@ -116,7 +119,27 @@ class MuSigContractVerifierTest {
                         myContract,
                         mySignature,
                         peersContract,
-                        peerSignature));
+                        peerSignature,
+                        peerKeyPair.getPublic()));
+    }
+
+    // DR-11: the taker accepted a signature of the maker under any key; a dispute agent checks the key of the
+    // contract party, so such a trade could not be arbitrated
+    @Test
+    void verifyPeerRejectsASignatureUnderAnotherKeyThanThePeers() {
+        MuSigContract contract = createContract();
+        KeyPair myKeyPair = KeyGeneration.generateDefaultEcKeyPair();
+        KeyPair peerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
+        ContractSignatureData mySignature = sign(contract, myKeyPair);
+        ContractSignatureData signatureUnderAnotherKey = sign(contract, KeyGeneration.generateDefaultEcKeyPair());
+
+        assertThrows(IllegalArgumentException.class, () ->
+                MuSigContractVerifier.verifyPeer(contractService,
+                        contract,
+                        mySignature,
+                        contract,
+                        signatureUnderAnotherKey,
+                        peerKeyPair.getPublic()));
     }
 
     private ContractSignatureData sign(MuSigContract contract, KeyPair keyPair) {

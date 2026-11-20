@@ -17,6 +17,7 @@
 
 package bisq.desktop.main.content.mu_sig.trade.pending.trade_state;
 
+import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.common.observable.Observable;
 import bisq.desktop.common.Transitions;
 import bisq.desktop.components.overlay.Overlay;
@@ -122,6 +123,25 @@ class MuSigTradeAlertBannerTest {
     @Test
     void theBannerShowsThatTheWalletSyncs() {
         assertBannerShows(Res.get("muSig.trade.pending.walletSyncing"), "mu-sig-trade-wallet-syncing-banner");
+    }
+
+    // RP-30: the daemon names what the wallet lacks and the reserve, and the banner shows both amounts
+    @Test
+    void theInsufficientFundsBannerNamesTheMissingAmountAndTheReserve() {
+        Optional<String> text = MuSigTradeStateController.alertBannerText(
+                Optional.of(MuSigTradeAlert.INSUFFICIENT_FUNDS), false, true, false,
+                Optional.of(new MusigdReserveShortfall(12_000, 1_234_567)));
+
+        assertThat(text).hasValueSatisfying(value -> assertThat(value)
+                .contains("0.01234567 BTC")
+                .contains("0.00012000 BTC")
+                .isNotEqualTo(Res.get("muSig.trade.pending.alert.INSUFFICIENT_FUNDS")));
+        assertThat(MuSigTradeStateController.alertBannerText(Optional.of(MuSigTradeAlert.INSUFFICIENT_FUNDS), false,
+                true, false, Optional.empty())).contains(Res.get("muSig.trade.pending.alert.INSUFFICIENT_FUNDS"));
+        // Another alert ignores a shortfall which the problem still holds
+        assertThat(MuSigTradeStateController.alertBannerText(Optional.of(MuSigTradeAlert.STEP_DELAYED), false, true,
+                false, Optional.of(new MusigdReserveShortfall(1, 2))))
+                .contains(Res.get("muSig.trade.pending.alert.STEP_DELAYED"));
     }
 
     // The controller's choice of the banner text: every alert has an English text, an alert comes before the wallet

@@ -20,6 +20,7 @@ package bisq.trade.mu_sig;
 import bisq.common.mu_sig.MusigdException;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
+import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.common.proto.PersistableProto;
 import bisq.common.proto.ProtobufUtils;
 import bisq.common.util.StringUtils;
@@ -53,6 +54,8 @@ public final class MuSigDaemonProblem implements PersistableProto {
     private final long lastDate;
     // The txid which the daemon names, for example of a broadcast in doubt
     private final Optional<String> txId;
+    // What the wallet lacked for a setup refused with INSUFFICIENT_FUNDS, shown to the user (RP-30)
+    private final Optional<MusigdReserveShortfall> reserveShortfall;
 
     public MuSigDaemonProblem(String step,
                               MusigdReason reason,
@@ -62,6 +65,18 @@ public final class MuSigDaemonProblem implements PersistableProto {
                               long firstDate,
                               long lastDate,
                               Optional<String> txId) {
+        this(step, reason, outcome, decision, attempts, firstDate, lastDate, txId, Optional.empty());
+    }
+
+    public MuSigDaemonProblem(String step,
+                              MusigdReason reason,
+                              MusigdOutcome outcome,
+                              MuSigStepDecision decision,
+                              int attempts,
+                              long firstDate,
+                              long lastDate,
+                              Optional<String> txId,
+                              Optional<MusigdReserveShortfall> reserveShortfall) {
         checkArgument(decision != MuSigStepDecision.FAIL && decision != MuSigStepDecision.DROP,
                 "Only a kept step is a daemon problem of a trade which goes on");
         checkArgument(attempts >= 1, "attempts must be positive");
@@ -73,6 +88,7 @@ public final class MuSigDaemonProblem implements PersistableProto {
         this.firstDate = firstDate;
         this.lastDate = lastDate;
         this.txId = txId.map(id -> StringUtils.truncate(id, MAX_STEP_LENGTH));
+        this.reserveShortfall = reserveShortfall;
     }
 
     /**
@@ -102,7 +118,9 @@ public final class MuSigDaemonProblem implements PersistableProto {
                 sameStep.map(MuSigDaemonProblem::getFirstDate).orElse(now),
                 now,
                 daemonError.flatMap(MusigdException::getTxId)
-                        .or(() -> sameStep.flatMap(MuSigDaemonProblem::getTxId)));
+                        .or(() -> sameStep.flatMap(MuSigDaemonProblem::getTxId)),
+                // The latest answer: a change of the wallet's coins changes what is missing
+                daemonError.flatMap(MusigdException::getReserveShortfall));
     }
 
     /**
@@ -126,7 +144,8 @@ public final class MuSigDaemonProblem implements PersistableProto {
     }
 
     public MuSigDaemonProblem withDecision(MuSigStepDecision decision) {
-        return new MuSigDaemonProblem(step, reason, outcome, decision, attempts, firstDate, lastDate, txId);
+        return new MuSigDaemonProblem(step, reason, outcome, decision, attempts, firstDate, lastDate, txId,
+                reserveShortfall);
     }
 
     @Override
@@ -140,6 +159,10 @@ public final class MuSigDaemonProblem implements PersistableProto {
                 .setFirstDate(firstDate)
                 .setLastDate(lastDate);
         txId.ifPresent(builder::setTxId);
+        reserveShortfall.ifPresent(shortfall -> builder.setReserveShortfall(
+                bisq.trade.protobuf.MuSigReserveShortfall.newBuilder()
+                        .setReserve(shortfall.reserve())
+                        .setMissing(shortfall.missing())));
         return builder;
     }
 
@@ -159,6 +182,15 @@ public final class MuSigDaemonProblem implements PersistableProto {
                 Math.max(1, proto.getAttempts()),
                 proto.getFirstDate(),
                 proto.getLastDate(),
-                proto.hasTxId() ? Optional.of(proto.getTxId()) : Optional.empty());
+                proto.hasTxId() ? Optional.of(proto.getTxId()) : Optional.empty(),
+                proto.hasReserveShortfall() ? toReserveShortfall(proto.getReserveShortfall()) : Optional.empty());
+    }
+
+    // A damaged stored value is dropped, as the shortfall is only shown
+    private static Optional<MusigdReserveShortfall> toReserveShortfall(bisq.trade.protobuf.MuSigReserveShortfall proto) {
+        if (proto.getReserve() < 0 || proto.getMissing() < 0) {
+            return Optional.empty();
+        }
+        return Optional.of(new MusigdReserveShortfall(proto.getReserve(), proto.getMissing()));
     }
 }

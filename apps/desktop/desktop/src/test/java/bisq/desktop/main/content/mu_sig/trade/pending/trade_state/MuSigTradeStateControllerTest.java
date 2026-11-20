@@ -23,6 +23,7 @@ import bisq.support.mediation.MediationResultReason;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigTradeAlert;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import org.junit.jupiter.api.Test;
@@ -34,6 +35,41 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MuSigTradeStateControllerTest {
+    private static final String TX_ID = "ab".repeat(32);
+
+    // ADR-0006: the trader sees its signed custom payout until it closes, and how a lost conflict ended the trade
+    @Test
+    void theCustomPayoutTextFollowsTheDaemonsStatus() {
+        Optional<String> myTxId = Optional.of(TX_ID);
+
+        assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.DEPOSIT_TX_CONFIRMED,
+                Optional.empty(), Optional.empty())).isEmpty();
+        assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.CUSTOM_PAYOUT_SIGNED,
+                Optional.empty(), myTxId))
+                .contains(Res.get("muSig.trade.pending.customPayout.signed", TX_ID))
+                // MessageFormat drops a single quote and everything up to the next one, the argument included
+                .hasValueSatisfying(text -> assertThat(text).contains(TX_ID).contains("mediator's"));
+        assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.CUSTOM_PAYOUT_SIGNED,
+                Optional.of(status("Deposit", Optional.empty(), true)), Optional.empty()))
+                .contains(Res.get("muSig.trade.pending.customPayout.sent", TX_ID));
+        assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE,
+                Optional.of(status("TradeClosed:Custom", Optional.empty(), false)), myTxId))
+                .contains(Res.get("muSig.trade.pending.customPayout.closed", TX_ID));
+        assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.BUYER_FORCE_CLOSED_TRADE,
+                Optional.of(status("TradeClosed:Forced", Optional.of("ConflictingSwap"), false)), myTxId))
+                .contains(Res.get("muSig.trade.pending.customPayout.conflictingSwap"));
+        assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE,
+                Optional.of(status("TradeClosed:Custom", Optional.of("ConflictingCustomPayout"), false)), myTxId))
+                .contains(Res.get("muSig.trade.pending.customPayout.conflictingCustomPayout"));
+    }
+
+    private static MuSigDaemonTradeStatus status(String state, Optional<String> errorState, boolean finalized) {
+        return new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, state, errorState, 1, 0,
+                MuSigDaemonTradeStatus.DepositTimeout.NONE, 0,
+                Optional.of(new MuSigDaemonTradeStatus.CustomPayout(TX_ID, 120_000, 80_000, 2, finalized,
+                        MuSigDaemonTradeStatus.SendState.SIGNED)));
+    }
+
     // A new alert without its English text would show the key itself
     @Test
     void everyTradeAlertHasAText() {

@@ -92,6 +92,10 @@ public enum MusigdReason {
     // the DepositTx in no block; musigd then reclaims the trader's deposit inputs instead (ADR-0005 D7). It must not
     // fail the trade by itself; the trade status RECLAIMED does
     DEPOSIT_TIMED_OUT(46),
+    // FAILED_PRECONDITION, retryable: SignCustomPayoutTx for a new signature while TradeStatus.depositTimeout reads
+    // RECLAIMING. The DepositTx may still confirm, and then the same request signs; once the reclaim is final the
+    // answer is DEPOSIT_TIMED_OUT
+    DEPOSIT_RECLAIMING(47),
     // No daemon.proto reason: the reason number is unknown to this client, which then decides by the outcome
     UNKNOWN(-1),
     // No daemon.proto reason: the client did not send the call, for example because it found no cookie

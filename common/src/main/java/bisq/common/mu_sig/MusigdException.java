@@ -39,6 +39,8 @@ public final class MusigdException extends RuntimeException {
     private final Optional<String> txId;
     private final Optional<String> field;
     private final Optional<String> faultCause;
+    // INSUFFICIENT_FUNDS of GetNonceShares: what the wallet lacked for the deposit, its fee and the Redirect reserve
+    private final Optional<MusigdReserveShortfall> reserveShortfall;
     /**
      * The message without the daemon's description. The description can name local state (amounts, paths, wallet or
      * store condition), so text for another party, such as the error report to the trade peer, uses only this.
@@ -56,6 +58,22 @@ public final class MusigdException extends RuntimeException {
                            Optional<String> faultCause,
                            Optional<String> description,
                            Throwable cause) {
+        this(rpcName, reason, outcome, statusCode, hasDaemonDetail, retryAtTip, txId, field, faultCause,
+                Optional.empty(), description, cause);
+    }
+
+    public MusigdException(String rpcName,
+                           MusigdReason reason,
+                           MusigdOutcome outcome,
+                           String statusCode,
+                           boolean hasDaemonDetail,
+                           OptionalInt retryAtTip,
+                           Optional<String> txId,
+                           Optional<String> field,
+                           Optional<String> faultCause,
+                           Optional<MusigdReserveShortfall> reserveShortfall,
+                           Optional<String> description,
+                           Throwable cause) {
         super(summary(rpcName, statusCode, reason, outcome) + description.map(d -> ": " + d).orElse(""), cause);
         this.summary = summary(rpcName, statusCode, reason, outcome);
         this.rpcName = rpcName;
@@ -67,6 +85,7 @@ public final class MusigdException extends RuntimeException {
         this.txId = txId;
         this.field = field;
         this.faultCause = faultCause;
+        this.reserveShortfall = reserveShortfall;
     }
 
     private static String summary(String rpcName, String statusCode, MusigdReason reason, MusigdOutcome outcome) {

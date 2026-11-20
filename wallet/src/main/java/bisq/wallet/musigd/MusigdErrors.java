@@ -20,6 +20,7 @@ package bisq.wallet.musigd;
 import bisq.common.mu_sig.MusigdException;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
+import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.musigd.protobuf.ErrorDetail;
 import bisq.musigd.protobuf.Outcome;
 import com.google.common.annotations.VisibleForTesting;
@@ -73,6 +74,11 @@ public final class MusigdErrors {
                     errorDetail.hasTxid() ? Optional.of(errorDetail.getTxid()) : Optional.empty(),
                     errorDetail.hasField() ? Optional.of(errorDetail.getField()) : Optional.empty(),
                     errorDetail.hasCause() ? Optional.of(errorDetail.getCause()) : Optional.empty(),
+                    errorDetail.hasReserveShortfall()
+                            ? Optional.of(MusigdReserveShortfall.fromUnsigned(
+                            errorDetail.getReserveShortfall().getReserve(),
+                            errorDetail.getReserveShortfall().getMissing()))
+                            : Optional.empty(),
                     description,
                     throwable);
         }

@@ -81,7 +81,8 @@ public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageH
                 myContract,
                 myContractSignatureData,
                 peersContract,
-                peersContractSignatureData);
+                peersContractSignatureData,
+                myContract.getMaker().getNetworkId().getPubKey().getPublicKey());
 
         // The ranges which the taker's daemon gave for message A. A trade which sent message A before the agreement
         // has none and cannot agree

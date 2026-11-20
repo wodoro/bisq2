@@ -73,7 +73,13 @@ trade alone after the close timeout. This specification defines that timeout. It
     `TradeClosed:Forced`, the trade service fires the close timeout event of the role before the timeout: the buyer's
     handler calls nothing, the seller's keyless `CloseTrade` gets the stored SwapTx. The trade restrictions hold it
     back as they hold back rule 9; the next snapshot asks again. The close timeout stays the fallback for a daemon
-    without a chain engine, which sends no snapshot.
+    without a chain engine, which sends no snapshot. A trade in `CUSTOM_PAYOUT_SIGNED` follows the daemon too
+    (ADR-0006 D5, D7, `MuSigDaemonClosure`): `TradeClosed:Custom` moves it to `CUSTOM_PAYOUT_CLOSED_TRADE` (the peer
+    finalized the payout, which confirmed), and the buyer's `TradeClosed:Forced` moves it to
+    `BUYER_FORCE_CLOSED_TRADE` (DR-06: the buyer signed the custom payout after message E, the seller confirmed the
+    receipt instead, and the seller's SwapTx confirmed). The seller of that sequence waits in
+    `SELLER_CONFIRMED_PAYMENT_RECEIPT` and ends by this rule. The resume of a trade (`step-failures.md` rule 13)
+    follows the same closures, as the daemon can close a trade while bisq2 does not run.
 11. A message G which comes after the daemon's own forced close is refused by `CloseTrade` with `ILLEGAL_STATE`:
     musigd stores the buyer's key share first, and the forced and the cooperative closure do not follow each other.
     The keyless `CloseTrade` of rule 7 then takes the stored share and gets `ILLEGAL_STATE` too. Both handlers ask

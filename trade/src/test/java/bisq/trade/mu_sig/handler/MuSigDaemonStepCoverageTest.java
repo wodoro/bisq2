@@ -33,9 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * BI-22 (step-failures.md rules 22 to 25): the protocol runs a handler under the monitor of the trade unless it is a
- * {@link MuSigDaemonStep}, so a handler which calls musigd and implements neither that interface nor
- * {@link MuSigDaemonCallUnderMonitor} would hold the monitor across its calls again, silently. Reflection cannot see a
- * call, so the test reads the sources of the module.
+ * {@link MuSigDaemonStep}, so a handler which calls musigd without implementing that interface would hold the monitor
+ * across its calls again, silently. Reflection cannot see a call, so the test reads the sources of the module.
  */
 class MuSigDaemonStepCoverageTest {
     private static final Path SOURCES = Path.of("src/main/java");
@@ -50,7 +49,6 @@ class MuSigDaemonStepCoverageTest {
     void everyMuSigHandlerWhichCallsTheDaemonDeclaresWhereItsCallsRun() throws Exception {
         assertThat(MU_SIG_SOURCES).as("the test runs in the trade module directory").isDirectory();
         List<String> handlersWithDaemonCalls = new ArrayList<>();
-        List<String> undeclared = new ArrayList<>();
         List<String> underMonitor = new ArrayList<>();
         try (Stream<Path> files = Files.walk(MU_SIG_SOURCES)) {
             for (Path file : files.filter(path -> path.toString().endsWith(".java")).toList()) {
@@ -62,12 +60,8 @@ class MuSigDaemonStepCoverageTest {
                     continue;
                 }
                 handlersWithDaemonCalls.add(type.getSimpleName());
-                if (!MuSigDaemonStep.class.isAssignableFrom(type)
-                        && !MuSigDaemonCallUnderMonitor.class.isAssignableFrom(type)) {
-                    undeclared.add(type.getName());
-                }
-                if (MuSigDaemonCallUnderMonitor.class.isAssignableFrom(type)) {
-                    underMonitor.add(type.getSimpleName());
+                if (!MuSigDaemonStep.class.isAssignableFrom(type)) {
+                    underMonitor.add(type.getName());
                 }
             }
         }
@@ -76,12 +70,9 @@ class MuSigDaemonStepCoverageTest {
         assertThat(handlersWithDaemonCalls).contains("SetupTradeMessage_A_Handler",
                 "BaseSetupTradeMessage_C_Handler",
                 "PublishDepositTxEventHandler",
-                "MediationResultAcceptedEventHandler");
-        assertThat(undeclared).as("handlers which call musigd without MuSigDaemonStep or MuSigDaemonCallUnderMonitor")
-                .isEmpty();
-        // The recorded BI-22 residual (TODO(WP-14)). A further handler under the monitor is a new residual, not a copy
-        assertThat(underMonitor).as("handlers which call musigd under the monitor of the trade")
-                .containsExactlyInAnyOrder("MediationResultAcceptedEventHandler", "CustomPayoutFinalizationEventHandler");
+                "MediationResultAcceptedEventHandler",
+                "CustomPayoutFinalizationEventHandler");
+        assertThat(underMonitor).as("handlers which call musigd under the monitor of the trade").isEmpty();
     }
 
     private static String read(Path file) {

@@ -18,6 +18,7 @@
 package bisq.trade.mu_sig;
 
 import bisq.common.util.StringUtils;
+import bisq.trade.protobuf.CustomPayoutStatus;
 import bisq.trade.protobuf.TradeStatus;
 
 import java.util.Optional;
@@ -40,6 +41,7 @@ import static com.google.common.base.Preconditions.checkArgument;
  * @param depositTimeout  How far the daemon is with that reclaim
  * @param swapDueTip      The seller's tip from which the daemon sends the Swap Tx and closes the trade Forced by
  *                        itself (ADR-0002 D4), 0 without such an obligation
+ * @param customPayout    This trader's signed Custom Payout Tx, once SignCustomPayoutTx signed it (ADR-0006)
  */
 public record MuSigDaemonTradeStatus(Status status,
                                      String state,
@@ -47,10 +49,14 @@ public record MuSigDaemonTradeStatus(Status status,
                                      long stateSeq,
                                      long depositDeadline,
                                      DepositTimeout depositTimeout,
-                                     long swapDueTip) {
+                                     long swapDueTip,
+                                     Optional<CustomPayout> customPayout) {
     // The daemon's names are short; a longer text is not one of them and is cut for the log
     private static final int MAX_NAME_LENGTH = 64;
     static final String FORCED_CLOSE_STATE = "TradeClosed:Forced";
+    static final String CUSTOM_CLOSE_STATE = "TradeClosed:Custom";
+    private static final String CONFLICTING_CUSTOM_PAYOUT = "ConflictingCustomPayout";
+    private static final String CONFLICTING_SWAP = "ConflictingSwap";
     private static final String CLOSED_STATE_PREFIX = "TradeClosed";
     // The states which follow a Warning Tx: no bisq2 step posts or answers one (ADR-0004, musigd state.rs)
     public static final Set<String> WARNING_PATH_STATES = Set.of("BuyersWarning", "SellersWarning",
@@ -60,6 +66,72 @@ public record MuSigDaemonTradeStatus(Status status,
     public MuSigDaemonTradeStatus {
         checkArgument(stateSeq >= 0, "stateSeq must not be negative");
         checkArgument(depositDeadline >= 0 && swapDueTip >= 0, "A height must not be negative");
+    }
+
+    // A status without a custom payout
+    public MuSigDaemonTradeStatus(Status status,
+                                  String state,
+                                  Optional<String> errorState,
+                                  long stateSeq,
+                                  long depositDeadline,
+                                  DepositTimeout depositTimeout,
+                                  long swapDueTip) {
+        this(status, state, errorState, stateSeq, depositDeadline, depositTimeout, swapDueTip, Optional.empty());
+    }
+
+    /**
+     * TradeStatus.customPayout. The status is the daemon's memory of its own signature: it survives a restart of
+     * bisq2, while sendState is kept in the daemon's memory only and reads QUEUED (or SENT once closed) after a
+     * restart of the daemon.
+     *
+     * @param finalized Whether CustomCloseTrade verified the peer's signatures and stored the signed tx
+     */
+    public record CustomPayout(String txId,
+                               long buyersPayoutAmountIncludingFee,
+                               long sellersPayoutAmountIncludingFee,
+                               long feeRate,
+                               boolean finalized,
+                               SendState sendState) {
+        public CustomPayout {
+            checkArgument(buyersPayoutAmountIncludingFee >= 0 && sellersPayoutAmountIncludingFee >= 0 && feeRate >= 0,
+                    "A custom payout amount or rate must not be negative");
+        }
+
+        static CustomPayout fromProto(CustomPayoutStatus proto) {
+            return new CustomPayout(toName(proto.getTxId()),
+                    toUnsigned(proto.getBuyersPayoutAmountIncludingFee()),
+                    toUnsigned(proto.getSellersPayoutAmountIncludingFee()),
+                    toUnsigned(proto.getFeeRate()),
+                    proto.getFinalized(),
+                    SendState.fromDaemonName(proto.getSendState()));
+        }
+    }
+
+    /**
+     * CustomPayoutStatus.sendState (RD-20). New values may be added; the proto tells a client to read an unknown value
+     * as QUEUED.
+     */
+    public enum SendState {
+        // Only this trader's signature exists
+        SIGNED,
+        // Finalized and not known to be sent; the daemon resubmits it
+        QUEUED,
+        // The chain shows it, a node took it, or the trade closed on it
+        SENT,
+        // The node refused its last submission; it stays queued and is resubmitted, so this may pass
+        REFUSED,
+        // Another spend of the deposit payouts is in a block, so the payout can never confirm (unless a reorg)
+        BEATEN;
+
+        static SendState fromDaemonName(String name) {
+            return switch (name) {
+                case "SIGNED" -> SIGNED;
+                case "SENT" -> SENT;
+                case "REFUSED" -> REFUSED;
+                case "BEATEN" -> BEATEN;
+                default -> QUEUED;
+            };
+        }
     }
 
     public enum Status {
@@ -120,7 +192,10 @@ public record MuSigDaemonTradeStatus(Status status,
                 toStateSeq(proto.getStateSeq()),
                 Integer.toUnsignedLong(proto.getDepositDeadline()),
                 DepositTimeout.fromDaemonName(proto.getDepositTimeout()),
-                Integer.toUnsignedLong(proto.getSwapDueTip()));
+                Integer.toUnsignedLong(proto.getSwapDueTip()),
+                proto.hasCustomPayout()
+                        ? Optional.of(CustomPayout.fromProto(proto.getCustomPayout()))
+                        : Optional.empty());
     }
 
     /**
@@ -132,6 +207,10 @@ public record MuSigDaemonTradeStatus(Status status,
 
     // A uint64 above Long.MAX_VALUE arrives as a negative long; it is kept as the largest value instead of wrapping
     static long toStateSeq(long uint64) {
+        return toUnsigned(uint64);
+    }
+
+    private static long toUnsigned(long uint64) {
         return uint64 < 0 ? Long.MAX_VALUE : uint64;
     }
 
@@ -145,6 +224,31 @@ public record MuSigDaemonTradeStatus(Status status,
      */
     public boolean isForceClosed() {
         return FORCED_CLOSE_STATE.equals(state);
+    }
+
+    /**
+     * Whether the daemon closed the trade on the Custom Payout Tx (its first confirmation, or this trader's
+     * CustomCloseTrade once the tx was sent).
+     */
+    public boolean isCustomClosed() {
+        return CUSTOM_CLOSE_STATE.equals(state);
+    }
+
+    /**
+     * Whether this trader's Warning Tx was posted but the Custom Payout Tx, signed before, confirmed instead; the daemon
+     * then closes the trade Custom (ADR-0006 D5, ADR-0004 D6). No bisq2 step posts a Warning Tx, so bisq2 only shows it.
+     */
+    public boolean isConflictingCustomPayout() {
+        return errorState.filter(CONFLICTING_CUSTOM_PAYOUT::equals).isPresent();
+    }
+
+    /**
+     * Whether the buyer sent its Custom Payout Tx but the seller's Swap Tx confirmed instead: the daemon moves the
+     * buyer's trade from TradeClosed:Custom to TradeClosed:Forced, and the buyer gets its payout from the Swap Tx
+     * (ADR-0006 D5).
+     */
+    public boolean isConflictingSwap() {
+        return errorState.filter(CONFLICTING_SWAP::equals).isPresent();
     }
 
     /**

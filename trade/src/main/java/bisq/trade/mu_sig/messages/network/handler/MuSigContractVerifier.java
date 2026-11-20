@@ -25,6 +25,7 @@ import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import lombok.extern.slf4j.Slf4j;
 
 import java.security.GeneralSecurityException;
+import java.security.PublicKey;
 import java.util.Arrays;
 
 import static com.google.common.base.Preconditions.checkArgument;
@@ -36,9 +37,14 @@ public final class MuSigContractVerifier {
                                   MuSigContract myContract,
                                   ContractSignatureData myContractSignatureData,
                                   MuSigContract peersContract,
-                                  ContractSignatureData peersContractSignatureData) {
+                                  ContractSignatureData peersContractSignatureData,
+                                  PublicKey peersPublicKey) {
         checkContractsEqual(peersContract, myContract);
         checkHashesEqual(peersContractSignatureData, myContractSignatureData);
+        // A signature under a key of the peer's choice proves nothing to a dispute agent, which checks the key of the
+        // contract party (MuSigContractSignatures)
+        checkArgument(contractService.arePublicKeysMatching(peersContractSignatureData, peersPublicKey),
+                "The peer's contract signature public key does not match the peer's public key");
         verifyPeerSignature(contractService, myContract, peersContractSignatureData);
     }
 

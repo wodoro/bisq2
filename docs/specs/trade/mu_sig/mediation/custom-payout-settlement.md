@@ -2,15 +2,18 @@
 
 ## Status
 
-This document describes the current first-version Java behavior for a mediated MuSig custom payout and separates it from
-the completion behavior that remains to be implemented for
-[issue #4888](https://github.com/bisq-network/bisq2/issues/4888).
+This document describes the Java behavior for a mediated MuSig custom payout against musigd with the custom payout of
+ADR-0006 (D1 to D5, amendments A1 to A6), which answers the questions of
+[issue #4888](https://github.com/bisq-network/bisq2/issues/4888). The answers to the #4888 questions which ADR-0006 gives
+are not ratified by the bisq2 maintainers yet: Proposed (needs maintainer ratification).
 
-The current Java implementation validates acceptance eligibility, calls `SignCustomPayoutTx`, persists the local partial
-PSBT, exchanges result-bound PSBT and rejection messages, and enters `CUSTOM_PAYOUT_SIGNED`. It can also persist a peer
-PSBT received before or after local acceptance. Once both PSBTs are available with matching claimed transaction IDs, it
-automatically invokes the guarded `CustomCloseTrade` handler and transitions to `CUSTOM_PAYOUT_CLOSED_TRADE` after a
-successful response. Service-side broadcast remains a placeholder.
+The Java implementation validates acceptance eligibility, previews the payout (`PreviewCustomPayoutTx`), signs it
+(`SignCustomPayoutTx`), persists the local partial PSBT, exchanges result-bound PSBT and rejection messages, and enters
+`CUSTOM_PAYOUT_SIGNED`. It can also persist a peer PSBT received before or after local acceptance. Once both PSBTs are
+available with matching claimed transaction IDs, it finalizes in a step of its own (`CustomCloseTrade`): musigd verifies
+the peer's signatures, stores and sends the transaction and closes its trade, and Java transitions to
+`CUSTOM_PAYOUT_CLOSED_TRADE`. Both steps run their musigd calls outside of the monitor of the trade
+(`docs/specifications/trade/mu-sig/step-failures.md` rules 22 to 25).
 
 ## Scope
 
@@ -113,8 +116,12 @@ This allowlist is an application-state guard. It does not prove that the Deposit
 
 ### Serialization with normal closure
 
-Starting `SignCustomPayoutTx` and crossing the local message F boundary are serialized on the same trade protocol
-monitor. Acceptance, rejection, dispute updates, and custom finalization use that monitor too.
+Starting the signing step and crossing the local message F boundary are serialized on the same trade protocol monitor.
+Acceptance, rejection, dispute updates, and custom finalization use that monitor too. The signing step checks its
+prerequisites under the monitor, runs its musigd calls without it, and commits under the monitor only if the trade is
+still in the state it started from; otherwise it discards the response and handles the event again from the new state
+(`step-failures.md` rule 22). A response discarded so does not lose the signature: musigd answers the same request with
+the same PSBT (D4).
 
 * If message F starts first, custom payout signing must not start and the normal cooperative flow continues.
 * If custom signing starts first, normal F processing waits for the signing outcome and must not invoke an incompatible
@@ -131,8 +138,21 @@ local payment-receipt confirmation without changing state. No message G completi
 
 When `Accept` is available and selected, Java queues the action on the MuSig trade executor. The service rechecks the
 prerequisites under the trade protocol monitor and submits a `MediationResultAcceptedEvent`. The synchronized FSM orders
-that event against rejection and message F; if its transition
-is selected, the handler immediately calls `SignCustomPayoutTx`.
+that event against rejection and message F; if its transition is selected, the signing step runs at the end of the
+service task. The step checks the prerequisites again (`MuSigCustomPayoutEligibility.canSign`), so that a step which runs
+as a retry or after a restart follows the same rules, and then:
+
+1. calls `PreviewCustomPayoutTx` with the request it will sign (ADR-0006 A1). The preview signs and stores nothing.
+   Java checks the previewed outputs as it checks a signing response, and that the fee is what the outputs leave of the
+   pot. A refused preview, or one that fails the checks, refuses the step: past the commit point the trade drops it,
+   keeps its state, and keeps nothing that would sign later without the user (`step-failures.md` rule 6). The single
+   signature is not used up by a payout which would fail its checks, so the mediator can readjust the result and the
+   traders accept again;
+2. calls `SignCustomPayoutTx` with the same request, checks the response, and requires the transaction ID of the
+   preview. A failure from here on is kept by the failure policy, as musigd may hold a signature.
+
+A daemon which reports its signature already (`TradeStatus.customPayout`) skips the preview: the request only replays
+the stored PSBT, which a preview could refuse after a change of the relay floor.
 
 Acceptance has no independent persisted Boolean and no separate positive-acceptance P2P message. A successfully stored
 local partial PSBT is the local positive artifact; the result-bound peer PSBT message is the positive artifact observed
@@ -146,7 +166,9 @@ signing gate.
 
 A trader may reject a result whose payout distribution type is not `NO_PAYOUT` only before the local signing path has
 been granted. Rejection is one-way, is bound to the exact result through its hash, creates no signature, and prevents a
-later local custom payout signature.
+later local custom payout signature. A kept acceptance, whose signing step waits for its retry, ends with the
+rejection: its daemon problem and its retry timer are removed. musigd may hold a signature of that acceptance, which
+never leaves it.
 
 If a peer has already supplied a contextually valid PSBT, a later peer rejection cannot revoke that released signature.
 If a peer rejection was stored first, a later PSBT from that peer conflicts with the stored decision and cannot be used.
@@ -233,8 +255,8 @@ agreement uses the constant `2,500 sat/kwu` (`10 sat/vB`) of `MuSigFeeRateProvid
 A trade whose stored rates are damaged (one rate only, or a rate that is not positive) does not fall back to the constant: `getFeeRates()` throws, and the handler signs nothing (`fee-rate-agreement.md` rule 8).
 If the clients use different fee rates, they construct different transactions and return different transaction IDs.
 An incoming peer PSBT is rejected when a different local `txId` already exists. If the peer PSBT was stored first, a
-different local signing response is stored and sent after logging the mismatch. The mismatch does not establish which
-transaction is correct, but it must prevent finalization.
+different local signing response is stored but not sent (ADR-0006 D1): sending it would only give the peer a second
+payout to choose from. The mismatch does not establish which transaction is correct, but it prevents finalization.
 
 Despite their current `IncludingFee` names, `buyersPayoutAmountIncludingFee` and
 `sellersPayoutAmountIncludingFee` are the actual transaction output amounts after fee deduction. Java does not deduct
@@ -257,10 +279,9 @@ an empty scriptSig, and refuses trailing bytes. musigd stays the authority for t
 
 Java deliberately leaves two checks to musigd: that the peer's PSBT pays the mediation result (Java binds the peer PSBT
 only to its own stated transaction ID), and the verification of the peer's signatures when musigd combines the PSBTs.
-Open (WP-12): ADR-0006 D1 (do not send the own PSBT when a stored peer PSBT names another transaction ID; today it is
-sent after logging, see above), the comparison of the final `CustomCloseTrade` transaction with the agreed
-transaction ID (D5; the response carries the signed transaction only, so Java must first derive its ID from the
-witness-free serialization), and the exits of D6.
+Open: the comparison of the final `CustomCloseTrade` transaction with the agreed transaction ID (D5; the response
+carries the signed transaction only, so Java must first derive its ID from the witness-free serialization), and the
+exits of D6.
 
 Java does not reproduce service-side fee or script-specific dust calculations. If `SignCustomPayoutTx` returns an error,
 Java stores no local PSBT and sends no peer PSBT message.
@@ -275,7 +296,7 @@ PSBT in a dedicated confidential mailbox message. The message binds the signatur
 
 A peer PSBT may arrive before the local trader decides. Java may retain it after contextual validation, but it does not
 trigger local signing. Once a local PSBT exists, Java requires a newly received peer transaction ID to match it. If the
-peer value was stored first, a different local response is retained after logging a warning. The PSBT byte arrays are
+peer value was stored first, a different local response is retained, not sent, and logged as a warning. The PSBT byte arrays are
 not compared because they contain different signatures. When both claimed transaction IDs match, Java triggers
 finalization.
 
@@ -284,8 +305,10 @@ The peer message is handled and persisted in the signing-window states and in `C
 selected locally.
 
 Matching Java metadata is necessary but not sufficient for finalization. The peer-message handler validates and
-persists the peer artifact but does not itself submit it to the MuSig service. After that handler returns, the settlement
-readiness check emits the finalization event if both matching PSBTs are present.
+persists the peer artifact but does not itself submit it to the MuSig service. The protocol fires the finalization step
+itself (`MuSigProtocol.fireAutomaticStep`) in `CUSTOM_PAYOUT_SIGNED` once both matching PSBTs are present and no close
+response is stored (`MuSigCustomPayoutEligibility.canFinalize`): on the commit of the own signature, after a peer PSBT,
+and when the trade continues after a start or a retry. One finalization step waits or runs at a time.
 
 The finalization handler calls `CustomCloseTrade` only when both the local and peer result-bound partial PSBTs are
 available and their claimed transaction IDs match. Equality is only a Java pre-check; the MuSig service must still
@@ -299,39 +322,63 @@ calls `CustomCloseTrade`, checks that the returned transaction is non-empty, sto
 and enters `CUSTOM_PAYOUT_CLOSED_TRADE`. Production code emits that event after either local signing or peer-PSBT
 processing establishes readiness.
 
-The interface contract defines finalization and broadcast as one `CustomCloseTrade` operation. A successful
-response is intended to mean that the backend accepted the exact finalized transaction for broadcast or reported that
-the identical transaction was already known; it does not mean confirmation. Service-side broadcast is currently a
-placeholder. Java already persists the successful response and enters `CUSTOM_PAYOUT_CLOSED_TRADE` without waiting for
+The interface contract defines finalization and broadcast as one `CustomCloseTrade` operation. musigd verifies the
+peer's signatures, stores the signed transaction, queues and sends it, and closes its trade with the custom payout
+(ADR-0006 A3); a repeated call answers the same transaction. A successful response does not mean confirmation. Java
+persists the response, stops the buyer's close timeout and enters `CUSTOM_PAYOUT_CLOSED_TRADE` without waiting for
 blockchain confirmation.
 
-There is currently no final-transaction P2P notification.
+There is no final-transaction P2P notification. A trader who did not finalize, because the peer's PSBT never came or
+because the peer finalized first, follows the daemon instead: musigd closes its trade `TradeClosed:Custom` once the
+payout confirms, and the trade service moves the trade from `CUSTOM_PAYOUT_SIGNED` to `CUSTOM_PAYOUT_CLOSED_TRADE` at
+the next chain snapshot or resume (`close-timeouts.md` rule 10). A buyer in `CUSTOM_PAYOUT_SIGNED` whose daemon closed
+the trade Forced, as the seller's Swap Tx confirmed instead (the seller confirmed the receipt rather than signing),
+moves to `BUYER_FORCE_CLOSED_TRADE` (DR-06). No daemon error moves a trade in `CUSTOM_PAYOUT_SIGNED` to `FAILED`.
 
-## First-version failure behavior
+The conflict states of the daemon's status are outcomes, not faults, so they raise no alert at the resume:
+`ConflictingCustomPayout` (an own Warning Tx lost to the payout, the trade closes Custom) and `ConflictingSwap` (the
+buyer's payout lost to the seller's Swap Tx, the trade closes Forced).
 
-The current integration follows the existing one-shot MuSig RPC handling pattern:
+Residual risk: a trade stops its chain watch in a final state, so a buyer in `CUSTOM_PAYOUT_CLOSED_TRADE` does not see a
+later `ConflictingSwap`, for example after a reorganization which dropped the payout. musigd follows the chain and
+imports the buyer's key, so the funds reach the wallet, but the closed trade shows the custom payout. What removes it:
+a watch of a custom-closed trade until its payout is final. Who decides: the bisq2 developers.
 
-* each handled acceptance event makes one blocking `SignCustomPayoutTx` call
-* no separate persisted requested-or-unknown state is introduced
-* no automatic RPC retry or restart reconciliation is attempted
-* successful responses and validated peer artifacts use the normal trade persistence flow
+## What the trader sees
 
-Once `SignCustomPayoutTx` is dispatched, an error or missing response cannot prove that the service did not sign. Java
-therefore sends no PSBT without a successful response. A thrown handler exception follows normal FSM error handling and
-moves the trade to `FAILED`. If the blocking RPC never returns, the handler remains blocked and the state does not
-advance. There is no automatic retry or reconciliation in either case.
+The mediation banner of the open trade shows the signed custom payout in place of the mediation result
+(`MuSigTradeStateController.customPayoutBannerText`): in `CUSTOM_PAYOUT_SIGNED` that the trader signed and the peer
+completes and publishes, or, once the daemon's status shows the payout finalized, that it is published; in
+`CUSTOM_PAYOUT_CLOSED_TRADE` that the trade closed on it. Each names the payout txid, from the daemon's status or else
+from the trade's own PSBT. A conflict state of the status replaces the text with the outcome: `ConflictingSwap` (the
+payout lost to the seller's Swap Tx, the trade closed with the swap payout) or `ConflictingCustomPayout` (an own
+Warning Tx lost to the payout). The texts are `muSig.trade.pending.customPayout.*`.
 
-Because starting the RPC is not persisted, restarting before its response can permit another acceptance attempt. The
-current flow has no way to reconcile that attempt with any service-side state created by the first call.
+## Failure and recovery behavior
 
-After a local PSBT is created and sent, an offline or unresponsive peer leaves the trade in `CUSTOM_PAYOUT_SIGNED` without
-an automatic timeout. A valid peer rejection received after local signing also leaves it there. Before local signing, a
-peer rejection prevents custom signing but does not stop the normal trade FSM from continuing. None of these conditions
-automatically changes the payout, creates another signature, starts a recovery path, or enters arbitration.
+The steps follow the failure policy of `docs/specifications/trade/mu-sig/step-failures.md` (ADR-0009 R1 to R3). The
+trade is past the commit point, so no daemon error moves it to `FAILED`:
 
-A `CustomCloseTrade` error follows the normal FSM failure path, but there is no automatic retry or reconciliation after
-an ambiguous outcome. These limitations make the current code suitable for testing the happy-path finalization handler,
-but not production recovery.
+* a refused preview or a failed check before the signature drops the acceptance (see Acceptance); the user can accept
+  again;
+* a retryable error of `SignCustomPayoutTx` or `CustomCloseTrade` keeps the step and runs it again on the retry timer
+  with the same request. `CHAIN_BACKEND_UNAVAILABLE` (no chain status or relay floor), `TX_NOT_YET_VALID` and
+  `DEPOSIT_RECLAIMING` (the deposit inputs are being reclaimed, the DepositTx may still confirm) are retryable;
+  `DEPOSIT_RECLAIMING` and `DEPOSIT_TIMED_OUT` are retried once per block interval (10 minutes). `DEPOSIT_TIMED_OUT`
+  never fails the trade by itself; the trade status `RECLAIMED` decides (`deposit-confirmation.md` rule 13);
+* an error whose outcome is in doubt is reconciled with the daemon's trade status before the next attempt;
+* a permanent refusal, or a response which fails the Java checks after the signature, keeps the state and alerts the
+  user, who reports the trade to the mediator; the step runs again at the next start.
+
+A signing step whose response was lost, by a restart between the response and the commit or by a state change during
+the call, leaves musigd with a signature which the trade has not stored. The trade service reads the daemon's status at
+the resume; `TradeStatus.customPayout` with no local PSBT fires the signing step again, which replays the stored PSBT
+without a preview and without a user action (D4). Without that status a lost acceptance is not repeated by itself, as
+the event queue does not store user events: the screen offers `Accept` again.
+
+After a local PSBT is created and sent, an offline or unresponsive peer leaves the trade in `CUSTOM_PAYOUT_SIGNED`. A
+valid peer rejection received after local signing also leaves it there. Before local signing, a peer rejection prevents
+custom signing but does not stop the normal trade FSM from continuing.
 
 ## Security requirements
 
@@ -354,9 +401,6 @@ corresponding production behavior is implemented:
 * the production fee source and how both clients agree on the same value
 * enabling or replacing automatic DepositTx confirmation observation
 * authoritative live checking that the expected DepositTx outputs remain unspent
-* RPC idempotency and reconciliation after an error or process restart, using the unchanged RPC schemas
-* durable service-side trade, PSBT, final-transaction, and broadcast state
-* structured RPC errors and ambiguous-outcome handling
 * durable handling of a peer message received before all validation context exists
 * safe role-specific recovery after a trader has released a custom payout signature, including the current seller-side
   recovery gap

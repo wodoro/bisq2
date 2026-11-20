@@ -63,6 +63,81 @@ class MuSigDaemonTradeStatusTest {
         assertThat(status("live").errorState()).isEmpty();
     }
 
+    // TradeStatus.customPayout (ADR-0006): absent until SignCustomPayoutTx signed
+    @Test
+    void theCustomPayoutIsReadWithItsSendState() {
+        assertThat(status("live").customPayout()).isEmpty();
+
+        MuSigDaemonTradeStatus status = MuSigDaemonTradeStatus.fromProto(TradeStatus.newBuilder()
+                .setStatus("live")
+                .setState("CustomPayoutSigned")
+                .setCustomPayout(customPayout("SENT").setFinalized(true))
+                .build());
+
+        assertThat(status.customPayout()).contains(new MuSigDaemonTradeStatus.CustomPayout("ab".repeat(32),
+                119_000, 79_000, 1_000, true, MuSigDaemonTradeStatus.SendState.SENT));
+        for (String name : List.of("SIGNED", "QUEUED", "REFUSED", "BEATEN")) {
+            assertThat(sendState(name).name()).isEqualTo(name);
+        }
+    }
+
+    // The proto: new values may be added, and a client treats an unknown value as QUEUED
+    @Test
+    void anUnknownSendStateReadsAsQueued() {
+        assertThat(sendState("DROPPED")).isEqualTo(MuSigDaemonTradeStatus.SendState.QUEUED);
+        assertThat(sendState("")).isEqualTo(MuSigDaemonTradeStatus.SendState.QUEUED);
+        assertThat(sendState("sent")).isEqualTo(MuSigDaemonTradeStatus.SendState.QUEUED);
+    }
+
+    // A uint64 above Long.MAX_VALUE arrives negative; it is kept as the largest value, so a check against the pot fails
+    @Test
+    void customPayoutAmountsAboveTheLongRangeAreKeptAsTheLargestValue() {
+        MuSigDaemonTradeStatus status = MuSigDaemonTradeStatus.fromProto(TradeStatus.newBuilder()
+                .setStatus("live")
+                .setCustomPayout(customPayout("SIGNED").setBuyersPayoutAmountIncludingFee(-1)
+                        .setFeeRate(-5))
+                .build());
+
+        MuSigDaemonTradeStatus.CustomPayout payout = status.customPayout().orElseThrow();
+        assertThat(payout.buyersPayoutAmountIncludingFee()).isEqualTo(Long.MAX_VALUE);
+        assertThat(payout.feeRate()).isEqualTo(Long.MAX_VALUE);
+        assertThatThrownBy(() -> new MuSigDaemonTradeStatus.CustomPayout("tx", -1, 0, 0, false,
+                MuSigDaemonTradeStatus.SendState.SIGNED)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // ADR-0006 D5 and ADR-0004 D6: the daemon names the payout which lost against another spend
+    @Test
+    void theConflictingErrorStatesAreRecognized() {
+        assertThat(errorState("ConflictingCustomPayout").isConflictingCustomPayout()).isTrue();
+        assertThat(errorState("ConflictingCustomPayout").isConflictingSwap()).isFalse();
+        assertThat(errorState("ConflictingSwap").isConflictingSwap()).isTrue();
+        assertThat(errorState("ConflictingSwap").isConflictingCustomPayout()).isFalse();
+        assertThat(errorState("Reorged").isConflictingSwap()).isFalse();
+        assertThat(status("live").isConflictingCustomPayout()).isFalse();
+    }
+
+    private static TradeStatus.Builder statusBuilder() {
+        return TradeStatus.newBuilder().setStatus("live");
+    }
+
+    private static bisq.trade.protobuf.CustomPayoutStatus.Builder customPayout(String sendState) {
+        return bisq.trade.protobuf.CustomPayoutStatus.newBuilder()
+                .setTxId("ab".repeat(32))
+                .setBuyersPayoutAmountIncludingFee(119_000)
+                .setSellersPayoutAmountIncludingFee(79_000)
+                .setFeeRate(1_000)
+                .setSendState(sendState);
+    }
+
+    private static MuSigDaemonTradeStatus.SendState sendState(String name) {
+        return MuSigDaemonTradeStatus.fromProto(statusBuilder().setCustomPayout(customPayout(name)).build())
+                .customPayout().orElseThrow().sendState();
+    }
+
+    private static MuSigDaemonTradeStatus errorState(String errorState) {
+        return MuSigDaemonTradeStatus.fromProto(statusBuilder().setErrorState(errorState).build());
+    }
+
     @Test
     void onlyTheForcedCloseStateIsAForcedClose() {
         assertThat(live("TradeClosed:Forced").isForceClosed()).isTrue();

@@ -196,6 +196,26 @@ class MuSigArbitratorServiceTest {
         assertThat(verifiedRequester).isEmpty();
     }
 
+    // TC-14: a banned trader opens no arbitration case
+    @Test
+    void verifyArbitrationRequestRejectsABannedRequester() {
+        UserProfile requester = createUserProfile(3071);
+        MuSigArbitrationRequest request = createArbitrationRequest("trade-71", requester, createUserProfile(3072),
+                createUserProfile(3073), List.of());
+        when(bannedUserService.isUserProfileBanned(requester)).thenReturn(true);
+
+        assertThat(MuSigArbitratorService.verifyArbitrationRequest(request, bannedUserService)).isEmpty();
+    }
+
+    // DR-11: without the contract signatures of both traders a request is refused (MuSigContractSignaturesTest)
+    @Test
+    void aRequestWithoutTheContractSignaturesOfBothTradersIsRefused() {
+        MuSigArbitrationRequest request = createArbitrationRequest("trade-61", createUserProfile(3061),
+                createUserProfile(3062), createUserProfile(3063), List.of());
+
+        assertThat(MuSigArbitratorService.isContractSignedByBothTraders(request)).isFalse();
+    }
+
     @Test
     void verifyDisputeCasePaymentDetailsResponse_returnsCase_whenKnownSenderIsNotBanned() {
         UserProfile requester = createUserProfile(3061);

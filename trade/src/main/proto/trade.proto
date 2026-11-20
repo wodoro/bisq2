@@ -314,6 +314,14 @@ message MuSigDaemonProblem {
   sint64 firstDate = 6;
   sint64 lastDate = 7;
   optional string txId = 8;
+  // INSUFFICIENT_FUNDS: what the wallet lacked to fund the deposit, its fee and the Redirect reserve (RP-30)
+  optional MuSigReserveShortfall reserveShortfall = 9;
+}
+
+// Sats
+message MuSigReserveShortfall {
+  sint64 reserve = 1;
+  sint64 missing = 2;
 }
 
 message MuSigClosedTrade {

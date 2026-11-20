@@ -34,6 +34,7 @@ import bisq.identity.Identity;
 import bisq.network.NetworkService;
 import bisq.network.identity.NetworkId;
 import bisq.support.dispute.ChatMessagePruning;
+import bisq.support.dispute.mu_sig.MuSigContractSignatures;
 import bisq.support.dispute.mu_sig.MuSigDisputeCaseDataMessage;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsResponse;
 import bisq.support.mediation.mu_sig.MuSigMediationRequest;
@@ -102,6 +103,7 @@ public class MuSigTraderMediationService {
                                  MuSigTradeParty peer,
                                  UserProfile mediator,
                                  MuSigContract contract,
+                                 Optional<MuSigContractSignatures> contractSignatures,
                                  MuSigOpenTradeChannel channel) {
         String encoded = Res.encode("muSig.mediation.requester.tradeLogMessage", channel.getMyUserIdentity().getUserName());
         muSigOpenTradeChannelService.sendTradeLogMessage(encoded, channel);
@@ -129,7 +131,8 @@ public class MuSigTraderMediationService {
                         requester,
                         peerUserProfile,
                         chatMessages,
-                        mediatorNetworkId));
+                        mediatorNetworkId,
+                        contractSignatures));
         networkService.confidentialSend(muSigMediationRequest,
                 mediatorNetworkId,
                 myIdentity.getNetworkIdWithKeyPair());

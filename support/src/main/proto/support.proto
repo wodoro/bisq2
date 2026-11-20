@@ -76,6 +76,13 @@ message MuSigMediationRequest {
   user.UserProfile peer = 4;
   repeated chat.ChatMessage chatMessages = 5;
   network.identity.NetworkId mediatorNetworkId = 6;
+  // Absent in requests of earlier versions and in the cases which they stored
+  optional MuSigContractSignatures contractSignatures = 7;
+}
+// The contract signatures of both traders (DR-11)
+message MuSigContractSignatures {
+  contract.ContractSignatureData makerSignature = 1;
+  contract.ContractSignatureData takerSignature = 2;
 }
 
 message MuSigMediationResult {
@@ -183,6 +190,9 @@ message MuSigArbitrationRequest {
   user.UserProfile peer = 6;
   repeated chat.ChatMessage chatMessages = 7;
   network.identity.NetworkId arbitratorNetworkId = 8;
+  // 9 is planned for the evidence of ADR-0006 D9 (ADR-0009 D5 registry)
+  // Absent in requests of earlier versions and in the cases which they stored
+  optional MuSigContractSignatures contractSignatures = 10;
 }
 
 message MuSigArbitrationResult {

@@ -19,9 +19,11 @@ package bisq.trade.mu_sig;
 
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
+import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.musigd.protobuf.ErrorDetail;
 import bisq.musigd.protobuf.Outcome;
 import bisq.musigd.protobuf.Reason;
+import bisq.musigd.protobuf.ReserveShortfall;
 import bisq.trade.mu_sig.protocol.MuSigStepFailurePolicy;
 import io.grpc.Status;
 import org.junit.jupiter.api.Test;
@@ -67,6 +69,29 @@ class MuSigDaemonProblemTest {
 
         assertThat(problem.getTxId()).contains("ab".repeat(32));
         assertThat(next.getTxId()).contains("ab".repeat(32));
+    }
+
+    // RP-30: the reserve and the missing amount of INSUFFICIENT_FUNDS are kept with the problem and survive a restart
+    @Test
+    void theReserveShortfallIsKeptAndStored() {
+        MuSigDaemonProblem problem = MuSigDaemonProblem.next(Optional.empty(), "SetupTradeMessage_A",
+                MuSigStepFailurePolicy.findMusigdException(MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                        ErrorDetail.newBuilder()
+                                .setReason(Reason.REASON_INSUFFICIENT_FUNDS)
+                                .setOutcome(Outcome.OUTCOME_NOT_APPLIED_RETRYABLE)
+                                .setReserveShortfall(ReserveShortfall.newBuilder().setReserve(3_000).setMissing(55_000))
+                                .build())),
+                MuSigStepDecision.RETRY, 100);
+
+        assertThat(problem.getReserveShortfall()).contains(new MusigdReserveShortfall(3_000, 55_000));
+        assertThat(MuSigDaemonProblem.fromProto(problem.toProto(false))).isEqualTo(problem);
+        assertThat(problem.withDecision(MuSigStepDecision.ALERT).getReserveShortfall())
+                .isEqualTo(problem.getReserveShortfall());
+
+        // The next answer replaces it, as the wallet's coins changed
+        MuSigDaemonProblem next = MuSigDaemonProblem.next(Optional.of(problem), "SetupTradeMessage_A",
+                MuSigStepFailurePolicy.findMusigdException(MusigdTestFailures.retryable()), MuSigStepDecision.RETRY, 200);
+        assertThat(next.getReserveShortfall()).isEmpty();
     }
 
     // ErrorDetail.txid leaves the byte order open (ChrisSon15-r2-5)
