@@ -22,6 +22,7 @@ import bisq.common.fsm.EventHandler;
 import bisq.common.fsm.FailedEventHandling;
 import bisq.common.fsm.FsmErrorEvent;
 import bisq.common.fsm.FsmException;
+import bisq.common.mu_sig.MusigdException;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.common.util.StringUtils;
 import bisq.trade.ServiceProvider;
@@ -29,6 +30,9 @@ import bisq.trade.mu_sig.MuSigCommitPosition;
 import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
 import bisq.trade.mu_sig.MuSigCustomPayoutEligibility;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
+import bisq.trade.mu_sig.MuSigDepositTxStatus;
+import bisq.trade.mu_sig.MuSigOwnWarningTxEligibility;
+import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeTaskLanes;
@@ -49,6 +53,8 @@ import bisq.trade.mu_sig.events.warning_path.PeersClaimClosedEvent;
 import bisq.trade.mu_sig.events.warning_path.PeersRedirectClosedEvent;
 import bisq.trade.mu_sig.events.warning_path.PeersWarningTxSeenEvent;
 import bisq.trade.mu_sig.events.warning_path.PenaltyClosedEvent;
+import bisq.trade.mu_sig.events.warning_path.PublishOwnWarningTxEvent;
+import bisq.trade.mu_sig.events.warning_path.PublishOwnWarningTxEventHandler;
 import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigStepGuard;
 import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
@@ -154,6 +160,24 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                     .on(event.getClass())
                     .run(MuSigWarningPathEventHandler.class)
                     .to(target);
+        }
+
+        // The own Warning Tx (warning-path.md rule 20): from the states in which musigd moves to the own Warning state,
+        // and in that state to submit the decided tx again. In every other open state past the commit point the
+        // step's check refuses it, so that the event is dropped instead of waiting in the event queue
+        boolean isBuyer = getModel().isBuyer();
+        for (MuSigTradeState source : MuSigTradeState.nonFinalStates(true)) {
+            if (MuSigOwnWarningTxEligibility.isPossibleInState(source, isBuyer)) {
+                from(source)
+                        .on(PublishOwnWarningTxEvent.class)
+                        .run(PublishOwnWarningTxEventHandler.class)
+                        .to(MuSigTradeState.OWN_WARNING_TX_POSTED);
+            } else {
+                from(source)
+                        .on(PublishOwnWarningTxEvent.class)
+                        .run(PublishOwnWarningTxEventHandler.class)
+                        .stay();
+            }
         }
 
         from(MuSigTradeState.OWN_WARNING_TX_POSTED)
@@ -324,6 +348,11 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         return isPending(MediationResultAcceptedEvent.class);
     }
 
+    // Under the monitor. Whether a request of the own Warning Tx runs or waits
+    public boolean isOwnWarningTxPending() {
+        return isPending(PublishOwnWarningTxEvent.class);
+    }
+
     // Under the monitor. Whether an event of the type waits in the queue of the Fsm or for the monitor, or runs
     private boolean isPending(Class<? extends Event> type) {
         return isWaitingOrInFlight(type) || getModel().getEventQueue().stream().anyMatch(type::isInstance);
@@ -419,13 +448,15 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
      */
     public void continueTrade(BooleanSupplier isTradingRestricted) {
         synchronized (this) {
+            // Chain work, which no trading restriction holds back (ADR-0008 D6)
+            resubmitOwnWarningTx();
             if (isTradingRestricted.getAsBoolean()) {
                 log.warn("We do not apply the queued events of trade {} as trading is currently not allowed",
                         getModel().getId());
-                return;
+            } else {
+                handleQueuedEvents();
+                fireAutomaticStep();
             }
-            handleQueuedEvents();
-            fireAutomaticStep();
         }
         runDeferredSteps();
     }
@@ -456,6 +487,22 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                 && !isPending(CustomPayoutFinalizationEvent.class)
                 && !isHeldByTradeRestriction(CustomPayoutFinalizationEvent.class)) {
             handle(new CustomPayoutFinalizationEvent());
+        }
+    }
+
+    // musigd decided the own Warning Tx, and it is in no block yet: each resume and retry submits it again, which musigd
+    // answers from its queued entry (warning-path.md rule 23). It covers a daemon which stopped between the commit of
+    // its own Warning state and its queue. Not on the transition into the state, so that following the daemon calls
+    // no daemon
+    private void resubmitOwnWarningTx() {
+        MuSigTrade trade = getModel();
+        boolean confirmed = Optional.ofNullable(trade.depositTxStatusObservable().get())
+                .flatMap(MuSigDepositTxStatus::findWarningTxHeight)
+                .isPresent();
+        if (trade.getTradeState() == MuSigTradeState.OWN_WARNING_TX_POSTED
+                && !confirmed
+                && !isPending(PublishOwnWarningTxEvent.class)) {
+            handle(new PublishOwnWarningTxEvent());
         }
     }
 
@@ -502,7 +549,11 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     protected FailedEventHandling decideFailedEvent(Event event, Exception exception) {
         MuSigTrade trade = getModel();
         long now = System.currentTimeMillis();
-        boolean setupExpired = MuSigStepFailurePolicy.isSetupExpired(trade.getTakeOfferDate(), now);
+        Optional<Long> unfundedSince = MuSigStepFailurePolicy.findUnfundedSince(trade.findDaemonProblem(),
+                event.getClass().getSimpleName(),
+                MuSigStepFailurePolicy.findMusigdException(exception).map(MusigdException::getReason),
+                now);
+        boolean setupExpired = MuSigStepFailurePolicy.isSetupExpired(trade.getTakeOfferDate(), unfundedSince, now);
         MuSigStepDecision decision = MuSigStepFailurePolicy.decide(trade.getCommitPosition(), exception, setupExpired);
         if (decision == MuSigStepDecision.FAIL) {
             return FailedEventHandling.FAIL;
@@ -518,6 +569,9 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                 trade.setCustomPayoutAcceptance(feeTooLow
                         ? MuSigCustomPayoutAcceptance.REFUSED_FEE_TOO_LOW
                         : MuSigCustomPayoutAcceptance.REFUSED);
+            }
+            if (event instanceof PublishOwnWarningTxEvent) {
+                onOwnWarningTxRefused(trade, exception);
             }
             return FailedEventHandling.DROP;
         }
@@ -545,6 +599,28 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         trade.setDaemonProblem(problem);
         getServiceProvider().getMuSigTradeService().onStepKept(trade, problem);
         return FailedEventHandling.KEEP;
+    }
+
+    // The user's request is never run again by itself (PublishOwnWarningTxEventHandler). An answer which may have
+    // applied asks for the daemon's status, so that the trade follows a decided Warning Tx soon
+    private void onOwnWarningTxRefused(MuSigTrade trade, Exception exception) {
+        Optional<MusigdException> daemonError = MuSigStepFailurePolicy.findMusigdException(exception);
+        boolean mayHaveApplied = daemonError.filter(MusigdException::mayHaveApplied).isPresent();
+        Optional<MusigdReason> reason = daemonError.map(MusigdException::getReason);
+        if (trade.getTradeState() == MuSigTradeState.OWN_WARNING_TX_POSTED) {
+            // musigd keeps a decided Warning Tx queued, unless the reason says otherwise (for example INPUTS_SPENT
+            // when a conflicting spend won); the trade follows the daemon's state then
+            log.warn("The resubmission of the own Warning Tx of trade {} failed with reason {}.",
+                    trade.getId(), reason.map(Enum::name).orElse("none"), exception);
+        } else {
+            trade.setOwnWarningTxOutcome(mayHaveApplied
+                    ? new MuSigOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.Status.MAYBE_POSTED, reason)
+                    : MuSigOwnWarningTxOutcome.refused(reason, Optional.ofNullable(
+                    trade.depositTxStatusObservable().get()).map(MuSigDepositTxStatus::tipHeight)));
+        }
+        if (mayHaveApplied) {
+            getServiceProvider().getMuSigTradeService().requestTradeStatusCheck(trade);
+        }
     }
 
     @Override

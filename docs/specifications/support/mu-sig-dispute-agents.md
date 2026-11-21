@@ -4,7 +4,7 @@ This specification defines when a node processes the requests of the dispute age
 requests which a MuSig mediator receives, and the arbitration requests which a MuSig arbitrator receives.
 
 Status: rules 1 and 2 in their developer mode form are the developers' rules. The MuSig completion work added the
-activation date of rule 1 and rules 3 to 11, with their reasons and known limitations. These additions are Proposed
+activation date of rule 1 and rules 3 to 12, with their reasons and known limitations. These additions are Proposed
 (needs maintainer ratification).
 
 ## Rules
@@ -65,13 +65,27 @@ activation date of rule 1 and rules 3 to 11, with their reasons and known limita
 10. The size of a trader's payment details for an agent (`MuSigDisputeCasePaymentDetailsResponse`) is bounded like the
     dispute requests (`dispute-chat-history-pruning.md`, 19 984 bytes); a larger one does not parse. The embedded chat
     messages of a request have no count bound of their own: the size bound limits them, and the agent refuses a
-    request with a message of another trade, channel or sender.
+    request with a message of another trade, channel or sender. The case data of the peer (`MuSigDisputeCaseDataMessage`)
+    is not refused over a message; rule 12 decides which of its lines the mediator takes.
 11. An agent closes a case only after a confirmation (`DisputeCaseCloseConfirmation.popup`), as the close signs the
     result and sends it to both traders. The close screen ends only when the case is closed afterwards
     (`DisputeCaseCloseConfirmation.close`). The result section reads the state of the case after the service call
     (`closeCase`). When the input is incomplete, the service refuses the result with an exception, or the case is not
     closed afterwards (for example a re-opened mediation case without a result), the screen stays, keeps the agent's
     input, and a warning says that the case is still open. A case which was closed already counts as closed.
+12. An agent takes a line of an embedded chat into its channel only if the line belongs to the trade and its channel, its
+    sender is the maker or the taker of the contract, and its sender signed it (rule 4 of
+    `docs/specifications/chat/mu-sig-trade-chat-signature.md`; `MuSigDisputeChatMessages.selectLinesOfTheTraders`).
+    This applies to the mediation request, to the case data of the peer, and to the arbitration request. The agent
+    drops each line without a valid signature of its sender on its own and logs it; the request stays valid. A request
+    with a line of another trade, channel or sender is refused as a whole (rule 10): an honest trader sends only the
+    lines of rule 12, so such a request comes from a modified client. The case data of the peer is never refused over
+    a line. So the agent shows only lines which a trader wrote, and never a line which a party added in the other
+    trader's name or in the name of the agent. A trader sends only the lines which the agent takes (the same selection
+    before the size pruning of `dispute-chat-history-pruning.md`), so the pruning keeps no line which the agent drops,
+    and the arbitrator does not refuse the request over the mediator's lines in the trader's channel (rule 10). The
+    agents' log lines about a request, the case data and the payment details name each peer-chosen ID, the trade ID
+    included, only after `StringUtils.sanitizeForLog`.
 
 ## Reasons
 
@@ -109,13 +123,31 @@ activation date of rule 1 and rules 3 to 11, with their reasons and known limita
   - What removes it: BETA criterion 11 of `activation.md` (no open MuSig trade without both contract signatures when
     MuSig leaves developer mode), or a notice on the trade that it cannot request a dispute.
   - Who decides: the developers; recommended: accept it, MuSig was never active outside developer mode.
-- **The embedded chat messages are not authenticated.** A request carries the trade chat as the requester saw it. The
-  agent checks the trade, the channel and that each sender is one of the two traders (rule 10), but a chat message
-  carries no signature of its author, so a requester can add lines in the name of the peer. The MuSig agent views show
-  these lines like the agent's own chat and have no mark for an unverified message, unlike Bisq Easy
-  (`ChatMessagesListController.isUnverifiedForwardedMessage`). The mediator and the arbitrator decide payouts from them.
-  - Why it is not removed now: authenticated lines need signed chat messages, a chat protocol change also for the live
-    chat; the mark needs the agent screens, which have no harness fixture for review yet (BU-46, BU-47).
-  - What removes it: signed chat messages; until then the unverified mark on every embedded line in the MuSig agent
-    views, which BETA criterion 10 of `activation.md` (PM-01) asks for.
-  - Who decides: the developers and the maintainers.
+- **A trader can leave out lines.** A request carries the lines which the requester chose to send, and the case data
+  those of the peer. Rule 12 keeps a party from adding lines in the other trader's name, not from leaving out lines of
+  its own or of the peer. The agent sees the lines which both copies hold together.
+  - Why it is not removed now: only a log of the chat which both traders sign as they go would show a gap; no such
+    log exists, and the agent's view would need a mark for it.
+  - Who decides: the developers; recommended: accept it, an agent asks a trader for a line which the other copy shows
+    to be missing.
+- **A signed line proves its author, not its delivery or its time.** A trader can sign a line which it never sent and
+  put it only into its own request, with a date of its choice (`mu-sig-trade-chat-signature.md`, "What the signature
+  proves"). The agent sees a valid line of that trader, and the peer's copy simply lacks it.
+  - Why it is not removed now: proof of delivery needs a receipt of the receiver, signed by its key, for each line, a
+    change of the chat protocol. The agent's view could mark a line which only one copy holds, without a protocol
+    change, but only in mediation, where the agent holds both copies.
+  - What removes it: a signed receipt of the receiver per line; as a first step, the mark in the agent's view.
+  - Who decides: the developers; recommended: build the mark before BETA and decide on the receipt with the
+    ratification of SR-32.
+- **The nickname next to a line is not authenticated.** The signature covers the sender's profile ID, not the other
+  fields of the profile (`mu-sig-trade-chat-signature.md`, "Fields which the signature does not cover"). A party can
+  change the nickname of the peer's profile in its copy. The profile ID and the profile icon, which both come from the
+  key, stay the peer's.
+  - Why it is not removed now: covering the whole profile would make every line of a newer client fail at an older
+    agent when the profile gets a new field.
+  - Who decides: the developers; recommended: let the agent views show the nickname of the contract party with the ID
+    of the line.
+- **Before rule 12.** The lines were not authenticated: an agent showed a line in the name of the peer which the
+  requester added, and the mediator imported every line of the peer's case data, also lines in the mediator's own
+  name. A trader also sent every line of its channel in an arbitration request, so the arbitrator refused every
+  request which followed a mediation over the mediator's lines (rule 10).

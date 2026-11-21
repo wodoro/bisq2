@@ -20,10 +20,11 @@ package bisq.offer.mu_sig;
 import java.util.Optional;
 
 /**
- * The Bitcoin which a taker commits to the DepositTx (take-offer.md, wallet affordability check): the taker's
- * security deposit and trade fee, and the trade amount when the taker is the Bitcoin seller. The mining fee of the
- * DepositTx is not part of it: its size depends on the coins which musigd selects, and musigd refuses a deposit which
- * the wallet cannot pay.
+ * The wallet funds which a taker needs for a take (take-offer.md, wallet affordability check): what it commits to the
+ * DepositTx (its security deposit and trade fee, and the trade amount when it is the Bitcoin seller) and its Redirect
+ * reserve, which the DepositTx creates in the own wallet and which stays held until the trade ends (ADR-0003 D4 (e)).
+ * The mining fee of the DepositTx is not part of it: its size depends on the coins which musigd selects, and musigd
+ * refuses a deposit which the wallet cannot pay. The offer module does not know the reserve; the caller passes it.
  */
 public final class MuSigTakerFunding {
     public enum Refusal {
@@ -36,7 +37,7 @@ public final class MuSigTakerFunding {
     }
 
     /**
-     * @param requiredSats 0 if the refusal is WALLET_NOT_READY or AMOUNT_INVALID
+     * @param requiredSats the commitment and the reserve; 0 if the refusal is WALLET_NOT_READY or AMOUNT_INVALID
      */
     public record Check(Refusal refusal, long requiredSats) {
     }
@@ -47,20 +48,23 @@ public final class MuSigTakerFunding {
     /**
      * The affordability check of a take offer (take-offer.md).
      *
-     * @param spendableSats empty while the wallet has not reported a balance
-     * @param walletSyncing  true unless the wallet reported that it completed its sync (WalletService.getWalletSynced)
+     * @param spendableSats       empty while the wallet has not reported a balance
+     * @param walletSyncing       true unless the wallet reported that it completed its sync
+     *                            (WalletService.getWalletSynced)
+     * @param redirectReserveSats the taker's Redirect reserve, or a lower bound of it
      */
     public static Check check(boolean walletOpen,
                               Optional<Long> spendableSats,
                               boolean walletSyncing,
                               MuSigOffer offer,
-                              long btcSideAmount) {
+                              long btcSideAmount,
+                              long redirectReserveSats) {
         if (!walletOpen || spendableSats.isEmpty()) {
             return new Check(Refusal.WALLET_NOT_READY, 0);
         }
         long required;
         try {
-            required = requiredSats(offer, btcSideAmount);
+            required = Math.addExact(requiredSats(offer, btcSideAmount), redirectReserveSats);
         } catch (IllegalArgumentException | ArithmeticException e) {
             return new Check(Refusal.AMOUNT_INVALID, 0);
         }
@@ -76,17 +80,31 @@ public final class MuSigTakerFunding {
     }
 
     /**
+     * What the taker commits to the DepositTx, without the reserve.
+     *
      * @param btcSideAmount the Bitcoin amount of the trade in sats
      * @throws IllegalArgumentException as MuSigSecurityDeposits.compute and MuSigTradeFee.compute
      */
     public static long requiredSats(MuSigOffer offer, long btcSideAmount) {
+        return committedSats(offer, btcSideAmount, false);
+    }
+
+    /**
+     * What a trader commits to the DepositTx: its security deposit and trade fee, and the trade amount when it is the
+     * Bitcoin seller. The maker checks its own commitment when it admits a take offer request (take-offer-request-
+     * validation.md).
+     *
+     * @param btcSideAmount the Bitcoin amount of the trade in sats
+     * @throws IllegalArgumentException as MuSigSecurityDeposits.compute and MuSigTradeFee.compute
+     */
+    public static long committedSats(MuSigOffer offer, long btcSideAmount, boolean isMaker) {
         MuSigSecurityDeposits deposits = MuSigSecurityDeposits.compute(offer, btcSideAmount);
-        long takerFee = MuSigTradeFee.compute(offer, btcSideAmount).getFee(false);
+        long fee = MuSigTradeFee.compute(offer, btcSideAmount).getFee(isMaker);
         // The offer direction is the maker's, from the Bitcoin side
-        boolean takerIsBuyer = !offer.getDirection().isBuy();
-        long deposit = takerIsBuyer ? deposits.getBuyerSecurityDeposit() : deposits.getSellerSecurityDeposit();
-        long required = Math.addExact(deposit, takerFee);
-        return takerIsBuyer ? required : Math.addExact(required, btcSideAmount);
+        boolean isBuyer = offer.getDirection().isBuy() == isMaker;
+        long deposit = isBuyer ? deposits.getBuyerSecurityDeposit() : deposits.getSellerSecurityDeposit();
+        long committed = Math.addExact(deposit, fee);
+        return isBuyer ? committed : Math.addExact(committed, btcSideAmount);
     }
 
     public static boolean isAffordable(long spendableSats, long requiredSats) {

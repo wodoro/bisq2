@@ -9,10 +9,11 @@ it keeps them in step with musigd, and which fields it must carry between the tr
 ## Interface definitions
 
 1. bisq2 uses the musigd protos of one pinned bisq-musig commit. The pinned commit is
-   `899687105c54b00732267c2c30f1735513229e06` (feat/musig-completion, with the forced closures, the Redirect reserve,
-   the Swap Tx sent when due and the deposit timeout of bisq-musig WP-06, WP-06b and WP-06c, and the disputes and
+   `14f58e08be8b10b0a61a83ee4ab0867b1cd4a85c` (feat/musig-completion, with the forced closures, the Redirect reserve,
+   the Swap Tx sent when due and the deposit timeout of bisq-musig WP-06, WP-06b and WP-06c, the disputes and
    custom payouts of WP-09: `PreviewCustomPayoutTx`, `TradeStatus.customPayout`, the reserve shortfall of
-   `INSUFFICIENT_FUNDS` and the reason `DEPOSIT_RECLAIMING`). Its daemon reports API 1.0 (`apiMajor` 1, `apiMinor` 0) and has every call this client uses. The check of
+   `INSUFFICIENT_FUNDS` and the reason `DEPOSIT_RECLAIMING`, and the stored send outcome of a custom payout, so that
+   `CustomPayoutStatus.sendState` reads after a daemon restart as before it). Its daemon reports API 1.0 (`apiMajor` 1, `apiMinor` 0) and has every call this client uses. The check of
    rule 11 accepts any API 1.x and checks no minimum minor version. Unreleased bisq-musig branch builds from before the
    pinned commit can also report API 1.0 without `RestoreWallet`, `SubscribeWalletEvents`, `SubscribeTradeChainStatus`
    or `GetTradeStatus`; such a daemon answers those calls with `UNIMPLEMENTED`, and the wallet uses the fallbacks of
@@ -45,7 +46,11 @@ it keeps them in step with musigd, and which fields it must carry between the tr
    text, so a new name changes the upstream hash, and a move to that commit always passes through this step. The
    sync test proves only
    that each copy equals the pinned upstream text; it cannot notice that upstream moved on, so moving to a new commit
-   stays a manual step.
+   stays a manual step. The developer also compares the
+   constants of `MuSigRedirectReserve` (the multiplier 4, the minimum rate 12,500 and the cap 250,000 sat/kwu, the
+   weights 444, 172 and 674, the bound 1 to 229 and the rounding up) with bisq-musig `fees.rs` (`reserve_amount`) of
+   the new commit, and the vectors of `MuSigRedirectReserveTest` with its tests. These constants are not in a proto, so
+   the sync test does not notice their change.
 5. A copy must also stay compatible with the protos of the last bisq2 release (see `docs/dev/backward-compatibility.md`).
    When an upstream change would break that rule, bisq2 keeps a listed edit and reports the change to bisq-musig.
 

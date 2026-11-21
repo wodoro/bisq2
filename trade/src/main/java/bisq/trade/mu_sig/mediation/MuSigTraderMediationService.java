@@ -37,6 +37,7 @@ import bisq.support.dispute.ChatMessagePruning;
 import bisq.support.dispute.mu_sig.MuSigContractSignatures;
 import bisq.support.dispute.mu_sig.MuSigDisputeCaseDataMessage;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsResponse;
+import bisq.support.dispute.mu_sig.MuSigDisputeChatMessages;
 import bisq.support.mediation.mu_sig.MuSigMediationRequest;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.mu_sig.MuSigTradeParty;
@@ -113,16 +114,11 @@ public class MuSigTraderMediationService {
 
         UserProfile requester = userProfileService.findUserProfile(myIdentity.getId()).orElseThrow();
         UserProfile peerUserProfile = userProfileService.findUserProfile(peer.getNetworkId().getId()).orElseThrow();
-        // The mediator ignores a request which carries a message of another trade, channel or sender. The channel can
-        // hold such a message, from the peer or from a dispute agent, so the request carries only the messages of the
-        // two traders of this trade.
-        String channelIdOfTrade = MuSigOpenTradeChannel.createId(tradeId);
-        List<MuSigOpenTradeMessage> messagesOfTrade = channel.getChatMessages().stream()
-                .filter(message -> message.getTradeId().equals(tradeId) &&
-                        message.getChannelId().equals(channelIdOfTrade) &&
-                        (message.getSenderUserProfile().getId().equals(requester.getId()) ||
-                                message.getSenderUserProfile().getId().equals(peerUserProfile.getId())))
-                .collect(Collectors.toCollection(ArrayList::new));
+        // The mediator ignores a request which carries a message of another trade, channel or sender, and imports only
+        // the signed lines of the traders. The channel can hold other messages, from the peer or from a dispute agent,
+        // so the request carries only the signed lines of the two traders of this trade.
+        List<MuSigOpenTradeMessage> messagesOfTrade = MuSigDisputeChatMessages.selectLinesOfTheTraders(
+                channel.getChatMessages(), tradeId, contract);
         MuSigMediationRequest muSigMediationRequest = ChatMessagePruning.createWithMaybePrunedMessages(
                 messagesOfTrade,
                 tradeId,
@@ -164,7 +160,8 @@ public class MuSigTraderMediationService {
         byte[] contractHash = ContractService.getContractHash(contract);
         MuSigDisputeCaseDataMessage message = ChatMessagePruning.createWithMaybePrunedMessages(
                 muSigOpenTradeChannelService.findChannelByTradeId(tradeId)
-                        .map(channel -> new ArrayList<>(channel.getChatMessages()))
+                        .map(channel -> MuSigDisputeChatMessages.selectLinesOfTheTraders(channel.getChatMessages(),
+                                tradeId, contract))
                         .orElseGet(ArrayList::new),
                 tradeId,
                 chatMessages -> new MuSigDisputeCaseDataMessage(

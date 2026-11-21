@@ -420,6 +420,17 @@ public class MuSigService extends LifecycleService {
     }
 
     /**
+     * The spendable balance of the wallet, for the maker's funds check of a take offer request (BT-55).
+     */
+    public void onSpendableBalanceChanged(Optional<Long> spendableSats) {
+        muSigTradeService.onSpendableBalanceChanged(spendableSats);
+    }
+
+    public long getMinimumRedirectReserveOfANewTake() {
+        return muSigTradeService.getMinimumRedirectReserveOfANewTake();
+    }
+
+    /**
      * Runs on the thread of the GetInfo poll when musigd reports a new ready instance, before the trades resume. The
      * application resets the wallet sync report with it, as musigd forgets its open wallet at a restart (BI-24).
      */

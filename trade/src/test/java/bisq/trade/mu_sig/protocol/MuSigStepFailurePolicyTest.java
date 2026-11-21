@@ -17,10 +17,12 @@
 
 package bisq.trade.mu_sig.protocol;
 
+import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.musigd.protobuf.Outcome;
 import bisq.musigd.protobuf.Reason;
 import bisq.trade.mu_sig.MuSigCommitPosition;
+import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTradePersistenceException;
@@ -238,6 +240,42 @@ class MuSigStepFailurePolicyTest {
         long ttl = MuSigStepFailurePolicy.SETUP_TTL.toMillis();
         assertThat(MuSigStepFailurePolicy.isSetupExpired(takeOfferDate, takeOfferDate + ttl - 1)).isFalse();
         assertThat(MuSigStepFailurePolicy.isSetupExpired(takeOfferDate, takeOfferDate + ttl)).isTrue();
+    }
+
+    // BT-56: a step refused for wallet funds ends its setup UNFUNDED_SETUP_GRACE after the first failure of that step,
+    // long before SETUP_TTL; other reasons wait for SETUP_TTL
+    @Test
+    void anUnfundedSetupExpiresAnHourAfterTheFirstRefusalOfItsStep() {
+        long now = 1_700_000_000_000L;
+        long grace = MuSigStepFailurePolicy.UNFUNDED_SETUP_GRACE.toMillis();
+        long takeOfferDate = now - 2 * grace;
+        MuSigDaemonProblem keptForFunds = new MuSigDaemonProblem("SetupTradeMessage_B", MusigdReason.INSUFFICIENT_FUNDS,
+                MusigdOutcome.NOT_APPLIED_RETRYABLE, RETRY, 5, now - grace, now - 1_000, Optional.empty());
+        Optional<MusigdReason> noFunds = Optional.of(MusigdReason.INSUFFICIENT_FUNDS);
+
+        assertThat(grace).isEqualTo(Duration.ofHours(1).toMillis());
+        assertThat(MuSigStepFailurePolicy.findUnfundedSince(Optional.of(keptForFunds), "SetupTradeMessage_B", noFunds,
+                now)).contains(now - grace);
+        // A first refusal, or one of another step, starts the grace now
+        assertThat(MuSigStepFailurePolicy.findUnfundedSince(Optional.empty(), "SetupTradeMessage_B", noFunds, now))
+                .contains(now);
+        assertThat(MuSigStepFailurePolicy.findUnfundedSince(Optional.of(keptForFunds), "SetupTradeMessage_C", noFunds,
+                now)).contains(now);
+        assertThat(MuSigStepFailurePolicy.findUnfundedSince(Optional.of(keptForFunds), "SetupTradeMessage_B",
+                Optional.of(MusigdReason.FEE_ESTIMATE_STALE), now)).isEmpty();
+        // A step kept for a stale fee estimate since long ago: its first refusal for funds starts the grace now
+        MuSigDaemonProblem keptForStaleEstimate = new MuSigDaemonProblem("SetupTradeMessage_B",
+                MusigdReason.FEE_ESTIMATE_STALE, MusigdOutcome.NOT_APPLIED_RETRYABLE, RETRY, 50, now - 2 * grace,
+                now - 1_000, Optional.empty());
+        assertThat(MuSigStepFailurePolicy.findUnfundedSince(Optional.of(keptForStaleEstimate), "SetupTradeMessage_B",
+                noFunds, now)).contains(now);
+
+        assertThat(MuSigStepFailurePolicy.isSetupExpired(takeOfferDate, Optional.of(now - grace), now)).isTrue();
+        assertThat(MuSigStepFailurePolicy.isSetupExpired(takeOfferDate, Optional.of(now - grace + 1), now)).isFalse();
+        assertThat(MuSigStepFailurePolicy.isSetupExpired(takeOfferDate, Optional.empty(), now)).isFalse();
+        // SETUP_TTL still ends every setup
+        long ttl = MuSigStepFailurePolicy.SETUP_TTL.toMillis();
+        assertThat(MuSigStepFailurePolicy.isSetupExpired(now - ttl, Optional.empty(), now)).isTrue();
     }
 
     private static MuSigDaemonTradeStatus status(MuSigDaemonTradeStatus.Status status) {

@@ -39,13 +39,14 @@ import org.fxmisc.easybind.Subscription;
 
 @Slf4j
 public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigTradeStateController> {
-    private final HBox phaseAndInfoHBox, errorHBox, isInMediationHBox, isInArbitrationHBox, tradeAlertHBox;
+    private final HBox phaseAndInfoHBox, errorHBox, isInMediationHBox, isInArbitrationHBox, tradeAlertHBox,
+            ownWarningTxHBox;
     private final Button closeTradeButton, exportButton, reportToMediatorButton,
-            tradeDetailsButton, acceptMediationResultButton, rejectMediationResultButton;
-    private final Label errorMessage, mediationBannerLabel, arbitrationBannerLabel, tradeAlertLabel;
+            tradeDetailsButton, acceptMediationResultButton, rejectMediationResultButton, publishOwnWarningTxButton;
+    private final Label errorMessage, mediationBannerLabel, arbitrationBannerLabel, tradeAlertLabel, ownWarningTxLabel;
     private final VBox tradePhaseBox, tradeDataHeaderBox;
     private final BisqMenuItem tryAgainMenuItem;
-    private Subscription stateInfoVBoxPin, shouldShowTryRequestMediationAgainPin;
+    private Subscription stateInfoVBoxPin, shouldShowTryRequestMediationAgainPin, phaseAndInfoVisiblePin;
 
     public MuSigTradeStateView(MuSigTradeStateModel model,
                                MuSigTradeStateController controller,
@@ -139,6 +140,21 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         tradeAlertHBox.setPadding(new Insets(10));
         tradeAlertHBox.getStyleClass().add("mu-sig-trade-alert-bg");
 
+        // The trader's way out on the chain when the peer stops answering; not an alert, so it has no warning colors
+        ownWarningTxLabel = new Label();
+        ownWarningTxLabel.getStyleClass().add("mu-sig-own-warning-tx-text");
+        ownWarningTxLabel.setWrapText(true);
+        ownWarningTxLabel.setMaxWidth(Double.MAX_VALUE);
+        ownWarningTxLabel.setMinHeight(Region.USE_PREF_SIZE);
+        HBox.setHgrow(ownWarningTxLabel, Priority.ALWAYS);
+        publishOwnWarningTxButton = new Button(Res.get("muSig.trade.pending.ownWarningTx.button"));
+        publishOwnWarningTxButton.getStyleClass().add("outlined-button");
+        publishOwnWarningTxButton.setMinWidth(Region.USE_PREF_SIZE);
+        ownWarningTxHBox = new HBox(15, ownWarningTxLabel, publishOwnWarningTxButton);
+        ownWarningTxHBox.setAlignment(Pos.CENTER_LEFT);
+        ownWarningTxHBox.setPadding(new Insets(10));
+        ownWarningTxHBox.getStyleClass().add("mu-sig-own-warning-tx-bg");
+
         exportButton = new Button(Res.get("muSig.trade.pending.exportTrade"));
         exportButton.setMinWidth(180);
 
@@ -172,8 +188,8 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         VBox.setMargin(tradeAlertHBox, new Insets(20, 30, 0, 30));
         VBox.setMargin(errorHBox, new Insets(20, 30, 20, 30));
         VBox.setMargin(phaseAndInfoHBox, new Insets(0, 30, 15, 30));
-        VBox content = new VBox(tradeDataHeaderBox, tradeAlertHBox, isInMediationHBox, isInArbitrationHBox, errorHBox,
-                phaseAndInfoHBox);
+        VBox content = new VBox(tradeDataHeaderBox, tradeAlertHBox, isInMediationHBox, isInArbitrationHBox,
+                ownWarningTxHBox, errorHBox, phaseAndInfoHBox);
         content.getStyleClass().add("bisq-easy-container");
 
         root.getChildren().add(content);
@@ -193,6 +209,12 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         isInArbitrationHBox.managedProperty().bind(model.getIsInArbitration());
         tradeAlertHBox.visibleProperty().bind(model.getShowTradeAlert());
         tradeAlertHBox.managedProperty().bind(model.getShowTradeAlert());
+        ownWarningTxHBox.visibleProperty().bind(model.getShowOwnWarningTx());
+        ownWarningTxHBox.managedProperty().bind(model.getShowOwnWarningTx());
+        ownWarningTxLabel.textProperty().bind(model.getOwnWarningTxText());
+        publishOwnWarningTxButton.disableProperty().bind(model.getOwnWarningTxActionEnabled().not());
+        // A screen reader tells why the button is disabled, or what it does
+        publishOwnWarningTxButton.accessibleHelpProperty().bind(model.getOwnWarningTxText());
         errorHBox.visibleProperty().bind(model.getError());
         errorHBox.managedProperty().bind(model.getError());
         phaseAndInfoHBox.visibleProperty().bind(model.getPhaseAndInfoVisible());
@@ -211,6 +233,10 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         arbitrationBannerLabel.textProperty().bind(model.getArbitrationBannerText());
         tradeAlertLabel.textProperty().bind(model.getTradeAlertText());
 
+        // The phase box below the own Warning box has no top margin of its own; without it, as in a mediation, the own
+        // Warning box is the last box and needs space to the bottom edge of the trade pane
+        phaseAndInfoVisiblePin = EasyBind.subscribe(model.getPhaseAndInfoVisible(), phaseAndInfoVisible ->
+                VBox.setMargin(ownWarningTxHBox, new Insets(20, 30, phaseAndInfoVisible ? 0 : 15, 30)));
         stateInfoVBoxPin = EasyBind.subscribe(model.getStateInfoVBox(), stateInfoVBox -> {
             if (phaseAndInfoHBox.getChildren().size() == 2) {
                 phaseAndInfoHBox.getChildren().remove(1);
@@ -235,6 +261,7 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         tryAgainMenuItem.setOnAction(e -> controller.onResendMediationRequest());
         acceptMediationResultButton.setOnAction(e -> controller.onAcceptMediationResult());
         rejectMediationResultButton.setOnAction(e -> controller.onRejectMediationResult());
+        publishOwnWarningTxButton.setOnAction(e -> controller.onPublishOwnWarningTx());
     }
 
     @Override
@@ -269,6 +296,7 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
 
         stateInfoVBoxPin.unsubscribe();
         shouldShowTryRequestMediationAgainPin.unsubscribe();
+        phaseAndInfoVisiblePin.unsubscribe();
 
         tradeDetailsButton.setOnAction(null);
         closeTradeButton.setOnAction(null);
@@ -277,6 +305,12 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         tryAgainMenuItem.setOnAction(null);
         acceptMediationResultButton.setOnAction(null);
         rejectMediationResultButton.setOnAction(null);
+        publishOwnWarningTxButton.setOnAction(null);
+        ownWarningTxHBox.visibleProperty().unbind();
+        ownWarningTxHBox.managedProperty().unbind();
+        ownWarningTxLabel.textProperty().unbind();
+        publishOwnWarningTxButton.disableProperty().unbind();
+        publishOwnWarningTxButton.accessibleHelpProperty().unbind();
 
         if (phaseAndInfoHBox.getChildren().size() == 2) {
             phaseAndInfoHBox.getChildren().remove(1);
@@ -301,5 +335,13 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
 
     Button rejectMediationResultButton() {
         return rejectMediationResultButton;
+    }
+
+    Label ownWarningTxLabel() {
+        return ownWarningTxLabel;
+    }
+
+    Button publishOwnWarningTxButton() {
+        return publishOwnWarningTxButton;
     }
 }

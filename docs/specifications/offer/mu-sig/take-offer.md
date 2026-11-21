@@ -449,10 +449,26 @@ created (BT-26):
    taker is the Bitcoin seller, the trade amount. The mining fee of the deposit
    transaction is not included, as its size depends on the coins which musigd selects;
    musigd refuses a deposit which the wallet cannot pay.
+   The check adds the taker's Redirect reserve (ADR-0003 D4 (e), BT-55): the deposit
+   transaction creates it in the taker's wallet, and it stays held until the trade ends.
+   Before the fee rate agreement the taker does not know the prepared tx fee rate, so the
+   review counts the least reserve which the take can need:
+   `MuSigTradeService.getMinimumRedirectReserveOfANewTake`, the reserve at its minimum rate
+   (12,500 sat/kwu) for the receiver bound of the newest usable burningman snapshot, the one
+   which the take fixes (`MuSigRedirectReserve`, a copy of bisq-musig `fees.rs`
+   `reserve_amount`). So the check refuses only a take which musigd would refuse. The minimum
+   is the exact reserve while the agreed prepared rate stays below 3,125 sat/kwu
+   (12.5 sat/vB), as the reserve rate is four times the prepared rate. Above it the reserve
+   grows linearly with the rate: for n = 5 receivers and a prepared rate of 10,000 sat/kwu it
+   is 79,120 sat, against 24,725 sat at the minimum. A wallet between the two passes the
+   review, and musigd refuses the take at `GetNonceShares` (step-failures.md rule 5, the
+   hour of `UNFUNDED_SETUP_GRACE`). The upper end of the taker's own prepared range would
+   give an upper bound, but the review has only the constant `MuSigFeeRateProvider`; the
+   developers decide whether the review reads a live rate.
 2. The wallet must be open and must have reported its balance. Otherwise confirmation is
    blocked with a popup which asks the user to open the wallet.
 3. The spendable balance (`BalanceBreakdown.spendable`) must be at least the required
-   funds. Otherwise confirmation is blocked with a popup which names both amounts and
+   funds and the reserve. Otherwise confirmation is blocked with a popup which names both amounts and
    links to the wallet receive screen.
 4. Until the wallet reports that it completed its sync (`WalletService.getWalletSynced`,
    see `wallet-state.md` rule 9), confirmation is blocked also when the balance is enough
@@ -471,6 +487,66 @@ created (BT-26):
 6. An amount whose funds cannot be computed (not positive, or an overflow) is refused with
    the amount limits popup. `MuSigTakerFunding.check` decides rules 2, 3, 4 and 6; the review
    controller only maps its refusal to a popup.
+
+##### Maker funds check
+
+The maker checks its own funds when it admits a take offer request (BT-55,
+`MuSigTakeOfferRequestValidator.validateMakerFunds`), after the sync check of
+step-failures.md rule 16, the economics and the fee rate ranges, and after it validated the
+burningman snapshot and the offer, before it creates the trade, any key or any daemon call:
+
+1. The required funds are what the maker commits to the deposit transaction, computed from
+   the maker's own offer which the offer validation returned, not from the copy in the
+   taker's contract (`MuSigTakerFunding.committedSats`: its security deposit, its trade fee
+   and, when it is the Bitcoin seller, the trade amount), and its Redirect reserve at the lowest prepared tx
+   fee rate of the taker's range in message A, for the receiver bound of the validated
+   snapshot. The agreed rate lies in that range and the reserve grows with the rate, so this
+   is the least reserve which the setup can need.
+2. The spendable balance which the wallet reported last must be at least the required funds.
+   Otherwise the maker rejects the request with `OFFER_NOT_AVAILABLE`, as for the sync, and
+   logs it without amounts.
+3. Without a reported balance (no wallet service, or no report yet) the maker does not
+   refuse; musigd refuses an unfunded deposit at `GetNonceShares` (step-failures.md rule 5).
+4. The balance is the last one which the wallet reported. It is used only while the wallet
+   counts as synced: a closed wallet or a new musigd instance sets the sync report to false,
+   and the maker then refuses every request by the sync check first (step-failures.md
+   rule 16). After a new sync the balance of the last report counts until the next balance
+   poll changes it. The balance is not cleared at a sync loss: the wallet reports a balance
+   only when it changes, so a cleared balance would stay empty for a maker whose balance
+   did not change, and the check would never run again.
+
+Reasons: musigd refuses a maker which cannot fund the setup only at `GetNonceShares`, and
+the setup then waits `UNFUNDED_SETUP_GRACE` before the taker hears of it. The check at
+admission answers the taker at once and creates no trade. It runs once per trade ID, so a
+rerun of `GetNonceShares`, which musigd answers from the coins which it already reserved,
+is never refused by it. The generic failure tells the taker no more about the maker's
+balance than a setup which does not go on.
+
+Privacy: the answer comes at once, so a taker learns from it whether the maker's spendable
+balance covers the commitment of the requested amount plus the reserve at the bottom of the
+taker's prepared range. Both inputs are the taker's choice: with requests for other amounts
+of a range offer, or other prepared ranges, a taker can narrow down the maker's spendable
+balance, and see when other setups hold the maker's coins. Requests cost nothing but a user
+profile. Without this check the same answer came only after the hour of
+`UNFUNDED_SETUP_GRACE` and cost a waiting setup.
+- Why it is not removed now: a rate limit per profile does not hold, as profiles are free,
+  and a delay hides the time of the answer, not the answer.
+- What removes it: a check whose inputs the taker cannot choose, for example the
+  commitment of the offer's minimum amount plus the reserve at the minimum rate (the bound
+  of the taker review). The answer is then one bit per offer and snapshot. It costs the
+  fast answer for a larger take and for a high prepared rate, which fall back to the hour
+  of `UNFUNDED_SETUP_GRACE`.
+- Who decides: the developers; recommended: the fixed check before BETA.
+
+Limitations:
+
+- The balance is the one which the wallet reported last. Two requests which the maker
+  admits before musigd reserved the coins of the first one both pass; musigd then refuses
+  the second at `GetNonceShares`.
+- The maker's user does not see a rejected request. An offer which the wallet cannot fund
+  stays published, and each taker gets `OFFER_NOT_AVAILABLE`. What would remove it: a
+  notice to the maker, or a funds check when the maker publishes the offer and when its
+  balance changes. Who decides: the developers.
 
 Residual: the check uses the balance which the wallet reported last. An older daemon (it
 sends no `open` field) reports the sync only through `ready`, so its `ready` false refuses

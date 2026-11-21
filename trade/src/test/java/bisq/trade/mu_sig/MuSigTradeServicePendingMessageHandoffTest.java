@@ -54,6 +54,7 @@ import bisq.offer.OfferService;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigOfferPolicyException;
+import bisq.offer.mu_sig.MuSigTakerFunding;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.options.OfferOption;
@@ -126,6 +127,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
@@ -1546,6 +1548,166 @@ class MuSigTradeServicePendingMessageHandoffTest {
             assertThat(report.getValue().getTradeId()).isEqualTo(second.tradeId());
             assertThat(report.getValue().getTradeProtocolFailure())
                     .isEqualTo(TradeProtocolFailure.SETUP_ALREADY_PENDING);
+        }
+    }
+
+    // BT-56, the maker's side: an unfunded taker ends its setup after UNFUNDED_SETUP_GRACE and reports
+    // INSUFFICIENT_FUNDS. The maker's trade, which waits for message C, fails at the peer, no longer counts as a
+    // pending setup, and the same taker can take the offer again at once
+    @Test
+    void anUnfundedTakersReportEndsTheMakersWaitingSetupAndTheTakerCanTakeAgain() throws Exception {
+        TakeOfferRequestOfNewTrade first = takeOfferRequestOfNewTrade(1000, peerNetworkId);
+        TakeOfferRequestOfNewTrade second = takeOfferRequestOfNewTrade(2000, peerNetworkId);
+        MuSigTrade waitingTrade = MuSigTrade.fromProto(first.trade().toProto(false).toBuilder()
+                .setState(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES.name())
+                .build());
+        service.getPersistableStore().addTrade(waitingTrade);
+        service.initialize().get(5, SECONDS);
+
+        service.onMessage(new MuSigReportErrorMessage("report-of-the-unfunded-taker",
+                waitingTrade.getId(),
+                MuSigProtocol.VERSION,
+                peerNetworkId,
+                myNetworkId,
+                "The wallet could not fund the trade",
+                "",
+                TradeProtocolFailure.INSUFFICIENT_FUNDS));
+        long deadline = System.nanoTime() + SECONDS.toNanos(10);
+        while (waitingTrade.getTradeState() != MuSigTradeState.FAILED_AT_PEER && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        awaitIdleExecutor();
+        assertThat(waitingTrade.getTradeState()).isEqualTo(MuSigTradeState.FAILED_AT_PEER);
+        assertThat(waitingTrade.getPeersTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.INSUFFICIENT_FUNDS);
+
+        try (HeldExecutor ignored = holdExecutor()) {
+            handleAcceptedTakeOfferRequests(second);
+
+            assertThat(service.findProtocol(second.tradeId())).isPresent();
+            verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+        }
+    }
+
+    // BT-56 residual (mu-sig-pending-setups.md, limitations), the bisq2 half: a taker which sends message A and then
+    // nothing (no message C, no report) leaves the maker's setup waiting without an end, also past SETUP_TTL. A take of
+    // another taker is admitted only while the spendable balance which the application reports covers it; the test sets
+    // that balance itself. That the maker's musigd keeps the coins of the waiting setup out of that balance until it
+    // restarts is read from bisq-musig (TODO(RP-04), protocol/src/psbt.rs), not tested here. A maker-side end of the
+    // wait for message C (BT-04 action 1) changes the first assertion
+    @Test
+    void aSilentTakerLeavesTheMakersSetupWaitingAndAnotherTakeNeedsFundsOfItsOwn() throws Exception {
+        long pastSetupTtl = -(MuSigStepFailurePolicy.SETUP_TTL.toMillis() + Duration.ofHours(1).toMillis());
+        TakeOfferRequestOfNewTrade silent = takeOfferRequestOfNewTrade(pastSetupTtl, peerNetworkId);
+        MuSigTrade waitingTrade = MuSigTrade.fromProto(silent.trade().toProto(false).toBuilder()
+                .setState(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES.name())
+                .build());
+        service.getPersistableStore().addTrade(waitingTrade);
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+
+        assertThat(waitingTrade.getTradeState())
+                .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+
+        TakeOfferRequestOfNewTrade other = takeOfferRequestOfNewTrade(2000,
+                createNetworkId("other-taker-key", 9993));
+        when(other.message().getPreparedTxFeeRateRange())
+                .thenReturn(Optional.of(new MuSigFeeRateNegotiation.Range(1_000, 2_000)));
+        MuSigContract contract = other.trade().getContract();
+        long required = MuSigTakerFunding.committedSats(contract.getOffer(), contract.getCheckedBtcSideAmount(), true)
+                + MuSigRedirectReserve.amount(1_000,
+                DelayedPayoutTxReceiverService.redirectReceiverBound(MuSigTestTrades.SNAPSHOT.getReceivers()));
+        try (HeldExecutor ignored = holdExecutor()) {
+            service.onSpendableBalanceChanged(Optional.of(required - 1));
+            handleTakeOfferRequestsWithTheRealFundsCheck(other);
+
+            assertThat(service.findProtocol(other.tradeId())).isEmpty();
+            ArgumentCaptor<MuSigReportErrorMessage> report = ArgumentCaptor.forClass(MuSigReportErrorMessage.class);
+            verify(networkService).confidentialSend(report.capture(), any(), any());
+            assertThat(report.getValue().getTradeId()).isEqualTo(other.tradeId());
+            assertThat(report.getValue().getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+        }
+        assertThat(waitingTrade.getTradeState())
+                .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+    }
+
+    // BT-56 residual, the report-and-retake cycle (mu-sig-pending-setups.md, limitations): two setups of a taker which
+    // ended with its failure report do not stop a third take of the same offer by the same taker profile. Each setup
+    // lets the maker's musigd reserve coins until it restarts (RP-04). The test pins that the ended setups are not
+    // counted as pending; it does not show that no bound exists, as a bound above two or one on the admission date
+    // (which the stored trades lack after a restart) would leave it green
+    @Test
+    void aTakerWhoseEarlierSetupsOfTheOfferEndedWithItsReportCanTakeItAgain() throws Exception {
+        for (long takeOfferDateOffset : List.of(1000L, 2000L)) {
+            TakeOfferRequestOfNewTrade ended = takeOfferRequestOfNewTrade(takeOfferDateOffset, peerNetworkId);
+            service.getPersistableStore().addTrade(MuSigTrade.fromProto(ended.trade().toProto(false).toBuilder()
+                    .setState(MuSigTradeState.FAILED_AT_PEER.name())
+                    .build()));
+        }
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        TakeOfferRequestOfNewTrade next = takeOfferRequestOfNewTrade(3000, peerNetworkId);
+
+        try (HeldExecutor ignored = holdExecutor()) {
+            handleAcceptedTakeOfferRequests(next);
+
+            assertThat(service.findProtocol(next.tradeId())).isPresent();
+            verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+        }
+    }
+
+    // BT-55 through the admission (take-offer.md, maker funds check): the balance which the application passed reaches
+    // the check. A maker whose wallet cannot fund the setup rejects the request with OFFER_NOT_AVAILABLE before any
+    // trade exists; with enough funds, or without a reported balance, it admits the request
+    @Test
+    void aMakerWhoseWalletCannotFundTheSetupRejectsTheRequestBeforeAnyTrade() throws Exception {
+        service.initialize().get(5, SECONDS);
+        TakeOfferRequestOfNewTrade unfunded = takeOfferRequestOfNewTrade(1000, peerNetworkId);
+        TakeOfferRequestOfNewTrade funded = takeOfferRequestOfNewTrade(2000, createNetworkId("funded-taker-key", 9995));
+        TakeOfferRequestOfNewTrade unknownBalance = takeOfferRequestOfNewTrade(3000,
+                createNetworkId("unknown-balance-taker-key", 9994));
+        for (TakeOfferRequestOfNewTrade request : List.of(unfunded, funded, unknownBalance)) {
+            when(request.message().getPreparedTxFeeRateRange())
+                    .thenReturn(Optional.of(new MuSigFeeRateNegotiation.Range(1_000, 2_000)));
+        }
+        MuSigContract contract = unfunded.trade().getContract();
+        long required = MuSigTakerFunding.committedSats(contract.getOffer(), contract.getCheckedBtcSideAmount(), true)
+                + MuSigRedirectReserve.amount(1_000,
+                DelayedPayoutTxReceiverService.redirectReceiverBound(MuSigTestTrades.SNAPSHOT.getReceivers()));
+
+        try (HeldExecutor ignored = holdExecutor()) {
+            service.onSpendableBalanceChanged(Optional.of(required - 1));
+            handleTakeOfferRequestsWithTheRealFundsCheck(unfunded);
+            service.onSpendableBalanceChanged(Optional.of(required));
+            handleTakeOfferRequestsWithTheRealFundsCheck(funded);
+            service.onSpendableBalanceChanged(Optional.empty());
+            handleTakeOfferRequestsWithTheRealFundsCheck(unknownBalance);
+
+            assertThat(service.findProtocol(unfunded.tradeId())).isEmpty();
+            assertThat(service.wasTradeIdUsed(unfunded.tradeId())).isFalse();
+            ArgumentCaptor<MuSigReportErrorMessage> report = ArgumentCaptor.forClass(MuSigReportErrorMessage.class);
+            verify(networkService).confidentialSend(report.capture(), any(), any());
+            assertThat(report.getValue().getTradeId()).isEqualTo(unfunded.tradeId());
+            assertThat(report.getValue().getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+            assertThat(service.findProtocol(funded.tradeId())).isPresent();
+            assertThat(service.findProtocol(unknownBalance.tradeId())).isPresent();
+        }
+    }
+
+    // As handleAcceptedTakeOfferRequests, but the funds check is the real one. The other checks pass
+    private void handleTakeOfferRequestsWithTheRealFundsCheck(TakeOfferRequestOfNewTrade request) {
+        try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
+                     mockStatic(MuSigTakeOfferRequestValidator.class, CALLS_REAL_METHODS)) {
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(any())).thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateIdentity(any(), any())).thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateTakerProfileKnown(any(), any()))
+                    .thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateEconomics(any(), any(), any(), any(), any(),
+                    any())).thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateFeeRateRanges(any())).thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(any(), any()))
+                    .thenReturn(MuSigTestTrades.SNAPSHOT);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateOffer(any(), any())).thenReturn(request.offer());
+            service.onMessage(request.message());
         }
     }
 

@@ -21,6 +21,7 @@ import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.burningman.mu_sig.BurningmanSnapshot;
 import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
 import bisq.common.application.DevMode;
 import bisq.common.bitcoin.BitcoinNetwork;
@@ -43,13 +44,16 @@ import bisq.offer.Direction;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.amount.spec.BaseSideRangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigTakerFunding;
 import bisq.offer.mu_sig.MyMuSigOffersService;
 import bisq.offer.price.spec.FixPriceSpec;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
 import bisq.trade.mu_sig.MuSigFeeRateNegotiation;
+import bisq.trade.mu_sig.MuSigRedirectReserve;
 import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
@@ -1221,6 +1225,36 @@ class MuSigTakeOfferRequestValidatorTest {
         assertFeeRateNotAgreed(withRanges(message,
                 Optional.of(new MuSigFeeRateNegotiation.Range(1_000, 2_000)),
                 Optional.of(new MuSigFeeRateNegotiation.Range(116_279, 200_000))));
+    }
+
+    // BT-55: the maker's spendable balance must cover its commitment and the Redirect reserve at the lowest prepared
+    // rate of the taker's range, for the receiver bound of the trade's snapshot
+    @Test
+    void aMakerWhoseWalletCannotFundTheSetupRejectsTheRequestAsNotAvailable() throws UnresolvableProtobufException {
+        SetupTradeMessage_A message = withRanges(economicsMessage(fiatContract(2_000_000L, 10_000_000L)),
+                Optional.of(new MuSigFeeRateNegotiation.Range(1_000, 2_000)),
+                Optional.of(new MuSigFeeRateNegotiation.Range(5_000, 20_000)));
+        BurningmanSnapshot snapshot = MuSigTestTrades.SNAPSHOT;
+        int bound = DelayedPayoutTxReceiverService.redirectReceiverBound(snapshot.getReceivers());
+        MuSigContract contract = message.getContract();
+        long commitment = MuSigTakerFunding.committedSats(contract.getOffer(), contract.getCheckedBtcSideAmount(), true);
+        // The reserve at the bottom of the range, 4 x 5,000 sat/kwu, not at the floor or the top
+        long required = commitment + MuSigRedirectReserve.amount(5_000, bound);
+        assertThat(MuSigRedirectReserve.amount(5_000, bound)).isGreaterThan(MuSigRedirectReserve.minimumAmount(bound));
+
+        MuSigOffer myOffer = contract.getOffer();
+        assertThatCode(() -> MuSigTakeOfferRequestValidator.validateMakerFunds(myOffer, message, snapshot,
+                Optional.of(required))).doesNotThrowAnyException();
+        assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateMakerFunds(myOffer, message, snapshot,
+                Optional.of(required - 1)))
+                .isInstanceOfSatisfying(TradeProtocolException.class, e -> assertThat(e.getTradeProtocolFailure())
+                        .isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE));
+        // The commitment alone is not enough
+        assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateMakerFunds(myOffer, message, snapshot,
+                Optional.of(commitment))).isInstanceOf(TradeProtocolException.class);
+        // Without a reported balance musigd decides
+        assertThatCode(() -> MuSigTakeOfferRequestValidator.validateMakerFunds(myOffer, message, snapshot,
+                Optional.empty())).doesNotThrowAnyException();
     }
 
     private static void assertFeeRateNotAgreed(SetupTradeMessage_A message) {

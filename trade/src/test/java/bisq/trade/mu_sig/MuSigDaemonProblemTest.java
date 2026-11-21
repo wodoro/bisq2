@@ -53,6 +53,35 @@ class MuSigDaemonProblemTest {
         assertThat(other.getFirstDate()).isEqualTo(300);
     }
 
+    // BT-56: the reason's first date restarts when the reason of the step changes and stays while it does not. The
+    // first date of the step and the attempts do not restart. A problem stored without the field reads its first date
+    @Test
+    void theFirstDateOfAReasonRestartsWhenTheReasonOfTheStepChanges() {
+        MuSigDaemonProblem stale = MuSigDaemonProblem.next(Optional.empty(), "StepA",
+                MuSigStepFailurePolicy.findMusigdException(failure(Reason.REASON_FEE_ESTIMATE_STALE)),
+                MuSigStepDecision.RETRY, 100);
+        MuSigDaemonProblem unfunded = MuSigDaemonProblem.next(Optional.of(stale), "StepA",
+                MuSigStepFailurePolicy.findMusigdException(failure(Reason.REASON_INSUFFICIENT_FUNDS)),
+                MuSigStepDecision.RETRY, 200);
+        MuSigDaemonProblem stillUnfunded = MuSigDaemonProblem.next(Optional.of(unfunded), "StepA",
+                MuSigStepFailurePolicy.findMusigdException(failure(Reason.REASON_INSUFFICIENT_FUNDS)),
+                MuSigStepDecision.RETRY, 300);
+
+        assertThat(stale.getReasonFirstDate()).isEqualTo(100);
+        assertThat(unfunded.getFirstDate()).isEqualTo(100);
+        assertThat(unfunded.getReasonFirstDate()).isEqualTo(200);
+        assertThat(stillUnfunded.getReasonFirstDate()).isEqualTo(200);
+        assertThat(stillUnfunded.getAttempts()).isEqualTo(3);
+        assertThat(MuSigDaemonProblem.fromProto(stillUnfunded.toProto(false))).isEqualTo(stillUnfunded);
+        assertThat(stillUnfunded.withDecision(MuSigStepDecision.ALERT).getReasonFirstDate()).isEqualTo(200);
+        assertThat(MuSigDaemonProblem.fromProto(stillUnfunded.toProto(false).toBuilder().clearReasonFirstDate().build())
+                .getReasonFirstDate()).isEqualTo(100);
+    }
+
+    private static io.grpc.StatusRuntimeException failure(Reason reason) {
+        return MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION, reason, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE);
+    }
+
     // ADR-0009: a PublishDepositTx failure after the broadcast is MAYBE_APPLIED with the txid
     @Test
     void theTxIdOfABroadcastInDoubtIsKept() {

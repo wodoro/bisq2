@@ -24,6 +24,7 @@ import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
+import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
@@ -377,6 +378,35 @@ class MuSigOpenTradeFixtureTest {
         assertThatThrownBy(() -> MuSigOpenTradeFixture.fromProperties(Map.of(MuSigOpenTradeFixture.STAGE_PROPERTY,
                 "mediation_result", MuSigOpenTradeFixture.CUSTOM_PAYOUT_ACCEPTANCE_PROPERTY, "maybe")::get))
                 .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void thePropertyNamesTheOutcomeOfTheOwnWarningTxWithAnOptionalReason() {
+        assertThat(MuSigOpenTradeFixture.fromProperties(Map.of(MuSigOpenTradeFixture.STAGE_PROPERTY, "buyer",
+                        MuSigOpenTradeFixture.OWN_WARNING_TX_OUTCOME_PROPERTY, "refused:insufficient_funds")::get))
+                .map(MuSigOpenTradeFixture.Request::ownWarningTxOutcome)
+                .contains(Optional.of(new MuSigOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.Status.REFUSED,
+                        Optional.of(MusigdReason.INSUFFICIENT_FUNDS))));
+        assertThat(MuSigOpenTradeFixture.parseOwnWarningTxOutcome("maybe_posted"))
+                .contains(new MuSigOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.Status.MAYBE_POSTED, Optional.empty()));
+        assertThat(MuSigOpenTradeFixture.parseOwnWarningTxOutcome("refused:tx_not_yet_valid@800099"))
+                .contains(MuSigOwnWarningTxOutcome.refused(Optional.of(MusigdReason.TX_NOT_YET_VALID),
+                        Optional.of(800_099)));
+        assertThat(MuSigOpenTradeFixture.parseOwnWarningTxOutcome(" ")).isEmpty();
+        assertThatThrownBy(() -> MuSigOpenTradeFixture.parseOwnWarningTxOutcome("refused:maybe"))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MuSigOpenTradeFixture.parseOwnWarningTxOutcome("refused@tip"))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    // The deposit of DEPOSIT_RECENT has two confirmations: in dev mode the own Warning Tx is not offered yet
+    @Test
+    void aRecentDepositHasTwoConfirmations() throws Exception {
+        MuSigTrade trade = load(MuSigOpenTradeFixture.Stage.BUYER, Optional.empty());
+        MuSigOpenTradeFixture.applyDaemonStatus(trade, MuSigOpenTradeFixture.DaemonStatus.DEPOSIT_RECENT);
+
+        assertThat(trade.depositTxStatusObservable().get().confirmations()).isEqualTo(2);
+        assertThat(trade.depositTxStatusObservable().get().tipHeight()).isEqualTo(MuSigOpenTradeFixture.TIP_HEIGHT);
     }
 
     // RP-30: the INSUFFICIENT_FUNDS banner of the harness shows the amounts which musigd names

@@ -21,7 +21,10 @@ user of a two-party chat, or the traders and dispute agents of a trade, without 
    the channel, whose channel ID is the channel ID of that trade ID (`BisqEasyOpenTradeChannel.createId`,
    `MuSigOpenTradeChannel.createId`) and whose sender is one of the two traders, because the mediator ignores a request
    with any other message (`BisqEasyMediationRequestService.requestMediation`,
-   `MuSigTraderMediationService.requestMediation`).
+   `MuSigTraderMediationService.requestMediation`). A MuSig trader carries in its mediation request, its case data
+   and its arbitration request only the lines which its sender also signed, as the agent takes no other line (rule 12
+   of `docs/specifications/support/mu-sig-dispute-agents.md`). A MuSig trader also ignores a received line without a
+   valid signature of its sender (rule 6 of `mu-sig-trade-chat-signature.md`).
 7. The receiver is the receiver profile ID of the message or reaction. A message or reaction names its receiver twice:
    by the receiver profile ID and by the receiver network ID. The node decrypts it only with the key of the receiver
    network ID. A node ignores a received message or reaction whose receiver profile ID is not the ID of its receiver

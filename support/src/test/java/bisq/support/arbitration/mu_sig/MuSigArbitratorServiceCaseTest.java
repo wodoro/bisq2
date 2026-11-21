@@ -24,6 +24,7 @@ import bisq.bonded_roles.bonded_role.AuthorizedBondedRolesService;
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
+import bisq.chat.mu_sig.open_trades.MuSigOpenTradeMessage;
 import bisq.chat.priv.LeavePrivateChatManager;
 import bisq.contract.ContractService;
 import bisq.contract.mu_sig.MuSigContract;
@@ -58,6 +59,9 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
 
+import static bisq.support.mu_sig.MuSigChatLineTestFixtures.line;
+import static bisq.support.mu_sig.MuSigChatLineTestFixtures.signed;
+import static bisq.support.mu_sig.MuSigChatLineTestFixtures.signedWithAnotherKey;
 import static bisq.support.mu_sig.MuSigRequestSizeTestFixtures.createContract;
 import static bisq.support.mu_sig.MuSigRequestSizeTestFixtures.createUserProfile;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -195,6 +199,27 @@ class MuSigArbitratorServiceCaseTest {
                 .allSatisfy(message -> assertThat(message.getMuSigArbitrationResult()).contains(result));
     }
 
+    // SR-32: the arbitrator takes only the signed lines of the traders into its channel. A request carries the chat as
+    // the requester saw it, so a requester could otherwise add lines in the name of the peer.
+    @Test
+    void givenLinesInTheNameOfThePeer_whenTheCaseOpens_thenOnlyTheSignedLinesOfTheTradersAreImported()
+            throws Exception {
+        MuSigOpenTradeMessage makersLine = signed(line(TRADE_ID, "line-1", maker, taker, "I paid"), makerKeyPair);
+        MuSigOpenTradeMessage takersLine = signed(line(TRADE_ID, "line-2", taker, maker, "Nothing arrived"),
+                takerKeyPair);
+        MuSigOpenTradeMessage unsignedInTheTakersName = line(TRADE_ID, "line-3", taker, maker, "It arrived");
+        MuSigOpenTradeMessage forgedInTheTakersName = signedWithAnotherKey(
+                line(TRADE_ID, "line-4", taker, maker, "It arrived"), makerKeyPair);
+
+        service.onMessage(signedRequest(noPayout(),
+                List.of(makersLine, takersLine, unsignedInTheTakersName, forgedInTheTakersName)));
+
+        assertThat(service.getArbitrationCases()).hasSize(1);
+        ArgumentCaptor<MuSigOpenTradeMessage> imported = ArgumentCaptor.forClass(MuSigOpenTradeMessage.class);
+        verify(channelService, times(2)).addMessage(imported.capture(), any());
+        assertThat(imported.getAllValues()).containsExactlyInAnyOrder(makersLine, takersLine);
+    }
+
     private MuSigArbitrationCase storedCase() {
         return service.getArbitrationCases().stream()
                 .filter(arbitrationCase -> arbitrationCase.getMuSigArbitrationRequest().getTradeId().equals(TRADE_ID))
@@ -203,9 +228,14 @@ class MuSigArbitratorServiceCaseTest {
     }
 
     private MuSigArbitrationRequest signedRequest(MuSigMediationResult result) throws Exception {
+        return signedRequest(result, List.of());
+    }
+
+    private MuSigArbitrationRequest signedRequest(MuSigMediationResult result,
+                                                  List<MuSigOpenTradeMessage> chatMessages) throws Exception {
         ContractService contractService = new ContractService(null);
         return new MuSigArbitrationRequest(TRADE_ID, contract, result,
-                MuSigMediationResultService.signMediationResult(result, mediatorKeyPair), maker, taker, List.of(),
+                MuSigMediationResultService.signMediationResult(result, mediatorKeyPair), maker, taker, chatMessages,
                 arbitrator.getNetworkId(),
                 Optional.of(new MuSigContractSignatures(contractService.signContract(contract, makerKeyPair),
                         contractService.signContract(contract, takerKeyPair))));

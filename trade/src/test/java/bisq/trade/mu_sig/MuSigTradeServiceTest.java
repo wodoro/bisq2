@@ -80,6 +80,7 @@ import bisq.support.mediation.mu_sig.MuSigMediationStateChangeMessage;
 import bisq.trade.LockWaits;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
+import bisq.trade.TradeRestrictedException;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
@@ -87,7 +88,9 @@ import bisq.trade.mu_sig.events.buyer.BuyersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.handler.MuSigStepGuard;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
+import bisq.trade.mu_sig.messages.grpc.ContractualTxIds;
 import bisq.trade.mu_sig.messages.grpc.DepositPsbt;
+import bisq.trade.mu_sig.messages.grpc.PartialSignaturesMessage;
 import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
@@ -107,6 +110,8 @@ import bisq.trade.protobuf.GetTradeStatusRequest;
 import bisq.trade.protobuf.MusigGrpc;
 import bisq.trade.protobuf.PartialSignaturesRequest;
 import bisq.trade.protobuf.PublishDepositTxRequest;
+import bisq.trade.protobuf.PublishWarningTxRequest;
+import bisq.trade.protobuf.PublishWarningTxResponse;
 import bisq.trade.protobuf.SubscribeTradeChainStatusRequest;
 import bisq.trade.protobuf.SwapTxSignatureRequest;
 import bisq.trade.protobuf.SwapTxSignatureResponse;
@@ -1526,6 +1531,38 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // BT-56 (step-failures.md rule 5): the retry of a step kept for wallet funds ends the setup one hour after the first
+    // refusal, long before SETUP_TTL, and tells the peer, whose daemon holds coins for the setup. Another kept reason
+    // of the same age waits for SETUP_TTL
+    @Test
+    void aSetupWhichTheWalletCouldNotFundForAnHourEndsAtItsRetryAndTellsThePeer() throws Exception {
+        long now = System.currentTimeMillis();
+        long firstRefusal = now - MuSigStepFailurePolicy.UNFUNDED_SETUP_GRACE.toMillis() - 1000;
+        MuSigTrade storedTrade = createMediatedTrade(true, MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES,
+                Optional.empty(), now - Duration.ofHours(2).toMillis());
+        try (MediationFixture fixture = new MediationFixture(storedTrade, true)) {
+            fixture.runKeptStep(new MuSigDaemonProblem("SetupTradeMessage_C", MusigdReason.INSUFFICIENT_FUNDS,
+                    MusigdOutcome.NOT_APPLIED_RETRYABLE, MuSigStepDecision.RETRY, 30, firstRefusal, now,
+                    Optional.empty()));
+
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+            assertThat(fixture.trade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.INSUFFICIENT_FUNDS);
+            ArgumentCaptor<MuSigReportErrorMessage> report = ArgumentCaptor.forClass(MuSigReportErrorMessage.class);
+            verify(fixture.networkService).confidentialSend(report.capture(), any(), any());
+            assertThat(report.getValue().getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.INSUFFICIENT_FUNDS);
+        }
+        MuSigTrade otherTrade = createMediatedTrade(true, MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES,
+                Optional.empty(), now - Duration.ofHours(2).toMillis());
+        try (MediationFixture fixture = new MediationFixture(otherTrade, true)) {
+            fixture.runKeptStep(new MuSigDaemonProblem("SetupTradeMessage_C", MusigdReason.FEE_ESTIMATE_STALE,
+                    MusigdOutcome.NOT_APPLIED_RETRYABLE, MuSigStepDecision.RETRY, 30, firstRefusal, now,
+                    Optional.empty()));
+
+            assertThat(fixture.trade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+        }
+    }
+
     // BI-24: the kept step of a committed trade runs at its retry also while the wallet syncs (step-failures.md rule 16)
     @Test
     void aKeptStepOfACommittedTradeRunsWhileTheWalletSyncs() throws Exception {
@@ -1548,6 +1585,76 @@ class MuSigTradeServiceTest {
         return MuSigTrade.fromProto(trade.toProto(false).toBuilder()
                 .addQueuedTradeMessages(report.toValueProto(false))
                 .build());
+    }
+
+    // warning-path.md rule 21: under a halt or a required newer version the own Warning Tx is not started (ADR-0008
+    // D6). The trade service refuses before it fires any event
+    @Test
+    void aHaltOrARequiredVersionRefusesTheOwnWarningTxBeforeAnyStep() throws Exception {
+        for (AuthorizedAlertData restriction : List.of(haltOfTrading(), minimumVersionForTrading())) {
+            try (MediationFixture fixture = new MediationFixture(true)) {
+                makeTheOwnWarningTxEligible(fixture.trade);
+                fixture.service.getAlertService().getAuthorizedAlertDataSet().add(restriction);
+
+                assertThatThrownBy(() -> fixture.service.publishOwnWarningTx(fixture.trade))
+                        .isInstanceOf(TradeRestrictedException.class);
+
+                fixture.finishProcessing();
+                assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+                assertThat(fixture.trade.ownWarningTxOutcomeObservable().get())
+                        .isEqualTo(MuSigOwnWarningTxOutcome.NONE);
+                assertThat(fixture.rpc.publishWarningTxCalls.get()).isZero();
+            }
+        }
+    }
+
+    // The trade service checks the rule of the screen again under the monitor: a trade whose deposit snapshot is
+    // missing gets a refusal without a step and without a daemon call
+    @Test
+    void anIneligibleOwnWarningTxIsRefusedWithoutAStep() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.service.publishOwnWarningTx(fixture.trade);
+            fixture.finishProcessing();
+
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(fixture.trade.ownWarningTxOutcomeObservable().get())
+                    .isEqualTo(new MuSigOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.Status.REFUSED, Optional.empty()));
+            assertThat(fixture.trade.getEventQueue()).isEmpty();
+            assertThat(fixture.rpc.publishWarningTxCalls.get()).isZero();
+        }
+    }
+
+    // A request posts the own Warning Tx through the step; a second click after it posts nothing new and keeps the
+    // outcome
+    @Test
+    void aSecondRequestOfThePostedWarningTxCallsNoDaemon() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            makeTheOwnWarningTxEligible(fixture.trade);
+
+            fixture.service.publishOwnWarningTx(fixture.trade);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.OWN_WARNING_TX_POSTED);
+            assertThat(fixture.trade.ownWarningTxOutcomeObservable().get())
+                    .isEqualTo(MuSigOwnWarningTxOutcome.POSTED);
+
+            fixture.service.publishOwnWarningTx(fixture.trade);
+            fixture.finishProcessing();
+
+            assertThat(fixture.rpc.publishWarningTxCalls.get()).isEqualTo(1);
+            assertThat(fixture.trade.ownWarningTxOutcomeObservable().get())
+                    .isEqualTo(MuSigOwnWarningTxOutcome.POSTED);
+        }
+    }
+
+    // The own Warning txid of the setup and a regtest snapshot at the first tip of the Warning Tx (W 5)
+    private static void makeTheOwnWarningTxEligible(MuSigTrade trade) {
+        String other = "bb".repeat(32);
+        String own = MuSigPsbtUnsignedTx.txIdOfTransaction(PendingRpcService.WARNING_TX);
+        ContractualTxIds txIds = new ContractualTxIds("aa".repeat(32), trade.isBuyer() ? own : other,
+                trade.isBuyer() ? other : own, other, other);
+        trade.getMyself().setMyPartialSignaturesMessage(new PartialSignaturesMessage(new byte[32], new byte[32],
+                new byte[32], new byte[32], Optional.empty(), Optional.empty(), Optional.empty(), Optional.of(txIds)));
+        trade.setDepositTxStatus(new MuSigDepositTxStatus("aa".repeat(32), 5, 104));
     }
 
     private static AuthorizedAlertData haltOfTrading() {
@@ -3946,6 +4053,29 @@ class MuSigTradeServiceTest {
     }
 
     private static final class PendingRpcService extends MusigGrpc.MusigImplBase {
+        // A tx without witness: version, one input (outpoint, empty script, sequence), one output, lock time
+        private static final byte[] WARNING_TX = minimalTx();
+
+        private static byte[] minimalTx() {
+            byte[] tx = new byte[4 + 1 + 36 + 1 + 4 + 1 + 8 + 1 + 4];
+            tx[0] = 2;
+            tx[4] = 1;
+            tx[5] = 1;
+            tx[4 + 1 + 36 + 1 + 4] = 1;
+            return tx;
+        }
+        private final AtomicInteger publishWarningTxCalls = new AtomicInteger();
+
+        @Override
+        public void publishWarningTx(PublishWarningTxRequest request,
+                                     StreamObserver<PublishWarningTxResponse> responseObserver) {
+            publishWarningTxCalls.incrementAndGet();
+            responseObserver.onNext(PublishWarningTxResponse.newBuilder()
+                    .setWarningTx(ByteString.copyFrom(WARNING_TX))
+                    .build());
+            responseObserver.onCompleted();
+        }
+
         private final CompletableFuture<StreamObserver<TradeChainStatus>> chainStatus = new CompletableFuture<>();
 
         @Override

@@ -36,5 +36,8 @@ public final class MuSigTradeStateAutomationBinder extends AbstractDesktopAutoma
         id(view.acceptMediationResultButton(), "accept-mediation-result");
         // Reject of a mediation result, which asks for a confirmation before it stores the rejection
         id(view.rejectMediationResultButton(), "reject-mediation-result");
+        // The own Warning Tx: its text and the button, which asks for a confirmation before it posts
+        id(view.ownWarningTxLabel(), "own-warning-tx");
+        id(view.publishOwnWarningTxButton(), "publish-own-warning-tx");
     }
 }

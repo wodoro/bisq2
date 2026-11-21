@@ -292,6 +292,19 @@
     -fx-border-color: transparent;
 }
 
+/* The own Warning transaction: an action of the trader, not an alert */
+.mu-sig-own-warning-tx-text {
+    -fx-text-fill: -fx-light-text-color;
+    -fx-font-size: 1.05em;
+    -fx-font-family: "IBM Plex Sans";
+}
+
+.mu-sig-own-warning-tx-bg {
+    -fx-background-color: -bisq-dark-grey-30;
+    -fx-background-radius: 8;
+    -fx-border-color: transparent;
+}
+
 /* Review header with amount ranges: two numbers per box (MuSigReviewDataDisplay) */
 .bisq-easy-trade-wizard-review-header-value.mu-sig-review-header-range {
     -fx-font-size: 1.4em;

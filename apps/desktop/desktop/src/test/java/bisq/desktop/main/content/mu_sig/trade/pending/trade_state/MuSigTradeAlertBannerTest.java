@@ -135,6 +135,10 @@ class MuSigTradeAlertBannerTest {
         assertThat(text).hasValueSatisfying(value -> assertThat(value)
                 .contains("0.01234567 BTC")
                 .contains("0.00012000 BTC")
+                // The trade ends; the text does not promise that the peer's funds are released (BT-56)
+                .endsWith("Then the trade ends.")
+                // MessageFormat would show a doubled quote of a text without arguments
+                .doesNotContain("''")
                 .isNotEqualTo(Res.get("muSig.trade.pending.alert.INSUFFICIENT_FUNDS")));
         assertThat(MuSigTradeStateController.alertBannerText(Optional.of(MuSigTradeAlert.INSUFFICIENT_FUNDS), false,
                 true, false, Optional.empty())).contains(Res.get("muSig.trade.pending.alert.INSUFFICIENT_FUNDS"));

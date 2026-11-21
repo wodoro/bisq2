@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -152,6 +153,7 @@ final class MusigdE2eEnvironment {
     }
 
     boolean isInMempool(String txId) {
+        Objects.requireNonNull(txId, "isInMempool needs a txid; the transaction is not known yet");
         return run(List.of("getmempoolentry", txId)).exitCode() == 0;
     }
 

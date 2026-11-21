@@ -47,6 +47,14 @@ public record MuSigTimelocks(int warning, int redirect, int claim, int responseM
     }
 
     /**
+     * The first tip at which a node accepts a Warning Tx of a DepositTx confirmed at the given height, so the Warning Tx
+     * can be in the next block (BIP68: height + W - 1, musigd first_warning_tip).
+     */
+    public int firstWarningTip(int depositTxHeight) {
+        return depositTxHeight + warning - 1;
+    }
+
+    /**
      * The first tip at which a node accepts the poster's Claim Tx of a Warning Tx confirmed at the given height, so the
      * Claim Tx can be in the next block (BIP68: height + C - 1).
      */

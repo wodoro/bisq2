@@ -25,6 +25,7 @@ import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
+import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.common.market.Market;
 import bisq.common.mu_sig.MuSigDaemonInfo;
 import bisq.common.mu_sig.MusigdException;
@@ -66,6 +67,7 @@ import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
 import bisq.trade.mu_sig.MuSigDaemonClosure;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigDepositTxStatus;
+import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.MuSigTrade;
@@ -76,6 +78,7 @@ import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
 import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
+import bisq.trade.mu_sig.events.warning_path.PublishOwnWarningTxEvent;
 import bisq.trade.mu_sig.grpc.MuSigDaemonInfoProvider;
 import bisq.trade.mu_sig.grpc.MusigGrpcClient;
 import bisq.trade.mu_sig.grpc.TradeChainStatusSubscription;
@@ -756,7 +759,7 @@ class MusigdTradeE2eTest {
     }
 
     // warning-path.md: a third trade, without a mediator, reaches the confirmed deposit. The buyer then posts its
-    // Warning Tx through the stub (no bisq2 code calls PublishWarningTx), and both trades follow the daemons' states
+    // Warning Tx through the stub (stage 14 runs the client's step), and both trades follow the daemons' states
     @Test
     @Order(12)
     void bothTradesFollowAConfirmedWarningTx() throws Exception {
@@ -862,11 +865,245 @@ class MusigdTradeE2eTest {
         });
     }
 
+    // BT-59, warning-path.md rules 20 to 23: the bisq2 client posts its own Warning Tx through its step
+    // (PublishOwnWarningTxEventHandler), not through the stub. Before the warning lock ends the step calls no daemon.
+    // From the first tip it posts the Warning Tx which both traders signed, the trade moves to OWN_WARNING_TX_POSTED,
+    // a resume submits it again without a change, and once it is in a block a resume calls no daemon. The seller's
+    // trade follows its daemon to the buyer's Warning Tx
+    @Test
+    @Order(14)
+    void theBuyerPostsItsOwnWarningTxThroughTheClient() throws Exception {
+        stage("own warning tx", () -> {
+            // The Claim Tx of stage 13 paid the buyer only, so both wallets get new funds
+            fundBothWallets();
+            int depositHeight = openTradesUntilTheDepositIsConfirmed();
+            List<PublishWarningTxResponse> answers = postTheOwnWarningTxAtTheFirstTip(taker, depositHeight,
+                    MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+
+            // A resume submits the decided Warning Tx again; musigd answers from its queued entry with the same tx
+            int calls = taker.sentRequests("PublishWarningTx", PublishWarningTxRequest.class).size();
+            taker.protocol.continueTrade(() -> false);
+            assertThat(taker.sentRequests("PublishWarningTx", PublishWarningTxRequest.class)).hasSize(calls + 1);
+            List<PublishWarningTxResponse> replayed = taker.answers("PublishWarningTx", PublishWarningTxResponse.class);
+            assertThat(replayed).hasSize(answers.size() + 1);
+            assertThat(replayed.get(replayed.size() - 1).getWarningTx())
+                    .as("the replay answers with the queued Warning Tx")
+                    .isEqualTo(answers.get(answers.size() - 1).getWarningTx());
+            assertThat(taker.trade.getTradeState()).isEqualTo(MuSigTradeState.OWN_WARNING_TX_POSTED);
+            assertThat(taker.trade.findDaemonProblem()).isEmpty();
+
+            env.mine(1);
+            int warningHeight = env.blockCount();
+            MusigdE2eEnvironment.await("taker daemon in BuyersWarning", WAIT,
+                    () -> Optional.of(taker.tradeStatus()).filter(status -> status.state().equals("BuyersWarning")));
+            followTheDaemon(maker, "BuyersWarning", MuSigTradeState.PEERS_WARNING_TX_SEEN);
+            MuSigDepositTxStatus confirmed = MusigdE2eEnvironment.await("taker reads the Warning Tx height", WAIT,
+                    () -> taker.depositStatuses.stream()
+                            .filter(status -> status.findWarningTxHeight().filter(h -> h == warningHeight).isPresent())
+                            .findAny());
+            taker.trade.setDepositTxStatus(confirmed);
+            taker.protocol.continueTrade(() -> false);
+            assertThat(taker.sentRequests("PublishWarningTx", PublishWarningTxRequest.class))
+                    .as("no resubmission of a Warning Tx in a block").hasSize(calls + 1);
+            for (Trader trader : List.of(maker, taker)) {
+                assertThat(trader.sentRequests("CloseTrade", CloseTradeRequest.class)).as(trader.role).isEmpty();
+            }
+        });
+    }
+
+    // BT-59 for the seller and for a second source state (warning-path.md rule 20): the maker as seller, after the
+    // buyer started the payment (SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE), posts its own Warning Tx through its step,
+    // and the buyer's trade in BUYER_INITIATED_PAYMENT follows its daemon to the seller's Warning Tx
+    @Test
+    @Order(15)
+    void theSellerPostsItsOwnWarningTxAfterThePaymentStarted() throws Exception {
+        stage("seller own warning tx", () -> {
+            fundBothWallets();
+            int depositHeight = openTradesUntilTheDepositIsConfirmed();
+            taker.protocol.handle(new PaymentInitiatedEvent());
+            pumpMessages();
+            assertThat(taker.trade.getTradeState()).as(describe(taker))
+                    .isEqualTo(MuSigTradeState.BUYER_INITIATED_PAYMENT);
+
+            postTheOwnWarningTxAtTheFirstTip(maker, depositHeight,
+                    MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
+
+            env.mine(1);
+            MusigdE2eEnvironment.await("maker daemon in SellersWarning", WAIT,
+                    () -> Optional.of(maker.tradeStatus()).filter(status -> status.state().equals("SellersWarning")));
+            followTheDaemon(taker, "SellersWarning", MuSigTradeState.PEERS_WARNING_TX_SEEN);
+            for (Trader trader : List.of(maker, taker)) {
+                assertThat(trader.sentRequests("CloseTrade", CloseTradeRequest.class)).as(trader.role).isEmpty();
+            }
+        });
+    }
+
+    // ADR-0002 D4, warning-path.md rule 20: a seller who confirmed the receipt released its key share with message F,
+    // so it has no own Warning Tx. Past the warning lock, bisq2 refuses the step before any call, and musigd does not
+    // post the seller's Warning Tx either: it refuses without applying, and its trade never moves to the Warning path.
+    // Message F is not delivered, so the buyer does not close and the seller's daemon starts in SellerReadyToRelease.
+    // The stage does not show that musigd excludes the state itself: musigd checks the timelock, then the inputs, then
+    // the state (rpc/src/server.rs publish_warning_tx at 14f58e0), and once its chain engine saw the seller's own sweep
+    // of its payout output (chain_watch.rs PayoutSweep(Seller)), due before the Warning Tx is valid, an input is spent
+    // and the refusal is INPUTS_SPENT. The ILLEGAL_STATE refusal from SellerReadyToRelease with unspent inputs needs a
+    // daemon test in bisq-musig
+    @Test
+    @Order(16)
+    void aSellerWhoReleasedItsKeyShareHasNoOwnWarningTx() throws Exception {
+        stage("no own warning tx posted after F", () -> {
+            fundBothWallets();
+            int depositHeight = openTradesUntilTheDepositIsConfirmed();
+            taker.protocol.handle(new PaymentInitiatedEvent());
+            pumpMessages();
+            maker.protocol.handle(new PaymentReceiptConfirmedEvent());
+            taker.inbox.clear();
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT);
+            assertThat(maker.tradeStatus().state()).isEqualTo("SellerReadyToRelease");
+            // Regtest W 5: the Warning Tx is valid from tip depositHeight + 4
+            mineOneByOneUpTo(maker, depositHeight + 4);
+
+            maker.protocol.handle(new PublishOwnWarningTxEvent());
+            assertThat(maker.trade.getTradeState()).isEqualTo(MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT);
+            assertThat(maker.trade.ownWarningTxOutcomeObservable().get().status())
+                    .isEqualTo(MuSigOwnWarningTxOutcome.Status.REFUSED);
+            assertThat(maker.sentRequests("PublishWarningTx", PublishWarningTxRequest.class))
+                    .as("bisq2 calls no daemon for the seller after F").isEmpty();
+
+            // musigd checks the timelock before the state, so it is asked until its chain engine has seen the tip. An
+            // answer which may have applied, for example a call which hit its deadline, ends the stage with its gRPC
+            // status, not as a wrong refusal reason
+            MusigdException refusal = MusigdE2eEnvironment.await("the seller's daemon refuses its Warning Tx", WAIT,
+                    () -> {
+                        try {
+                            maker.musig.getBlockingStub().withDeadlineAfter(WAIT.toSeconds(), TimeUnit.SECONDS)
+                                    .publishWarningTx(PublishWarningTxRequest.newBuilder()
+                                            .setTradeId(maker.trade.getId())
+                                            .build());
+                        } catch (StatusRuntimeException e) {
+                            MusigdException error = MusigdErrors.toMusigdException("PublishWarningTx", e, true);
+                            log.info("TC02 maker PublishWarningTx after F refused: {}", error.getMessage());
+                            if (error.mayHaveApplied()) {
+                                throw new AssertionError("musigd PublishWarningTx after F may have applied: "
+                                        + error.getMessage(), error);
+                            }
+                            return Optional.of(error).filter(r -> r.getReason() != MusigdReason.TX_NOT_YET_VALID);
+                        }
+                        throw new AssertionError("musigd posted the Warning Tx of a seller who released F");
+                    });
+            assertThat(refusal.getReason()).as(refusal.getMessage())
+                    .isIn(MusigdReason.ILLEGAL_STATE, MusigdReason.INPUTS_SPENT);
+            // The seller's daemon may have closed the trade after its payout sweep (TradeClosed:Forced), but never
+            // moves to the Warning path
+            assertThat(MuSigDaemonTradeStatus.WARNING_PATH_STATES).doesNotContain(maker.tradeStatus().state());
+        });
+    }
+
+    // New confirmed funds in both wallets, as a stage after a closure which paid one trader only
+    private void fundBothWallets() {
+        for (Trader trader : List.of(maker, taker)) {
+            long before = join(trader.wallet.requestBalance()).getConfirmed();
+            env.sendToAddress(join(trader.wallet.getUnusedAddress()).getAddress().getAddress(), FUNDING);
+            env.mine(1);
+            MusigdE2eEnvironment.await(trader.role + " new funds confirmed", WAIT,
+                    () -> Optional.of(join(trader.wallet.requestBalance()))
+                            .filter(balance -> balance.getConfirmed() >= before + FUNDING));
+        }
+    }
+
+    // Mines up to the tip one block at a time, each seen by the trader's chain watch: after a burst of blocks the chain
+    // engine of musigd 14f58e0 stalled in two of two runs (it fetched the same blocks at each tick and never reported a
+    // sync), which is not what these stages test
+    private void mineOneByOneUpTo(Trader trader, int tip) {
+        while (env.blockCount() < tip) {
+            env.mine(1);
+            takeTheSnapshotAtTip(trader, env.blockCount());
+        }
+    }
+
+    // The trader asks for its own Warning Tx one block before the lock ends (refused without a call, and musigd refuses
+    // a direct call with TX_NOT_YET_VALID), then at the first tip. It asks again only after a TX_NOT_YET_VALID refusal,
+    // whose text tells the user to try after the next block. Any other outcome ends the stage: an answer which may
+    // have applied here was the musigd CBF peer loss of SR-63 (bisq-musig, RW-02 area) in an earlier run. Gives the
+    // answers of musigd
+    private List<PublishWarningTxResponse> postTheOwnWarningTxAtTheFirstTip(Trader trader,
+                                                                         int depositHeight,
+                                                                         MuSigTradeState source) {
+        assertThat(trader.trade.getTradeState()).as(describe(trader)).isEqualTo(source);
+        // Regtest W 5: the Warning Tx is valid from tip depositHeight + 4
+        int firstWarningTip = depositHeight + 4;
+        mineOneByOneUpTo(trader, firstWarningTip - 1);
+        trader.protocol.handle(new PublishOwnWarningTxEvent());
+        assertThat(trader.trade.getTradeState()).isEqualTo(source);
+        assertThat(trader.trade.ownWarningTxOutcomeObservable().get().status())
+                .isEqualTo(MuSigOwnWarningTxOutcome.Status.REFUSED);
+        assertThat(trader.sentRequests("PublishWarningTx", PublishWarningTxRequest.class))
+                .as("no daemon call before the warning lock ended").isEmpty();
+        // The daemon's side of the same boundary: its chain engine has seen the tip one block before the lock ends
+        // (mineOneByOneUpTo waits for its snapshot), and it refuses without applying
+        try {
+            trader.musig.getBlockingStub().withDeadlineAfter(WAIT.toSeconds(), TimeUnit.SECONDS)
+                    .publishWarningTx(PublishWarningTxRequest.newBuilder().setTradeId(trader.trade.getId()).build());
+            throw new AssertionError("musigd posted the Warning Tx one block before the warning lock ended");
+        } catch (StatusRuntimeException e) {
+            MusigdException early = MusigdErrors.toMusigdException("PublishWarningTx", e, true);
+            assertThat(early.getReason()).as(early.getMessage()).isEqualTo(MusigdReason.TX_NOT_YET_VALID);
+            assertThat(early.mayHaveApplied()).isFalse();
+        }
+
+        mineOneByOneUpTo(trader, firstWarningTip);
+        int[] attempts = {0};
+        MuSigOwnWarningTxOutcome outcome = MusigdE2eEnvironment.await(trader.role + " own Warning Tx decided", WAIT,
+                () -> {
+                    trader.protocol.handle(new PublishOwnWarningTxEvent());
+                    attempts[0]++;
+                    MuSigOwnWarningTxOutcome result = trader.trade.ownWarningTxOutcomeObservable().get();
+                    // At 14f58e0 the chain status stream and PublishWarningTx read the same chain watch of the
+                    // trade, and mineOneByOneUpTo waited for the snapshot at the tip. So a first TX_NOT_YET_VALID
+                    // here is unexpected; it points to a reorg or a changed timelock, not to a lag of the engine
+                    log.info("TC02 {} own Warning Tx outcome {} at attempt {}", trader.role, result, attempts[0]);
+                    boolean tipNotSeenYet = result.status() == MuSigOwnWarningTxOutcome.Status.REFUSED
+                            && result.reason().filter(MusigdReason.TX_NOT_YET_VALID::equals).isPresent();
+                    return tipNotSeenYet ? Optional.empty() : Optional.of(result);
+                });
+        assertThat(outcome).as("%s own Warning Tx outcome (an earlier MAYBE_POSTED here came from the musigd CBF "
+                + "peer loss, SR-63)", trader.role).isEqualTo(MuSigOwnWarningTxOutcome.POSTED);
+        assertThat(trader.trade.getTradeState()).isEqualTo(MuSigTradeState.OWN_WARNING_TX_POSTED);
+        assertThat(trader.trade.findDaemonProblem()).isEmpty();
+        List<PublishWarningTxResponse> answers = trader.answers("PublishWarningTx", PublishWarningTxResponse.class);
+        String warningTxId = txId(env.bitcoinCli("decoderawtransaction",
+                HexFormat.of().formatHex(answers.get(answers.size() - 1).getWarningTx().toByteArray())));
+        assertThat(trader.trade.findOwnWarningTxId()).contains(warningTxId);
+        MusigdE2eEnvironment.await("the own Warning Tx " + warningTxId + " in the mempool", WAIT,
+                () -> Optional.of(env.isInMempool(warningTxId)).filter(Boolean::booleanValue));
+        return answers;
+    }
+
     private record BuyersWarningTx(String txId, int depositHeight) {
     }
 
     // New trades of both traders up to the confirmed deposit, and the buyer's Warning Tx in the mempool
     private BuyersWarningTx openTradesUntilTheBuyersWarningTxIsInTheMempool() {
+        int depositHeight = openTradesUntilTheDepositIsConfirmed();
+        // Regtest W 5: the Warning Tx is valid from tip depositHeight + 4. The daemon refuses it with
+        // TX_NOT_YET_VALID until its chain engine has seen that tip. One block at a time, as a burst stalled the chain
+        // engine (mineOneByOneUpTo)
+        mineOneByOneUpTo(taker, depositHeight + 4);
+        PublishWarningTxResponse warning = MusigdE2eEnvironment.await("the buyer's Warning Tx is accepted", WAIT,
+                () -> Optional.of(taker.musig.getBlockingStub().publishWarningTx(PublishWarningTxRequest.newBuilder()
+                        .setTradeId(taker.trade.getId())
+                        .build())));
+        log.info("TC02 taker posted its Warning Tx ({} bytes, CPFP child {})", warning.getWarningTx().size(),
+                warning.hasCpfpChildTx());
+        String warningTxId = txId(env.bitcoinCli("decoderawtransaction",
+                HexFormat.of().formatHex(warning.getWarningTx().toByteArray())));
+        MusigdE2eEnvironment.await("the Warning Tx " + warningTxId + " in the mempool", WAIT,
+                () -> Optional.of(env.isInMempool(warningTxId)).filter(Boolean::booleanValue));
+        return new BuyersWarningTx(warningTxId, depositHeight);
+    }
+
+    // New trades of both traders up to the confirmed deposit; gives the height of the DepositTx
+    private int openTradesUntilTheDepositIsConfirmed() {
         for (Trader trader : List.of(maker, taker)) {
             trader.stopChainStatusSubscription();
             trader.exchanges.clear();
@@ -875,7 +1112,7 @@ class MusigdTradeE2eTest {
         createTrades();
         taker.protocol.handle(new MuSigTakeOfferEvent());
         pumpMessages();
-        String depositTxId = maker.trade.getDepositTxId();
+        String depositTxId = knownDepositTxId();
         MusigdE2eEnvironment.await("deposit tx " + depositTxId + " in the mempool", WAIT,
                 () -> Optional.of(env.isInMempool(depositTxId)).filter(Boolean::booleanValue));
         for (Trader trader : List.of(maker, taker)) {
@@ -893,21 +1130,19 @@ class MusigdTradeE2eTest {
             assertThat(trader.trade.getTradeState()).as(describe(trader))
                     .isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
         }
+        return depositHeight;
+    }
 
-        // Regtest W 5: the Warning Tx is valid from tip depositHeight + 4. The daemon refuses it with
-        // TX_NOT_YET_VALID until its chain engine has seen that tip
-        env.mine(4);
-        PublishWarningTxResponse warning = MusigdE2eEnvironment.await("the buyer's Warning Tx is accepted", WAIT,
-                () -> Optional.of(taker.musig.getBlockingStub().publishWarningTx(PublishWarningTxRequest.newBuilder()
-                        .setTradeId(taker.trade.getId())
-                        .build())));
-        log.info("TC02 taker posted its Warning Tx ({} bytes, CPFP child {})", warning.getWarningTx().size(),
-                warning.hasCpfpChildTx());
-        String warningTxId = txId(env.bitcoinCli("decoderawtransaction",
-                HexFormat.of().formatHex(warning.getWarningTx().toByteArray())));
-        MusigdE2eEnvironment.await("the Warning Tx " + warningTxId + " in the mempool", WAIT,
-                () -> Optional.of(env.isInMempool(warningTxId)).filter(Boolean::booleanValue));
-        return new BuyersWarningTx(warningTxId, depositHeight);
+    // The trade service keeps the newest chain snapshot on the trade (MuSigTradeService.onDepositTxStatus); the step of
+    // the own Warning Tx reads the tip and the deposit height from it
+    private MuSigDepositTxStatus takeTheSnapshotAtTip(Trader trader, int tip) {
+        MuSigDepositTxStatus snapshot = MusigdE2eEnvironment.await(trader.role + " snapshot at tip " + tip, WAIT,
+                () -> trader.depositStatuses.stream()
+                        .filter(status -> status.txId().equals(trader.trade.getDepositTxId()))
+                        .filter(status -> status.tipHeight() >= tip)
+                        .reduce((first, second) -> second));
+        trader.trade.setDepositTxStatus(snapshot);
+        return snapshot;
     }
 
     // As the trade service follows the daemon (MuSigDaemonClosure): the event comes from the state, the role and the
@@ -1049,6 +1284,15 @@ class MusigdTradeE2eTest {
                 Optional.empty(), Optional.empty(), Optional.empty(), accountNr, Optional.empty(), Optional.empty());
     }
 
+    // The maker's DepositTx ID after the setup messages. A setup which did not reach the deposit has none; the
+    // mempool wait would then retry on a null ID until its timeout
+    private String knownDepositTxId() {
+        String depositTxId = maker.trade.getDepositTxId();
+        assertThat(depositTxId).as("the maker's DepositTx ID after the setup messages; the setup did not reach the "
+                + "deposit. %s; %s", describe(maker), describe(taker)).isNotNull();
+        return depositTxId;
+    }
+
     private static String describe(Trader trader) {
         MuSigTrade trade = trader.trade;
         return trader.role + ": state=" + trade.getTradeState()
@@ -1136,6 +1380,7 @@ class MusigdTradeE2eTest {
             when(tradeService.getMusigBlockingStub())
                     .thenAnswer(invocation -> musig.getBlockingStub().withInterceptors(new Recorder()));
             when(tradeService.getMusigAsyncStub()).thenAnswer(invocation -> musig.getAsyncStub());
+            when(tradeService.findDaemonNetwork()).thenReturn(Optional.of(BitcoinNetwork.REGTEST));
             doAnswer(invocation -> {
                 if (holdDepositSigningMarkerOnce) {
                     holdDepositSigningMarkerOnce = false;

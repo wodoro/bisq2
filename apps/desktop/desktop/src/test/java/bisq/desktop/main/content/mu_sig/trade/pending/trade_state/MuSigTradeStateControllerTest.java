@@ -18,6 +18,8 @@
 package bisq.desktop.main.content.mu_sig.trade.pending.trade_state;
 
 import bisq.desktop.main.content.mu_sig.MuSigDesktopTestTrades;
+import bisq.common.bitcoin.BitcoinNetwork;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.i18n.Res;
 import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.MediationResultReason;
@@ -27,7 +29,11 @@ import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus.SendState;
+import bisq.trade.mu_sig.MuSigDepositTxStatus;
+import bisq.trade.mu_sig.MuSigOwnWarningTxEligibility;
+import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
 import bisq.trade.mu_sig.MuSigStepDecision;
+import bisq.trade.mu_sig.MuSigTimelocks;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeAlert;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
@@ -262,10 +268,11 @@ class MuSigTradeStateControllerTest {
         Res.setAndApplyLanguageTag("en");
 
         assertThat(MuSigTradeStateController.findFailureText(TradeProtocolFailure.INSUFFICIENT_FUNDS, false))
-                .hasValueSatisfying(text -> assertThat(text).contains("enough funds", "reserve", "expired")
+                .hasValueSatisfying(text -> assertThat(text).contains("enough funds", "reserve", "within one hour")
                         .doesNotContain("SETUP_TTL"));
         assertThat(MuSigTradeStateController.findFailureText(TradeProtocolFailure.INSUFFICIENT_FUNDS, true))
-                .hasValueSatisfying(text -> assertThat(text).startsWith("Your peer reports"));
+                .hasValueSatisfying(text -> assertThat(text).startsWith("Your peer reports")
+                        .contains("set aside until you restart your Bisq wallet"));
     }
 
     @Test
@@ -402,5 +409,140 @@ class MuSigTradeStateControllerTest {
             trade.setDaemonTradeStatus(status);
         }
         return trade;
+    }
+
+    // warning-path.md rule 20: the box is shown only where musigd moves to the own Warning state, also before the lock
+    // ends with the first block, and the button is enabled only when the trade service would take the request
+    @Test
+    void theOwnWarningTxBoxShowsTheFirstBlockAndEnablesOnlyAnEligibleRequest() {
+        MuSigOwnWarningTxEligibility.Eligibility beforeTheLock = eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 103);
+        Optional<MuSigTradeStateController.OwnWarningTxBox> before = MuSigTradeStateController.ownWarningTxBox(
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, true, beforeTheLock, MuSigOwnWarningTxOutcome.NONE);
+        assertThat(before).isPresent();
+        assertThat(before.get().actionEnabled()).isFalse();
+        assertThat(before.get().text()).contains("block 104").contains("blocks left: 1");
+
+        MuSigOwnWarningTxEligibility.Eligibility atTheLock = eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 104);
+        MuSigTradeStateController.OwnWarningTxBox at = MuSigTradeStateController.ownWarningTxBox(
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, true, atTheLock, MuSigOwnWarningTxOutcome.NONE).orElseThrow();
+        assertThat(at.actionEnabled()).isTrue();
+        assertThat(at.text()).isEqualTo(Res.get("muSig.trade.pending.ownWarningTx.available"));
+
+        // A request in flight is not sent twice; an uncertain one can be repeated
+        assertThat(MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.BUYER_INITIATED_PAYMENT, true, atTheLock,
+                MuSigOwnWarningTxOutcome.PUBLISHING).orElseThrow().actionEnabled()).isFalse();
+        MuSigTradeStateController.OwnWarningTxBox maybe = MuSigTradeStateController.ownWarningTxBox(
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, true, atTheLock,
+                new MuSigOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.Status.MAYBE_POSTED, Optional.empty()))
+                .orElseThrow();
+        assertThat(maybe.actionEnabled()).isTrue();
+        assertThat(maybe.text()).isEqualTo(Res.get("muSig.trade.pending.ownWarningTx.maybePosted"));
+    }
+
+    // ADR-0002 D4: a seller who confirmed the receipt never posts it, and a Warning state has its own step
+    @Test
+    void theOwnWarningTxBoxIsHiddenWhereMusigdHasNoMoveToTheOwnWarningState() {
+        for (MuSigTradeState state : List.of(MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT,
+                MuSigTradeState.OWN_WARNING_TX_POSTED, MuSigTradeState.PEERS_WARNING_TX_SEEN,
+                MuSigTradeState.TAKER_INITIALIZED_TRADE, MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE)) {
+            assertThat(MuSigTradeStateController.ownWarningTxBox(state, false, eligibility(state, 200),
+                    MuSigOwnWarningTxOutcome.NONE)).as(state.name()).isEmpty();
+        }
+        assertThat(MuSigTradeStateController.ownWarningTxBox(null, true,
+                eligibility(MuSigTradeState.DEPOSIT_TX_CONFIRMED, 200), MuSigOwnWarningTxOutcome.NONE)).isEmpty();
+    }
+
+    // Every refusal tells that nothing was published; the reasons with a next step of their own have their own text
+    @Test
+    void everyRefusalOfTheOwnWarningTxHasAText() {
+        MuSigOwnWarningTxEligibility.Eligibility eligible = eligibility(MuSigTradeState.DEPOSIT_TX_CONFIRMED, 200);
+        for (MusigdReason reason : MusigdReason.values()) {
+            String text = MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.DEPOSIT_TX_CONFIRMED, true,
+                            eligible, new MuSigOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.Status.REFUSED,
+                                    Optional.of(reason)))
+                    .orElseThrow().text();
+            assertThat(text).as(reason.name()).startsWith("Your Bisq wallet did not publish your Warning transaction")
+                    .doesNotContain("muSig.");
+        }
+        assertThat(MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.DEPOSIT_TX_CONFIRMED, true, eligible,
+                        new MuSigOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.Status.REFUSED,
+                                Optional.of(MusigdReason.INSUFFICIENT_FUNDS)))
+                .orElseThrow().text()).contains("Add funds");
+    }
+
+    // warning-path.md rule 26: a refusal which only a block could lift is not shown after the next block; a refusal
+    // which needs an action of the trader stays
+    @Test
+    void aRefusalBeforeTheValidBlockGivesWayToTheNextBlock() {
+        MuSigOwnWarningTxOutcome notYetValid = MuSigOwnWarningTxOutcome.refused(
+                Optional.of(MusigdReason.TX_NOT_YET_VALID), Optional.of(104));
+        MuSigOwnWarningTxOutcome noFunds = MuSigOwnWarningTxOutcome.refused(
+                Optional.of(MusigdReason.INSUFFICIENT_FUNDS), Optional.of(104));
+
+        assertThat(MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.BUYER_INITIATED_PAYMENT, true,
+                eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 104), notYetValid).orElseThrow().text())
+                .isEqualTo(Res.get("muSig.trade.pending.ownWarningTx.refused.TX_NOT_YET_VALID"));
+        MuSigTradeStateController.OwnWarningTxBox nextBlock = MuSigTradeStateController.ownWarningTxBox(
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, true,
+                eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 105), notYetValid).orElseThrow();
+        assertThat(nextBlock.text()).isEqualTo(Res.get("muSig.trade.pending.ownWarningTx.available"));
+        assertThat(nextBlock.actionEnabled()).isTrue();
+        assertThat(MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.BUYER_INITIATED_PAYMENT, true,
+                eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 105), noFunds).orElseThrow().text())
+                .isEqualTo(Res.get("muSig.trade.pending.ownWarningTx.refused.INSUFFICIENT_FUNDS"));
+    }
+
+    // warning-path.md rule 25: the popup names the Redirect to the Burningman receivers without a return path in this
+    // build, the Claim lock of the network and the fees
+    @Test
+    void theOwnWarningTxConfirmationNamesTheRedirectTheClaimLockAndTheFees() {
+        String text = MuSigTradeStateController.ownWarningTxConfirmationText(MuSigTimelocks.of(BitcoinNetwork.MAINNET),
+                false);
+        assertThat(text).contains("cannot take it back")
+                .contains("Redirect transaction")
+                .contains("not available in this version")
+                .contains("within 1440 blocks")
+                .contains("block times vary")
+                .contains("mining fees")
+                .doesNotContain("mediator suggested")
+                .doesNotContain("{");
+        // The worst outcome comes before the list of what happens
+        assertThat(text.indexOf("Redirect transaction")).isLessThan(text.indexOf("What happens"));
+    }
+
+    // security-auditor-r1-5: a trader in mediation or with a signed payout of the mediator learns that the Warning Tx
+    // spends the same funds as that payout
+    @Test
+    void theOwnWarningTxConfirmationNamesARunningMediation() {
+        assertThat(MuSigTradeStateController.hasMediationPayout(MuSigTradeState.CUSTOM_PAYOUT_SIGNED,
+                MuSigDisputeState.NO_DISPUTE)).isTrue();
+        for (MuSigDisputeState disputeState : MuSigDisputeState.values()) {
+            assertThat(MuSigTradeStateController.hasMediationPayout(MuSigTradeState.BUYER_INITIATED_PAYMENT,
+                    disputeState)).as(disputeState.name()).isEqualTo(disputeState.name().startsWith("MEDIATION_"));
+        }
+        assertThat(MuSigTradeStateController.hasMediationPayout(null, null)).isFalse();
+        assertThat(MuSigTradeStateController.ownWarningTxConfirmationText(MuSigTimelocks.of(BitcoinNetwork.MAINNET),
+                true)).endsWith(Res.get("muSig.trade.pending.ownWarningTx.confirm.mediation"));
+    }
+
+    // An unknown network of musigd is not an unconfirmed deposit
+    @Test
+    void anUnknownNetworkHasItsOwnText() {
+        MuSigOwnWarningTxEligibility.Eligibility noNetwork = MuSigOwnWarningTxEligibility.check(
+                MuSigTradeState.DEPOSIT_TX_CONFIRMED, true, new MuSigDepositTxStatus("ab".repeat(32), 5, 104),
+                Optional.empty(), Optional.empty());
+
+        assertThat(noNetwork.blocker()).contains(MuSigOwnWarningTxEligibility.Blocker.NETWORK_UNKNOWN);
+        assertThat(MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.DEPOSIT_TX_CONFIRMED, true, noNetwork,
+                MuSigOwnWarningTxOutcome.NONE).orElseThrow().text())
+                .isEqualTo(Res.get("muSig.trade.pending.ownWarningTx.networkUnknown"));
+    }
+
+    // A regtest deposit at height 100 (W 5): the first tip of the Warning Tx is 104
+    private static MuSigOwnWarningTxEligibility.Eligibility eligibility(MuSigTradeState state, int tip) {
+        return MuSigOwnWarningTxEligibility.check(state, state != MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT
+                        && state != MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
+                new MuSigDepositTxStatus("ab".repeat(32), tip - 99, tip), Optional.empty(),
+                Optional.of(BitcoinNetwork.REGTEST));
     }
 }

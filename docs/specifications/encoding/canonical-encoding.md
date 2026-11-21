@@ -36,8 +36,11 @@ other modules) map to canonical messages is specified in
   requests and `MailboxData` have a `SIGNATURE_V2_SCHEMA` that contains their `@ExcludeForHash`
   fields. The other classes use their default schema for `SIGNATURE`, which contains data of
   higher-level modules with its exact bytes.
-- The production call sites of canonical encoding are signature V2 and the data hash of storage key V2
-  (see [`../network/storage-keys.md`](../network/storage-keys.md)). Storage key V1, the preimages of
+- The production call sites of canonical encoding are signature V2, the data hash of storage key V2
+  (see [`../network/storage-keys.md`](../network/storage-keys.md)), and the sender signature of a MuSig trade chat
+  line (see [`../chat/mu-sig-trade-chat-signature.md`](../chat/mu-sig-trade-chat-signature.md)). The last is a schema of
+  its own over selected fields with the `SIGNATURE` purpose; `MuSigOpenTradeMessage` does not implement `Canonical`.
+  Storage key V1, the preimages of
   signature V1, proof of work payloads, trade contract hashes, and the inventory order still use
   `serializeForHash()`. Switching such a call site is a protocol change; see
   [Changing an encoding](#changing-an-encoding).

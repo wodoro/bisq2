@@ -18,7 +18,9 @@
 package bisq.trade.mu_sig.events.warning_path;
 
 import bisq.trade.ServiceProvider;
+import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandler;
 import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
@@ -52,8 +54,16 @@ public final class MuSigWarningPathEventHandler extends MuSigTradeEventHandler<M
 
     @Override
     protected void commit() {
+        leaveTheCooperativePath(tradeService, trade, closed);
+    }
+
+    // Also the commit of the own Warning Tx step (PublishOwnWarningTxEventHandler). The outcome of a request of the own
+    // Warning Tx belongs to the cooperative path: once the trade left it, a publishing or uncertain request has no
+    // meaning (the step sets POSTED after this)
+    static void leaveTheCooperativePath(MuSigTradeService tradeService, MuSigTrade trade, boolean closed) {
         tradeService.stopCloseTradeTimeout(trade);
         trade.setCloseTradeDelayed(false);
+        trade.setOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.NONE);
         trade.findDaemonProblem()
                 .filter(problem -> closed || !STEPS_OF_THE_WARNING_STATES.contains(problem.getStep()))
                 .ifPresent(problem -> tradeService.cancelKeptStep(trade));

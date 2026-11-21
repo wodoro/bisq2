@@ -31,7 +31,11 @@ import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.user.banned.BannedUserService;
 import bisq.user.profile.UserProfile;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.security.KeyPair;
 import java.util.List;
@@ -167,6 +171,39 @@ class MuSigArbitratorRequestChecksTest {
         assertThat(MuSigArbitratorService.acceptArbitrationRequest(signedRequest(noPayout), banned, () -> {
             throw new AssertionError("role lookup");
         })).isEmpty();
+    }
+
+    // The requester chooses the trade ID, and its validation checks only the length. A line break in it must not
+    // start a forged line in the agent's log
+    @Test
+    void theTradeIdOfARefusedRequestIsSanitizedInTheLog() throws Exception {
+        String tradeId = "trade-arbitration-checks\nINFO MuSigArbitratorService accepted";
+        MuSigMediationResult noPayout = result(MediationPayoutDistributionType.NO_PAYOUT, Optional.empty(),
+                Optional.empty());
+        byte[] resultSignature = MuSigMediationResultService.signMediationResult(noPayout, mediatorKeyPair);
+        BannedUserService notBanned = mock(BannedUserService.class);
+        Supplier<Set<String>> authorized = () -> Set.of(mediator.getId());
+        Logger logger = (Logger) LoggerFactory.getLogger(MuSigArbitratorService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertThat(MuSigArbitratorService.acceptArbitrationRequest(new MuSigArbitrationRequest(tradeId, contract,
+                    noPayout, resultSignature, maker, maker, List.of(), arbitrator.getNetworkId()), notBanned,
+                    authorized)).as("other parties").isEmpty();
+            assertThat(MuSigArbitratorService.acceptArbitrationRequest(new MuSigArbitrationRequest(tradeId, contract,
+                    noPayout, resultSignature, maker, taker, List.of(), arbitrator.getNetworkId()), notBanned,
+                    authorized)).as("without signatures").isEmpty();
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        List<String> lines = appender.list.stream()
+                .map(ILoggingEvent::getFormattedMessage)
+                .filter(line -> line.contains("trade-arbitration-checks?INFO"))
+                .toList();
+        assertThat(lines).hasSize(2);
+        assertThat(appender.list).noneMatch(event -> event.getFormattedMessage().contains("\n"));
     }
 
     private MuSigArbitrationRequest signedRequest(MuSigMediationResult result) throws Exception {

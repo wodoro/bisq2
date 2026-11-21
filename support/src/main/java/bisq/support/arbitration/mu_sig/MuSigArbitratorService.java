@@ -50,6 +50,7 @@ import bisq.support.arbitration.ArbitrationResultReason;
 import bisq.support.dispute.mu_sig.MuSigContractSignatures;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsRequest;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsResponse;
+import bisq.support.dispute.mu_sig.MuSigDisputeChatMessages;
 import bisq.support.dispute.mu_sig.MuSigDisputePaymentDetailsVerifier;
 import bisq.support.dispute.mu_sig.MuSigDisputeRoleIdentityResolver;
 import bisq.support.mediation.mu_sig.MuSigMediationPayoutResolver;
@@ -184,7 +185,7 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
             Optional<MuSigArbitrationResult> existingResult = muSigArbitrationCase.getMuSigArbitrationResult();
             if (existingResult.filter(result -> !result.equals(muSigArbitrationResult)).isPresent()) {
                 log.warn("Ignoring changed MuSigArbitrationResult for trade {} because result cannot be changed once set.",
-                        muSigArbitrationCase.getMuSigArbitrationRequest().getTradeId());
+                        StringUtils.sanitizeForLog(muSigArbitrationCase.getMuSigArbitrationRequest().getTradeId()));
             }
 
             MuSigArbitrationResult resultToUse = existingResult.orElse(muSigArbitrationResult);
@@ -242,7 +243,7 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
         Optional<UserIdentity> myArbitratorUserIdentity = findMyArbitratorUserIdentity(muSigArbitrationRequest.getContract().getArbitrator());
         if (myArbitratorUserIdentity.isEmpty()) {
             log.warn("Cannot request payment details for trade {} because arbitrator identity was not found.",
-                    muSigArbitrationRequest.getTradeId());
+                    StringUtils.sanitizeForLog(muSigArbitrationRequest.getTradeId()));
             return false;
         }
 
@@ -287,12 +288,12 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
         UserProfile peer = message.getPeer();
         if (!hasMatchingContractParties(contract, requester, peer)) {
             log.warn("Ignoring MuSigArbitrationRequest for trade {} because requester {} and peer {} do not match contract parties.",
-                    message.getTradeId(), requester.getId(), peer.getId());
+                    StringUtils.sanitizeForLog(message.getTradeId()), requester.getId(), peer.getId());
             return Optional.empty();
         }
         if (!hasMatchingContractDisputeAgent(contract.getArbitrator(), message.getReceiver())) {
             log.warn("Ignoring MuSigArbitrationRequest for trade {} because arbitrator does not match contract arbitrator.",
-                    message.getTradeId());
+                    StringUtils.sanitizeForLog(message.getTradeId()));
             return Optional.empty();
         }
         if (!hasValidChatMessages(message, requester, peer)) {
@@ -319,7 +320,7 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
             return true;
         }
         log.warn("Ignoring MuSigArbitrationRequest for trade {} because the contract signatures of both traders are missing or invalid.",
-                request.getTradeId());
+                StringUtils.sanitizeForLog(request.getTradeId()));
         return false;
     }
 
@@ -332,18 +333,21 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
                 .allMatch(chatMessage -> {
                     if (!chatMessage.getTradeId().equals(tradeId)) {
                         log.warn("Ignoring MuSigArbitrationRequest for trade {} because embedded chat message {} has trade ID {}.",
-                                tradeId, chatMessage.getId(), chatMessage.getTradeId());
+                                StringUtils.sanitizeForLog(tradeId), StringUtils.sanitizeForLog(chatMessage.getId()),
+                                StringUtils.sanitizeForLog(chatMessage.getTradeId()));
                         return false;
                     }
                     if (!chatMessage.getChannelId().equals(channelId)) {
                         log.warn("Ignoring MuSigArbitrationRequest for trade {} because embedded chat message {} has channel ID {}.",
-                                tradeId, chatMessage.getId(), chatMessage.getChannelId());
+                                StringUtils.sanitizeForLog(tradeId), StringUtils.sanitizeForLog(chatMessage.getId()),
+                                StringUtils.sanitizeForLog(chatMessage.getChannelId()));
                         return false;
                     }
                     String senderUserProfileId = chatMessage.getSenderUserProfile().getId();
                     if (!senderUserProfileId.equals(requester.getId()) && !senderUserProfileId.equals(peer.getId())) {
                         log.warn("Ignoring MuSigArbitrationRequest for trade {} because embedded chat message {} has unexpected sender {}.",
-                                tradeId, chatMessage.getId(), senderUserProfileId);
+                                StringUtils.sanitizeForLog(tradeId), StringUtils.sanitizeForLog(chatMessage.getId()),
+                                StringUtils.sanitizeForLog(senderUserProfileId));
                         return false;
                     }
                     return true;
@@ -353,20 +357,22 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
     private void processArbitrationRequest(MuSigArbitrationRequest message, UserProfile requester) {
         String tradeId = message.getTradeId();
         if (findArbitrationCase(tradeId).isPresent()) {
-            log.info("Ignoring duplicate MuSigArbitrationRequest for already existing trade {}.", tradeId);
+            log.info("Ignoring duplicate MuSigArbitrationRequest for already existing trade {}.",
+                    StringUtils.sanitizeForLog(tradeId));
             return;
         }
         MuSigContract contract = message.getContract();
         Optional<UserIdentity> myArbitratorUserIdentity = findMyArbitratorUserIdentity(contract.getArbitrator());
         if (myArbitratorUserIdentity.isEmpty()) {
             log.warn("Ignoring MuSigArbitrationRequest for trade {} because no matching local arbitrator identity was found.",
-                    tradeId);
+                    StringUtils.sanitizeForLog(tradeId));
             return;
         }
 
         UserIdentity myUserIdentity = myArbitratorUserIdentity.orElseThrow();
         UserProfile peer = message.getPeer();
-        List<MuSigOpenTradeMessage> chatMessages = message.getChatMessages();
+        List<MuSigOpenTradeMessage> chatMessages = MuSigDisputeChatMessages.selectLinesOfTheTraders(
+                message.getChatMessages(), tradeId, contract);
         MuSigOpenTradeChannel channel = muSigOpenTradeChannelService.arbitratorFindOrCreatesChannel(
                 tradeId,
                 myUserIdentity,
@@ -381,7 +387,8 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
         MuSigArbitrationCase muSigArbitrationCase = new MuSigArbitrationCase(message);
         if (!muSigArbitrationCase.isMediationPayoutsValid()) {
             log.warn("The MuSigArbitrationRequest for trade {} carries a signed mediation result whose payouts the " +
-                    "mediator's close would refuse. We open the case with the flag for the arbitrator.", tradeId);
+                    "mediator's close would refuse. We open the case with the flag for the arbitrator.",
+                    StringUtils.sanitizeForLog(tradeId));
         }
         addNewArbitrationCase(muSigArbitrationCase);
 
@@ -403,7 +410,7 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
         muSigOpenTradeChannelService.addArbitrationOpenedMessage(channel, Res.encode("authorizedRole.arbitrator.message.toNonRequester"));
 
         log.info("Processed MuSigArbitrationRequest for trade {} from requester {} to arbitrator {}.",
-                tradeId,
+                StringUtils.sanitizeForLog(tradeId),
                 requester.getId(),
                 myUserIdentity.getId());
     }
@@ -423,18 +430,19 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
                     boolean isPeer = peer.getId().equals(senderNetworkId.getId());
                     if (!isRequester && !isPeer) {
                         log.warn("Ignoring MuSigDisputeCasePaymentDetailsResponse for trade {} with unknown senderNetworkId {}.",
-                                tradeId, senderNetworkId);
+                                StringUtils.sanitizeForLog(tradeId), senderNetworkId);
                         return Optional.empty();
                     }
                     if (bannedUserService.isUserProfileBanned(senderNetworkId)) {
                         log.warn("Ignoring MuSigDisputeCasePaymentDetailsResponse for trade {} from banned senderNetworkId {}.",
-                                tradeId, senderNetworkId);
+                                StringUtils.sanitizeForLog(tradeId), senderNetworkId);
                         return Optional.empty();
                     }
                     return Optional.of(arbitrationCase);
                 })
                 .orElseGet(() -> {
-                    log.warn("Ignoring MuSigDisputeCasePaymentDetailsResponse for unknown trade {}.", tradeId);
+                    log.warn("Ignoring MuSigDisputeCasePaymentDetailsResponse for unknown trade {}.",
+                            StringUtils.sanitizeForLog(tradeId));
                     return Optional.empty();
                 });
     }
@@ -457,7 +465,7 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
         if (!verification.issues().isEmpty()) {
             changed |= arbitrationCase.addIssues(verification.issues());
             log.warn("MuSigDisputeCasePaymentDetailsResponse for trade {} has verification issues: {}",
-                    tradeId, verification.issues());
+                    StringUtils.sanitizeForLog(tradeId), verification.issues());
         }
         if (changed) {
             persist();
@@ -517,13 +525,13 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
         MuSigMediationResult mediationResult = message.getMuSigMediationResult();
         if (!Arrays.equals(mediationResult.getContractHash(), ContractService.getContractHash(contract))) {
             log.warn("Ignoring MuSigArbitrationRequest for trade {} because MuSigMediationResult contract hash does not match request contract.",
-                    tradeId);
+                    StringUtils.sanitizeForLog(tradeId));
             return false;
         }
         Optional<UserProfile> mediator = contract.getMediator();
         if (mediator.isEmpty()) {
             log.warn("Ignoring MuSigArbitrationRequest for trade {} because request contract has no mediator.",
-                    tradeId);
+                    StringUtils.sanitizeForLog(tradeId));
             return false;
         }
         try {
@@ -533,12 +541,12 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
                     contract,
                     mediator.orElseThrow().getPublicKey())) {
                 log.warn("Ignoring MuSigArbitrationRequest for trade {} because MuSigMediationResult signature verification failed.",
-                        tradeId);
+                        StringUtils.sanitizeForLog(tradeId));
                 return false;
             }
         } catch (GeneralSecurityException | RuntimeException e) {
             log.warn("Ignoring MuSigArbitrationRequest for trade {} because MuSigMediationResult signature verification failed.",
-                    tradeId, e);
+                    StringUtils.sanitizeForLog(tradeId), e);
             return false;
         }
         return true;
@@ -638,6 +646,6 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
         muSigOpenTradeChannelService.findChannelByTradeId(tradeId)
                 .ifPresentOrElse(leavePrivateChatManager::leaveChannel,
                         () -> log.warn("Ignoring leaveChat for unknown channel on trade {}.",
-                                tradeId));
+                                StringUtils.sanitizeForLog(tradeId)));
     }
 }

@@ -37,7 +37,9 @@ public final class MuSigActivation {
      * Setting it also starts the dispute agent services outside dev mode. The code does not check these preconditions
      * of PM-01: the DepositTx confirmation from the chain (ADR-0005, criterion 2), the complete arbitrator checks
      * (criterion 3), musigd GetInfo in place of {@link MuSigDaemonInfo#untilReported} (criteria 4 and 8), and the daemon
-     * launcher with the committed marker (criterion 9).
+     * launcher with the committed marker (criterion 9). Nor does it check criterion 13: the own Warning Tx button
+     * (MuSigOwnWarningTxEligibility) is offered in every phase, and while the Redirect has no return path one confirmed
+     * click can lead to a Redirect of the whole escrow (activation.md criterion 13, a maintainer decision).
      */
     public static final Optional<Long> ACTIVATION_DATE = Optional.empty();
 

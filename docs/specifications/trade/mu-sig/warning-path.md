@@ -7,11 +7,10 @@ bisq-musig `concept/decisions`, and musigd 8996871 (`protocol/src/state.rs`, `rp
 A trader whose peer does not close the trade can post a Warning Tx (ADR-0001). The peer then answers it with the
 Redirect Tx, which sends the funds to the Burningman receivers of the Bisq DAO (rule 1), or with the Penalty Tx, if the poster gave away its key share
 before. An unanswered Warning Tx lets the poster take the escrow with the Claim Tx. musigd watches the chain and moves
-the trade through these states by itself. This specification defines how bisq2 follows it. bisq2 does not post a
-Warning Tx (`PublishWarningTx` has no caller). So `OWN_WARNING_TX_POSTED`, `OWN_CLAIM_CLOSED_TRADE` and
-`PEERS_REDIRECT_CLOSED_TRADE` are reached only when the trader's own musigd posted the Warning Tx for another
-client of it; bisq2 follows them so that such a trade shows its real state. The end to end test posts the Warning
-Tx with a direct call of `PublishWarningTx`.
+the trade through these states by itself. This specification defines how bisq2 follows it, and how the user posts
+the own Warning Tx through musigd (`PublishWarningTx`, rules 20 to 26). The end to end test runs both: the follow
+with a direct call of `PublishWarningTx` (stages 12 and 13), and the own Warning Tx through the step of rule 21
+(stage 14).
 
 ## States
 
@@ -164,6 +163,67 @@ Tx with a direct call of `PublishWarningTx`.
 19. The `DAEMON_STATUS` alert of the Warning path (`step-failures.md` rule 20) has its own text only while the trade
     has not followed the daemon (rule 9): the trade follows once it can, and the user must not send or confirm a
     payment meanwhile. A trade which followed raises the alert only for a degraded daemon, with the general text.
+
+## Own Warning Tx
+
+20. The user can post the own Warning Tx when the peer stops answering. It is offered only where musigd moves to the
+    trader's own Warning state (bisq-musig `protocol/src/state.rs`, `MuSigOwnWarningTxEligibility`): the buyer in
+    `DEPOSIT_TX_CONFIRMED`, `BUYER_INITIATED_PAYMENT` and `CUSTOM_PAYOUT_SIGNED`, the seller in `DEPOSIT_TX_CONFIRMED`,
+    `SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE` and `CUSTOM_PAYOUT_SIGNED`. A seller who confirmed the receipt
+    released its key share with message F and never posts it: the buyer would hold the full key of the escrow and take
+    it with the Penalty Tx (ADR-0002 D4). It is offered from the first tip at which musigd takes the Warning Tx,
+    h_D + W - 1 (`MuSigTimelocks.firstWarningTip`, from the chain snapshot of the DepositTx), and the screen shows that
+    block before (ADR-0006: escalation from the warning lock on). No second timer applies: the mainnet W of 1440
+    blocks (about 10 days) is longer than every trade period (at most 8 days, `TradeDuration`), so the lock always ends
+    after the trade period. It is not offered while the deposit snapshot is missing or conflicted, the network of
+    musigd is unknown, or musigd reports the trade on the Warning path, degraded or in an error state (musigd refuses
+    the step there).
+21. `MuSigTradeService.publishOwnWarningTx` is refused while trading is halted or a newer version is required: starting
+    an own Warning Tx is deferred then (ADR-0008 D6). Otherwise, in a task of the trade and under the monitor, it
+    applies the pending dispute and settlement messages, checks rule 20 again and fires `PublishOwnWarningTxEvent`. The
+    handler (`PublishOwnWarningTxEventHandler`) is a daemon step (`step-failures.md` rules 22 to 25): its check runs
+    under the monitor, `PublishWarningTx` without it. A successful answer must carry the own Warning Tx of the setup
+    (txid of `ContractualTxIds`); the trade then moves to `OWN_WARNING_TX_POSTED`, and the handler ends the close
+    timeout and its delay notice as rule 7 does. An answer with another tx, or one whose tx the client cannot read, is
+    a daemon fault after musigd committed its own Warning state: it is handled as an answer which may have applied
+    (rule 22), not as a local failure which would keep the step with an alert.
+22. The step is the user's decision, so it never runs again by itself. Every refusal of musigd (for example
+    `TX_NOT_YET_VALID`, `INPUTS_SPENT`, `INSUFFICIENT_FUNDS`, `FEES_TOO_HIGH`, `CHAIN_BACKEND_UNAVAILABLE`,
+    `TRADE_DEGRADED`) is a refusal of the step: the trade keeps its state, keeps no step and raises no alert, and the
+    screen shows the reason (`MuSigOwnWarningTxOutcome`, not persisted). An answer which may have applied
+    (`BROADCAST_FAILED`, a lost answer such as a deadline without an `ErrorDetail`, or the answer with another tx of
+    rule 21) is not retried either: musigd may then have committed its own Warning state and
+    keeps the tx queued, so the trade service reads the daemon status and the trade follows it by rule 4. The screen
+    says that the Warning Tx may have been sent.
+23. A trade in `OWN_WARNING_TX_POSTED` whose Warning Tx is in no block submits it again at each resume and retry
+    (`MuSigProtocol.continueTrade`), also while trading is restricted, as it is chain work for a decision already made.
+    musigd answers from its queued entry and submits it again; this covers a daemon which stopped between the commit
+    of its own Warning state and its queue. Following the daemon into the state (rule 4) calls no daemon.
+24. The event has a transition from every open state past the commit point: to `OWN_WARNING_TX_POSTED` from the states
+    of rule 20, a stay in `OWN_WARNING_TX_POSTED` (rule 23), and a stay whose check refuses it in every other state, so
+    that it never waits in the event queue. When the trade follows the daemon into `OWN_WARNING_TX_POSTED` while the
+    step is in flight, the step's result is discarded and the event runs again as the resubmission of rule 23. The
+    trade service never fires the event before the commit point.
+25. The confirmation popup says what follows before the user decides: the trade leaves its normal close; the escrow
+    moves to the Warning Tx output, and the peer can answer with the Redirect Tx, which sends the escrow to the
+    redirection receivers of the Bisq DAO and leaves the case for Bisq support (no arbitration path exists in this
+    build, rule 18); if the peer does not answer within C blocks, musigd claims the escrow for the trader's wallet with
+    the Claim Tx. It names the costs: the mining fees of the Warning Tx and of the Claim Tx, paid from the escrow, and a
+    fee bump of the Warning Tx from the trader's wallet when musigd needs one, and it asks to request mediation first.
+    The worst case, a Redirect without a return path in this build, comes first, before the list. The time of the
+    Claim lock is an estimate (block times vary). In mediation, or after the trader signed the payout of the
+    mediator (`CUSTOM_PAYOUT_SIGNED`), the popup adds that the Warning Tx spends the same escrow as that payout, so
+    the payout cannot complete once the Warning Tx is confirmed (`MuSigTradeStateController.hasMediationPayout`). The
+    action button names the step ("Publish Warning transaction").
+26. The open trade screen shows the own Warning Tx in its own box in the states of rule 20 (`MuSigTradeStateController
+    .ownWarningTxBox`), not as an alert. The box gives the first block while the warning lock runs, a short text once
+    it ended, and in this run the outcome of a request (publishing, refused with the reason of musigd, or maybe
+    posted). Its button opens the popup of rule 25 and is enabled only when rule 20 holds and no request is running;
+    after a request which may have applied it is enabled again, as a repeat is answered from musigd's queued entry.
+    A refusal keeps the chain tip of the trade's snapshot (`MuSigOwnWarningTxOutcome.refusedAtTip`). Once a later
+    block arrived, the box no longer shows a refusal which only a block could lift (musigd's `TX_NOT_YET_VALID`, or the
+    refusal of the trade's own check of rule 20), and shows the text of rule 20 again. The other refusals need an
+    action of the trader (for example add funds) or tell that the path is closed, so they stay until the next request.
 
 ## Residual risks
 

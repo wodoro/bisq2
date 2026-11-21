@@ -58,6 +58,7 @@ import bisq.trade.TradeService;
 import bisq.user.UserService;
 import bisq.wallet.MockWalletService;
 import bisq.wallet.WalletService;
+import bisq.wallet.vo.BalanceBreakdown;
 import com.google.common.annotations.VisibleForTesting;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -119,7 +120,7 @@ public class DesktopApplicationService extends JavaSeApplicationService {
     private final MuSigService muSigService;
     private final BurningmanService burningmanService;
     @Nullable
-    private Pin walletPollingPin, walletStatePin, walletSyncedPin;
+    private Pin walletPollingPin, walletStatePin, walletSyncedPin, spendableBalancePin;
     public DesktopApplicationService(String[] args, ShutDownHandler shutDownHandler) {
         super("desktop", args);
 
@@ -313,6 +314,7 @@ public class DesktopApplicationService extends JavaSeApplicationService {
                                     }
                                 });
                                 walletSyncedPin = passWalletSyncReport(walletService, muSigService);
+                                spendableBalancePin = passSpendableBalance(walletService, muSigService);
                                 return initialized;
                             });
                         })
@@ -410,6 +412,10 @@ public class DesktopApplicationService extends JavaSeApplicationService {
                         walletSyncedPin.unbind();
                         walletSyncedPin = null;
                     }
+                    if (spendableBalancePin != null) {
+                        spendableBalancePin.unbind();
+                        spendableBalancePin = null;
+                    }
                     return walletService.map(service -> service.shutdown().exceptionally(this::logError))
                             .orElse(CompletableFuture.completedFuture(true));
                 })
@@ -473,6 +479,13 @@ public class DesktopApplicationService extends JavaSeApplicationService {
                         walletService.getState().get() == WalletService.State.OPEN));
         muSigService.setNewDaemonInstanceHandler(walletService::onDaemonInstanceChanged);
         return walletSyncedPin;
+    }
+
+    // BT-55: the maker checks its funds against the spendable balance when it admits a take offer request
+    @VisibleForTesting
+    static Pin passSpendableBalance(WalletService walletService, MuSigService muSigService) {
+        return walletService.getBalanceBreakdown().addObserver(balance ->
+                muSigService.onSpendableBalanceChanged(Optional.ofNullable(balance).map(BalanceBreakdown::getSpendable)));
     }
 
     @VisibleForTesting

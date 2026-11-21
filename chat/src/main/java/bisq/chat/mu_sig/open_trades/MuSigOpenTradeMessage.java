@@ -23,22 +23,34 @@ import bisq.chat.Citation;
 import bisq.chat.priv.PrivateChatMessage;
 import bisq.chat.reactions.ChatMessageReaction;
 import bisq.chat.reactions.MuSigOpenTradeMessageReaction;
+import bisq.common.data.ByteArray;
+import bisq.common.encoding.canonical.CanonicalEncoder;
+import bisq.common.encoding.canonical.CanonicalSchema;
+import bisq.common.encoding.canonical.EncodingPurpose;
 import bisq.common.proto.ProtobufUtils;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.util.StringUtils;
+import bisq.common.validation.NetworkDataValidation;
 import bisq.network.identity.NetworkId;
 import bisq.network.p2p.services.data.storage.MetaData;
 import bisq.network.p2p.services.data.storage.StoragePriority;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.security.SignatureUtil;
 import bisq.user.profile.UserProfile;
-import lombok.EqualsAndHashCode;
+import com.google.common.annotations.VisibleForTesting;
+import com.google.protobuf.ByteString;
 import lombok.Getter;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.annotation.Nullable;
+import java.security.GeneralSecurityException;
+import java.security.KeyPair;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -49,7 +61,6 @@ import static bisq.network.p2p.services.data.storage.MetaData.TTL_10_DAYS;
 @Slf4j
 @Getter
 @ToString(callSuper = true)
-@EqualsAndHashCode(callSuper = true)
 public final class MuSigOpenTradeMessage extends PrivateChatMessage<MuSigOpenTradeMessageReaction> {
     public static final String ACK_REQUESTING_MESSAGE_ID_SEPARATOR = "_";
     private static final Set<ChatMessageType> SUPPORTED_CHAT_MESSAGE_TYPES = EnumSet.of(ChatMessageType.TEXT,
@@ -63,6 +74,11 @@ public final class MuSigOpenTradeMessage extends PrivateChatMessage<MuSigOpenTra
     private final Optional<UserProfile> mediator;
     private final Optional<UserProfile> arbitrator;
     private final Optional<MuSigOffer> muSigOffer;
+    // The signature of the sender's identity key over SENDER_SIGNATURE_SCHEMA, so that a dispute agent can tell the
+    // lines of a trader from lines added in its name (docs/specifications/chat/mu-sig-trade-chat-signature.md). Absent in
+    // messages of earlier versions and in the local messages which a node adds in the name of a dispute agent.
+    @ToString.Exclude
+    private final Optional<ByteArray> senderSignature;
 
     public MuSigOpenTradeMessage(String tradeId,
                                  String messageId,
@@ -113,14 +129,52 @@ public final class MuSigOpenTradeMessage extends PrivateChatMessage<MuSigOpenTra
                                  ChatMessageType chatMessageType,
                                  Optional<MuSigOffer> muSigOffer,
                                  Set<MuSigOpenTradeMessageReaction> chatMessageReactions) {
+        this(tradeId,
+                messageId,
+                chatChannelDomain,
+                channelId,
+                senderUserProfile,
+                receiverUserProfileId,
+                receiverNetworkId,
+                text,
+                citation,
+                date,
+                wasEdited,
+                mediator,
+                arbitrator,
+                chatMessageType,
+                muSigOffer,
+                chatMessageReactions,
+                Optional.empty());
+    }
+
+    public MuSigOpenTradeMessage(String tradeId,
+                                 String messageId,
+                                 ChatChannelDomain chatChannelDomain,
+                                 String channelId,
+                                 UserProfile senderUserProfile,
+                                 String receiverUserProfileId,
+                                 NetworkId receiverNetworkId,
+                                 @Nullable String text,
+                                 Optional<Citation> citation,
+                                 long date,
+                                 boolean wasEdited,
+                                 Optional<UserProfile> mediator,
+                                 Optional<UserProfile> arbitrator,
+                                 ChatMessageType chatMessageType,
+                                 Optional<MuSigOffer> muSigOffer,
+                                 Set<MuSigOpenTradeMessageReaction> chatMessageReactions,
+                                 Optional<ByteArray> senderSignature) {
         super(messageId, chatChannelDomain, channelId, senderUserProfile, receiverUserProfileId,
                 receiverNetworkId, text, citation, date, wasEdited, chatMessageType, chatMessageReactions);
         this.tradeId = tradeId;
         this.mediator = mediator;
         this.arbitrator = arbitrator;
         this.muSigOffer = muSigOffer;
+        this.senderSignature = senderSignature;
 
         verify();
+        senderSignature.ifPresent(signature -> NetworkDataValidation.validateECSignature(signature.getBytes()));
     }
 
     private MuSigOpenTradeMessage(String tradeId,
@@ -148,6 +202,7 @@ public final class MuSigOpenTradeMessage extends PrivateChatMessage<MuSigOpenTra
         this.mediator = mediator;
         this.arbitrator = arbitrator;
         this.muSigOffer = Optional.of(muSigOffer);
+        this.senderSignature = Optional.empty();
 
         verify();
     }
@@ -174,6 +229,7 @@ public final class MuSigOpenTradeMessage extends PrivateChatMessage<MuSigOpenTra
         mediator.ifPresent(mediator -> builder.setMediator(mediator.toProto(serializeForHash)));
         arbitrator.ifPresent(arbitrator -> builder.setArbitrator(arbitrator.toProto(serializeForHash)));
         muSigOffer.ifPresent(offer -> builder.setMuSigOffer(offer.toProto(serializeForHash)));
+        senderSignature.ifPresent(signature -> builder.setSenderSignature(ByteString.copyFrom(signature.getBytes())));
         return builder;
     }
 
@@ -192,6 +248,9 @@ public final class MuSigOpenTradeMessage extends PrivateChatMessage<MuSigOpenTra
                     Optional.empty();
             Optional<MuSigOffer> muSigOffer = protoMessage.hasMuSigOffer() ?
                     Optional.of(MuSigOffer.fromProto(protoMessage.getMuSigOffer())) :
+                    Optional.empty();
+            Optional<ByteArray> senderSignature = protoMessage.hasSenderSignature() ?
+                    Optional.of(new ByteArray(protoMessage.getSenderSignature().toByteArray())) :
                     Optional.empty();
             return new MuSigOpenTradeMessage(
                     protoMessage.getTradeId(),
@@ -212,11 +271,139 @@ public final class MuSigOpenTradeMessage extends PrivateChatMessage<MuSigOpenTra
                     // An invalid reaction must not remove its message
                     ProtobufUtils.fromProtoStreamSkippingInvalid(protoMessage.getChatMessageReactionsList(),
                                     MuSigOpenTradeMessageReaction::fromProto)
-                            .collect(Collectors.toSet())
+                            .collect(Collectors.toSet()),
+                    senderSignature
             );
         } catch (RuntimeException e) {
             throw new UnresolvableProtobufException(e);
         }
+    }
+
+    /* --------------------------------------------------------------------- */
+    // Sender signature
+    /* --------------------------------------------------------------------- */
+
+    private static final CanonicalSchema<Citation> CITATION_SCHEMA = CanonicalSchema.<Citation>newBuilder()
+            .string(1, Citation::getAuthorUserProfileId)
+            .string(2, Citation::getText)
+            .string(3, citation -> citation.getChatMessageId().orElse(null))
+            .build();
+
+    // The preimage of the sender signature. It is a new message, not the protobuf message: a domain separation tag, then
+    // the fields which the sender sets and on which a reader of the line relies. Left out, for the reasons in
+    // docs/specifications/chat/mu-sig-trade-chat-signature.md: receiverNetworkId (routing; receiverUserProfileId names
+    // the receiver), the sender profile except its ID (the ID is the hash of the key which verifies the signature),
+    // mediator, arbitrator and muSigOffer (channel setup of the receiver, which no dispute agent reads), the reactions
+    // (added by their own authors later) and the signature itself.
+    @VisibleForTesting
+    static final CanonicalSchema<MuSigOpenTradeMessage> SENDER_SIGNATURE_SCHEMA =
+            CanonicalSchema.<MuSigOpenTradeMessage>newBuilder()
+                    .string(1, ignore -> "bisq.MuSigOpenTradeMessage.senderSignatureV1")
+                    .string(2, MuSigOpenTradeMessage::getTradeId)
+                    .string(3, MuSigOpenTradeMessage::getId)
+                    .string(4, message -> message.getChatChannelDomain().name())
+                    .string(5, MuSigOpenTradeMessage::getChannelId)
+                    .string(6, message -> message.getSenderUserProfile().getId())
+                    .string(7, MuSigOpenTradeMessage::getReceiverUserProfileId)
+                    .string(8, message -> message.getText().orElse(null))
+                    .compose(9, message -> message.getCitation().orElse(null), CITATION_SCHEMA)
+                    .sint64(10, MuSigOpenTradeMessage::getDate)
+                    .bool(11, MuSigOpenTradeMessage::isWasEdited)
+                    .string(12, message -> message.getChatMessageType().name())
+                    .build();
+
+    public byte[] getSenderSignaturePreimage() {
+        return CanonicalEncoder.DEFAULT.encode(this, SENDER_SIGNATURE_SCHEMA, EncodingPurpose.SIGNATURE);
+    }
+
+    /**
+     * A copy of this message, signed with the identity key of its sender.
+     */
+    public MuSigOpenTradeMessage withSenderSignature(KeyPair senderKeyPair) throws GeneralSecurityException {
+        if (!Arrays.equals(senderKeyPair.getPublic().getEncoded(), senderUserProfile.getPublicKey().getEncoded())) {
+            throw new IllegalArgumentException("The key pair is not the key of the sender of message " + id);
+        }
+        byte[] signature = SignatureUtil.sign(getSenderSignaturePreimage(), senderKeyPair.getPrivate());
+        return new MuSigOpenTradeMessage(tradeId,
+                id,
+                chatChannelDomain,
+                channelId,
+                senderUserProfile,
+                receiverUserProfileId,
+                receiverNetworkId,
+                text.orElse(null),
+                citation,
+                date,
+                wasEdited,
+                mediator,
+                arbitrator,
+                chatMessageType,
+                muSigOffer,
+                new HashSet<>(chatMessageReactions),
+                Optional.of(new ByteArray(signature)));
+    }
+
+    /**
+     * Whether the sender of the message signed it: the signature is in the low-S form and verifies under the key of
+     * the sender profile, whose ID is the hash of that key. So a line in the name of a trader verifies only if that
+     * trader wrote it.
+     */
+    public boolean hasValidSenderSignature() {
+        if (senderSignature.isEmpty()) {
+            return false;
+        }
+        try {
+            return SignatureUtil.verifyLowS(getSenderSignaturePreimage(),
+                    senderSignature.get().getBytes(),
+                    senderUserProfile.getPublicKey());
+        } catch (GeneralSecurityException | RuntimeException e) {
+            log.warn("The sender signature of message {} could not be verified", StringUtils.sanitizeForLog(id), e);
+            return false;
+        }
+    }
+
+    /* --------------------------------------------------------------------- */
+    // Identity
+    /* --------------------------------------------------------------------- */
+
+    // The identity of a line is its signed content without the receiver (rule 7 of
+    // docs/specifications/chat/mu-sig-trade-chat-signature.md): the fields of SENDER_SIGNATURE_SCHEMA except
+    // receiverUserProfileId, and the sender by its profile ID only. So the copies of one line for each receiver of an
+    // agent channel are one line, and so are the copies which a requester changes in fields which the signature does
+    // not cover (the sender profile except its ID, mediator, arbitrator, muSigOffer, the receiver network ID, the
+    // reactions and the signature itself). An absent text or cited message ID equals an empty one, as in the preimage.
+    // A line with an invalid signature never reaches a channel (rule 6), so the copy which a channel keeps verifies.
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (!(o instanceof MuSigOpenTradeMessage other)) {
+            return false;
+        }
+        return date == other.date
+                && wasEdited == other.wasEdited
+                && tradeId.equals(other.tradeId)
+                && id.equals(other.id)
+                && chatChannelDomain == other.chatChannelDomain
+                && channelId.equals(other.channelId)
+                && authorUserProfileId.equals(other.authorUserProfileId)
+                && text.orElse("").equals(other.text.orElse(""))
+                && citationIdentity().equals(other.citationIdentity())
+                && chatMessageType == other.chatMessageType;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(tradeId, id, chatChannelDomain, channelId, authorUserProfileId, text.orElse(""),
+                citationIdentity(), date, wasEdited, chatMessageType);
+    }
+
+    // Citation.equals leaves out the cited message ID, which the signature covers
+    private Optional<List<String>> citationIdentity() {
+        return citation.map(value -> List.of(value.getAuthorUserProfileId(),
+                value.getText(),
+                value.getChatMessageId().orElse("")));
     }
 
     @Override

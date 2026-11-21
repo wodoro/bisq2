@@ -220,15 +220,40 @@ Release criteria to enter BETA (ADR-0008 D5). All must hold:
    sad paths (Warning, Redirect, Claim, Penalty, SwapTx, custom payout, and a halt during each) is on record.
 6. The maintainers have ratified ADR-0008, decided its Open points 5 and 11, and set the activation date.
 7. The BETA build's `MuSigProtocol.VERSION` differs from every version shipped in a dev mode release.
-8. The daemon allows mainnet trades last, in the daemon release that meets criteria 1 to 7 and 9 to 11.
+8. The daemon allows mainnet trades last, in the daemon release that meets criteria 1 to 7 and 9 to 13.
 9. Open trades survive a restart: the daemon launcher of ADR-0009 D7 and the committed marker of ADR-0004 D3 are
    implemented, so a restart does not end the wind-down (see "Known limitations").
 10. The MuSig dispute agent views mark every embedded chat message of a request as not verified, or the chat signs its
-    messages, so that an agent can tell the lines of a trader from lines added in the trader's name
-    (`mu-sig-dispute-agents.md`, Known limitations).
+    messages, so that an agent can tell the lines of a trader from lines added in the trader's name. The chat signs its
+    lines and the agents take only signed lines of the traders (`docs/specifications/chat/mu-sig-trade-chat-signature.md`,
+    rule 12 of `mu-sig-dispute-agents.md`; Proposed, needs maintainer ratification). The criterion is met once the
+    maintainers ratify that design. A signed line is an authentic line of its author, not proof that the peer received
+    it, of its time, or of a complete chat (`mu-sig-trade-chat-signature.md`, "What the signature proves").
 11. No open MuSig trade lacks one of its two contract signatures when MuSig leaves developer mode. A trade which lost them
     on an earlier developer mode build can request neither mediation nor arbitration, and its trader is not told
     (`mu-sig-dispute-agents.md`, Known limitations).
+12. No taker can hold coins of the maker's wallet without an end (BT-56). Until then a taker which sends message A
+    and then nothing keeps the maker's coins reserved until the daemon restarts, and a taker which sends message A
+    and then a failure report can take the offer again at once and reserve more coins in each cycle
+    (`mu-sig-pending-setups.md`, limitations). The two cases need different parts:
+    - The report-and-retake cycle: musigd has a call which aborts a setup and releases its coins at once (bisq-musig
+      RP-04), and bisq2 makes that call when a setup ends before the commit point, for example on the taker's
+      report. The abort at `SETUP_TTL` alone (ADR-0004 D5) does not bound the cycle: each reported setup would keep
+      its coins for 24 h, and a cycle takes seconds.
+    - The silent taker: the maker's setup which waits for message C ends (BT-04 action 1), and its coins are
+      released by that call, or musigd aborts the setup at `SETUP_TTL` (ADR-0004 D5).
+
+    At bisq-musig 14f58e0 neither exists: no RPC ends a setup or unlocks a coin (`TODO(RP-04)` in
+    `protocol/src/psbt.rs`), and no daemon side `SETUP_TTL` abort is built. The bisq2 call and BT-04 action 1 are not
+    built either.
+13. A trader who posts the own Warning Tx (`warning-path.md` rules 20 to 26) is not left with a Redirect without a
+    return path: either the arbitration path which returns the Redirect funds to the traders is built, or the
+    maintainers decide to keep the own Warning Tx button out of BETA. In this build the popup says that the return is
+    not available, and one confirmed click can lead to a Redirect of the whole escrow to the Burningman receivers.
+    No code checks this criterion: the button is offered in every phase, and the switch which ends developer mode
+    only is `MuSigActivation.ACTIVATION_DATE`, whose javadoc names the criterion. Hiding the button would remove the
+    trader's only exit when the peer stops answering, so whether to accept that freeze instead of the loss path is the
+    maintainers' decision.
 
 Criteria to move from BETA to GA: at least 8 weeks of BETA without unexplained loss or freeze of funds; every closure
 path observed on mainnet or in a mainnet-parameter signet run; seller-side enforcement of the buyer limit and the trade

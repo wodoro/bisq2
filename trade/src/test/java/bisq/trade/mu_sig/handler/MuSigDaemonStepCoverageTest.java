@@ -71,7 +71,8 @@ class MuSigDaemonStepCoverageTest {
                 "BaseSetupTradeMessage_C_Handler",
                 "PublishDepositTxEventHandler",
                 "MediationResultAcceptedEventHandler",
-                "CustomPayoutFinalizationEventHandler");
+                "CustomPayoutFinalizationEventHandler",
+                "PublishOwnWarningTxEventHandler");
         assertThat(underMonitor).as("handlers which call musigd under the monitor of the trade").isEmpty();
     }
 

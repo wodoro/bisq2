@@ -51,7 +51,7 @@ public enum MuSigTradeAlert {
     // A kept step waits for a fresh fee estimate of the daemon (ADR-0003 D1), for example to start a trade
     FEE_ESTIMATE_STALE,
     // A kept step waits for lower fees: the fee it needs would pass the spend cap (ADR-0003 D4). Only PublishWarningTx
-    // answers it, and no bisq2 step calls that yet (the Warning Tx step of WP-15), so it cannot occur today
+    // answers it, and its step keeps no daemon problem (the user sees the refusal instead), so it cannot occur today
     FEES_TOO_HIGH,
     // A kept step has been failing for some time, while it is retried or reconciled
     STEP_DELAYED;

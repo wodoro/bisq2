@@ -17,15 +17,20 @@
 
 package bisq.chat.mu_sig.open_trades;
 
+import bisq.chat.ChatChannelDomain;
 import bisq.chat.ChatMessage;
 import bisq.chat.ChatMessageType;
 import bisq.chat.priv.PendingTradeChatMessages;
+import bisq.common.data.ByteArray;
 import bisq.network.NetworkService;
 import bisq.network.identity.NetworkId;
+import bisq.offer.mu_sig.MuSigOffer;
 import bisq.persistence.DbSubDirectory;
 import bisq.persistence.PersistableStore;
 import bisq.persistence.Persistence;
 import bisq.persistence.PersistenceService;
+import bisq.security.SignatureUtil;
+import bisq.security.keys.KeyGeneration;
 import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
 import bisq.user.contact_list.ContactListService;
@@ -38,10 +43,15 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
+import java.security.GeneralSecurityException;
+import java.security.KeyPair;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -67,6 +77,7 @@ class MuSigOpenTradeChannelServiceTest {
     private static final String THIRD_USER_PROFILE_ID = "3333333333333333333333333333333333333333";
     private static final String OTHER_OWN_PROFILE_ID = "4444444444444444444444444444444444444444";
     private static final String TRADE_ID = "tradeId";
+    private static final Map<String, KeyPair> KEY_PAIRS = new ConcurrentHashMap<>();
 
     private MuSigOpenTradeChannelService service;
     private UserIdentity makerIdentity;
@@ -154,6 +165,135 @@ class MuSigOpenTradeChannelServiceTest {
         assertSame(firstChannel, spiedService.findChannelByTradeId(TRADE_ID).orElseThrow());
     }
 
+    // SR-32: a line which the user writes carries the signature of its identity key, so that a dispute agent can check it
+    @Test
+    void aLineOfTheUserIsSignedWithItsIdentityKey() {
+        UserIdentity me = MuSigOpenTradeMessageSenderSignatureTest.createUserIdentity("maker",
+                KeyGeneration.generateDefaultEcKeyPair());
+        UserIdentity peer = MuSigOpenTradeMessageSenderSignatureTest.createUserIdentity("taker",
+                KeyGeneration.generateDefaultEcKeyPair());
+        MuSigOpenTradeChannel channel = MuSigOpenTradeChannel.create(TRADE_ID, me,
+                Set.of(me.getUserProfile(), peer.getUserProfile()), Optional.empty(), Optional.empty(),
+                MuSigDisputeAgentType.NONE);
+
+        MuSigOpenTradeMessage message = service.createAndGetNewPrivateChatMessage("message-1", channel,
+                me.getUserProfile(), peer.getUserProfile(), "I paid", Optional.empty(), System.currentTimeMillis(), false,
+                ChatMessageType.TEXT);
+
+        assertTrue(message.getSenderSignature().isPresent());
+        assertTrue(message.hasValidSenderSignature());
+    }
+
+    // SR-32: in a channel with a dispute agent a line goes to each receiver as its own message with the same ID, signed
+    // for that receiver. The copies stay one line in the sender's channel, as in the agent's channel which gets the
+    // copy of the peer later. A line with the same ID but another text stays a line of its own, so a sender who says
+    // one thing to the peer and another to the agent is seen
+    @Test
+    void theCopiesOfALineForEachReceiverOfAnAgentChannelAreOneLine() {
+        UserIdentity me = MuSigOpenTradeMessageSenderSignatureTest.createUserIdentity("maker",
+                KeyGeneration.generateDefaultEcKeyPair());
+        UserProfile peer = MuSigOpenTradeMessageSenderSignatureTest.createUserIdentity("taker",
+                KeyGeneration.generateDefaultEcKeyPair()).getUserProfile();
+        UserProfile mediator = MuSigOpenTradeMessageSenderSignatureTest.createUserIdentity("mediator",
+                KeyGeneration.generateDefaultEcKeyPair()).getUserProfile();
+        MuSigOpenTradeChannel channel = MuSigOpenTradeChannel.create(TRADE_ID, me,
+                Set.of(me.getUserProfile(), peer), Optional.of(mediator), Optional.empty(),
+                MuSigDisputeAgentType.MEDIATOR);
+        long date = System.currentTimeMillis();
+        // The channel of a mediation holds earlier lines, so no copy carries the agents of a first message
+        service.addMessage(service.createAndGetNewPrivateChatMessage("earlier", channel, me.getUserProfile(), peer,
+                "earlier line", Optional.empty(), date - 1, false, ChatMessageType.TEXT), channel);
+
+        MuSigOpenTradeMessage toPeer = service.createAndGetNewPrivateChatMessage("line", channel, me.getUserProfile(),
+                peer, "I paid", Optional.empty(), date, false, ChatMessageType.TEXT);
+        service.addMessage(toPeer, channel);
+        MuSigOpenTradeMessage toMediator = service.createAndGetNewPrivateChatMessage("line", channel,
+                me.getUserProfile(), mediator, "I paid", Optional.empty(), date, false, ChatMessageType.TEXT);
+        service.addMessage(toMediator, channel);
+
+        assertTrue(toPeer.hasValidSenderSignature());
+        assertTrue(toMediator.hasValidSenderSignature());
+        assertFalse(toPeer.getSenderSignature().equals(toMediator.getSenderSignature()));
+        assertEquals(toPeer, toMediator);
+        assertEquals(2, channel.getChatMessages().size());
+
+        MuSigOpenTradeMessage otherText = service.createAndGetNewPrivateChatMessage("line", channel,
+                me.getUserProfile(), mediator, "I did not pay", Optional.empty(), date, false, ChatMessageType.TEXT);
+        assertFalse(toPeer.equals(otherText));
+        service.addMessage(otherText, channel);
+        assertEquals(3, channel.getChatMessages().size());
+    }
+
+    // SR-32, rule 7 of docs/specifications/chat/mu-sig-trade-chat-signature.md: the identity of a line is its signed
+    // content. A requester can embed a genuine line of its peer several times, each copy changed only in fields which
+    // the signature does not cover; every copy verifies, and the agent's channel keeps one line. The copies which the
+    // peer signed for the agent and for the requester are one line too. Another text stays a line of its own
+    @Test
+    void copiesOfASignedLineWhichDifferOnlyInUnsignedFieldsAreOneLineInTheAgentsChannel()
+            throws GeneralSecurityException {
+        KeyPair peerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
+        UserProfile peer = MuSigOpenTradeMessageSenderSignatureTest.createUserIdentity("taker", peerKeyPair)
+                .getUserProfile();
+        UserProfile requester = MuSigOpenTradeMessageSenderSignatureTest.createUserIdentity("maker",
+                KeyGeneration.generateDefaultEcKeyPair()).getUserProfile();
+        UserIdentity mediator = MuSigOpenTradeMessageSenderSignatureTest.createUserIdentity("mediator",
+                KeyGeneration.generateDefaultEcKeyPair());
+        MuSigOpenTradeChannel agentChannel = service.mediatorFindOrCreatesChannel(TRADE_ID, mediator, requester,
+                peer);
+        long date = System.currentTimeMillis();
+        MuSigOpenTradeMessage forTheAgent = lineOf(peer, mediator.getUserProfile(), "I have not paid yet", date,
+                Optional.empty(), Optional.empty(), Optional.empty()).withSenderSignature(peerKeyPair);
+        MuSigOpenTradeMessage forTheRequester = lineOf(peer, requester, "I have not paid yet", date,
+                Optional.empty(), Optional.empty(), Optional.empty()).withSenderSignature(peerKeyPair);
+        UserProfile peerWithOtherProfileFields = new UserProfile(0, "not the taker", peer.getProofOfWork(), 0,
+                peer.getNetworkId(), "other terms", "other statement", "");
+        List<MuSigOpenTradeMessage> copies = List.of(forTheAgent,
+                forTheRequester,
+                withTheSignatureOf(forTheAgent, peer, Optional.of(requester), Optional.empty(), Optional.empty()),
+                withTheSignatureOf(forTheAgent, peer, Optional.empty(), Optional.of(requester), Optional.empty()),
+                withTheSignatureOf(forTheAgent, peer, Optional.empty(), Optional.empty(),
+                        Optional.of(mock(MuSigOffer.class))),
+                withTheSignatureOf(forTheAgent, peerWithOtherProfileFields, Optional.empty(), Optional.empty(),
+                        Optional.empty()));
+
+        copies.forEach(copy -> service.addMessage(copy, agentChannel));
+
+        assertTrue(copies.stream().allMatch(MuSigOpenTradeMessage::hasValidSenderSignature));
+        assertEquals(1, agentChannel.getChatMessages().size());
+        assertEquals(peer.getId(), agentChannel.getChatMessages().iterator().next().getSenderUserProfile().getId());
+
+        MuSigOpenTradeMessage otherText = lineOf(peer, mediator.getUserProfile(), "I paid", date,
+                Optional.empty(), Optional.empty(), Optional.empty()).withSenderSignature(peerKeyPair);
+        service.addMessage(otherText, agentChannel);
+        assertEquals(2, agentChannel.getChatMessages().size());
+    }
+
+    // The peer's line "line" in the channel of TRADE_ID
+    private static MuSigOpenTradeMessage lineOf(UserProfile sender,
+                                                UserProfile receiver,
+                                                String text,
+                                                long date,
+                                                Optional<UserProfile> mediator,
+                                                Optional<UserProfile> arbitrator,
+                                                Optional<MuSigOffer> muSigOffer) {
+        return new MuSigOpenTradeMessage(TRADE_ID, "line", MuSigOpenTradeChannel.createId(TRADE_ID), sender,
+                receiver.getId(), receiver.getNetworkId(), text, Optional.empty(), date, false, mediator, arbitrator,
+                ChatMessageType.TEXT, muSigOffer, new HashSet<>());
+    }
+
+    // A copy of the signed line with other values in the fields which the signature does not cover, as a requester
+    // can make it without the key of the sender
+    private static MuSigOpenTradeMessage withTheSignatureOf(MuSigOpenTradeMessage signed,
+                                                            UserProfile sender,
+                                                            Optional<UserProfile> mediator,
+                                                            Optional<UserProfile> arbitrator,
+                                                            Optional<MuSigOffer> muSigOffer) {
+        return new MuSigOpenTradeMessage(signed.getTradeId(), signed.getId(), signed.getChatChannelDomain(),
+                signed.getChannelId(), sender, signed.getReceiverUserProfileId(), signed.getReceiverNetworkId(),
+                signed.getText().orElse(null), signed.getCitation(), signed.getDate(), signed.isWasEdited(), mediator,
+                arbitrator, signed.getChatMessageType(), muSigOffer, new HashSet<>(), signed.getSenderSignature());
+    }
+
     @Test
     void messageOfAUserWhoIsNotAPeerIsNotAdded() {
         MuSigOpenTradeChannel channel = createChannel();
@@ -161,6 +301,59 @@ class MuSigOpenTradeChannelServiceTest {
         service.onMessage(textMessage(thirdUser, TRADE_ID, "message"));
 
         assertTrue(channel.getChatMessages().isEmpty());
+    }
+
+    // SR-32, rule 6 of docs/specifications/chat/mu-sig-trade-chat-signature.md: a line of the peer without a valid
+    // signature is dropped on receipt, also before its channel exists, so the trader never sees a line which a dispute
+    // agent would drop from its copy
+    @Test
+    void lineOfThePeerWithoutAValidSignatureIsNotAdded() throws GeneralSecurityException {
+        MuSigOpenTradeMessage signedLine = textMessage(taker, TRADE_ID, "signed");
+        MuSigOpenTradeMessage unsigned = unsigned(textMessage(taker, TRADE_ID, "unsigned"));
+        MuSigOpenTradeMessage signedByAnotherKey = new MuSigOpenTradeMessage(TRADE_ID,
+                "signedByAnotherKey",
+                ChatChannelDomain.MU_SIG_OPEN_TRADES,
+                MuSigOpenTradeChannel.createId(TRADE_ID),
+                taker,
+                MAKER_PROFILE_ID,
+                networkIdOf(MAKER_PROFILE_ID),
+                "text",
+                Optional.empty(),
+                signedLine.getDate(),
+                false,
+                Optional.empty(),
+                Optional.empty(),
+                ChatMessageType.TEXT,
+                Optional.empty(),
+                new HashSet<>(),
+                Optional.of(new ByteArray(SignatureUtil.sign(signedLine.getSenderSignaturePreimage(),
+                        KEY_PAIRS.get(THIRD_USER_PROFILE_ID).getPrivate()))));
+
+        service.onMessage(unsigned);
+        service.onMessage(signedByAnotherKey);
+        assertEquals(0, service.getNumPendingMessages());
+        MuSigOpenTradeChannel channel = createChannel();
+        service.onMessage(signedLine);
+
+        assertEquals(Set.of(signedLine), channel.getChatMessages());
+    }
+
+    private static MuSigOpenTradeMessage unsigned(MuSigOpenTradeMessage message) {
+        return new MuSigOpenTradeMessage(message.getTradeId(),
+                message.getId(),
+                message.getChannelId(),
+                message.getSenderUserProfile(),
+                message.getReceiverUserProfileId(),
+                message.getReceiverNetworkId(),
+                message.getText().orElse(null),
+                message.getCitation(),
+                message.getDate(),
+                message.isWasEdited(),
+                message.getMediator(),
+                message.getArbitrator(),
+                message.getChatMessageType(),
+                message.getMuSigOffer(),
+                new HashSet<>());
     }
 
     @Test
@@ -255,10 +448,22 @@ class MuSigOpenTradeChannelServiceTest {
         throw new AssertionError(thread.getName() + " neither finished nor waited for " + owner.getName());
     }
 
+    // A profile with a key of its own, so that its lines carry a valid signature (SR-32)
     private static UserProfile userProfile(String id) {
+        KeyPair keyPair = KeyGeneration.generateDefaultEcKeyPair();
         UserProfile userProfile = mock(UserProfile.class);
         when(userProfile.getId()).thenReturn(id);
+        when(userProfile.getPublicKey()).thenReturn(keyPair.getPublic());
+        KEY_PAIRS.put(id, keyPair);
         return userProfile;
+    }
+
+    private static MuSigOpenTradeMessage signed(MuSigOpenTradeMessage message) {
+        try {
+            return message.withSenderSignature(KEY_PAIRS.get(message.getSenderUserProfile().getId()));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     // A text message to the maker in the channel of TRADE_ID which carries the given trade ID
@@ -270,7 +475,7 @@ class MuSigOpenTradeChannelServiceTest {
                                                      String tradeId,
                                                      String messageId,
                                                      NetworkId receiverNetworkId) {
-        return new MuSigOpenTradeMessage(tradeId,
+        return signed(new MuSigOpenTradeMessage(tradeId,
                 messageId,
                 MuSigOpenTradeChannel.createId(TRADE_ID),
                 sender,
@@ -284,12 +489,12 @@ class MuSigOpenTradeChannelServiceTest {
                 Optional.empty(),
                 ChatMessageType.TEXT,
                 Optional.empty(),
-                new HashSet<>());
+                new HashSet<>()));
     }
 
     // A text message to the maker in the channel of the made-up trade ID, for which no channel exists
     private static MuSigOpenTradeMessage messageOfMadeUpTrade(UserProfile sender, String tradeId) {
-        return new MuSigOpenTradeMessage(tradeId,
+        return signed(new MuSigOpenTradeMessage(tradeId,
                 "messageId-" + tradeId,
                 MuSigOpenTradeChannel.createId(tradeId),
                 sender,
@@ -303,7 +508,7 @@ class MuSigOpenTradeChannelServiceTest {
                 Optional.empty(),
                 ChatMessageType.TEXT,
                 Optional.empty(),
-                new HashSet<>());
+                new HashSet<>()));
     }
 
     // The ID of a network ID is the hash of its public key, which is also the profile ID of that key

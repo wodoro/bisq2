@@ -233,6 +233,7 @@ message MuSigOpenTradeMessage {
   optional user.UserProfile arbitrator = 6;
   optional offer.Offer muSigOffer = 7;
   repeated ChatMessageReaction chatMessageReactions = 8;
+  optional bytes senderSignature = 9;
 }
 message MuSigOpenTradeChannel {
   string tradeId = 1;

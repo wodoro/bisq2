@@ -52,6 +52,7 @@ import bisq.security.keys.TorKeyGeneration;
 import bisq.trade.ServiceProvider;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
+import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Range;
 import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Rates;
 import bisq.trade.mu_sig.MuSigStepDecision;
@@ -94,6 +95,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 
 import java.security.KeyPair;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -579,6 +581,98 @@ class MuSigFeeRateAgreementPathTest {
         assertFailedAsNotAgreed(trade);
         verify(blockingStub, never()).getPartialSignatures(any());
         assertThat(trade.getAgreedFeeRates()).isEmpty();
+    }
+
+    // BT-56: the taker's GetNonceShares on message B is refused for wallet funds. The setup waits for funds, without
+    // a report, and ends one hour after the first refusal with INSUFFICIENT_FUNDS, which it reports to the maker, whose
+    // daemon holds the coins of its half deposit for the setup
+    @Test
+    void anUnfundedTakerEndsItsSetupAnHourAfterTheFirstRefusalAndTellsTheMaker() throws Exception {
+        MuSigTrade trade = createTakersTrade(MuSigTradeState.TAKER_INITIALIZED_TRADE);
+        MuSigProtocol protocol = new MuSigBuyerAsTakerProtocol(serviceProvider, trade);
+        when(blockingStub.getNonceShares(any(NonceSharesRequest.class))).thenThrow(insufficientFunds());
+
+        protocol.handle(messageB(trade, Optional.of(1_200L), Optional.of(1_000L)));
+        assertKeptForFundsWithoutAReport(trade, MuSigTradeState.TAKER_INITIALIZED_TRADE);
+
+        firstRefusedAgo(trade, MuSigStepFailurePolicy.UNFUNDED_SETUP_GRACE.minusMinutes(1));
+        protocol.continueTrade();
+        assertKeptForFundsWithoutAReport(trade, MuSigTradeState.TAKER_INITIALIZED_TRADE);
+
+        firstRefusedAgo(trade, MuSigStepFailurePolicy.UNFUNDED_SETUP_GRACE);
+        protocol.continueTrade();
+        assertFailedForFunds(trade);
+        verify(blockingStub, never()).getPartialSignatures(any());
+    }
+
+    // BT-56 for the maker: its own GetNonceShares on message A gets the same grace, so the taker does not wait 24 h
+    @Test
+    void anUnfundedMakerEndsItsSetupAnHourAfterTheFirstRefusalAndTellsTheTaker() throws Exception {
+        MuSigTrade trade = createMakersTrade();
+        MuSigProtocol protocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+        when(blockingStub.initTrade(any(PubKeySharesRequest.class))).thenReturn(makersAnswer(ACCEPTED));
+        when(blockingStub.getNonceShares(any(NonceSharesRequest.class))).thenThrow(insufficientFunds());
+
+        protocol.handle(messageA(trade, Optional.of(DEPOSIT_RANGE), Optional.of(PREPARED_RANGE)));
+        assertKeptForFundsWithoutAReport(trade, MuSigTradeState.INIT);
+
+        firstRefusedAgo(trade, MuSigStepFailurePolicy.UNFUNDED_SETUP_GRACE);
+        protocol.continueTrade();
+        assertFailedForFunds(trade);
+        verify(networkService, never()).confidentialSend(any(SetupTradeMessage_B.class), any(), any());
+    }
+
+    // BT-56: the hour counts from the first refusal for funds, not from an earlier failure of the step for another
+    // reason, so that a long wait for a fee estimate does not end the setup at its first refusal for funds
+    @Test
+    void theHourOfAnUnfundedSetupStartsAtItsFirstRefusalForFunds() throws Exception {
+        MuSigTrade trade = createTakersTrade(MuSigTradeState.TAKER_INITIALIZED_TRADE);
+        MuSigProtocol protocol = new MuSigBuyerAsTakerProtocol(serviceProvider, trade);
+        when(blockingStub.getNonceShares(any(NonceSharesRequest.class)))
+                .thenThrow(staleFeeEstimate())
+                .thenThrow(insufficientFunds());
+
+        protocol.handle(messageB(trade, Optional.of(1_200L), Optional.of(1_000L)));
+        firstRefusedAgo(trade, MuSigStepFailurePolicy.UNFUNDED_SETUP_GRACE.multipliedBy(2));
+        long beforeTheRefusalForFunds = System.currentTimeMillis();
+        protocol.continueTrade();
+
+        assertKeptForFundsWithoutAReport(trade, MuSigTradeState.TAKER_INITIALIZED_TRADE);
+        MuSigDaemonProblem problem = trade.findDaemonProblem().orElseThrow();
+        assertThat(problem.getAttempts()).isEqualTo(2);
+        assertThat(problem.getReasonFirstDate()).isGreaterThanOrEqualTo(beforeTheRefusalForFunds);
+        assertThat(problem.getFirstDate()).isLessThan(beforeTheRefusalForFunds);
+    }
+
+    private void assertKeptForFundsWithoutAReport(MuSigTrade trade, MuSigTradeState state) {
+        assertThat(trade.getTradeState()).isEqualTo(state);
+        assertThat(trade.findDaemonProblem()).hasValueSatisfying(problem -> {
+            assertThat(problem.getReason()).isEqualTo(MusigdReason.INSUFFICIENT_FUNDS);
+            assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+        });
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+    }
+
+    private void assertFailedForFunds(MuSigTrade trade) {
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+        assertThat(trade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.INSUFFICIENT_FUNDS);
+        MuSigReportErrorMessage report = sentMessage(MuSigReportErrorMessage.class);
+        assertThat(report.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.INSUFFICIENT_FUNDS);
+    }
+
+    // The kept problem as if the step had first been refused, for its reason, the given time ago
+    private static void firstRefusedAgo(MuSigTrade trade, Duration ago) {
+        MuSigDaemonProblem problem = trade.findDaemonProblem().orElseThrow();
+        long firstDate = System.currentTimeMillis() - ago.toMillis();
+        trade.setDaemonProblem(new MuSigDaemonProblem(problem.getStep(), problem.getReason(), problem.getOutcome(),
+                problem.getDecision(), problem.getAttempts(), firstDate, firstDate, problem.getLastDate(),
+                problem.getTxId(), problem.getReserveShortfall()));
+    }
+
+    // As musigd sends it (bisq-musig rpc/src/error.rs: InsufficientFunds is FAILED_PRECONDITION, retryable)
+    private static StatusRuntimeException insufficientFunds() {
+        return MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION, Reason.REASON_INSUFFICIENT_FUNDS,
+                Outcome.OUTCOME_NOT_APPLIED_RETRYABLE);
     }
 
     // As musigd sends it (bisq-musig rpc/src/error.rs: FeeEstimateStale is FAILED_PRECONDITION, retryable)

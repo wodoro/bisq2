@@ -41,8 +41,9 @@ public enum TradeProtocolFailure implements ProtoEnum {
     // musigd reclaimed the trader's deposit inputs after the deposit deadline (ADR-0005 D7): a final spend conflicts
     // with the DepositTx, which can never confirm. No funds stay in the trade.
     DEPOSIT_TIMED_OUT(false),
-    // musigd could not fund the deposit, its fee and the Redirect reserve (ADR-0003 D4 (e)) before the MuSig setup
-    // expired (SETUP_TTL). Nothing was signed; a new take with more wallet funds can succeed.
+    // musigd could not fund the deposit, its fee and the Redirect reserve (ADR-0003 D4 (e)) within an hour of its first
+    // try (UNFUNDED_SETUP_GRACE, BT-56), or before the MuSig setup expired (SETUP_TTL). Nothing was signed; a new take
+    // with more wallet funds can succeed.
     INSUFFICIENT_FUNDS(false);
 
     @Getter

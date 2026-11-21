@@ -39,6 +39,7 @@ import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigDepositTxStatus;
+import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
@@ -88,6 +89,10 @@ final class MuSigOpenTradeFixture {
     static final String DAEMON_STATUS_DELAY_PROPERTY = DAEMON_STATUS_PROPERTY + ".delayMs";
     static final long MAX_DAEMON_STATUS_DELAY_MS = 300_000;
     static final String CUSTOM_PAYOUT_ACCEPTANCE_PROPERTY = STAGE_PROPERTY + ".customPayoutAcceptance";
+    // The outcome of a request of the own Warning Tx in this run (MuSigTrade.setOwnWarningTxOutcome): a status, for a
+    // refusal optionally with the reason of musigd and the tip of the refusal, for example REFUSED:INSUFFICIENT_FUNDS
+    // or REFUSED:TX_NOT_YET_VALID@800099 (a block before TIP_HEIGHT)
+    static final String OWN_WARNING_TX_OUTCOME_PROPERTY = STAGE_PROPERTY + ".ownWarningTxOutcome";
     // The reasons of a stored daemon problem which a stage can show as its alert
     static final List<MusigdReason> ALERT_REASONS = List.of(MusigdReason.FEE_ESTIMATE_STALE,
             MusigdReason.FEES_TOO_HIGH,
@@ -185,6 +190,9 @@ final class MuSigOpenTradeFixture {
     enum DaemonStatus {
         // The deposit deadline, 144 blocks ahead
         DEPOSIT_DEADLINE,
+        // The deposit transaction has 2 confirmations, so in dev mode (regtest locks, W 5) the own Warning Tx is
+        // offered from 3 blocks ahead
+        DEPOSIT_RECENT,
         // The daemon sends the seller's SwapTx by itself, 44 blocks ahead
         SWAP_DUE,
         // The tip of the snapshot passed the swap due tip by one block
@@ -219,7 +227,8 @@ final class MuSigOpenTradeFixture {
                    boolean hasPeerAccountData,
                    Optional<MusigdReason> alertReason,
                    Optional<DaemonStatus> daemonStatus,
-                   Optional<MuSigCustomPayoutAcceptance> customPayoutAcceptance) {
+                   Optional<MuSigCustomPayoutAcceptance> customPayoutAcceptance,
+                   Optional<MuSigOwnWarningTxOutcome> ownWarningTxOutcome) {
         Request(Stage stage, boolean hasPeerAccountData, Optional<MusigdReason> alertReason) {
             this(stage, hasPeerAccountData, alertReason, Optional.empty());
         }
@@ -230,6 +239,14 @@ final class MuSigOpenTradeFixture {
                 Optional<DaemonStatus> daemonStatus) {
             this(stage, hasPeerAccountData, alertReason, daemonStatus, Optional.empty());
         }
+
+        Request(Stage stage,
+                boolean hasPeerAccountData,
+                Optional<MusigdReason> alertReason,
+                Optional<DaemonStatus> daemonStatus,
+                Optional<MuSigCustomPayoutAcceptance> customPayoutAcceptance) {
+            this(stage, hasPeerAccountData, alertReason, daemonStatus, customPayoutAcceptance, Optional.empty());
+        }
     }
 
     // The stored trade and what the trade chat needs at runtime; the acceptance of the mediation result is a state of
@@ -238,7 +255,8 @@ final class MuSigOpenTradeFixture {
                      bisq.trade.protobuf.Trade trade,
                      UserProfile peerUserProfile,
                      Optional<DaemonStatus> daemonStatus,
-                     Optional<MuSigCustomPayoutAcceptance> customPayoutAcceptance) {
+                     Optional<MuSigCustomPayoutAcceptance> customPayoutAcceptance,
+                     Optional<MuSigOwnWarningTxOutcome> ownWarningTxOutcome) {
     }
 
     private MuSigOpenTradeFixture() {
@@ -297,7 +315,29 @@ final class MuSigOpenTradeFixture {
             }
         }
         return Optional.of(new Request(parsedStage, hasPeerAccountData, alertReason, parsedDaemonStatus,
-                parsedAcceptance));
+                parsedAcceptance, parseOwnWarningTxOutcome(propertyReader.apply(OWN_WARNING_TX_OUTCOME_PROPERTY))));
+    }
+
+    static Optional<MuSigOwnWarningTxOutcome> parseOwnWarningTxOutcome(String value) {
+        if (value == null || value.isBlank()) {
+            return Optional.empty();
+        }
+        String[] outcomeAndTip = value.trim().toUpperCase(Locale.ROOT).split("@", 2);
+        String[] parts = outcomeAndTip[0].split(":", 2);
+        try {
+            MuSigOwnWarningTxOutcome.Status status = MuSigOwnWarningTxOutcome.Status.valueOf(parts[0]);
+            Optional<MusigdReason> reason = parts.length == 2
+                    ? Optional.of(MusigdReason.valueOf(parts[1]))
+                    : Optional.empty();
+            Optional<Integer> tip = outcomeAndTip.length == 2
+                    ? Optional.of(Integer.parseInt(outcomeAndTip[1]))
+                    : Optional.empty();
+            return Optional.of(new MuSigOwnWarningTxOutcome(status, reason, tip));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("Invalid system property: " + OWN_WARNING_TX_OUTCOME_PROPERTY
+                    + " (a status of " + List.of(MuSigOwnWarningTxOutcome.Status.values())
+                    + ", optionally with :REASON and @TIP)", e);
+        }
     }
 
     // The user took the peer's offer an hour ago. The peer's account data arrives with the deposit messages; without it
@@ -423,7 +463,7 @@ final class MuSigOpenTradeFixture {
                 .setMuSigTrade(muSigTrade)
                 .build();
         return new OpenTrade(trade.getId(), stored, peerUserProfile, request.daemonStatus(),
-                request.customPayoutAcceptance());
+                request.customPayoutAcceptance(), request.ownWarningTxOutcome());
     }
 
     // The harness does not compile against the support module, which owns the mediation result, so the stored result
@@ -453,6 +493,8 @@ final class MuSigOpenTradeFixture {
         return switch (daemonStatus) {
             case DEPOSIT_DEADLINE -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "Deposit",
                     Optional.empty(), 2, TIP_HEIGHT + 144, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
+            case DEPOSIT_RECENT -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "Deposit",
+                    Optional.empty(), 2, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
             case SWAP_DUE -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "SellerReadyToRelease",
                     Optional.empty(), 5, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, TIP_HEIGHT + 44);
             case SWAP_DUE_REACHED -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE,
@@ -514,7 +556,9 @@ final class MuSigOpenTradeFixture {
     // What a resume and a chain snapshot would set: no musigd answers in the harness, so nothing overwrites it
     static void applyDaemonStatus(MuSigTrade trade, DaemonStatus daemonStatus) {
         MuSigDaemonTradeStatus status = toDaemonTradeStatus(daemonStatus);
-        int confirmations = trade.getTradeState().isAfterDepositConfirmation() ? 120 : 0;
+        int confirmations = !trade.getTradeState().isAfterDepositConfirmation()
+                ? 0
+                : daemonStatus == DaemonStatus.DEPOSIT_RECENT ? 2 : 120;
         // The Warning Tx of the Warning path is confirmed in the tip block (TradeChainStatus.spends), unless the stage
         // says otherwise
         int warningTxConfirmations = switch (daemonStatus) {
@@ -566,7 +610,8 @@ final class MuSigOpenTradeFixture {
                     Optional.empty(),
                     Optional.empty());
             log.info("Harness fixture: opened the trade chat of open MuSig trade {}", openTrade.tradeId());
-            if (openTrade.daemonStatus().isEmpty() && openTrade.customPayoutAcceptance().isEmpty()) {
+            if (openTrade.daemonStatus().isEmpty() && openTrade.customPayoutAcceptance().isEmpty()
+                    && openTrade.ownWarningTxOutcome().isEmpty()) {
                 return;
             }
             serviceProvider.getTradeService()
@@ -588,6 +633,7 @@ final class MuSigOpenTradeFixture {
                                     }
                                 });
                                 openTrade.customPayoutAcceptance().ifPresent(trade::setCustomPayoutAcceptance);
+                                openTrade.ownWarningTxOutcome().ifPresent(trade::setOwnWarningTxOutcome);
                             },
                             () -> log.error("Harness fixture: open MuSig trade {} not found", openTrade.tradeId()));
         } catch (RuntimeException e) {

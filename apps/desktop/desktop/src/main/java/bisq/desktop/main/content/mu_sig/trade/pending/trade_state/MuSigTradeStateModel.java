@@ -69,6 +69,10 @@ public class MuSigTradeStateModel implements Model {
     private final StringProperty arbitrationBannerText = new SimpleStringProperty();
     private final BooleanProperty showTradeAlert = new SimpleBooleanProperty();
     private final StringProperty tradeAlertText = new SimpleStringProperty();
+    // The own Warning Tx (warning-path.md rules 20 and 25)
+    private final BooleanProperty showOwnWarningTx = new SimpleBooleanProperty();
+    private final StringProperty ownWarningTxText = new SimpleStringProperty();
+    private final BooleanProperty ownWarningTxActionEnabled = new SimpleBooleanProperty();
 
     void resetAll() {
         reset();
@@ -102,5 +106,8 @@ public class MuSigTradeStateModel implements Model {
         arbitrationBannerText.set(null);
         showTradeAlert.set(false);
         tradeAlertText.set(null);
+        showOwnWarningTx.set(false);
+        ownWarningTxText.set(null);
+        ownWarningTxActionEnabled.set(false);
     }
 }

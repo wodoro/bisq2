@@ -36,6 +36,7 @@ import bisq.trade.TradeRole;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Rates;
 import bisq.trade.mu_sig.messages.grpc.ContractualTxIds;
+import bisq.trade.mu_sig.messages.grpc.PartialSignaturesMessage;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -68,6 +69,9 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
     private final transient Observable<Boolean> depositTxConfirmationOverdue = new Observable<>(false);
     // The latest GetTradeStatus of a chain snapshot (deposit timeout, Swap Tx due); set again after a restart
     private final transient Observable<MuSigDaemonTradeStatus> daemonTradeStatus = new Observable<>();
+    // The user's request of the own Warning Tx in this run (MuSigOwnWarningTxOutcome)
+    private final transient Observable<MuSigOwnWarningTxOutcome> ownWarningTxOutcome =
+            new Observable<>(MuSigOwnWarningTxOutcome.NONE);
     // The trader's acceptance of the mediation result in this run: signing, or refused and dropped
     private final transient Observable<MuSigCustomPayoutAcceptance> customPayoutAcceptance =
             new Observable<>(MuSigCustomPayoutAcceptance.NONE);
@@ -477,6 +481,25 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
 
     public ReadOnlyObservable<MuSigDaemonTradeStatus> daemonTradeStatusObservable() {
         return daemonTradeStatus;
+    }
+
+    public void setOwnWarningTxOutcome(MuSigOwnWarningTxOutcome outcome) {
+        ownWarningTxOutcome.set(outcome);
+    }
+
+    public ReadOnlyObservable<MuSigOwnWarningTxOutcome> ownWarningTxOutcomeObservable() {
+        return ownWarningTxOutcome;
+    }
+
+    /**
+     * The txid of the trader's own Warning Tx, from the own daemon's ContractualTxIds of the setup. Empty for a trade
+     * which never stored them.
+     */
+    public Optional<String> findOwnWarningTxId() {
+        return getMyself().getMyPartialSignaturesMessage()
+                .flatMap(PartialSignaturesMessage::getContractualTxIds)
+                .map(txIds -> isBuyer() ? txIds.getBuyersWarningTxId() : txIds.getSellersWarningTxId())
+                .filter(MuSigDepositTxStatus::isTxId);
     }
 
     /**

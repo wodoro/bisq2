@@ -51,6 +51,9 @@ public final class MuSigDaemonProblem implements PersistableProto {
     private final MuSigStepDecision decision;
     private final int attempts;
     private final long firstDate;
+    // The first failure of the step with this reason since a failure with another reason. UNFUNDED_SETUP_GRACE counts
+    // from it, so that a step kept for another reason first does not shorten the grace (BT-56)
+    private final long reasonFirstDate;
     private final long lastDate;
     // The txid which the daemon names, for example of a broadcast in doubt
     private final Optional<String> txId;
@@ -77,6 +80,19 @@ public final class MuSigDaemonProblem implements PersistableProto {
                               long lastDate,
                               Optional<String> txId,
                               Optional<MusigdReserveShortfall> reserveShortfall) {
+        this(step, reason, outcome, decision, attempts, firstDate, firstDate, lastDate, txId, reserveShortfall);
+    }
+
+    public MuSigDaemonProblem(String step,
+                              MusigdReason reason,
+                              MusigdOutcome outcome,
+                              MuSigStepDecision decision,
+                              int attempts,
+                              long firstDate,
+                              long reasonFirstDate,
+                              long lastDate,
+                              Optional<String> txId,
+                              Optional<MusigdReserveShortfall> reserveShortfall) {
         checkArgument(decision != MuSigStepDecision.FAIL && decision != MuSigStepDecision.DROP,
                 "Only a kept step is a daemon problem of a trade which goes on");
         checkArgument(attempts >= 1, "attempts must be positive");
@@ -86,6 +102,7 @@ public final class MuSigDaemonProblem implements PersistableProto {
         this.decision = decision;
         this.attempts = attempts;
         this.firstDate = firstDate;
+        this.reasonFirstDate = reasonFirstDate;
         this.lastDate = lastDate;
         this.txId = txId.map(id -> StringUtils.truncate(id, MAX_STEP_LENGTH));
         this.reserveShortfall = reserveShortfall;
@@ -93,7 +110,8 @@ public final class MuSigDaemonProblem implements PersistableProto {
 
     /**
      * The problem after another failure of a step. A failure of the same step counts one more attempt; a failure of
-     * another step starts a new count.
+     * another step starts a new count. A failure with another reason than the previous one of the step starts the
+     * reason's first date anew.
      *
      * @param previous    The problem which the trade had before, if any
      * @param daemonError The daemon error, empty for a local failure: a RETRY is then a failed write before the call,
@@ -108,6 +126,9 @@ public final class MuSigDaemonProblem implements PersistableProto {
         boolean nothingSent = decision == MuSigStepDecision.RETRY;
         MusigdReason reason = daemonError.map(MusigdException::getReason)
                 .orElse(nothingSent ? MusigdReason.NOT_SENT : MusigdReason.UNKNOWN);
+        long reasonFirstDate = sameStep.filter(problem -> problem.getReason() == reason)
+                .map(MuSigDaemonProblem::getReasonFirstDate)
+                .orElse(now);
         MusigdOutcome outcome = daemonError.map(MusigdException::getOutcome)
                 .orElse(nothingSent ? MusigdOutcome.NOT_APPLIED_RETRYABLE : MusigdOutcome.MAYBE_APPLIED);
         return new MuSigDaemonProblem(step,
@@ -116,6 +137,7 @@ public final class MuSigDaemonProblem implements PersistableProto {
                 decision,
                 sameStep.map(problem -> problem.getAttempts() + 1).orElse(1),
                 sameStep.map(MuSigDaemonProblem::getFirstDate).orElse(now),
+                reasonFirstDate,
                 now,
                 daemonError.flatMap(MusigdException::getTxId)
                         .or(() -> sameStep.flatMap(MuSigDaemonProblem::getTxId)),
@@ -144,8 +166,8 @@ public final class MuSigDaemonProblem implements PersistableProto {
     }
 
     public MuSigDaemonProblem withDecision(MuSigStepDecision decision) {
-        return new MuSigDaemonProblem(step, reason, outcome, decision, attempts, firstDate, lastDate, txId,
-                reserveShortfall);
+        return new MuSigDaemonProblem(step, reason, outcome, decision, attempts, firstDate, reasonFirstDate, lastDate,
+                txId, reserveShortfall);
     }
 
     @Override
@@ -157,6 +179,7 @@ public final class MuSigDaemonProblem implements PersistableProto {
                 .setDecision(decision.name())
                 .setAttempts(attempts)
                 .setFirstDate(firstDate)
+                .setReasonFirstDate(reasonFirstDate)
                 .setLastDate(lastDate);
         txId.ifPresent(builder::setTxId);
         reserveShortfall.ifPresent(shortfall -> builder.setReserveShortfall(
@@ -181,6 +204,7 @@ public final class MuSigDaemonProblem implements PersistableProto {
                 decision == MuSigStepDecision.FAIL || decision == MuSigStepDecision.DROP ? MuSigStepDecision.ALERT : decision,
                 Math.max(1, proto.getAttempts()),
                 proto.getFirstDate(),
+                proto.hasReasonFirstDate() ? proto.getReasonFirstDate() : proto.getFirstDate(),
                 proto.getLastDate(),
                 proto.hasTxId() ? Optional.of(proto.getTxId()) : Optional.empty(),
                 proto.hasReserveShortfall() ? toReserveShortfall(proto.getReserveShortfall()) : Optional.empty());

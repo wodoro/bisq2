@@ -21,6 +21,7 @@ import bisq.common.mu_sig.MusigdException;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.trade.mu_sig.MuSigCommitPosition;
+import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTradePersistenceException;
@@ -45,6 +46,10 @@ import java.util.Optional;
 public final class MuSigStepFailurePolicy {
     // ADR-0002 D2: retries before the commit point end at this age of the trade
     public static final Duration SETUP_TTL = Duration.ofHours(24);
+    // BT-56: a step which the daemon refuses for wallet funds ends its setup this long after its first failure. The
+    // peer's daemon holds the coins which it reserved for the setup until the setup ends, so the peer must not wait for
+    // SETUP_TTL; one hour lets the user send funds and wait for their confirmation
+    public static final Duration UNFUNDED_SETUP_GRACE = Duration.ofHours(1);
     // ADR-0009 R3: the retry timer backs off from 1 s to 60 s
     static final Duration MIN_RETRY_DELAY = Duration.ofSeconds(1);
     static final Duration MAX_RETRY_DELAY = Duration.ofSeconds(60);
@@ -195,6 +200,41 @@ public final class MuSigStepFailurePolicy {
 
     public static boolean isSetupExpired(long takeOfferDate, long now) {
         return now - takeOfferDate >= SETUP_TTL.toMillis();
+    }
+
+    /**
+     * Whether a setup ends instead of running its step again (step-failures.md rule 5): SETUP_TTL after the take offer
+     * date, or UNFUNDED_SETUP_GRACE after the first failure of a step which the daemon refuses for wallet funds.
+     *
+     * @param unfundedSince The first failure of the step, if the daemon refuses it with INSUFFICIENT_FUNDS
+     *                      ({@link #findUnfundedSince})
+     */
+    public static boolean isSetupExpired(long takeOfferDate, Optional<Long> unfundedSince, long now) {
+        return isSetupExpired(takeOfferDate, now) || unfundedSince
+                .filter(since -> now - since >= UNFUNDED_SETUP_GRACE.toMillis())
+                .isPresent();
+    }
+
+    /**
+     * The first failure of a step which the daemon refuses with INSUFFICIENT_FUNDS: the reason's first date of the kept
+     * problem of the same step for INSUFFICIENT_FUNDS, else now. Empty for another reason.
+     *
+     * @param keptProblem The daemon problem of the trade before this failure
+     * @param step        The simple class name of the event whose handler failed
+     * @param reason      The daemon's reason of this failure
+     */
+    public static Optional<Long> findUnfundedSince(Optional<MuSigDaemonProblem> keptProblem,
+                                                   String step,
+                                                   Optional<MusigdReason> reason,
+                                                   long now) {
+        if (reason.filter(MusigdReason.INSUFFICIENT_FUNDS::equals).isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(keptProblem
+                .filter(problem -> problem.getStep().equals(step))
+                .filter(problem -> problem.getReason() == MusigdReason.INSUFFICIENT_FUNDS)
+                .map(MuSigDaemonProblem::getReasonFirstDate)
+                .orElse(now));
     }
 
     /**

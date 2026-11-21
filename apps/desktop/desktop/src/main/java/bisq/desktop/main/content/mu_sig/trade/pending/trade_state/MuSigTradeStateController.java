@@ -19,7 +19,9 @@ package bisq.desktop.main.content.mu_sig.trade.pending.trade_state;
 
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
+import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.common.monetary.Coin;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.common.observable.Observable;
 import bisq.common.observable.Pin;
@@ -32,6 +34,7 @@ import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.Navigation;
 import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_details.MuSigTradeDetailsController;
+import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigFormUtils;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigState1aSetupDepositTx;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigState1bWaitForDepositTxConfirmation;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigState2BuyerSendPayment;
@@ -60,7 +63,10 @@ import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigDaemonClosure;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
+import bisq.trade.mu_sig.MuSigOwnWarningTxEligibility;
+import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
 import bisq.trade.mu_sig.MuSigStepDecision;
+import bisq.trade.mu_sig.MuSigTimelocks;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeAlert;
 import bisq.trade.mu_sig.MuSigTradeService;
@@ -104,7 +110,7 @@ public class MuSigTradeStateController implements Controller {
             requestMediationDeliveryStatusPin, requestArbitrationDeliveryStatusPin,
             messageDeliveryStatusByMessageIdPin, myMediationResultRejectedPin, peerMediationResultRejectedPin,
             daemonProblemPin, daemonStatusAlertPin, daemonTradeStatusPin, depositTxStatusPin, closeTradeDelayedPin,
-            walletSyncingPin, depositTxConfirmationOverduePin, customPayoutAcceptancePin;
+            walletSyncingPin, depositTxConfirmationOverduePin, customPayoutAcceptancePin, ownWarningTxOutcomePin;
     private Subscription channelPin;
     private long tradeSelectionVersion;
     private final Optional<WalletService> walletService;
@@ -205,6 +211,7 @@ public class MuSigTradeStateController implements Controller {
                     updateTradeAlert(trade, selectionVersion));
             daemonTradeStatusPin = trade.daemonTradeStatusObservable().addObserver(status -> {
                 updateTradeAlert(trade, selectionVersion);
+                updateOwnWarningTx(trade, selectionVersion);
                 // The custom payout text follows the daemon's sending and closure of the payout
                 UIThread.run(() -> {
                     if (isSelectedTrade(trade, selectionVersion)) {
@@ -212,14 +219,19 @@ public class MuSigTradeStateController implements Controller {
                     }
                 });
             });
-            depositTxStatusPin = trade.depositTxStatusObservable().addObserver(status ->
-                    updateTradeAlert(trade, selectionVersion));
+            depositTxStatusPin = trade.depositTxStatusObservable().addObserver(status -> {
+                updateTradeAlert(trade, selectionVersion);
+                updateOwnWarningTx(trade, selectionVersion);
+            });
+            ownWarningTxOutcomePin = trade.ownWarningTxOutcomeObservable().addObserver(outcome ->
+                    updateOwnWarningTx(trade, selectionVersion));
             closeTradeDelayedPin = trade.closeTradeDelayedObservable().addObserver(delayed ->
                     updateTradeAlert(trade, selectionVersion));
             depositTxConfirmationOverduePin = trade.depositTxConfirmationOverdueObservable().addObserver(overdue ->
                     updateTradeAlert(trade, selectionVersion));
 
             tradeStatePin = trade.tradeStateObservable().addObserver(state -> {
+                updateOwnWarningTx(trade, selectionVersion);
                 boolean myCustomPayoutSigned = trade.getMyself().getCustomPayoutData().isPresent();
                 UIThread.run(() -> {
                     if (!isSelectedTrade(trade, selectionVersion)) {
@@ -438,6 +450,120 @@ public class MuSigTradeStateController implements Controller {
                     Optional.of(Res.get("muSig.trade.pending.customPayout.acceptance.refusedFeeTooLow"));
             case NONE, SIGNING -> Optional.empty();
         };
+    }
+
+    // warning-path.md rule 25: the user learns what follows and what it costs before the step, which cannot be taken
+    // back. The trade service checks the rule of the screen again (rule 21)
+    void onPublishOwnWarningTx() {
+        MuSigTrade trade = model.getTrade().get();
+        Optional<BitcoinNetwork> network = tradeService.findDaemonNetwork();
+        if (trade == null || network.isEmpty() || !model.getOwnWarningTxActionEnabled().get()) {
+            return;
+        }
+        new Popup().headline(Res.get("muSig.trade.pending.ownWarningTx.confirm.headline"))
+                .warning(ownWarningTxConfirmationText(MuSigTimelocks.of(network.get()),
+                        hasMediationPayout(trade.getTradeState(), model.getDisputeState().get())))
+                .actionButtonText(Res.get("muSig.trade.pending.ownWarningTx.confirm.publish"))
+                .onAction(() -> TradeExceptionHandler.run(() -> tradeService.publishOwnWarningTx(trade)))
+                .closeButtonText(Res.get("action.cancel"))
+                .show();
+    }
+
+    // Called on the thread which changed the trade. The box is computed on the UI thread, so that the update which
+    // runs last shows the latest state, also when two threads changed the trade at once
+    private void updateOwnWarningTx(MuSigTrade trade, long selectionVersion) {
+        UIThread.run(() -> {
+            if (isSelectedTrade(trade, selectionVersion)) {
+                MuSigOwnWarningTxEligibility.Eligibility eligibility =
+                        MuSigOwnWarningTxEligibility.check(trade, tradeService.findDaemonNetwork());
+                Optional<OwnWarningTxBox> box = ownWarningTxBox(trade.getTradeState(), trade.isBuyer(), eligibility,
+                        trade.ownWarningTxOutcomeObservable().get());
+                model.getShowOwnWarningTx().set(box.isPresent());
+                model.getOwnWarningTxText().set(box.map(OwnWarningTxBox::text).orElse(null));
+                model.getOwnWarningTxActionEnabled().set(box.filter(OwnWarningTxBox::actionEnabled).isPresent());
+            }
+        });
+    }
+
+    /**
+     * @param text          What the trader can do now, or what became of the request
+     * @param actionEnabled Whether the button asks to publish the own Warning Tx
+     */
+    @VisibleForTesting
+    record OwnWarningTxBox(String text, boolean actionEnabled) {
+    }
+
+    // The reasons of a refusal of musigd which the screen explains with a next step of their own
+    private static final Set<MusigdReason> OWN_WARNING_TX_REFUSALS_WITH_OWN_TEXT = EnumSet.of(
+            MusigdReason.TX_NOT_YET_VALID,
+            MusigdReason.INPUTS_SPENT,
+            MusigdReason.INSUFFICIENT_FUNDS,
+            MusigdReason.FEES_TOO_HIGH,
+            MusigdReason.CHAIN_BACKEND_UNAVAILABLE,
+            MusigdReason.TRADE_DEGRADED);
+
+    // warning-path.md rule 20: shown in the states from which musigd moves to the own Warning state, also before the
+    // warning lock ends, so that the trader knows the block. A request in this run tells its outcome instead, until a
+    // block lifts a refusal which only a block could lift (rule 26)
+    @VisibleForTesting
+    static Optional<OwnWarningTxBox> ownWarningTxBox(@Nullable MuSigTradeState state,
+                                                     boolean isBuyer,
+                                                     MuSigOwnWarningTxEligibility.Eligibility eligibility,
+                                                     MuSigOwnWarningTxOutcome requestOutcome) {
+        if (state == null || !MuSigOwnWarningTxEligibility.isPossibleInState(state, isBuyer)) {
+            return Optional.empty();
+        }
+        MuSigOwnWarningTxOutcome outcome = requestOutcome.isRefusalPastAt(eligibility.tip())
+                ? MuSigOwnWarningTxOutcome.NONE
+                : requestOutcome;
+        boolean actionEnabled = eligibility.isEligible() && outcome.status() != MuSigOwnWarningTxOutcome.Status.PUBLISHING;
+        String text = switch (outcome.status()) {
+            case PUBLISHING -> Res.get("muSig.trade.pending.ownWarningTx.publishing");
+            case MAYBE_POSTED -> Res.get("muSig.trade.pending.ownWarningTx.maybePosted");
+            case REFUSED -> outcome.reason()
+                    .filter(OWN_WARNING_TX_REFUSALS_WITH_OWN_TEXT::contains)
+                    .map(reason -> Res.get("muSig.trade.pending.ownWarningTx.refused." + reason.name()))
+                    .orElseGet(() -> Res.get("muSig.trade.pending.ownWarningTx.refused"));
+            case NONE, POSTED -> eligibilityText(eligibility);
+        };
+        return Optional.of(new OwnWarningTxBox(text, actionEnabled));
+    }
+
+    private static String eligibilityText(MuSigOwnWarningTxEligibility.Eligibility eligibility) {
+        if (eligibility.isEligible()) {
+            return Res.get("muSig.trade.pending.ownWarningTx.available");
+        }
+        return switch (eligibility.blocker().orElseThrow()) {
+            case WARNING_LOCK_NOT_ENDED -> {
+                int blocksLeft = eligibility.findBlocksLeft().orElseThrow();
+                yield Res.get("muSig.trade.pending.ownWarningTx.lockNotEnded",
+                        String.valueOf(eligibility.firstTip().orElseThrow()), String.valueOf(blocksLeft),
+                        MuSigFormUtils.approximateTimeForBlocks(blocksLeft));
+            }
+            case DEPOSIT_NOT_CONFIRMED -> Res.get("muSig.trade.pending.ownWarningTx.depositNotKnown");
+            case NETWORK_UNKNOWN -> Res.get("muSig.trade.pending.ownWarningTx.networkUnknown");
+            case DAEMON_STATUS, NOT_IN_THIS_STATE -> Res.get("muSig.trade.pending.ownWarningTx.daemonStatus");
+        };
+    }
+
+    private static final Set<MuSigDisputeState> MEDIATION_STATES = EnumSet.of(MuSigDisputeState.MEDIATION_REQUESTED,
+            MuSigDisputeState.MEDIATION_OPEN, MuSigDisputeState.MEDIATION_CLOSED, MuSigDisputeState.MEDIATION_RE_OPENED);
+
+    // A mediation which runs, or a payout of the mediator which the trader signed: the Warning Tx spends the same
+    // escrow as that payout
+    @VisibleForTesting
+    static boolean hasMediationPayout(@Nullable MuSigTradeState state, @Nullable MuSigDisputeState disputeState) {
+        return state == MuSigTradeState.CUSTOM_PAYOUT_SIGNED
+                || (disputeState != null && MEDIATION_STATES.contains(disputeState));
+    }
+
+    @VisibleForTesting
+    static String ownWarningTxConfirmationText(MuSigTimelocks timelocks, boolean hasMediationPayout) {
+        String text = Res.get("muSig.trade.pending.ownWarningTx.confirm.msg", String.valueOf(timelocks.claim()),
+                MuSigFormUtils.approximateTimeForBlocks(timelocks.claim()));
+        return hasMediationPayout
+                ? text + "\n\n" + Res.get("muSig.trade.pending.ownWarningTx.confirm.mediation")
+                : text;
     }
 
     public void onRejectMediationResult() {
@@ -903,6 +1029,10 @@ public class MuSigTradeStateController implements Controller {
         if (depositTxStatusPin != null) {
             depositTxStatusPin.unbind();
             depositTxStatusPin = null;
+        }
+        if (ownWarningTxOutcomePin != null) {
+            ownWarningTxOutcomePin.unbind();
+            ownWarningTxOutcomePin = null;
         }
         if (closeTradeDelayedPin != null) {
             closeTradeDelayedPin.unbind();

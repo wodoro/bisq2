@@ -23,12 +23,14 @@ import bisq.common.platform.PlatformUtils;
 import bisq.i18n.Res;
 import bisq.mu_sig.MuSigService;
 import bisq.wallet.WalletService;
+import bisq.wallet.vo.BalanceBreakdown;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
@@ -87,6 +89,24 @@ class DesktopApplicationServiceTest {
         verify(muSigService).onWalletSyncedChanged(false, true);
         verify(muSigService).onWalletSyncedChanged(true, false);
         walletSyncedPin.unbind();
+    }
+
+    // BT-55: the spendable balance reaches the maker's funds check; no balance is no balance
+    @Test
+    void theSpendableBalanceReachesTheMuSigTrades() {
+        WalletService walletService = mock(WalletService.class);
+        Observable<BalanceBreakdown> balance = new Observable<>();
+        when(walletService.getBalanceBreakdown()).thenReturn(balance);
+        MuSigService muSigService = mock(MuSigService.class);
+
+        Pin balancePin = DesktopApplicationService.passSpendableBalance(walletService, muSigService);
+        balance.set(new BalanceBreakdown(2_000, 2_500, 0, 300, 0, 500));
+
+        verify(muSigService).onSpendableBalanceChanged(Optional.empty());
+        verify(muSigService).onSpendableBalanceChanged(Optional.of(2_000L));
+        balancePin.unbind();
+        balance.set(new BalanceBreakdown(3_000, 3_000, 0, 0, 0, 0));
+        verifyNoMoreInteractions(muSigService);
     }
 
     // The popup adds a period after the message in every language, so a message which ends with one would end with two.

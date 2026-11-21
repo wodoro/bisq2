@@ -33,6 +33,7 @@ import bisq.network.identity.NetworkId;
 import bisq.support.arbitration.mu_sig.MuSigArbitrationRequest;
 import bisq.support.dispute.ChatMessagePruning;
 import bisq.support.dispute.mu_sig.MuSigContractSignatures;
+import bisq.support.dispute.mu_sig.MuSigDisputeChatMessages;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.mu_sig.MuSigTradeParty;
@@ -40,7 +41,6 @@ import bisq.user.UserService;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
 
-import java.util.ArrayList;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -111,8 +111,10 @@ public class MuSigTraderArbitrationService {
         UserProfile peerUserProfile = userProfileService
                 .findUserProfile(peer.getNetworkId().getId())
                 .orElseThrow();
+        // The arbitrator ignores a request which carries a message of another trade, channel or sender, and the channel
+        // holds the lines of the mediator, so the request carries only the signed lines of the two traders
         MuSigArbitrationRequest muSigArbitrationRequest = ChatMessagePruning.createWithMaybePrunedMessages(
-                new ArrayList<>(channel.getChatMessages()),
+                MuSigDisputeChatMessages.selectLinesOfTheTraders(channel.getChatMessages(), tradeId, contract),
                 tradeId,
                 chatMessages -> new MuSigArbitrationRequest(tradeId,
                         contract,

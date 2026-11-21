@@ -32,6 +32,7 @@ import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.application.ApplicationVersion;
 import bisq.common.application.Service;
+import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.common.monetary.Monetary;
 import bisq.common.mu_sig.MuSigActivation;
 import bisq.common.mu_sig.MuSigDaemonInfo;
@@ -85,6 +86,7 @@ import bisq.trade.mu_sig.events.mediation.MediationResultRejectedEvent;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
 import bisq.trade.mu_sig.events.seller.SellersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
+import bisq.trade.mu_sig.events.warning_path.PublishOwnWarningTxEvent;
 import bisq.trade.mu_sig.grpc.MuSigDaemonInfoProvider;
 import bisq.trade.mu_sig.grpc.MusigGrpcClient;
 import bisq.trade.mu_sig.grpc.TradeChainStatusSubscription;
@@ -262,6 +264,9 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     // only while the last passed report was true. It is false while the report is true only before the first report
     // and between a new instance and the next change of the report. Add no other writer.
     private final AtomicBoolean walletSynced = new AtomicBoolean(false);
+    // The spendable balance which the wallet reported last (BalanceBreakdown.spendable); the application passes it.
+    // Empty before the first report and without a wallet service: then the maker does not check its funds (BT-55)
+    private final AtomicReference<Optional<Long>> spendableSats = new AtomicReference<>(Optional.empty());
     // Set once by the application which passes the wallet sync report; null in an application without a wallet
     // service, whose report a restart of musigd does not make stale
     @Nullable
@@ -609,6 +614,11 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                     serviceProvider.getMuSigBurningmanSnapshotService(), message.getContract());
             MuSigOffer claimedOffer = MuSigTakeOfferRequestValidator.validateOffer(
                     serviceProvider.getOfferService().getMuSigOfferService().getMyMuSigOffersService(), message);
+            // BT-55: before any trade, key or daemon call, so that a maker which cannot fund the setup answers at once
+            // instead of after UNFUNDED_SETUP_GRACE. After validateOffer, so that the maker computes its commitment from
+            // its own offer; the claim does not consume the offer
+            MuSigTakeOfferRequestValidator.validateMakerFunds(claimedOffer, message, burningmanSnapshot,
+                    spendableSats.get());
             return new ValidatedTakeOfferRequest(claimedOffer, burningmanSnapshot);
         } catch (TradeProtocolException e) {
             throw e;
@@ -789,6 +799,33 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                         .filter(protocol -> !protocol.getTrade().getTradeState().isFinalState())
                         .filter(protocol -> synced || protocol.getTrade().isCommitted()),
                 protocol -> submitTradeTaskOrResubmit(protocol.getTrade().getId(), () -> resumeTrade(protocol)));
+    }
+
+    /**
+     * The application passes the spendable balance of the wallet (BalanceBreakdown.spendable, which excludes the coins
+     * which musigd reserved), so that the maker can refuse a take which its wallet cannot fund (BT-55).
+     */
+    public void onSpendableBalanceChanged(Optional<Long> spendableSats) {
+        this.spendableSats.set(spendableSats);
+    }
+
+    /**
+     * The least Redirect reserve of a take of now: the reserve at its minimum rate for the receiver bound of the newest
+     * usable burningman snapshot, the one which a take fixes. The taker does not know the prepared tx fee rate before
+     * the fee rate agreement, so the take offer review counts this lower bound (BT-55, take-offer.md). Without a
+     * usable snapshot the take fails anyway; the bound is then 1.
+     */
+    public long getMinimumRedirectReserveOfANewTake() {
+        return minimumRedirectReserveOfANewTake(
+                serviceProvider.getMuSigBurningmanSnapshotService().findNewestUsableSnapshot());
+    }
+
+    @VisibleForTesting
+    static long minimumRedirectReserveOfANewTake(Optional<BurningmanSnapshot> newestUsableSnapshot) {
+        int receiverBound = newestUsableSnapshot
+                .map(snapshot -> DelayedPayoutTxReceiverService.redirectReceiverBound(snapshot.getReceivers()))
+                .orElse(1);
+        return MuSigRedirectReserve.minimumAmount(receiverBound);
     }
 
     /**
@@ -1190,6 +1227,54 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             }
             return isRejected;
         }
+    }
+
+    /**
+     * The trader posts its own Warning Tx, as its peer stopped answering (warning-path.md rules 20 to 25). musigd
+     * decides; the trade follows the daemon into its own Warning state, and the screen reads the outcome of the request
+     * from MuSigTrade.ownWarningTxOutcomeObservable. Only from the states and the chain tip of
+     * MuSigOwnWarningTxEligibility, which the step checks again under the monitor, after the pending dispute and
+     * settlement messages of the trade.
+     *
+     * @throws bisq.trade.exceptions.TradeRestrictedException while trading is halted or a newer version is required:
+     *                                                        starting an own Warning Tx is deferred then (ADR-0008 D6)
+     */
+    public void publishOwnWarningTx(MuSigTrade trade) {
+        verifyTradingNotOnHalt();
+        verifyMinVersionForTrading();
+        submitTradeTask(trade.getId(), () -> findProtocol(trade.getId()).ifPresent(protocol -> {
+            synchronized (protocol) {
+                protocol.awaitNoStepInFlight();
+                processPendingDisputeAndSettlementMessages(protocol);
+                MuSigTrade protocolTrade = protocol.getTrade();
+                // A second click while the step runs, or after it, posts nothing new
+                if (protocol.isOwnWarningTxPending()
+                        || protocolTrade.getTradeState() == MuSigTradeState.OWN_WARNING_TX_POSTED) {
+                    log.info("The own Warning Tx of trade {} is requested or posted already.", protocolTrade.getId());
+                    return;
+                }
+                MuSigOwnWarningTxEligibility.Eligibility eligibility =
+                        MuSigOwnWarningTxEligibility.check(protocolTrade, findDaemonNetwork());
+                if (!eligibility.isEligible()) {
+                    log.info("The own Warning Tx of trade {} in state {} cannot be posted now: {}",
+                            protocolTrade.getId(), protocolTrade.getTradeState(), eligibility.blocker());
+                    protocolTrade.setOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.refused(Optional.empty(),
+                            eligibility.tip()));
+                    return;
+                }
+                protocolTrade.setOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.PUBLISHING);
+                // A daemon step, run at the end of the task outside of the monitor
+                protocol.handle(new PublishOwnWarningTxEvent());
+            }
+        }));
+    }
+
+    /**
+     * The network of the own musigd, which sets the timelocks of the trade (MuSigTimelocks). Empty while the daemon
+     * has not reported it.
+     */
+    public Optional<BitcoinNetwork> findDaemonNetwork() {
+        return muSigDaemonInfoProvider.findDaemonInfo().map(MuSigDaemonInfo::getNetwork);
     }
 
     public void removeTrade(MuSigTrade trade) {
@@ -2273,29 +2358,35 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         protocol.continueTrade(this::isTradeRestricted);
     }
 
-    // ADR-0002 D2: retries before the commit point end at SETUP_TTL. The failure policy checks it when a step fails; a
-    // step held for the sync does not fail again, so the retry checks it too and does not let the step sign for a
-    // peer which ended its side. Under the monitor, so that a marker which a step in flight writes is seen
+    // ADR-0002 D2: retries before the commit point end at SETUP_TTL, and those of a step refused for wallet funds at
+    // UNFUNDED_SETUP_GRACE (BT-56). The failure policy checks it when a step fails; a step held for the sync does not
+    // fail again, so the retry checks it too and does not let the step sign for a peer which ended its side. Under the
+    // monitor, so that a marker which a step in flight writes is seen
     private boolean endExpiredKeptSetup(MuSigProtocol protocol) {
         MuSigTrade trade = protocol.getTrade();
         synchronized (protocol) {
             protocol.awaitNoStepInFlight();
             Optional<MuSigDaemonProblem> problem = trade.findDaemonProblem();
-            if (problem.isEmpty() || trade.isCommitted() || trade.getTradeState().isFinalState()
-                    || !MuSigStepFailurePolicy.isSetupExpired(trade.getTakeOfferDate(), System.currentTimeMillis())) {
+            long now = System.currentTimeMillis();
+            if (problem.isEmpty() || trade.isCommitted() || trade.getTradeState().isFinalState()) {
                 return false;
             }
-            log.info("The setup of trade {} passed SETUP_TTL while its step {} was kept. We end it.", trade.getId(),
-                    problem.get().getStep());
-            String reason = "The setup passed SETUP_TTL while its step " + problem.get().getStep() + " was kept";
             MusigdReason keptFor = problem.get().getReason();
+            Optional<Long> unfundedSince = MuSigStepFailurePolicy.findUnfundedSince(problem, problem.get().getStep(),
+                    Optional.of(keptFor), now);
+            if (!MuSigStepFailurePolicy.isSetupExpired(trade.getTakeOfferDate(), unfundedSince, now)) {
+                return false;
+            }
+            log.info("The setup of trade {} expired while its step {} was kept for {}. We end it.", trade.getId(),
+                    problem.get().getStep(), keptFor);
+            String reason = "The setup expired while its step " + problem.get().getStep() + " was kept";
             if (keptFor == MusigdReason.FEE_ESTIMATE_STALE) {
                 // ADR-0003 D1: without a fresh fee estimate the traders could not agree the fee rates in time
                 protocol.failAfterReconciliation(reason, new TradeProtocolException(
                         reason + " for a fresh fee estimate", TradeProtocolFailure.FEE_RATE_NOT_AGREED));
             } else if (keptFor == MusigdReason.INSUFFICIENT_FUNDS) {
-                // The wallet could not fund the deposit, its fee and the Redirect reserve in time: a known user
-                // situation, not an unexpected error (step-failures.md rule 5)
+                // The wallet could not fund the deposit, its fee and the Redirect reserve within UNFUNDED_SETUP_GRACE: a
+                // known user situation, not an unexpected error (step-failures.md rule 5)
                 protocol.failAfterReconciliation(reason, new TradeProtocolException(
                         reason + " for wallet funds", TradeProtocolFailure.INSUFFICIENT_FUNDS));
             } else {

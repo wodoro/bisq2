@@ -319,6 +319,9 @@ message MuSigDaemonProblem {
   optional string txId = 8;
   // INSUFFICIENT_FUNDS: what the wallet lacked to fund the deposit, its fee and the Redirect reserve (RP-30)
   optional MuSigReserveShortfall reserveShortfall = 9;
+  // The first of the failures of the step with this reason since its last failure with another reason (BT-56). Absent
+  // in a problem stored before the field: then firstDate
+  optional sint64 reasonFirstDate = 10;
 }
 
 // Sats

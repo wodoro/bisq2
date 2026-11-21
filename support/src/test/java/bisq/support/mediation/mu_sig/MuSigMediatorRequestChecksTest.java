@@ -23,7 +23,11 @@ import bisq.security.keys.KeyGeneration;
 import bisq.support.dispute.mu_sig.MuSigContractSignatures;
 import bisq.user.banned.BannedUserService;
 import bisq.user.profile.UserProfile;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.security.KeyPair;
 import java.util.List;
@@ -57,5 +61,32 @@ class MuSigMediatorRequestChecksTest {
                 .contains(taker);
         assertThat(MuSigMediatorService.acceptMediationRequest(new MuSigMediationRequest("trade-mediation-checks",
                 contract, taker, maker, List.of(), mediator.getNetworkId()), notBanned)).isEmpty();
+    }
+
+    // The requester chooses the trade ID, and its validation checks only the length. A line break in it must not
+    // start a forged line in the agent's log
+    @Test
+    void theTradeIdOfARefusedRequestIsSanitizedInTheLog() {
+        String tradeId = "trade-mediation-checks\nINFO MuSigMediatorService accepted";
+        BannedUserService notBanned = mock(BannedUserService.class);
+        Logger logger = (Logger) LoggerFactory.getLogger(MuSigMediatorService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertThat(MuSigMediatorService.acceptMediationRequest(new MuSigMediationRequest(tradeId, contract, taker,
+                    taker, List.of(), mediator.getNetworkId()), notBanned)).as("other parties").isEmpty();
+            assertThat(MuSigMediatorService.acceptMediationRequest(new MuSigMediationRequest(tradeId, contract, taker,
+                    maker, List.of(), mediator.getNetworkId()), notBanned)).as("without signatures").isEmpty();
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        List<String> lines = appender.list.stream()
+                .map(ILoggingEvent::getFormattedMessage)
+                .filter(line -> line.contains("trade-mediation-checks?INFO"))
+                .toList();
+        assertThat(lines).hasSize(2);
+        assertThat(appender.list).noneMatch(event -> event.getFormattedMessage().contains("\n"));
     }
 }

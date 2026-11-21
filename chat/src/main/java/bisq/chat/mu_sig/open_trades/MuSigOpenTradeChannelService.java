@@ -41,6 +41,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.annotation.Nullable;
+import java.security.GeneralSecurityException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -275,6 +276,20 @@ public class MuSigOpenTradeChannelService extends PrivateGroupChatChannelService
         }
     }
 
+    // SR-32 (rule 6 of docs/specifications/chat/mu-sig-trade-chat-signature.md): a line without a valid signature of its
+    // sender is dropped on receipt. A dispute agent drops such a line from the copy of a trader, so a line which a
+    // trader sees but no agent can read would let a modified client say one thing to the peer and another to the agent.
+    // Checked at admission, before a channel is found or created and before anything is kept as pending
+    @Override
+    protected boolean isValid(MuSigOpenTradeMessage message) {
+        if (!message.hasValidSenderSignature()) {
+            log.warn("Ignoring a trade chat message without a valid signature of its sender. MessageId={}",
+                    StringUtils.sanitizeForLog(message.getId()));
+            return false;
+        }
+        return super.isValid(message);
+    }
+
     // The sender chooses the trade ID of its message. A message with the trade ID of another trade does not belong to
     // this trade, and the mediator ignores a mediation request which carries such a message (rule 5 of
     // docs/specifications/chat/private-channel-membership.md).
@@ -300,7 +315,7 @@ public class MuSigOpenTradeChannelService extends PrivateGroupChatChannelService
         // We send mediator and arbitrator only at first message.
         Optional<UserProfile> mediator = channel.getChatMessages().isEmpty() ? channel.getMediator() : Optional.empty();
         Optional<UserProfile> arbitrator = channel.getChatMessages().isEmpty() ? channel.getArbitrator() : Optional.empty();
-        return new MuSigOpenTradeMessage(
+        MuSigOpenTradeMessage message = new MuSigOpenTradeMessage(
                 channel.getTradeId(),
                 messageId,
                 channel.getId(),
@@ -316,6 +331,13 @@ public class MuSigOpenTradeChannelService extends PrivateGroupChatChannelService
                 chatMessageType,
                 Optional.empty(),
                 new HashSet<>());
+        // The sender is the user of the channel. Its signature lets a dispute agent check the line in a request
+        // (docs/specifications/chat/mu-sig-trade-chat-signature.md).
+        try {
+            return message.withSenderSignature(channel.getMyUserIdentity().getNetworkIdWithKeyPair().getKeyPair());
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Signing trade chat message " + messageId + " failed", e);
+        }
     }
 
     //todo (refactor, low prio)

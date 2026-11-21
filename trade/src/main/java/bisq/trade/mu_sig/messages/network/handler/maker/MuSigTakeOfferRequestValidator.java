@@ -42,6 +42,7 @@ import bisq.network.identity.NetworkId;
 import bisq.offer.amount.spec.AmountSpecUtil;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigOfferPolicy;
+import bisq.offer.mu_sig.MuSigTakerFunding;
 import bisq.offer.mu_sig.MuSigTradeAmountLimitsPolicy;
 import bisq.offer.mu_sig.MyMuSigOffersService;
 import bisq.offer.price.PriceUtil;
@@ -52,10 +53,12 @@ import bisq.offer.price.spec.PriceSpec;
 import bisq.settings.SettingsService;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
 import bisq.trade.mu_sig.MuSigDepositParams;
 import bisq.trade.mu_sig.MuSigFeeRateAgreement;
 import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Ranges;
 import bisq.trade.mu_sig.MuSigFeeRateProvider;
+import bisq.trade.mu_sig.MuSigRedirectReserve;
 import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
@@ -142,6 +145,41 @@ public final class MuSigTakeOfferRequestValidator {
         } catch (TradeProtocolException e) {
             log.warn("Rejecting the MuSig take offer request before trade creation: {}", e.getMessage());
             throw e;
+        }
+    }
+
+    /**
+     * BT-55 (take-offer-request-validation.md): the maker's spendable balance must cover what the maker commits to the
+     * DepositTx and the least Redirect reserve which the setup can need: the reserve at the lowest prepared tx fee rate
+     * of the taker's range, as the agreed rate lies in that range and the reserve grows with the rate, and the receiver
+     * bound of the snapshot of the trade. It is a lower bound of what musigd needs (the mining fee of the DepositTx is
+     * not counted), so it refuses only a setup which musigd would refuse at GetNonceShares. The refusal is the
+     * generic one, as the sync refusal, so that the answer does not tell a taker more about the maker's balance than a
+     * setup which does not go on. Without a reported balance it does not refuse.
+     *
+     * @param myOffer       the maker's own offer, which {@link #validateOffer} returned for the request
+     * @param message       a request whose economics and fee rate ranges were validated ({@link #validateEconomics},
+     *                      {@link #validateFeeRateRanges})
+     * @param spendableSats the spendable balance which the wallet reported last, if any
+     */
+    public static void validateMakerFunds(MuSigOffer myOffer,
+                                          SetupTradeMessage_A message,
+                                          BurningmanSnapshot burningmanSnapshot,
+                                          Optional<Long> spendableSats) {
+        if (spendableSats.isEmpty()) {
+            log.debug("The maker does not check its funds for trade {}, as its wallet has not reported a balance",
+                    StringUtils.sanitizeForLog(message.getTradeId()));
+            return;
+        }
+        long lowestPreparedTxFeeRate = message.getPreparedTxFeeRateRange().orElseThrow().min();
+        long reserve = MuSigRedirectReserve.amount(lowestPreparedTxFeeRate,
+                DelayedPayoutTxReceiverService.redirectReceiverBound(burningmanSnapshot.getReceivers()));
+        long required = Math.addExact(MuSigTakerFunding.committedSats(myOffer,
+                message.getContract().getCheckedBtcSideAmount(), true), reserve);
+        if (!MuSigTakerFunding.isAffordable(spendableSats.get(), required)) {
+            // No amounts in the log: it can be shared for support and the balance is the user's
+            throw reject("The spendable balance of the maker's wallet does not cover its deposit, trade fee and Redirect "
+                    + "reserve");
         }
     }
 

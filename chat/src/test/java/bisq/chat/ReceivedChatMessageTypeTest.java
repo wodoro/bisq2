@@ -54,6 +54,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.file.Path;
+import java.security.GeneralSecurityException;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
@@ -75,7 +76,8 @@ import static org.mockito.Mockito.when;
 
 class ReceivedChatMessageTypeTest {
     private static final UserIdentity MY_USER_IDENTITY = ChatTestUsers.createUserIdentity("me");
-    private static final UserProfile PEER = ChatTestUsers.createUserIdentity("peer").getUserProfile();
+    private static final UserIdentity PEER_IDENTITY = ChatTestUsers.createUserIdentity("peer");
+    private static final UserProfile PEER = PEER_IDENTITY.getUserProfile();
     private static final UserProfile OTHER_TRADER = ChatTestUsers.createUserIdentity("otherTrader").getUserProfile();
     private static final String TRADE_ID = "tradeId";
 
@@ -273,8 +275,9 @@ class ReceivedChatMessageTypeTest {
             return service.traderFindOrCreatesChannel(TRADE_ID, MY_USER_IDENTITY, PEER, Optional.empty(), Optional.empty());
         }
 
+        // Signed by the peer, as every line of a trade chat (SR-32)
         private MuSigOpenTradeMessage message(ChatMessageType type) {
-            return new MuSigOpenTradeMessage(TRADE_ID,
+            return signedByThePeer(new MuSigOpenTradeMessage(TRADE_ID,
                     StringUtils.createUid(),
                     MuSigOpenTradeChannel.createId(TRADE_ID),
                     PEER,
@@ -288,7 +291,15 @@ class ReceivedChatMessageTypeTest {
                     Optional.empty(),
                     type,
                     Optional.empty(),
-                    new HashSet<>());
+                    new HashSet<>()));
+        }
+
+        private MuSigOpenTradeMessage signedByThePeer(MuSigOpenTradeMessage message) {
+            try {
+                return message.withSenderSignature(PEER_IDENTITY.getNetworkIdWithKeyPair().getKeyPair());
+            } catch (GeneralSecurityException e) {
+                throw new IllegalStateException(e);
+            }
         }
     }
 

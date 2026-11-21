@@ -81,9 +81,9 @@ public record MuSigDaemonTradeStatus(Status status,
     }
 
     /**
-     * TradeStatus.customPayout. The status is the daemon's memory of its own signature: it survives a restart of
-     * bisq2, while sendState is kept in the daemon's memory only and reads QUEUED (or SENT once closed) after a
-     * restart of the daemon.
+     * TradeStatus.customPayout. The status is the daemon's memory of its own signature. It survives a restart of
+     * bisq2 and of the daemon: the daemon stores the last known send outcome with the trade, so sendState reads after
+     * a restart as before it (bisq-musig 14f58e0).
      *
      * @param finalized Whether CustomCloseTrade verified the peer's signatures and stored the signed tx
      */

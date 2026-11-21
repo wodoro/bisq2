@@ -80,10 +80,48 @@ It applies to the maker of a MuSig trade.
     startup the removal or the failure of a maker trade which is still in `INIT`; in the daemon, the release of the
     reserved coins of an ended setup.
   - Who decides: the developers (BT-04, with ADR-0005 D7 and the coin release of the daemon).
+- **An unfunded taker and a taker which never answers (BT-56).** The maker's daemon reserves the coins of the half
+  deposit at `GetNonceShares` on message A, before the taker has shown any funds: message A carries only the taker's
+  key shares, and the taker's own `GetNonceShares` follows message B. A taker whose wallet cannot fund its deposit ends
+  its setup one hour after its first refused `GetNonceShares` (`UNFUNDED_SETUP_GRACE`, rule 5 of
+  [step failures](mu-sig/step-failures.md)) and reports `INSUFFICIENT_FUNDS`, so the maker's trade fails at the peer
+  then, not after 24 h, and the taker can take the offer again. A taker which never sends message C, for example a
+  modified client, sends no report: the maker's trade waits (first limitation), and its coins stay reserved until the
+  daemon restarts. A taker does not need to stay silent either: a taker which sends message A and then a failure
+  report ends the maker's trade, which then no longer counts as a pending setup (next limitation), and it can take
+  the offer again at once. Each such cycle lets the maker's daemon reserve fresh coins, and the coins of the ended
+  setup stay reserved too. So one taker profile, without funds and without a time bound, can reserve all coins of
+  the maker's wallet in as many cycles as the wallet holds half deposits; the maker's other setups then fail with
+  `INSUFFICIENT_FUNDS` at its own `GetNonceShares`, and the maker funds check refuses every further take, honest
+  ones included. `MuSigTradeServicePendingMessageHandoffTest.aTakerWhoseEarlierSetupsOfTheOfferEndedWithItsReport-
+  CanTakeItAgain` pins the cycle.
+  - Status: an open release blocker, not an accepted limitation. It is BETA criterion 12 of
+    [activation](mu-sig/activation.md). The one hour end above covers only a taker which follows the rules.
+  - Why it is not removed now: an end of the maker's setup releases no coin, only a daemon restart does (bisq-musig
+    `TODO(RP-04)`). A bound of the pending setups of an offer across taker profiles would let a few profiles hold the
+    offer for every taker. A bound of all pending setups of the maker does not help either while a waiting setup has
+    no end: the silent setups fill the bound and keep it full, so honest takes are refused as they are now by the
+    maker funds check of [take offer](../offer/mu-sig/take-offer.md). How a waiting setup ends is BT-04, which the
+    maintainers decide. A bound of the number of setups which one taker profile starts in a time window does not
+    change the outcome: the attack needs only as many setups as the maker's wallet holds half deposits, usually a
+    few, so a bound only multiplies the needed profiles, and profiles cost nothing. Such a bound would also need an
+    admission date which the maker records; today it is kept in memory only, and the take offer date of the contract
+    is chosen by the taker. So bisq2 adds no bound. The maker funds check refuses a take at once when the coins are used
+    up, and `MuSigTradeServicePendingMessageHandoffTest.aSilentTakerLeavesTheMakersSetupWaitingAndAnotherTakeNeeds-
+    FundsOfItsOwn` pins the residual.
+  - What would remove it: for the report-and-retake cycle, a musigd call which aborts a setup and releases its coins
+    at once (bisq-musig RP-04), which bisq2 makes when a setup ends before the commit point; the abort at
+    `SETUP_TTL` alone (ADR-0004 D5) keeps each reported setup's coins for 24 h. For the silent taker, the maker side
+    end of a setup which waits for the taker (BT-04 action 1) or the daemon side abort at `SETUP_TTL` (ADR-0004 D5,
+    bisq-musig RP-03 and RP-04). For both, a proof of the taker's funds before the maker's daemon reserves coins (a
+    protocol change). At bisq-musig 14f58e0 none of the daemon parts exists, and bisq2 makes no such call (criterion
+    12 of [activation](mu-sig/activation.md)).
+  - Who decides: the developers and the maintainers.
 - **The rule limits the setups at the same time, not their number.** A taker can end its pending setup with a failure
   report, which fails the trade of the maker in any state, and then take the offer again. Each of these trades stays
   a stored, failed trade of the maker.
-  - What would remove it: a limit of the take offer requests of one taker for one offer in a time span.
+  - What would remove it: a limit of the take offer requests of one taker for one offer in a time span. It bounds the
+    stored trades; for the coins which each setup lets the maker's daemon reserve it is not enough (BT-56 above).
   - Who decides: the developers.
 - **Rejected requests are not remembered.** The MuSig trade store keeps the IDs of its trades, also of closed trades
   (see [take offer request validation](take-offer-request-validation.md)), but no IDs of rejected requests. When a

@@ -41,9 +41,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * docs/specifications/trade/mu-sig/musigd-client.md.
  */
 class MusigdProtoSyncTest {
-    // bisq-network/bisq-musig feat/musig-completion, merge of WP-09 (disputes and custom payouts in the daemon), joined
-    // with WP-06c (forced closures, Redirect reserve, swap_due, deposit timeout)
-    static final String MUSIG_COMMIT = "899687105c54b00732267c2c30f1735513229e06";
+    // bisq-network/bisq-musig feat/musig-completion, merge of E2E-musig (closure path e2e matrix, the custom payout send
+    // state stored with the trade) on top of WP-09 (disputes and custom payouts) and WP-06c (forced closures, Redirect
+    // reserve, swap_due, deposit timeout)
+    static final String MUSIG_COMMIT = "14f58e08be8b10b0a61a83ee4ab0867b1cd4a85c";
 
     private static final String LICENSE_HEADER = """
             /*
@@ -88,7 +89,7 @@ class MusigdProtoSyncTest {
     @Test
     void rpcProtoIsTheUpstreamFileOfThePinnedCommit() throws IOException {
         assertThat(upstreamHash(Path.of("src/main/proto/rpc.proto"), RPC_PROTO_EDITS))
-                .isEqualTo("f17bfa62a1498d4e6994158fbc3ed72755b734c6248a50b1961a2125014ebaeb");
+                .isEqualTo("717d187a63f1121853a84b8a737d51b37de17c4a613c726f02c220476404e4d0");
     }
 
     @Test
