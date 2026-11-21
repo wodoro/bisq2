@@ -5,7 +5,17 @@
 This document describes the current mediation implementation from the perspective of a trader.
 
 The current custom-payout behavior and the remaining completion contract are documented in the
-[canonical MuSig mediation specifications](../../../../../../../../docs/specs/trade/mu_sig/mediation/README.md).
+[MuSig mediation specifications](../../../../../../../../docs/specs/trade/mu_sig/mediation/README.md).
+
+Status: the MuSig completion work added the following rules under "Accepting or rejecting the mediation result". They
+follow ADR-0006 and the fee rate agreement. They are Proposed (needs maintainer ratification), as in
+`custom-payout-interface.md`:
+
+* the agreed prepared tx fee rate of the trade in the `SignCustomPayoutTx` call
+* the check before the call that the gross payouts and the escrow passed at setup add up to the contract pot
+* the checks of the signing response: the transaction ID and the outputs of the PSBT's unsigned transaction, the fee
+  split and the fee cap
+* the check of a peer PSBT: its transaction ID is the one of the PSBT's unsigned transaction
 
 In scope:
 
@@ -223,8 +233,8 @@ Rules for accepting:
   have custom-payout data.
 * The local trade state must be `DEPOSIT_TX_CONFIRMED`, `BUYER_INITIATED_PAYMENT`, or
   `SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE`.
-* Automatic DepositTx confirmation observation is currently disabled; development runs use the existing skip action to
-  reach `DEPOSIT_TX_CONFIRMED`.
+* The trade reaches `DEPOSIT_TX_CONFIRMED` only from the chain status of musigd
+  (`docs/specifications/trade/mu-sig/deposit-confirmation.md`, rule 8).
 * The handler calls `SignCustomPayoutTx` with the mediator's seller gross payout and the trade's agreed prepared tx fee
   rate (`MuSigTrade.getFeeRates()`; 2,500 sat/kwu for a trade set up before the agreement).
 * Before the call, the gross payouts must add up to the contract pot, and so must the escrow passed at setup.
@@ -279,7 +289,8 @@ available and emits the internal finalization event when they are.
 
 The finalization event handler requires both PSBTs and matching claimed transaction IDs, calls `CustomCloseTrade`, checks
 that the returned transaction is non-empty, stores the response in `MuSigCustomPayoutPartyData`, and transitions to the
-final `CUSTOM_PAYOUT_CLOSED_TRADE` state. Service-side broadcast is not yet connected.
+final `CUSTOM_PAYOUT_CLOSED_TRADE` state. musigd sends the transaction in the same `CustomCloseTrade` call and, with a
+chain engine, resubmits it at every block until a spend of the deposit payouts is final.
 
 A thrown `SignCustomPayoutTx` error follows normal FSM error handling and moves the trade to `FAILED`. If the blocking
 RPC never returns, the handler remains blocked. There is no automatic retry, requested-or-unknown checkpoint, or restart

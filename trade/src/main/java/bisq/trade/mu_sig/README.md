@@ -30,4 +30,7 @@ Bob:
 
 Create a sell Bitcoin offer (atm only one protocol pair is implemented).
 Let the peer take that offer.
-Skip blockchain confirmation. The subscription for getting confirmations is not implemented yet on the rust side.
+Wait for the first confirmation of the DepositTx. The trade goes on only when musigd reports that confirmation, and
+there is no way to skip it, also not in dev mode (`docs/specifications/trade/mu-sig/deposit-confirmation.md` rules 8
+and 11). musigd needs its chain watch for this. Without it, the trade view says that the wallet cannot watch the
+blockchain (rule 6).

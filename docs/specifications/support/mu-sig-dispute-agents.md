@@ -3,6 +3,10 @@
 This specification defines when a node processes the requests of the dispute agents of MuSig trades: the mediation
 requests which a MuSig mediator receives, and the arbitration requests which a MuSig arbitrator receives.
 
+Status: rules 1 and 2 in their developer mode form are the developers' rules. The MuSig completion work added the
+activation date of rule 1 and rules 3 to 11, with their reasons and known limitations. These additions are Proposed
+(needs maintainer ratification).
+
 ## Rules
 
 1. A node processes MuSig mediation and arbitration requests only in developer mode, or in a BETA or GA release after

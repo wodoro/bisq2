@@ -10,8 +10,15 @@ It complements the
 The existing `SignCustomPayoutTx` and `CustomCloseTrade` RPC schemas remain unchanged. Java currently integrates
 `SignCustomPayoutTx`, persists and exchanges partial PSBTs, and communicates rejection. A guarded handler and FSM
 transition for `CustomCloseTrade` are implemented. The internal finalization event is emitted after either local signing
-or peer-PSBT processing once both matching partial PSBTs are available. Service-side broadcast is currently a
-placeholder.
+or peer-PSBT processing once both matching partial PSBTs are available. musigd sends the finalized transaction in
+`CustomCloseTrade`. With a chain engine it keeps the transaction queued and resubmits it at every block until a spend
+of the deposit payouts is final. Without a chain engine it sends the transaction once per call (`CustomCloseTrade` in
+`trade/src/main/proto/rpc.proto`).
+
+The checks of the sections "Before the signing request", "On a local signing response" and "On a peer PSBT" which
+follow ADR-0006 (the pot before signing, the transaction ID derived from the PSBT, the two outputs and the fee bounds)
+are not ratified by the bisq2 maintainers yet: Proposed (needs maintainer ratification), as in the
+[settlement specification](custom-payout-settlement.md).
 
 ## Responsibility boundary
 

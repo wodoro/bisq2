@@ -40,7 +40,8 @@ timestamp service and the request service of the Bisq 1 bridge do so. For them, 
   (trading halted, minimum version for trading) before they receive the replay, so they ignore a replayed trade
   message during a halt as they ignore a new one. The MuSig activation gate allows new MuSig trades before it starts
   the MuSig trade service, so that service accepts a replayed take request as a new one
-  (`docs/specifications/trade/mu-sig/activation.md`, rule 11).
+  (`docs/specifications/trade/mu-sig/activation.md`, rule 11). This MuSig order is Proposed (needs maintainer
+  ratification).
 - Order: the replay passes the messages one after the other, in the order in which the node processed them. It runs in
   the thread of the registration and ends before the registration returns. A new message can reach the listener at the
   same time in another thread.

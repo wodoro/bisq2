@@ -57,7 +57,8 @@ which the protocol of the trade cannot process yet is a queued trade message (se
 7. A node drops a trade message of a trade which it created and which is no longer open, for example a closed trade,
    instead of keeping it as a pending message. When a maker rejects a take offer request, it drops the pending
    messages of the trade of that request. The maker checks for an existing trade before it validates a request, so the
-   trade of a rejected request has no protocol. MuSig knows its closed trades by the trade IDs which its store keeps.
+   trade of a rejected request has no protocol. MuSig knows its closed trades by the trade IDs which its store keeps;
+   this part for MuSig is Proposed (needs maintainer ratification).
 
 ## Reasons
 

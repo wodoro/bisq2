@@ -24,8 +24,9 @@ contract.
    request creates a new trade, so the form without the date does not apply. A MuSig maker rejects a request with
    another ID. Before that check, a MuSig maker drops a request with a trade ID which it has used (see
    [take offer request validation](take-offer-request-validation.md) and
-   [Pending MuSig setups](mu-sig-pending-setups.md)). A Bisq Easy maker drops a request with another ID before it
-   creates the trade (see [take offer request validation](take-offer-request-validation.md)).
+   [Pending MuSig setups](mu-sig-pending-setups.md)). This drop of a used trade ID is Proposed (needs maintainer
+   ratification). A Bisq Easy maker drops a request with another ID before it creates the trade (see
+   [take offer request validation](take-offer-request-validation.md)).
 5. A node checks the trade ID of a Bisq Easy mediation request at parsing: it must be the ID of the trade of the
    contract in the request, with or without the take offer date (rule 3). A request which breaks the rule fails at
    parsing (rule 1 of [validation at parsing](../network/validation-at-parsing.md)), and the store of the mediator
@@ -40,7 +41,8 @@ contract.
    written during the close (MuSig, see [closed MuSig trades](mu-sig/closed-trades.md)) can contain a trade both as an
    open and as a closed trade. When the node loads such a store, it keeps only the closed trade, and the trade gets no
    protocol. Only the closing of a trade adds a closed trade, and a node creates no second trade with a known trade ID
-   (see [take offer request validation](take-offer-request-validation.md)), so the open trade is a copy.
+   (see [take offer request validation](take-offer-request-validation.md)), so the open trade is a copy. The MuSig part
+   of this rule is Proposed (needs maintainer ratification).
 
 ## Reasons
 

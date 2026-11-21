@@ -465,10 +465,20 @@ custom signing but does not stop the normal trade FSM from continuing.
 The following are intentionally outside the first happy-path contract and require joint interface agreement before the
 corresponding production behavior is implemented:
 
-* the production fee source and how both clients agree on the same value
-* enabling or replacing automatic DepositTx confirmation observation
+* the production fee estimate source (how both clients agree on the same rates is specified in
+  [fee rate agreement](../../../../specifications/trade/mu-sig/fee-rate-agreement.md))
 * authoritative live checking that the expected DepositTx outputs remain unspent
 * durable handling of a peer message received before all validation context exists
 * safe role-specific recovery after a trader has released a custom payout signature, including the current seller-side
   recovery gap
-* chain observation, conflicting-spend detection, transaction eviction, and reorganization handling
+* chain observation of the Custom Payout Tx in bisq2 after `CUSTOM_PAYOUT_CLOSED_TRADE`: conflicting-spend detection,
+  transaction eviction, and reorganization handling
+
+For the DepositTx, the chain observation is no longer deferred. The trade reaches `DEPOSIT_TX_CONFIRMED` from the chain
+status of the MuSig service. A conflicted deposit input and a reorganization back are handled as well (rules 5, 8 and 9
+of [deposit confirmation](../../../../specifications/trade/mu-sig/deposit-confirmation.md)).
+
+For the Custom Payout Tx, part of the last item exists. With a chain engine, musigd resubmits the queued transaction at
+every block until a spend of the deposit payouts is final (`CustomCloseTrade` in `trade/src/main/proto/rpc.proto`). A
+closed trade has no chain stream in bisq2. bisq2 reads a closure which musigd replaced only at start and on request
+(`warning-path.md` rules 10 and 11).

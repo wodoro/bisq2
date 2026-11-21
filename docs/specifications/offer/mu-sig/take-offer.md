@@ -1,5 +1,16 @@
 ## Specification for the take offer process
 
+Status: the following rules were added by the MuSig completion work. They are Proposed (needs maintainer
+ratification):
+
+* under [Offer as root input](#offer-as-root-input): the release phase policy among the checks of the offer, and the
+  used trade IDs of the trade store
+* under [Price](#price): the reason of a rejection for a missing market price
+* under [User-specific trade amount limit](#user-specific-trade-amount-limit): the value and the residual of the limit
+* under [Wallet affordability check](#wallet-affordability-check): the whole check
+* under [Review](#review): the trade fee and the two outcome rules
+* under [Handoff to the trade protocol](#handoff-to-the-trade-protocol): the burningman snapshot and trade fee checks
+
 ### Offer as root input
 
 The taken `MuSigOffer` is the root input of the take-offer process. It fixes:

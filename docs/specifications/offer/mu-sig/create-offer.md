@@ -1,5 +1,16 @@
 ## Specification for the create offer process
 
+Status: the following rules were added by the MuSig completion work. They are Proposed (needs maintainer
+ratification):
+
+* under [Payment method](#payment-method): the new-user tier of the user-specific trade amount limit, the absolute
+  maximum per MuSig release phase, and the refusals to publish (`MuSigOfferPolicyException`,
+  `NoUsableBurningmanSnapshotException`)
+* under [User-specific trade amount limit](#user-specific-trade-amount-limit): the content of the limit overlay
+
+The list of the three stored price specifications under [Price](#price) was also added. It records the existing
+behavior of `PriceSelection` and adds no rule.
+
 ### Direction
 
 The user can select **BUY** or **SELL**.
