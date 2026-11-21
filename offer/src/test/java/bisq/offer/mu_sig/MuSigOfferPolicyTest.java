@@ -38,13 +38,29 @@ class MuSigOfferPolicyTest {
     private static final Market BTC_USD = MarketRepository.getUSDBitcoinMarket();
     private static final Market XMR_BTC = MarketRepository.getXmrBtcMarket();
 
-    // INV-0008-07: BETA allows BTC/fiat markets only; the other phases allow every market.
+    private static final List<Market> NOT_BTC_FIAT_MARKETS = List.of(XMR_BTC,
+            new Market("ETH", "BTC", "Ethereum", "Bitcoin"),
+            new Market("BSQ", "BTC", "BSQ", "Bitcoin"),
+            new Market("BTC", "USDT", "Bitcoin", "Tether USD"),
+            new Market("BTC", "USDC", "Bitcoin", "USD Coin"),
+            new Market("BTC", "DAI", "Bitcoin", "Dai"));
+
+    // INV-0008-07: BETA and GA allow BTC/fiat markets only; DEV allows every market with a Bitcoin leg for tests.
+    @ParameterizedTest
+    @EnumSource(value = MuSigReleasePhase.class, names = {"BETA", "GA"})
+    void betaAndGaAllowOnlyBtcFiatMarkets(MuSigReleasePhase phase) {
+        assertThat(MuSigOfferPolicy.isMarketAllowed(BTC_USD, phase)).isTrue();
+        assertThat(MuSigOfferPolicy.isMarketAllowed(new Market("BTC", "EUR", "Bitcoin", "Euro"), phase)).isTrue();
+        NOT_BTC_FIAT_MARKETS.forEach(market ->
+                assertThat(MuSigOfferPolicy.isMarketAllowed(market, phase)).as(market.getMarketCodes()).isFalse());
+    }
+
     @Test
-    void betaAllowsOnlyBtcFiatMarkets() {
-        assertThat(MuSigOfferPolicy.isMarketAllowed(BTC_USD, MuSigReleasePhase.BETA)).isTrue();
-        assertThat(MuSigOfferPolicy.isMarketAllowed(XMR_BTC, MuSigReleasePhase.BETA)).isFalse();
-        assertThat(MuSigOfferPolicy.isMarketAllowed(XMR_BTC, MuSigReleasePhase.GA)).isTrue();
-        assertThat(MuSigOfferPolicy.isMarketAllowed(XMR_BTC, MuSigReleasePhase.DEV)).isTrue();
+    void devAllowsEveryMarketWithABitcoinLeg() {
+        assertThat(MuSigOfferPolicy.isMarketAllowed(BTC_USD, MuSigReleasePhase.DEV)).isTrue();
+        NOT_BTC_FIAT_MARKETS.forEach(market ->
+                assertThat(MuSigOfferPolicy.isMarketAllowed(market, MuSigReleasePhase.DEV)).as(market.getMarketCodes())
+                        .isTrue());
     }
 
     @ParameterizedTest
@@ -57,11 +73,13 @@ class MuSigOfferPolicyTest {
     }
 
     @Test
-    void betaRefusesAnAltcoinOfferWithATypedRejection() {
+    void betaAndGaRefuseAnAltcoinOfferWithATypedRejection() {
         MuSigOffer offer = offer(XMR_BTC, List.of(new CollateralOption(0.25, 0.25)));
         assertThat(MuSigOfferPolicy.findRejection(offer, MuSigReleasePhase.BETA))
                 .contains(MuSigOfferPolicy.Rejection.MARKET_NOT_SUPPORTED);
-        assertThat(MuSigOfferPolicy.findRejection(offer, MuSigReleasePhase.GA)).isEmpty();
+        assertThat(MuSigOfferPolicy.findRejection(offer, MuSigReleasePhase.GA))
+                .contains(MuSigOfferPolicy.Rejection.MARKET_NOT_SUPPORTED);
+        assertThat(MuSigOfferPolicy.findRejection(offer, MuSigReleasePhase.DEV)).isEmpty();
     }
 
     // INV-0008-04: BETA accepts exactly 25%.

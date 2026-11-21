@@ -18,6 +18,7 @@
 package bisq.offer.mu_sig;
 
 import bisq.account.payment_method.BitcoinPaymentRail;
+import bisq.account.payment_method.fiat.FiatPaymentMethodChargebackRisk;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.monetary.Fiat;
 import bisq.common.mu_sig.MuSigReleasePhase;
@@ -103,5 +104,24 @@ class MuSigTradeAmountLimitsPolicyTest {
     void sepaNewUserLimitIsFiveHundredUsd() {
         assertThat(MuSigTradeAmountLimitsPolicy.getNewUserLimitInUsd(FiatPaymentRail.SEPA))
                 .isEqualTo(Fiat.fromFaceValue(500, "USD"));
+    }
+
+    // PIX is an instant transfer that a bank can still reverse (proposals#478), so it stays in the strictest rail
+    // class: half of the phase cap, and never above a national bank transfer (BT-44)
+    @Test
+    void pixIsInTheStrictestRailClass() {
+        assertThat(FiatPaymentRail.PIX.getChargebackRisk()).isEqualTo(FiatPaymentMethodChargebackRisk.MODERATE);
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.PIX, MuSigReleasePhase.BETA))
+                .isEqualTo(Fiat.fromFaceValue(500, "USD"));
+        assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.PIX, MuSigReleasePhase.GA))
+                .isEqualTo(Fiat.fromFaceValue(5000, "USD"));
+        assertThat(MuSigTradeAmountLimitsPolicy.getNewUserLimitInUsd(FiatPaymentRail.PIX))
+                .isEqualTo(Fiat.fromFaceValue(500, "USD"));
+        for (MuSigReleasePhase phase : MuSigReleasePhase.values()) {
+            assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.PIX, phase).getValue())
+                    .as("PIX cap in %s", phase)
+                    .isLessThanOrEqualTo(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.NATIONAL_BANK,
+                            phase).getValue());
+        }
     }
 }

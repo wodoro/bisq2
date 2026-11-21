@@ -1414,11 +1414,14 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
      *
      * @throws MuSigNewTradesNotAllowedException  if MuSig winds down or is not available
      * @throws MuSigOfferPolicyException          if the release phase does not allow the offer
+     * @throws IllegalArgumentException            if a payment method does not support the currency of its side
+     *                                             of the market (rule 2 of offer/payment-methods.md)
      * @throws NoUsableBurningmanSnapshotException if no usable snapshot exists
      */
     public void verifyOfferCanBePublished(MuSigOffer muSigOffer) {
         verifyNewTradesAllowed();
         MuSigOfferPolicy.validate(muSigOffer);
+        muSigOffer.verifyPaymentMethodsSupportMarket();
         if (serviceProvider.getMuSigBurningmanSnapshotService().findNewestUsableSnapshot().isEmpty()) {
             throw new NoUsableBurningmanSnapshotException("No usable burningman snapshot is available");
         }

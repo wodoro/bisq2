@@ -66,9 +66,7 @@ public class PaymentMethodSelectionService {
                 OfferOptionUtil.findAccountOptions(offer.getOfferOptions()).stream()
                         .collect(Collectors.toMap(AccountOption::getPaymentMethod, accountOption -> accountOption,
                                 (first, second) -> first));
-        List<PaymentMethodSpec<?>> takerSideSpecs = offer.getMarket().isBaseCurrencyBitcoin()
-                ? offer.getQuoteSidePaymentMethodSpecs()
-                : offer.getBaseSidePaymentMethodSpecs();
+        List<PaymentMethodSpec<?>> takerSideSpecs = MuSigOffer.takerSidePaymentMethodSpecs(offer);
         Set<PaymentMethod<?>> offeredPaymentMethods = takerSideSpecs.stream()
                 .map(spec -> (PaymentMethod<?>) spec.getPaymentMethod())
                 .collect(Collectors.toSet());

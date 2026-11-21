@@ -60,7 +60,11 @@ import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PubKeyShares;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.user.profile.UserProfile;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -495,9 +499,10 @@ class MuSigTakeOfferRequestValidatorTest {
     }
 
     @Test
-    void altcoinBuyOfferRejectsTooMuchBitcoinGiven() {
-        // Offer.direction is the raw BASE-currency direction. XMR/BTC raw BUY means the maker buys
-        // XMR (the base) and GIVES BTC (the quote), so giving too much BTC is adverse. 4 XMR at
+    void altcoinOfferRejectsABitcoinAmountAboveTheTolerance() {
+        // Offer.direction is the Bitcoin-side direction on every market: on XMR/BTC, BUY means the
+        // maker buys Bitcoin (the quote) and gives XMR. The price bound is symmetric, so the
+        // direction does not decide which bound applies; this case checks the upper bound. 4 XMR at
         // 0.005 BTC/XMR: expected quote 2,000,000 sats, 5% tolerance -> upper bound 2,100,000.
         assertEconomicsRejected(altcoinContract(Direction.BUY, 4_000_000_000_000L, 2_300_000L),
                 TradeProtocolFailure.PRICE_DEVIATION);
@@ -505,9 +510,9 @@ class MuSigTakeOfferRequestValidatorTest {
     }
 
     @Test
-    void altcoinSellOfferRejectsTooLittleBitcoinReceived() {
-        // XMR/BTC raw SELL means the maker sells XMR and RECEIVES BTC, so receiving too little BTC
-        // is adverse - the mirror bound of the BUY case. Expected quote 2,000,000 sats, 5%
+    void altcoinOfferRejectsABitcoinAmountBelowTheTolerance() {
+        // On XMR/BTC, SELL means the maker sells Bitcoin and receives XMR. This case checks the
+        // lower bound of the same symmetric price bound. Expected quote 2,000,000 sats, 5%
         // tolerance -> lower bound 1,900,000.
         assertEconomicsRejected(altcoinContract(Direction.SELL, 4_000_000_000_000L, 1_700_000L),
                 TradeProtocolFailure.PRICE_DEVIATION);
@@ -881,11 +886,49 @@ class MuSigTakeOfferRequestValidatorTest {
                 TradeProtocolFailure.OFFER_NOT_AVAILABLE, MuSigReleasePhase.GA);
     }
 
+    // INV-0008-07: the maker validator refuses a market that is not BTC/fiat in BETA and in GA, like the create and
+    // the take flow; only DEV accepts it.
     @Test
-    void betaRefusesAMarketThatIsNotBtcFiat() {
+    void betaAndGaRefuseAMarketThatIsNotBtcFiat() {
         MuSigContract xmrContract = altcoinContract(Direction.BUY, 4_000_000_000_000L, 2_050_000L);
-        assertEconomicsAccepted(xmrContract, MuSigReleasePhase.GA);
+        assertEconomicsAccepted(xmrContract, MuSigReleasePhase.DEV);
+        assertEconomicsRejected(xmrContract, TradeProtocolFailure.OFFER_NOT_AVAILABLE, MuSigReleasePhase.GA);
         assertEconomicsRejected(xmrContract, TradeProtocolFailure.OFFER_NOT_AVAILABLE, MuSigReleasePhase.BETA);
+    }
+
+    // Rule 1 of payment-methods.md: a build without the rule could have published the maker's own offer, and a taker
+    // of such a build could take it while the network still keeps it
+    // The two contracts are built by the same helpers with the same arguments and differ only in the rail, so the
+    // refusal can only come from the rule. The failure enum is the same for every refusal, so the rule text in the
+    // warning tells the rule from any other refusal.
+    @Test
+    void anOfferWithAPaymentMethodOfAnotherCurrencyIsRefused() {
+        assertEconomicsAccepted(contractOfOfferWithRail(FiatPaymentRail.ACH_TRANSFER));
+
+        Logger validatorLogger = (Logger) LoggerFactory.getLogger(MuSigTakeOfferRequestValidator.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        validatorLogger.addAppender(appender);
+        try {
+            assertEconomicsRejected(contractOfOfferWithRail(FiatPaymentRail.SEPA),
+                    TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+        } finally {
+            validatorLogger.detachAppender(appender);
+            appender.stop();
+        }
+
+        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                .singleElement()
+                .asString()
+                .contains("does not support the currency of its side of the market");
+    }
+
+    private MuSigContract contractOfOfferWithRail(FiatPaymentRail paymentRail) {
+        MuSigOffer offer = createOffer(new BaseSideFixedAmountSpec(2_000_000L),
+                PriceQuote.fromFiatPrice(50_000, "USD"),
+                paymentRail);
+        return createContract(offer, 2_000_000L, 10_000_000L, offer.getPriceSpec(),
+                Optional.of(mediatorProfile), Optional.of(arbitratorProfile));
     }
 
     @Test
@@ -1378,9 +1421,15 @@ class MuSigTakeOfferRequestValidatorTest {
     }
 
     private static MuSigOffer createOffer(bisq.offer.amount.spec.AmountSpec amountSpec, PriceQuote price) {
+        return createOffer(amountSpec, price, FiatPaymentRail.ACH_TRANSFER);
+    }
+
+    private static MuSigOffer createOffer(bisq.offer.amount.spec.AmountSpec amountSpec,
+                                          PriceQuote price,
+                                          FiatPaymentRail paymentRail) {
         Market market = new Market("BTC", "USD", "Bitcoin", "US Dollar");
         PaymentMethodSpec<?> nonBtcPaymentMethodSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(
-                FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ACH_TRANSFER),
+                FiatPaymentMethod.fromPaymentRail(paymentRail),
                 "USD");
         return new MuSigOffer("test-id",
                 OFFER_MAKER_NETWORK_ID,

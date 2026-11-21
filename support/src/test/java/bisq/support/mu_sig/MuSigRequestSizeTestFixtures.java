@@ -172,8 +172,17 @@ public final class MuSigRequestSizeTestFixtures {
                                                 Optional<UserProfile> mediator,
                                                 Optional<UserProfile> arbitrator,
                                                 String offerId) {
-        Market market = new Market("BTC", "EUR", "Bitcoin", "Euro");
-        PaymentMethod<?> paymentMethod = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.NATIONAL_BANK);
+        return createContract(maker, taker, mediator, arbitrator, offerId, new Market("BTC", "EUR", "Bitcoin", "Euro"),
+                FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.NATIONAL_BANK));
+    }
+
+    public static MuSigContract createContract(UserProfile maker,
+                                                UserProfile taker,
+                                                Optional<UserProfile> mediator,
+                                                Optional<UserProfile> arbitrator,
+                                                String offerId,
+                                                Market market,
+                                                PaymentMethod<?> paymentMethod) {
         AccountPayload<?> makerPayload = createNationalBankPayload("maker-" + offerId, "DE0000000001");
         AccountPayload<?> takerPayload = createNationalBankPayload("taker-" + offerId, "DE0000000002");
         List<AccountOption> accountOptions = List.of(new AccountOption(
@@ -194,7 +203,8 @@ public final class MuSigRequestSizeTestFixtures {
                 List.of(paymentMethod),
                 withCollateral(accountOptions),
                 "1.0.0");
-        PaymentMethodSpec<?> quoteSidePaymentMethodSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod, "EUR");
+        PaymentMethodSpec<?> quoteSidePaymentMethodSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod,
+                market.getQuoteCurrencyCode());
         byte[] takerSaltedAccountPayloadHash = OfferOptionUtil.createSaltedAccountPayloadHash(takerPayload, offerId);
         return new MuSigContract(System.currentTimeMillis(),
                 offer,

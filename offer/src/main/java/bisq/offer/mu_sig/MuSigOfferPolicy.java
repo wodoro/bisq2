@@ -68,14 +68,15 @@ public final class MuSigOfferPolicy {
     /**
      * Every phase needs Bitcoin on one leg: the deposits, the fee and the musigd amounts are sats of
      * the Bitcoin side, and a market without one would read another currency's amount as sats.
-     * BETA allows BTC/fiat markets only: outside them no user-specific limit applies and a non-fiat
-     * rail gets the full cap.
+     * BETA and GA allow BTC/fiat markets only: outside them no user-specific limit applies and a
+     * non-fiat rail gets the full cap. DEV allows every market with a Bitcoin leg for tests, so
+     * moving RELEASE to GA opens no altcoin or stable coin market (fail closed).
      */
     public static boolean isMarketAllowed(Market market, MuSigReleasePhase phase) {
         if (!hasBitcoinLeg(market)) {
             return false;
         }
-        return phase != MuSigReleasePhase.BETA || market.isBtcFiatMarket();
+        return phase == MuSigReleasePhase.DEV || market.isBtcFiatMarket();
     }
 
     public static boolean hasBitcoinLeg(Market market) {

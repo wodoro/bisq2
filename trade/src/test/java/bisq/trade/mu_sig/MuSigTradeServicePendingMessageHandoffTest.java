@@ -585,6 +585,29 @@ class MuSigTradeServicePendingMessageHandoffTest {
                 .isInstanceOf(MuSigOfferPolicyException.class);
     }
 
+    // Rule 2 of docs/specifications/offer/payment-methods.md: a new offer whose payment method does not support the
+    // currency of its market is refused before MuSigService adds it to My offers (BT-15).
+    @Test
+    void offerPublicationRefusesAPaymentMethodWhichDoesNotSupportTheMarket() throws Exception {
+        service.initialize().get(5, SECONDS);
+        MuSigBurningmanSnapshotService regtestSnapshotService = MuSigTestTrades.regtestSnapshotService();
+        when(serviceProvider.getMuSigBurningmanSnapshotService()).thenReturn(regtestSnapshotService);
+        Market btcUsd = new Market("BTC", "USD", "Bitcoin", "US Dollar");
+        MuSigOffer sepaInUsd = new MuSigOffer("sepa-in-usd-offer", myNetworkId, Direction.SELL, btcUsd,
+                new BaseSideFixedAmountSpec(100_000), new MarketPriceSpec(),
+                List.of(FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.SEPA)),
+                List.of(new CollateralOption(0.25, 0.25)), MuSigProtocol.VERSION);
+        MuSigOffer zelleInUsd = new MuSigOffer("zelle-in-usd-offer", myNetworkId, Direction.SELL, btcUsd,
+                new BaseSideFixedAmountSpec(100_000), new MarketPriceSpec(),
+                List.of(FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE)),
+                List.of(new CollateralOption(0.25, 0.25)), MuSigProtocol.VERSION);
+
+        assertThatThrownBy(() -> service.verifyOfferCanBePublished(sepaInUsd))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("quote side");
+        assertThatCode(() -> service.verifyOfferCanBePublished(zelleInUsd)).doesNotThrowAnyException();
+    }
+
     // INV-0008-14 (taker part): the taker refuses an offer of another trade protocol version before any trade exists.
     @Test
     void takerRefusesAnOfferOfAnotherProtocolVersion() throws Exception {

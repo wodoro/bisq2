@@ -50,6 +50,18 @@ class MarketTest {
         assertFalse(BTC_USDT.isBtcFiatMarket());
     }
 
+    // The MuSig market gate (MuSigOfferPolicy.isMarketAllowed) opens only BTC/fiat markets outside DEV, so no stable
+    // coin and no altcoin market may be classed as BTC/fiat (BT-28).
+    @Test
+    @DisplayName("is btc fiat market false for stable coin and altcoin markets")
+    void is_btc_fiat_market_false_for_stable_coin_and_altcoin_markets() {
+        assertFalse(BTC_DAI.isBtcFiatMarket());
+        assertFalse(BTC_USDC.isBtcFiatMarket());
+        assertFalse(new Market("BTC", "TUSD", "Bitcoin", "TrueUSD").isBtcFiatMarket());
+        assertFalse(new Market("BSQ", "BTC", "BSQ", "Bitcoin").isBtcFiatMarket());
+        assertFalse(ETH_BTC.isBtcFiatMarket());
+    }
+
     @Test
     @DisplayName("is btc fiat market false for crypto btc")
     void is_btc_fiat_market_false_for_crypto_btc() {

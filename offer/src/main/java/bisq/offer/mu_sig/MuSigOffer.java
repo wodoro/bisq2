@@ -116,6 +116,24 @@ public final class MuSigOffer extends Offer<PaymentMethodSpec<?>, PaymentMethodS
         verify();
     }
 
+    /**
+     * The side the taker selects a payment method from: the non-Bitcoin side, which the market decides
+     * (create-offer.md, "Direction"). Static and over the list getters, so that an offer mocked with
+     * only the market and the two lists stubbed gives the same answer as a real one.
+     */
+    public static List<PaymentMethodSpec<?>> takerSidePaymentMethodSpecs(MuSigOffer offer) {
+        return offer.getMarket().isBaseCurrencyBitcoin()
+                ? offer.getQuoteSidePaymentMethodSpecs()
+                : offer.getBaseSidePaymentMethodSpecs();
+    }
+
+    /** The side which carries the Bitcoin main-chain payment method. See {@link #takerSidePaymentMethodSpecs}. */
+    public static List<PaymentMethodSpec<?>> bitcoinSidePaymentMethodSpecs(MuSigOffer offer) {
+        return offer.getMarket().isBaseCurrencyBitcoin()
+                ? offer.getBaseSidePaymentMethodSpecs()
+                : offer.getQuoteSidePaymentMethodSpecs();
+    }
+
     private static List<PaymentMethodSpec<?>> createBitcoinMainChainPaymentMethodSpec() {
         return PaymentMethodSpecUtil.createBitcoinMainChainPaymentMethodSpec().stream()
                 .map(spec -> (PaymentMethodSpec<?>) spec)

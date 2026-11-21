@@ -119,6 +119,26 @@ class BisqEasyOfferbookMessageTest {
         assertThrows(UnresolvableProtobufException.class, () -> BisqEasyOfferbookMessage.fromProto(received));
     }
 
+    // The payment method rule of the MuSig offerbook (rule 2 of docs/specifications/offer/payment-methods.md) is not
+    // applied to Bisq Easy on this branch: a Bisq Easy offer with SEPA in USD is still accepted (BT-15).
+    @Test
+    void offerWithAPaymentMethodOfAnotherCurrencyIsStillAcceptedInTheBisqEasyOfferbook() {
+        BisqEasyOffer sepaInUsd = new BisqEasyOffer(maker,
+                Direction.BUY,
+                BTC_USD,
+                new BaseSideFixedAmountSpec(100_000),
+                new MarketPriceSpec(),
+                List.of(BitcoinPaymentMethod.fromPaymentRail(BitcoinPaymentRail.MAIN_CHAIN)),
+                List.of(FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.SEPA)),
+                "",
+                List.of("en"),
+                "1.0.0");
+
+        BisqEasyOfferbookMessage message = message(maker.getPubKey().getId(), Optional.of(sepaInUsd));
+
+        assertDoesNotThrow(() -> BisqEasyOfferbookMessage.fromProto(message.toProto(false)));
+    }
+
     @Test
     void messageInTheChannelOfTheMarketOfItsOfferCanBeCreatedAndParsed() {
         BisqEasyOfferbookMessage message = message(BisqEasyOfferbookChannel.createId(BTC_EUR),

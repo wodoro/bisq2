@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -94,17 +95,20 @@ public class MuSigOfferbookService implements Service, DataService.Listener {
     // API
     /* --------------------------------------------------------------------- */
 
+    // The offer message verifies the offer, and a stored own offer can break a rule of the message (BT-15). Such a
+    // failure is returned as a failed future, so that a caller can always remove the offer and a withdraw of several
+    // offers reaches all of them. The callers log the failure.
     public CompletableFuture<BroadcastResult> publishToNetwork(MuSigOffer muSigOffer) {
         return identityService.findActiveIdentity(muSigOffer.getMakerNetworkId())
-                .map(identity -> networkService.publishAuthenticatedData(new MuSigOfferMessage(muSigOffer),
-                        identity.getNetworkIdWithKeyPair().getKeyPair()))
+                .map(identity -> withOfferMessage(muSigOffer, message ->
+                        networkService.publishAuthenticatedData(message, identity.getNetworkIdWithKeyPair().getKeyPair())))
                 .orElseGet(() -> CompletableFuture.failedFuture(new RuntimeException("No identity found for networkNodeId used in the muSigOffer")));
     }
 
     public CompletableFuture<BroadcastResult> removeFromNetwork(MuSigOffer muSigOffer) {
         return findIdentity(muSigOffer)
-                .map(identity -> networkService.removeAuthenticatedData(new MuSigOfferMessage(muSigOffer),
-                        identity.getNetworkIdWithKeyPair().getKeyPair()))
+                .map(identity -> withOfferMessage(muSigOffer, message ->
+                        networkService.removeAuthenticatedData(message, identity.getNetworkIdWithKeyPair().getKeyPair())))
                 .orElseGet(() -> CompletableFuture.failedFuture(new RuntimeException("No identity found for networkNodeId used in the muSigOffer")));
     }
 
@@ -112,8 +116,8 @@ public class MuSigOfferbookService implements Service, DataService.Listener {
         Set<MuSigOffer> offers = new HashSet<>(this.offers);
         return CompletableFutureUtils.allOf(offers.stream().map(muSigOffer ->
                 identityService.findActiveIdentity(muSigOffer.getMakerNetworkId())
-                        .map(identity -> networkService.refreshAuthenticatedData(new MuSigOfferMessage(muSigOffer),
-                                identity.getNetworkIdWithKeyPair().getKeyPair()))
+                        .map(identity -> withOfferMessage(muSigOffer, message ->
+                                networkService.refreshAuthenticatedData(message, identity.getNetworkIdWithKeyPair().getKeyPair())))
                         .orElseGet(() -> CompletableFuture.failedFuture(new RuntimeException("No identity found for networkNodeId used in the muSigOffer")))));
     }
 
@@ -150,6 +154,17 @@ public class MuSigOfferbookService implements Service, DataService.Listener {
 
     private boolean processRemovedMuSigOfferMessage(MuSigOfferMessage offerMessage) {
         return offers.remove(offerMessage.getOffer());
+    }
+
+    private static CompletableFuture<BroadcastResult> withOfferMessage(MuSigOffer muSigOffer,
+                                                                       Function<MuSigOfferMessage, CompletableFuture<BroadcastResult>> action) {
+        MuSigOfferMessage message;
+        try {
+            message = new MuSigOfferMessage(muSigOffer);
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+        return action.apply(message);
     }
 
     private Optional<Identity> findIdentity(Offer<?, ?> offer) {

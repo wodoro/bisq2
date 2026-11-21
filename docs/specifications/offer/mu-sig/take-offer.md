@@ -3,10 +3,9 @@
 Status: the following rules were added by the MuSig completion work. They are Proposed (needs maintainer
 ratification):
 
-* under [Offer as root input](#offer-as-root-input): the release phase policy among the checks of the offer, and the
-  used trade IDs of the trade store
+* under [Offer as root input](#offer-as-root-input): the release phase policy among the checks of the offer, the payment method rule among the checks of the offer and of the maker validator, and the used trade IDs of the trade store
 * under [Price](#price): the reason of a rejection for a missing market price
-* under [User-specific trade amount limit](#user-specific-trade-amount-limit): the value and the residual of the limit
+* under [User-specific trade amount limit](#user-specific-trade-amount-limit): the value and the residual of the limit, the factors of higher tiers, the inputs which no limit or rule uses, and the role of the maker's profile
 * under [Wallet affordability check](#wallet-affordability-check): the whole check
 * under [Review](#review): the trade fee and the two outcome rules
 * under [Handoff to the trade protocol](#handoff-to-the-trade-protocol): the burningman snapshot and trade fee checks
@@ -65,7 +64,8 @@ use case validates it at the trust boundary (per `docs/dev/input_validation_poli
   creation must resolve the maker's account hash unambiguously); offers violating this
   shape are rejected
 * the offer must be allowed in this client's release phase (`MuSigOfferPolicy`): in BETA
-  only Bitcoin-Fiat markets (`MARKET_NOT_SUPPORTED`), and the security deposit fraction
+  and GA only Bitcoin-Fiat markets (`MARKET_NOT_SUPPORTED`; see the create-offer
+  specification, "Markets and release phases"), and the security deposit fraction
   must be a whole number of basis points, exactly 25% in BETA and 25% to 50% otherwise
   (`SECURITY_DEPOSIT_NOT_SUPPORTED`). Such an offer still parses and stays listed, but no
   trade is created from it. The maker validator applies the same policy
@@ -73,6 +73,7 @@ use case validates it at the trust boundary (per `docs/dev/input_validation_poli
   rail is `BitcoinPaymentRail.MAIN_CHAIN`. MuSig settles the Bitcoin leg through its own
   on-chain transactions, so no other Bitcoin settlement rail (e.g. Lightning) is valid
   for this protocol.
+* each payment method of both sides must support the currency of its side of the market (rule 1 of [`../payment-methods.md`](../payment-methods.md), `INVALID_PAYMENT_METHOD_SPECS`). An offer which breaks this rule fails at parsing and does not reach the take process. The use case keeps its check as a second check. The maker validator applies the same rule.
 
 In addition to the trust-boundary validation, the take process checks preconditions at
 initialization:
@@ -112,13 +113,7 @@ process — for price this means the price *specification* is fixed; the *resolv
 still follows market price updates (see Price). The only user selections are the
 **payment method/account** and, for range offers, the **trade amount**.
 
-Status note: Altcoin-Bitcoin markets are specified throughout this document for
-congruence with the create-offer specification and are supported by the domain model,
-but they are not reachable end to end today. Prerequisites before altcoin offers can be
-taken: crypto-asset account creation is not production-complete (per-asset validation
-and some account types are unfinished), and the altcoin market must have an available
-market price for the USD based limit conversions. Until then, Bitcoin-Fiat markets are
-the operative scope.
+Status note: Altcoin-Bitcoin markets are specified throughout this document for congruence with the create-offer specification and are supported by the domain model, but only DEV (dev mode) allows them: BETA and GA allow Bitcoin-Fiat markets only (`MuSigOfferPolicy.isMarketAllowed`). The exit criteria before such a market may open outside DEV are listed in the create-offer specification, section [Markets and release phases](create-offer.md#markets-and-release-phases). They include the per-asset validation of crypto-asset accounts and a fresh market price for the USD based limit conversions.
 
 ---
 
@@ -392,7 +387,7 @@ resolved price quote where needed for the intersection.
 Applies when the **taker is the Bitcoin buyer in a Bitcoin-Fiat market** (taken offer
 direction **SELL**). Not applied in Altcoin-Bitcoin markets or when the taker sells.
 
-The absence of a seller-side cap is deliberate: MuSig reputation limits protect against
+The absence of a seller-side cap is deliberate: MuSig buyer limits protect against
 buyer bank chargebacks, unlike Bisq Easy where reputation protects buyers from
 malicious sellers. Do not reintroduce a seller-side reputation cap here.
 
@@ -423,13 +418,11 @@ rail cap of the selected payment rail; without a selected rail it is the tier of
 restrictive fiat rail (fail closed). It never exceeds the rail cap. In BETA the phase cap
 equals this tier on every rail.
 
-The data source for higher tiers is the buyer trade-limit concept discussed
-in [discussion #4164](https://github.com/bisq-network/bisq2/discussions/4164)
-(trade-rate and amount limits derived from the payment rail, account creation date,
-imported Bisq 1 account witness, and reputation score, backed by oracle attestations; a
-security deposit boost appears in the concept overview but is not yet part of the
-technical rule set). Until that concept is finalized only the new-user tier exists,
-shared with the create-offer side.
+The data source for higher tiers is the buyer trade-limit concept discussed in [discussion #4164](https://github.com/bisq-network/bisq2/discussions/4164) (trade-rate and amount limits derived from the payment rail, the account age and the imported Bisq 1 signed account age witness, backed by oracle attestations; a security deposit boost appears in the concept overview but is not yet part of the technical rule set). The buyer limit follows the rail class and the account age (ADR-0008 D4). Until that concept is finalized the code uses only the new-user tier, shared with the create-offer side. The factors, their stores and the planned enforcement are in [`chargeback-protection.md`](chargeback-protection.md).
+
+The reputation score is not an input of any MuSig amount limit, take rule or maker validation (this follows the owner statement of 2026-03-05 and is not yet confirmed, see [`chargeback-protection.md`](chargeback-protection.md#factors)); the peer's profile and reputation on the offerbook, pending trade and closed trade screens are informational only.
+
+The maker's user profile is part of the offer (`makersUserProfileId`). The ban and ignore checks use it: the take flow refuses a maker whose profile is banned or ignored (`MuSigService`), and the offerbook shows an offer of an ignored profile dimmed with a take button that explains why it cannot be taken (`MuSigOfferListItem.isMakerIgnored`).
 
 Residual: the tier is enforced by the buyer's own client only. The maker checks the rail
 cap of the release phase, not the tier, so a modified buyer client can take up to the

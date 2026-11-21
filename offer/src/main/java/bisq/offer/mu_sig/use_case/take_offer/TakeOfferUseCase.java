@@ -372,23 +372,17 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
                     "Offer " + offer.getId() + " was created by one of our own identities");
         }
         Market market = offer.getMarket();
-        PriceSpec priceSpec = offer.getPriceSpec();
-        if (priceSpec instanceof FloatPriceSpec floatPriceSpec) {
-            double percentage = floatPriceSpec.getPercentage();
-            if (percentage < PriceLimits.MIN_PERCENTAGE_FROM_MARKET_PRICE
-                    || percentage > PriceLimits.MAX_PERCENTAGE_FROM_MARKET_PRICE) {
-                throw new TakeOfferValidationException(Reason.FLOAT_PRICE_OUT_OF_BOUNDS,
-                        "Floating price percentage " + percentage + " of offer " + offer.getId()
-                                + " is outside the create-offer bounds; such an offer could not have been created legitimately");
-            }
-        } else if (priceSpec instanceof FixPriceSpec fixPriceSpec) {
-            if (!market.equals(fixPriceSpec.getPriceQuote().getMarket())) {
-                throw new TakeOfferValidationException(Reason.FIXED_PRICE_MARKET_MISMATCH,
-                        "Fixed price quote market " + fixPriceSpec.getPriceQuote().getMarket().getMarketCodes()
-                                + " does not match the offer market " + market.getMarketCodes());
-            }
-        }
-        List<PaymentMethodSpec<?>> takerSideSpecs = getTakerSidePaymentMethodSpecs(offer);
+        PriceLimits.findStructuralViolation(offer.getPriceSpec(), market).ifPresent(violation -> {
+            Reason reason = switch (violation) {
+                case FLOAT_PERCENTAGE_OUT_OF_BOUNDS -> Reason.FLOAT_PRICE_OUT_OF_BOUNDS;
+                case FIXED_PRICE_MARKET_MISMATCH -> Reason.FIXED_PRICE_MARKET_MISMATCH;
+                case UNSUPPORTED_PRICE_SPEC -> Reason.INVALID_OFFER;
+            };
+            throw new TakeOfferValidationException(reason, "The price of offer " + offer.getId()
+                    + " is outside the create-offer bounds (" + violation
+                    + "); such an offer could not have been created legitimately");
+        });
+        List<PaymentMethodSpec<?>> takerSideSpecs = MuSigOffer.takerSidePaymentMethodSpecs(offer);
         if (takerSideSpecs.isEmpty() || takerSideSpecs.size() > PaymentMethodSelection.MAX_NUM_PAYMENT_METHODS) {
             throw new TakeOfferValidationException(Reason.INVALID_PAYMENT_METHOD_SPECS,
                     "The taker-selectable side of offer " + offer.getId() + " must contain between 1 and "
@@ -404,12 +398,20 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
                     "The taker-selectable side of offer " + offer.getId()
                             + " contains duplicate payment methods");
         }
-        List<PaymentMethodSpec<?>> bitcoinSideSpecs = getBitcoinSidePaymentMethodSpecs(offer);
+        List<PaymentMethodSpec<?>> bitcoinSideSpecs = MuSigOffer.bitcoinSidePaymentMethodSpecs(offer);
         if (bitcoinSideSpecs.size() != 1
                 || bitcoinSideSpecs.get(0).getPaymentMethod().getPaymentRail() != BitcoinPaymentRail.MAIN_CHAIN) {
             throw new TakeOfferValidationException(Reason.INVALID_PAYMENT_METHOD_SPECS,
                     "The Bitcoin side of offer " + offer.getId()
                             + " must contain exactly one Bitcoin main-chain payment method specification");
+        }
+        // The offer message refuses such an offer at parsing; this is a second check for an offer of another source
+        try {
+            offer.verifyPaymentMethodsSupportMarket();
+        } catch (IllegalArgumentException e) {
+            throw new TakeOfferValidationException(Reason.INVALID_PAYMENT_METHOD_SPECS,
+                    "A payment method of offer " + offer.getId()
+                            + " does not support the currency of its side of the market: " + e.getMessage());
         }
         validateOfferOptions(offer, takerSideSpecs);
         MuSigOfferPolicy.findRejection(offer).ifPresent(rejection -> {
@@ -420,18 +422,6 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             throw new TakeOfferValidationException(reason,
                     "Offer " + offer.getId() + " is not allowed in this release: " + rejection);
         });
-    }
-
-    private static List<PaymentMethodSpec<?>> getTakerSidePaymentMethodSpecs(MuSigOffer offer) {
-        return offer.getMarket().isBaseCurrencyBitcoin()
-                ? offer.getQuoteSidePaymentMethodSpecs()
-                : offer.getBaseSidePaymentMethodSpecs();
-    }
-
-    private static List<PaymentMethodSpec<?>> getBitcoinSidePaymentMethodSpecs(MuSigOffer offer) {
-        return offer.getMarket().isBaseCurrencyBitcoin()
-                ? offer.getBaseSidePaymentMethodSpecs()
-                : offer.getQuoteSidePaymentMethodSpecs();
     }
 
     private static void validateOfferOptions(MuSigOffer offer, List<PaymentMethodSpec<?>> takerSideSpecs) {
@@ -528,7 +518,7 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
     private void initializeAmountValidated(MuSigOffer offer, PriceQuote resolvedQuote) {
         // The offer is untakeable only if NO offered method can cover its amounts; a single
         // inadmissible method (including a preselected one) leaves the others selectable.
-        boolean anyMethodAdmissible = getTakerSidePaymentMethodSpecs(offer).stream()
+        boolean anyMethodAdmissible = MuSigOffer.takerSidePaymentMethodSpecs(offer).stream()
                 .map(spec -> (PaymentMethod<?>) spec.getPaymentMethod())
                 .anyMatch(this::isPaymentMethodAdmissible);
         if (!anyMethodAdmissible) {

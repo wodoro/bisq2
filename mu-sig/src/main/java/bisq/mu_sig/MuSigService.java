@@ -261,7 +261,12 @@ public class MuSigService extends LifecycleService {
     }
 
     /**
+     * Runs the create-side checks before the offer is added to My offers, so that a refused offer leaves My offers
+     * unchanged and nothing is published.
+     *
      * @throws MuSigOfferPolicyException          if the release phase does not allow the offer
+     * @throws IllegalArgumentException            if a payment method does not support the currency of its side of
+     *                                             the market (rule 1 of offer/payment-methods.md)
      * @throws NoUsableBurningmanSnapshotException if no taker could take it for lack of burningman data
      */
     public CompletableFuture<BroadcastResult> publishOffer(MuSigOffer muSigOffer) throws UserProfileBannedException, RateLimitExceededException {
@@ -449,8 +454,9 @@ public class MuSigService extends LifecycleService {
     private void withdrawMyOffersFromNetwork() {
         muSigOfferService.withdrawMyOffersFromNetwork()
                 .whenComplete((results, throwable) -> {
+                    // MuSigOfferService logs each failed removal as a warning with its offer id
                     if (throwable != null) {
-                        log.warn("Removing own MuSig offers from the network failed", throwable);
+                        log.debug("Removing own MuSig offers from the network failed", throwable);
                     }
                 });
     }

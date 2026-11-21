@@ -71,13 +71,18 @@ public final class MuSigTestTrades {
 
     public static MuSigTrade createTrade(long btcAmount, double depositFraction, Direction makersDirection,
                                          boolean isMaker, Market market) {
+        PaymentMethod<?> paymentMethod = market.isBaseCurrencyBitcoin()
+                ? FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.NATIONAL_BANK)
+                : new CryptoPaymentMethod(market.getBaseCurrencyCode());
+        return createTrade(btcAmount, depositFraction, makersDirection, isMaker, market, paymentMethod);
+    }
+
+    public static MuSigTrade createTrade(long btcAmount, double depositFraction, Direction makersDirection,
+                                         boolean isMaker, Market market, PaymentMethod<?> paymentMethod) {
         KeyPair makerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
         KeyPair takerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
         NetworkId makerNetworkId = createNetworkId(makerKeyPair, 9997, "maker-key");
         NetworkId takerNetworkId = createNetworkId(takerKeyPair, 9998, "taker-key");
-        PaymentMethod<?> paymentMethod = market.isBaseCurrencyBitcoin()
-                ? FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.NATIONAL_BANK)
-                : new CryptoPaymentMethod(market.getBaseCurrencyCode());
         MarketPriceSpec priceSpec = new MarketPriceSpec();
         MuSigOffer offer = new MuSigOffer(
                 "test-offer",

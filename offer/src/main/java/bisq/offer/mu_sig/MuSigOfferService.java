@@ -27,12 +27,15 @@ import bisq.network.NetworkService;
 import bisq.network.p2p.services.data.BroadcastResult;
 import bisq.persistence.PersistenceService;
 import com.google.common.annotations.VisibleForTesting;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -42,6 +45,10 @@ public class MuSigOfferService implements Service {
     private final MuSigOfferbookService muSigOfferbookService;
     private final MyMuSigOffersService myMuSigOffersService;
     private Scheduler republishMyOffersScheduler;
+    // A stored offer which breaks a rule of the offer message fails at every hourly republish, so only the first
+    // failure in a row is logged as a warning
+    @Getter(AccessLevel.NONE)
+    private final Set<String> offerIdsOfFailedRepublish = ConcurrentHashMap.newKeySet();
 
     public MuSigOfferService(PersistenceService persistenceService,
                              NetworkService networkService,
@@ -113,8 +120,15 @@ public class MuSigOfferService implements Service {
         });
     }
 
-    // Publish offer to network after it had been deactivated
+    // Publish offer to network after it had been deactivated. A stored offer can break a rule of the offer message
+    // (payment-methods.md, rule 5); building the message first keeps such an offer deactivated, so that a refused
+    // activation does not leave an activated offer which every republish fails for.
     public CompletableFuture<BroadcastResult> activateOffer(MuSigOffer offer) {
+        try {
+            new MuSigOfferMessage(offer);
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
         myMuSigOffersService.activateOffer(offer);
         return muSigOfferbookService.publishToNetwork(offer);
     }
@@ -122,7 +136,7 @@ public class MuSigOfferService implements Service {
     // Removes offer from network but leaves it in my offers
     public CompletableFuture<BroadcastResult> deactivateOffer(MuSigOffer offer) {
         myMuSigOffersService.deactivateOffer(offer);
-        return muSigOfferbookService.removeFromNetwork(offer);
+        return logRemoveFailure(offer, muSigOfferbookService.removeFromNetwork(offer));
     }
 
     public CompletableFuture<BroadcastResult> removeOffer(String offerId) {
@@ -133,7 +147,7 @@ public class MuSigOfferService implements Service {
 
     public CompletableFuture<BroadcastResult> removeOffer(MuSigOffer offer) {
         myMuSigOffersService.removeOffer(offer);
-        return muSigOfferbookService.removeFromNetwork(offer);
+        return logRemoveFailure(offer, muSigOfferbookService.removeFromNetwork(offer));
     }
 
     public Optional<MuSigOffer> findOffer(String offerId) {
@@ -147,8 +161,13 @@ public class MuSigOfferService implements Service {
         myMuSigOffersService.getActivatedOffers().forEach(offer -> CompletableFuture.completedFuture(offer)
                 .thenCompose(this::publishAndAddOffer)
                 .whenComplete((result, throwable) -> {
-                    if (throwable != null) {
+                    if (throwable == null) {
+                        offerIdsOfFailedRepublish.remove(offer.getId());
+                    } else if (offerIdsOfFailedRepublish.add(offer.getId())) {
                         log.warn("Republishing my MuSig offer failed. offerId={}, error={}",
+                                offer.getId(), ExceptionUtil.getRootCauseMessage(throwable));
+                    } else {
+                        log.debug("Republishing my MuSig offer failed again. offerId={}, error={}",
                                 offer.getId(), ExceptionUtil.getRootCauseMessage(throwable));
                     }
                 }));
@@ -162,7 +181,7 @@ public class MuSigOfferService implements Service {
     public CompletableFuture<List<BroadcastResult>> withdrawMyOffersFromNetwork() {
         stopRepublishMyOffersScheduler();
         return CompletableFutureUtils.allOf(myMuSigOffersService.getActivatedOffers().stream()
-                .map(muSigOfferbookService::removeFromNetwork));
+                .map(offer -> logRemoveFailure(offer, muSigOfferbookService.removeFromNetwork(offer))));
     }
 
     public void restoreMyOffersToNetwork() {
@@ -186,6 +205,17 @@ public class MuSigOfferService implements Service {
     /* --------------------------------------------------------------------- */
     // Private
     /* --------------------------------------------------------------------- */
+
+    // The root cause message of a rule of the offer message names the rule and the side; it carries no payment data
+    private static CompletableFuture<BroadcastResult> logRemoveFailure(MuSigOffer offer,
+                                                                       CompletableFuture<BroadcastResult> remove) {
+        return remove.whenComplete((result, throwable) -> {
+            if (throwable != null) {
+                log.warn("Removing my MuSig offer from the network failed. offerId={}, error={}",
+                        offer.getId(), ExceptionUtil.getRootCauseMessage(throwable));
+            }
+        });
+    }
 
     private void stopRepublishMyOffersScheduler() {
         if (republishMyOffersScheduler != null) {

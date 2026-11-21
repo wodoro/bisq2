@@ -292,6 +292,14 @@ public final class MuSigTakeOfferRequestValidator {
         if (policyRejection.isPresent()) {
             throw reject("The offer is not allowed in this release. rejection=" + policyRejection.get());
         }
+        // Rule 1 of offer/payment-methods.md. A build without the rule could have published this own offer, and the
+        // network keeps it until it expires. The rule text names the side only, no payment data.
+        try {
+            offer.verifyPaymentMethodsSupportMarket();
+        } catch (IllegalArgumentException e) {
+            throw reject("A payment method of the offer does not support the currency of its side of the market. "
+                    + e.getMessage());
+        }
         // The taker-chosen take date drives the trade id and UI time; allow the same clock-skew
         // window as generic network dates, but not an older backdate.
         if (contract.getTakeOfferDate() + TWO_HOURS < offer.getDate()) {

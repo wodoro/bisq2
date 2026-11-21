@@ -35,7 +35,8 @@ for the price quote of a fixed price. It applies to every offer type (Bisq Easy 
    is derived exactly from the amounts (`FixPriceSpec.verifyCanonical`). This is an integrity rule of the offerbook
    message of Bisq Easy and of the offer message of MuSig: a message which breaks it cannot be created, and a received
    or persisted one fails at parsing. Rule 4 alone applies to the other objects, so that trades and mediation cases
-   which earlier versions stored with other fixed prices keep loading.
+   which earlier versions stored with other fixed prices keep loading. The offer message of MuSig also checks the
+   payment methods of the offer at the same place (rule 2 of [`payment-methods.md`](payment-methods.md)).
 6. A fixed price which a node of this version creates is canonical: its amounts have their canonical form, and its
    value is derived exactly from them (`PriceQuote.from`). The desktop creates it with the canonical factories. The
    API builds the fixed price of a client's request with `FixPriceSpec.fromClientQuote`: it takes the codes and the

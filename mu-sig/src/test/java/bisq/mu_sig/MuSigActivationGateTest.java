@@ -28,6 +28,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 /**
  * INV-0008-13: the sequencing of the activation gate on this node, with the lifecycle of a real
@@ -72,6 +73,30 @@ class MuSigActivationGateTest {
         assertThat(port.muSigRuns).isFalse();
 
         port.services.completeDeactivation(true);
+
+        assertThat(port.services.getState()).isEqualTo(State.DEACTIVATED);
+        assertThat(port.numWithdrawals).isEqualTo(1);
+        assertThat(port.numDeactivations).isEqualTo(1);
+    }
+
+    // A withdraw which throws, for example for a stored own offer that an offer message refuses, must not skip the
+    // stop, and the gate does not retry it (BT-15)
+    @Test
+    void aWithdrawWhichThrowsStillStopsAndIsNotRetried() {
+        startRunning();
+        port.withdrawFailure = new IllegalArgumentException("Each quote side payment method of an offer must support "
+                + "the quote currency of the market of the offer");
+
+        port.available = false;
+        assertThatCode(gate::evaluate).doesNotThrowAnyException();
+
+        assertThat(port.numWithdrawals).isEqualTo(1);
+        assertThat(port.numDeactivations).isEqualTo(1);
+        assertThat(port.newTradesAllowed).isFalse();
+        assertThat(port.muSigRuns).isFalse();
+
+        port.services.completeDeactivation(true);
+        gate.evaluate();
 
         assertThat(port.services.getState()).isEqualTo(State.DEACTIVATED);
         assertThat(port.numWithdrawals).isEqualTo(1);
@@ -376,6 +401,7 @@ class MuSigActivationGateTest {
         private int numDeactivations;
         private int numWithdrawals;
         private int numRestores;
+        private RuntimeException withdrawFailure;
 
         @Override
         public State getState() {
@@ -406,6 +432,9 @@ class MuSigActivationGateTest {
         @Override
         public void withdrawMyOffersFromNetwork() {
             numWithdrawals++;
+            if (withdrawFailure != null) {
+                throw withdrawFailure;
+            }
         }
 
         @Override

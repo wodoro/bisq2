@@ -18,17 +18,21 @@
 package bisq.offer.mu_sig;
 
 import bisq.account.payment_method.PaymentMethod;
+import bisq.account.payment_method.crypto.CryptoPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.market.Market;
+import bisq.common.market.MarketRepository;
 import bisq.common.network.ClearnetAddress;
 import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.TransportType;
 import bisq.common.proto.UnresolvableProtobufException;
+import bisq.common.proto.UnresolvableProtobufMessageException;
 import bisq.common.util.StringUtils;
 import bisq.network.identity.NetworkId;
 import bisq.offer.Direction;
 import bisq.offer.Offer;
+import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
@@ -111,6 +115,47 @@ class MuSigOfferWireTest {
         assertThatThrownBy(() -> Offer.fromProto(parsed))
                 .isInstanceOf(UnresolvableProtobufException.class)
                 .hasCauseInstanceOf(IllegalArgumentException.class);
+    }
+
+    // The trust boundary for the side assignment is MuSigOffer.fromProto: it reads each side with the spec class of the
+    // market, so a message with the base and quote spec lists exchanged cannot be parsed (BT-29). The cause is a
+    // spec type mismatch, not an IllegalArgumentException.
+    @Test
+    void btcUsdOfferWithExchangedSideListsIsRejectedAtTheWire() throws Exception {
+        assertExchangedSideListsAreRejected(createOffer(new CollateralOption(0.25, 0.25)));
+    }
+
+    @Test
+    void xmrBtcOfferWithExchangedSideListsIsRejectedAtTheWire() throws Exception {
+        MuSigOffer xmrOffer = new MuSigOffer(StringUtils.createUid(),
+                createNetworkId(),
+                Direction.SELL,
+                MarketRepository.getXmrBtcMarket(),
+                new BaseSideFixedAmountSpec(1_000_000_000_000L),
+                new MarketPriceSpec(),
+                List.of(new CryptoPaymentMethod("XMR")),
+                List.of(new CollateralOption(0.25, 0.25)),
+                "1.0.0");
+
+        assertExchangedSideListsAreRejected(xmrOffer);
+    }
+
+    private static void assertExchangedSideListsAreRejected(MuSigOffer offer) throws Exception {
+        bisq.offer.protobuf.Offer proto = offer.toProto(false);
+        assertThat(Offer.fromProto(serializeAndParse(proto))).isEqualTo(offer);
+
+        bisq.offer.protobuf.Offer exchanged = proto.toBuilder()
+                .clearBaseSidePaymentSpecs()
+                .addAllBaseSidePaymentSpecs(proto.getQuoteSidePaymentSpecsList())
+                .clearQuoteSidePaymentSpecs()
+                .addAllQuoteSidePaymentSpecs(proto.getBaseSidePaymentSpecsList())
+                .build();
+
+        bisq.offer.protobuf.Offer parsed = serializeAndParse(exchanged);
+        assertThatThrownBy(() -> Offer.fromProto(parsed))
+                .isInstanceOf(UnresolvableProtobufException.class)
+                .isInstanceOf(UnresolvableProtobufMessageException.class)
+                .hasMessageContaining("does not match expected type");
     }
 
     private void assertRejectedAfterMutation(UnaryOperator<bisq.offer.protobuf.CollateralOption> mutation) throws Exception {

@@ -26,8 +26,9 @@ import bisq.common.application.DevMode;
  */
 public enum MuSigReleasePhase {
     /**
-     * Development and testing on test networks. It keeps the limits of GA so that every
-     * market and amount can be tested. Only dev mode selects it.
+     * Development and testing on test networks. It keeps the limits of GA and also allows every
+     * market with a Bitcoin leg, so that every market and amount can be tested. Only dev mode
+     * selects it.
      */
     DEV,
     BETA,

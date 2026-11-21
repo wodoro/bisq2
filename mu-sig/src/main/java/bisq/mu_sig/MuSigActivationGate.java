@@ -139,7 +139,12 @@ final class MuSigActivationGate {
             port.setMuSigRuns(actions.muSigRuns());
             if (actions.withdrawOffers()) {
                 myOffersWithdrawn = true;
-                port.withdrawMyOffersFromNetwork();
+                // A failed withdraw is not retried, and it must not skip the deactivation below
+                try {
+                    port.withdrawMyOffersFromNetwork();
+                } catch (RuntimeException e) {
+                    log.warn("Withdrawing my MuSig offers from the network failed", e);
+                }
             }
             if (actions.restoreOffers()) {
                 myOffersWithdrawn = false;

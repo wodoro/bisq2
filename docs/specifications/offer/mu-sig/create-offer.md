@@ -7,6 +7,9 @@ ratification):
   maximum per MuSig release phase, and the refusals to publish (`MuSigOfferPolicyException`,
   `NoUsableBurningmanSnapshotException`)
 * under [User-specific trade amount limit](#user-specific-trade-amount-limit): the content of the limit overlay
+* under [Direction](#direction): the roles paragraph (Bitcoin-side buyer and seller on every market)
+* under [Market](#market): the section [Markets and release phases](#markets-and-release-phases) and its exit criteria
+* under [Amount](#amount): the section [Amount display precision](#amount-display-precision)
 
 The list of the three stored price specifications under [Price](#price) was also added. It records the existing
 behavior of `PriceSelection` and adds no rule.
@@ -28,6 +31,10 @@ Examples:
 * In Altcoin-Bitcoin markets, `displayDirection` **BUY** means buying Altcoin with Bitcoin. The stored `offerDirection` is therefore **SELL** from the Bitcoin side.
 
 For takers, the direction is mirrored from the maker offer direction. A taker who wants to buy Bitcoin from a Fiat offer is looking for maker offers with direction **SELL**.
+
+Roles: the buyer and the seller of a MuSig trade are the Bitcoin buyer and the Bitcoin seller on every market. `offerDirection` and the trade roles derive from it; `displayDirection` is a label only. In an Altcoin-Bitcoin market the user who buys the altcoin pays with Bitcoin, so this user is the Bitcoin seller: they lock the trade amount plus the seller deposit in the escrow and receive the altcoin (INV-0007-08 of ADR-0007). The mapping is `Direction.displayDirectionToOfferDirection`. The side which carries the Bitcoin main-chain payment method is derived from the market (bisq2#4398): the base side when Bitcoin is the base currency, otherwise the quote side. Altcoin-Bitcoin markets stay unreachable outside DEV, because `MuSigOfferPolicy` allows BTC/fiat markets only in BETA and GA.
+
+Tests: `MuSigOfferTest`, `MuSigOfferWireTest` (exchanged side lists are rejected at parsing).
 
 The selected direction impacts the **user-specific trade amount limit** only when `offerDirection` is **BUY** in a Bitcoin-Fiat market.
 
@@ -59,6 +66,32 @@ The selected market affects:
 * Changing market requires updating amount limits.
 * Changing market requires resetting the default trade amounts and refreshing derived amount input limits.
 
+#### Markets and release phases
+
+Which markets a MuSig offer may use depends on the release phase (`MuSigReleasePhase`). `MuSigOfferPolicy.isMarketAllowed` is the one source for the create flow, the take flow and the maker validator (INV-0008-07 of ADR-0008), and every phase first requires a Bitcoin leg.
+
+| Phase | Allowed markets |
+|---|---|
+| BETA (the phase the release ships with, `MuSigReleasePhase.RELEASE`) | Bitcoin-Fiat markets only (`Market.isBtcFiatMarket`) |
+| GA | Bitcoin-Fiat markets only |
+| DEV (dev mode only) | every market with a Bitcoin leg, so that Altcoin-Bitcoin and stablecoin markets can be tested |
+
+The rule fails closed: a release that moves `MuSigReleasePhase.RELEASE` from BETA to GA opens no altcoin or stablecoin market. Opening one needs a change of the policy, its tests and an ADR. A stablecoin market such as `BTC/USDT` is not a Bitcoin-Fiat market, because its quote currency is not an ISO fiat currency. The reason is ADR-0008 D1 (musig repository, `concept/decisions/0008-limits-deposits-activation.md`): outside Bitcoin-Fiat markets no user-specific limit applies and a non-fiat rail gets the full cap. The MuSig completion work amended ADR-0008 D1 to "BETA and GA allow BTC/fiat markets only" and resolved its Open point 12 (GA altcoin markets stay excluded); the amendment is a proposal that needs ratification.
+
+Tests: `MuSigOfferPolicyTest` (`betaAndGaAllowOnlyBtcFiatMarkets`, `devAllowsEveryMarketWithABitcoinLeg`, `betaAndGaRefuseAnAltcoinOfferWithATypedRejection`), `MuSigTakeOfferRequestValidatorTest.betaAndGaRefuseAMarketThatIsNotBtcFiat`, and `MarketTest` for the markets that are not Bitcoin-Fiat markets.
+
+Planned, not yet implemented on this branch: outside DEV, the quote side of a Bitcoin-Fiat offer carries fiat payment methods only (today a non-fiat rail on that side gets the full cap), and the offerbook and the create flow offer only the markets that the phase allows (today they also list crypto markets, and the policy refuses the offer at publish).
+
+Exit criteria before any market that is not a Bitcoin-Fiat market may open outside DEV:
+
+1. Concept bisq2#4135 is final, including the stablecoin model (an own market, or a fiat payment method; for the fiat payment method a deliberate chargeback risk class and rail factor).
+2. Each market has a price source with staleness handling. The MuSig create and take paths already refuse without a fresh market price; BSQ has no price source yet.
+3. Each listed asset has an address validator, and the account form uses it.
+4. A new ADR sets the altcoin cap and a rule for new accounts (ADR-0008 Open point 12).
+5. A signed asset ban or an equivalent emergency stop exists.
+6. The Bitcoin-side buyer and seller mapping of Altcoin-Bitcoin markets is tested. The offer domain part is tested (`MuSigOfferTest` and the roles paragraph under [Direction](#direction)); the desktop screens that derive the sides themselves are not yet switched to the shared helpers or tested.
+7. A decision exists on the user-specific limit for markets that are not Bitcoin-Fiat markets.
+
 ---
 
 ### Payment method
@@ -78,9 +111,11 @@ The user-specific trade amount limit depends on the selected payment methods: wi
 
 The absolute maximum depends on the MuSig release phase (`MuSigReleasePhase.current()`): 1,000 USD in BETA and 10,000 USD in GA and DEV, times the rail factor. The phase is DEV only in dev mode; otherwise it is the phase the release ships with (`MuSigReleasePhase.RELEASE`, BETA, never DEV), so a build that activates MuSig outside dev mode cannot run with the DEV limits by default. `MuSigTradeAmountLimitsPolicy.getMaxUsdTradeAmount(phase)` is the one source of the cap for the create flow, the take flow and the maker validator.
 
-Publishing an offer is refused with `MuSigOfferPolicyException` when the release phase does not allow it (`MuSigOfferPolicy`): in BETA only Bitcoin-Fiat markets are allowed, and the equal security deposit fraction must be a whole number of basis points, exactly 25% in BETA and from 25% to 50% otherwise. This is acceptance policy, not a protocol rule; parsing still accepts every fraction in [0, 1]. Every phase refuses a market without Bitcoin on one leg: deposits, fees and the musigd amounts are sats of the Bitcoin side.
+Publishing an offer is refused with `MuSigOfferPolicyException` when the release phase does not allow it (`MuSigOfferPolicy`): in BETA and GA only Bitcoin-Fiat markets are allowed (see [Markets and release phases](#markets-and-release-phases)), and the equal security deposit fraction must be a whole number of basis points, exactly 25% in BETA and from 25% to 50% otherwise. This is acceptance policy, not a protocol rule; parsing still accepts every fraction in [0, 1]. Every phase refuses a market without Bitcoin on one leg: deposits, fees and the musigd amounts are sats of the Bitcoin side.
 
 Publishing is also refused with `NoUsableBurningmanSnapshotException` while the client holds no usable oracle burningman snapshot (ADR-0007 D4): every taker would be refused with `NO_BURNINGMAN_SNAPSHOT`, so the offer could not be taken.
+
+Publishing is also refused with an `IllegalArgumentException` when a payment method does not support the currency of its side of the market, before the offer is added to My offers (rule 2 of [`../payment-methods.md`](../payment-methods.md)). The create flow offers only payment methods of the selected market, so its own output passes; the check stops a crafted offer.
 
 #### Dependencies / update triggers
 
@@ -167,6 +202,21 @@ Constraints:
 * Amount depends on the effective amount limits.
 * Changing the active input side requires recomputing input amount limits and slider mapping.
 * Direction and payment method affect amount indirectly through the effective amount limits.
+
+#### Amount display precision
+
+An offer stores its amounts in the amount specification. A Bitcoin-Fiat offer of the create flow stores Bitcoin amounts in satoshis (`BaseSideFixedAmountSpec` or `BaseSideRangeAmountSpec`). The offer list (offerbook, My offers and offer details, through `MuSigOfferListItem`, `MuSigOfferListItem.java:151-157`) derives the fiat amount from the Bitcoin amount and the price when it shows the offer. Rounding for display never changes the stored and signed amounts.
+
+Rules:
+
+1. The fiat amount is shown at the display precision of the currency, 2 decimals (`OfferAmountFormatter.formatQuoteSideFixedAmount`, `formatQuoteSideMinAmount` and `formatQuoteSideMaxAmount` format with the low precision, `OfferAmountFormatter.java:227`, `:248` and `:290`). The formatter rounds an exact half cent to the even cent (the default of `DecimalFormat`).
+2. Each end of a range is rounded on its own. Example: the ends 34,767.761 USD and 34,767.768 USD are shown as `34767.76 - 34767.77`.
+3. The Bitcoin amount of a fixed offer is shown with 8 decimals. The ends of a range are shown with 4 decimals, the low precision of Bitcoin (`formatBaseSideMinAmount` and `formatBaseSideMaxAmount`).
+4. The create flow creates a Bitcoin-Fiat range offer only when the two fiat amounts differ at the display precision. Otherwise it creates a fixed offer with the maximum amount (`AmountSpecFactory.createBaseSideAmountSpec`, `AmountSpecFactory.java:56-60`; the rule of bisq2#4865, for issue bisq2#4410). Without this rule, price conversion could leave two satoshi amounts that differ by a few units for one shown fiat amount.
+
+Known limitation, not guarded: rule 4 compares the fiat amounts at the price of creation. The offer list converts with the current price. After the price falls, the fiat ends of a narrow range can differ by less than a cent and are then shown as equal ends, for example `34767.76 - 34767.76`. The Bitcoin ends of a range that differ by less than 0.0001 BTC are shown as equal ends at 4 decimals unless they lie on two sides of a rounding step, for example `0.3477 - 0.3477` for 34,767,761 and 34,767,768 satoshis. The developers decide whether to guard it; a comparison of the two formatted ends in `MuSigOfferListItem` would show such a range as one amount.
+
+Tests: `MuSigOfferListItemTest` (`aFixedOfferShowsTheQuoteAmountWithTwoDecimalsAndTheBitcoinAmountWithEight`, `aRangeOfferShowsBothQuoteEndsRoundedToTheCent`, `anExactHalfCentRoundsToTheEvenCent`).
 
 ---
 

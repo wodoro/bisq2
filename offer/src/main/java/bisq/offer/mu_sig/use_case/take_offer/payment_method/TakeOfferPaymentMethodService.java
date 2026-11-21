@@ -19,7 +19,6 @@ package bisq.offer.mu_sig.use_case.take_offer.payment_method;
 
 import bisq.account.accounts.Account;
 import bisq.account.payment_method.PaymentMethod;
-import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.payment_method.PaymentRail;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.use_case.create_offer.payment_method.PaymentMethodAccountSelection;
@@ -138,7 +137,7 @@ public class TakeOfferPaymentMethodService {
         // Called once per take process at initialization; selection state from a previous
         // offer must not survive into a new one.
         clearSelectedAccountByPaymentMethod(false);
-        model.setTakerSidePaymentMethodSpecs(getTakerSidePaymentMethodSpecs(offer));
+        model.setTakerSidePaymentMethodSpecs(MuSigOffer.takerSidePaymentMethodSpecs(offer));
         OfferAccounts offerAccounts = paymentMethodSelectionService.loadAccountsForOffer(offer);
         List<Account<?, ?>> accountsForMarket = offerAccounts.accountsForMarket();
         Map<PaymentMethod<?>, List<Account<?, ?>>> map = offerAccounts.accountsByPaymentMethod();
@@ -161,12 +160,6 @@ public class TakeOfferPaymentMethodService {
                 .ifPresent(account -> putSelectedAccountByPaymentMethod(account.getPaymentMethod(), account, false));
     }
 
-
-    private static List<PaymentMethodSpec<?>> getTakerSidePaymentMethodSpecs(MuSigOffer offer) {
-        return offer.getMarket().isBaseCurrencyBitcoin()
-                ? offer.getQuoteSidePaymentMethodSpecs()
-                : offer.getBaseSidePaymentMethodSpecs();
-    }
 
     public void reset() {
         model.setTakerSidePaymentMethodSpecs(List.of());

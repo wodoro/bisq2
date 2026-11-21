@@ -60,6 +60,7 @@ import bisq.offer.amount.spec.QuoteSideRangeAmountSpec;
 import bisq.offer.price.spec.FixPriceSpec;
 import bisq.offer.price.spec.FloatPriceSpec;
 import bisq.offer.price.spec.MarketPriceSpec;
+import bisq.offer.price.spec.PriceSpec;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -84,6 +85,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -256,6 +258,16 @@ public class TakeOfferUseCaseTest {
         assertRejected(useCase, offer, Reason.FIXED_PRICE_MARKET_MISMATCH);
     }
 
+    // A price specification which the bound does not know fails closed instead of being accepted unchecked
+    @Test
+    public void offerWithAnUnknownPriceSpecIsRejectedAsInvalidOffer() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        when(offer.getPriceSpec()).thenReturn(mock(PriceSpec.class));
+
+        assertRejected(useCase, offer, Reason.INVALID_OFFER);
+    }
+
     @Test
     public void takerSideWithoutPaymentMethodSpecsIsRejected() {
         TakeOfferUseCase useCase = createUseCase();
@@ -274,6 +286,52 @@ public class TakeOfferUseCaseTest {
         when(offer.getQuoteSidePaymentMethodSpecs()).thenReturn(fiveSpecs);
 
         assertRejected(useCase, offer, Reason.INVALID_PAYMENT_METHOD_SPECS);
+    }
+
+    // Second line of defence only: MuSigOffer.fromProto already rejects an offer whose side lists are exchanged
+    // (MuSigOfferWireTest), so no deserialized offer reaches the use case in this shape (BT-29).
+    @Test
+    public void xmrOfferWithExchangedSideListsIsRejectedAsASecondLineOfDefence() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validXmrOffer();
+        List<PaymentMethodSpec<?>> baseSideSpecs = offer.getBaseSidePaymentMethodSpecs();
+        List<PaymentMethodSpec<?>> quoteSideSpecs = offer.getQuoteSidePaymentMethodSpecs();
+        when(offer.getBaseSidePaymentMethodSpecs()).thenReturn(quoteSideSpecs);
+        when(offer.getQuoteSidePaymentMethodSpecs()).thenReturn(baseSideSpecs);
+
+        assertRejected(useCase, offer, Reason.INVALID_PAYMENT_METHOD_SPECS);
+    }
+
+    // Second check only: the offer message refuses such an offer at parsing (payment-methods.md, rule 2). The rule
+    // itself is tested in OfferPaymentMethodCurrencyTest; the mock throws as the rule does for SEPA in BTC/USD.
+    @Test
+    public void offerWithAPaymentMethodOfAnotherCurrencyIsRejected() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        doThrow(new IllegalArgumentException(
+                "Each quote side payment method of an offer must support the quote currency of the market of the offer"))
+                .when(offer).verifyPaymentMethodsSupportMarket();
+
+        assertRejected(useCase, offer, Reason.INVALID_PAYMENT_METHOD_SPECS);
+    }
+
+    // A real offer instead of a mock: the check must pass for an offer which follows the rule and refuse one which
+    // does not, so a check which throws for every offer fails here and not at runtime.
+    @Test
+    public void realOfferWhichFollowsThePaymentMethodCurrencyRuleIsAccepted() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = realOffer(FiatPaymentRail.ZELLE);
+
+        useCase.initialize(offer);
+
+        assertEquals(market, useCase.getMarket());
+    }
+
+    @Test
+    public void realOfferWithAPaymentMethodOfAnotherCurrencyIsRejected() {
+        TakeOfferUseCase useCase = createUseCase();
+
+        assertRejected(useCase, realOffer(FiatPaymentRail.SEPA), Reason.INVALID_PAYMENT_METHOD_SPECS);
     }
 
     @Test
@@ -1824,6 +1882,19 @@ public class TakeOfferUseCaseTest {
         when(offer.getOfferOptions()).thenReturn(offerOptions);
         applyFixedAmount(offer, 500);
         return offer;
+    }
+
+    private MuSigOffer realOffer(FiatPaymentRail paymentRail) {
+        PaymentMethod<?> paymentMethod = FiatPaymentMethod.fromPaymentRail(paymentRail);
+        return new MuSigOffer("real-offer-" + paymentRail.name(),
+                mock(NetworkId.class),
+                Direction.BUY,
+                market,
+                new QuoteSideFixedAmountSpec(usd(500).getValue()),
+                new MarketPriceSpec(),
+                List.of(paymentMethod),
+                List.of(new CollateralOption(0.25, 0.25), accountOption(paymentMethod)),
+                "1.0.0");
     }
 
     private static void applyFixedAmount(MuSigOffer offer, long usdFaceValue) {
