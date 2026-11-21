@@ -84,6 +84,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -100,6 +101,8 @@ class MuSigTradeDisputeServiceTest {
     private MuSigTraderArbitrationService muSigTraderArbitrationService;
     private AtomicInteger persistCalls;
     private Map<String, MuSigTrade> tradeById;
+    // Whether a sender holds an authorized mediator or arbitrator role; every sender does unless a test says otherwise
+    private Predicate<NetworkId> isDisputeAgent;
     private MuSigTradeDisputeService service;
 
     @BeforeEach
@@ -110,6 +113,7 @@ class MuSigTradeDisputeServiceTest {
         muSigTraderArbitrationService = mock(MuSigTraderArbitrationService.class);
         persistCalls = new AtomicInteger();
         tradeById = new HashMap<>();
+        isDisputeAgent = networkId -> true;
 
         service = new MuSigTradeDisputeService(
                 bannedUserService,
@@ -117,14 +121,17 @@ class MuSigTradeDisputeServiceTest {
                 muSigTraderMediationService,
                 muSigTraderArbitrationService,
                 tradeId -> Optional.ofNullable(tradeById.get(tradeId)),
+                networkId -> isDisputeAgent.test(networkId),
                 persistCalls::incrementAndGet
         );
     }
 
     @Test
-    void givenTradeWithMediatorAndNoDispute_whenRequestMediation_thenSetsRequestedPersistsAndDelegates() {
+    void givenTradeWithMediatorAndNoDispute_whenRequestMediation_thenSetsRequestedPersistsAndDelegates()
+            throws Exception {
         TradeFixture fixture = createTradeFixture(MuSigDisputeState.NO_DISPUTE, true, false);
         MuSigOpenTradeChannel channel = stubOpenTradeChannel(fixture);
+        MuSigContractSignatures signatures = setContractSignatures(fixture);
 
         service.requestMediation(fixture.trade());
 
@@ -136,8 +143,35 @@ class MuSigTradeDisputeServiceTest {
                 fixture.peer(),
                 fixture.mediator().orElseThrow(),
                 fixture.contract(),
-                Optional.empty(),
+                Optional.of(signatures),
                 channel);
+    }
+
+    // The mediator refuses a request without both contract signatures, so the trade neither sends one nor shows a
+    // request which no mediator answers
+    @Test
+    void givenTradeWithoutBothContractSignatures_whenRequestMediation_thenKeepsStateAndDoesNotDelegate()
+            throws Exception {
+        TradeFixture fixture = createTradeFixture(MuSigDisputeState.NO_DISPUTE, true, false);
+        stubOpenTradeChannel(fixture);
+        fixture.myself().getContractSignatureData().set(contractSignature());
+
+        service.requestMediation(fixture.trade());
+
+        assertThat(fixture.tradeDispute().getDisputeState()).isEqualTo(MuSigDisputeState.NO_DISPUTE);
+        assertThat(persistCalls.get()).isZero();
+        verifyNoInteractions(muSigTraderMediationService);
+    }
+
+    // The signatures of both traders, the maker's first
+    private static MuSigContractSignatures setContractSignatures(TradeFixture fixture) throws Exception {
+        ContractSignatureData mine = contractSignature();
+        ContractSignatureData peers = contractSignature();
+        fixture.myself().getContractSignatureData().set(mine);
+        fixture.peer().getContractSignatureData().set(peers);
+        return fixture.trade().isMaker()
+                ? new MuSigContractSignatures(mine, peers)
+                : new MuSigContractSignatures(peers, mine);
     }
 
     // DR-11: the request carries the contract signatures of both traders, the maker's first
@@ -195,9 +229,11 @@ class MuSigTradeDisputeServiceTest {
     }
 
     @Test
-    void givenTradeWithArbitratorAndClosedMediation_whenRequestArbitration_thenSetsRequestedPersistsAndDelegates() {
+    void givenTradeWithArbitratorAndClosedMediation_whenRequestArbitration_thenSetsRequestedPersistsAndDelegates()
+            throws Exception {
         TradeFixture fixture = createTradeFixture(MuSigDisputeState.MEDIATION_CLOSED, true, true);
         MuSigOpenTradeChannel channel = stubOpenTradeChannel(fixture);
+        MuSigContractSignatures signatures = setContractSignatures(fixture);
         fixture.tradeDispute().setMuSigMediationResult(createMediationResult());
         byte[] mediationResultSignature = signatureBytes();
         fixture.tradeDispute().setMediationResultSignature(mediationResultSignature);
@@ -214,8 +250,22 @@ class MuSigTradeDisputeServiceTest {
                 fixture.contract(),
                 fixture.tradeDispute().getMuSigMediationResult().orElseThrow(),
                 mediationResultSignature,
-                Optional.empty(),
+                Optional.of(signatures),
                 channel);
+    }
+
+    @Test
+    void givenTradeWithoutBothContractSignatures_whenRequestArbitration_thenKeepsStateAndDoesNotDelegate() {
+        TradeFixture fixture = createTradeFixture(MuSigDisputeState.MEDIATION_CLOSED, true, true);
+        stubOpenTradeChannel(fixture);
+        fixture.tradeDispute().setMuSigMediationResult(createMediationResult());
+        fixture.tradeDispute().setMediationResultSignature(signatureBytes());
+
+        service.requestArbitration(fixture.trade());
+
+        assertThat(fixture.tradeDispute().getDisputeState()).isEqualTo(MuSigDisputeState.MEDIATION_CLOSED);
+        assertThat(persistCalls.get()).isZero();
+        verifyNoInteractions(muSigTraderArbitrationService);
     }
 
     @Test
@@ -308,7 +358,59 @@ class MuSigTradeDisputeServiceTest {
                 channel);
     }
 
-    // DR-07: any peer can send dispute messages of made-up trade ids; the buffer of messages of unknown trades is bounded
+    // Before a trade or its channel exists, no contract can check the sender of a dispute message. Only a message of
+    // an authorized mediator or arbitrator is kept, so that another peer cannot push it out of the bounded buffer
+    @Test
+    void givenDisputeMessageOfAnUnknownTrade_whenItsSenderIsNoDisputeAgent_thenItIsNotKept() {
+        TradeFixture fixture = createTradeFixture(MuSigDisputeState.MEDIATION_REQUESTED, true, false);
+        NetworkId agent = fixture.mediator().orElseThrow().getNetworkId();
+        NetworkId otherPeer = fixture.taker().getNetworkId();
+        isDisputeAgent = networkId -> networkId.getId().equals(agent.getId());
+
+        service.onDisputeMessage(new MuSigMediationStateChangeMessage("msg-junk", "unknown-trade", otherPeer,
+                MediationCaseState.CLOSED, Optional.empty(), Optional.empty()));
+        service.onDisputeMessage(new MuSigDisputeCasePaymentDetailsRequest("unknown-trade", otherPeer));
+        service.keepPendingDisputeMessageOfAgent("unknown-trade",
+                new MuSigArbitrationStateChangeMessage("msg-junk-arbitration", "unknown-trade", otherPeer,
+                        ArbitrationCaseState.OPEN, Optional.empty(), Optional.empty()));
+
+        assertThat(service.getPendingDisputeMessages("unknown-trade")).isEmpty();
+
+        MuSigMediationStateChangeMessage ofTheAgent = new MuSigMediationStateChangeMessage("msg-agent",
+                "unknown-trade", agent, MediationCaseState.OPEN, Optional.empty(), Optional.empty());
+        service.onDisputeMessage(ofTheAgent);
+
+        assertThat(service.getPendingDisputeMessages("unknown-trade")).containsExactly(ofTheAgent);
+    }
+
+    // A trade whose channel is not there yet names its agents in the contract: their message is kept also when the
+    // node's role store lacks the agent, and the message of another sender is dropped also when it holds a role
+    @Test
+    void givenTradeWithoutChannel_whenADisputeMessageArrives_thenOnlyTheContractsAgentIsKept() {
+        TradeFixture fixture = createTradeFixture(MuSigDisputeState.MEDIATION_REQUESTED, true, true);
+        tradeById.put(fixture.tradeId(), fixture.trade());
+        when(muSigOpenTradeChannelService.findChannelByTradeId(fixture.tradeId())).thenReturn(Optional.empty());
+        NetworkId mediator = fixture.mediator().orElseThrow().getNetworkId();
+        NetworkId arbitrator = fixture.arbitrator().orElseThrow().getNetworkId();
+        NetworkId otherAgent = fixture.taker().getNetworkId();
+        isDisputeAgent = networkId -> networkId.getId().equals(otherAgent.getId());
+
+        MuSigMediationStateChangeMessage ofTheMediator = new MuSigMediationStateChangeMessage("msg-mediator",
+                fixture.tradeId(), mediator, MediationCaseState.OPEN, Optional.empty(), Optional.empty());
+        MuSigArbitrationStateChangeMessage ofTheArbitrator = new MuSigArbitrationStateChangeMessage(
+                "msg-arbitrator", fixture.tradeId(), arbitrator, ArbitrationCaseState.OPEN, Optional.empty(),
+                Optional.empty());
+        service.onDisputeMessage(ofTheMediator);
+        service.onDisputeMessage(ofTheArbitrator);
+        service.onDisputeMessage(new MuSigMediationStateChangeMessage("msg-other", fixture.tradeId(), otherAgent,
+                MediationCaseState.CLOSED, Optional.empty(), Optional.empty()));
+        service.onDisputeMessage(new MuSigDisputeCasePaymentDetailsRequest(fixture.tradeId(), otherAgent));
+
+        assertThat(service.getPendingDisputeMessages(fixture.tradeId()))
+                .containsExactly(ofTheMediator, ofTheArbitrator);
+    }
+
+    // Agents can still send dispute messages of made-up trade ids; the buffer of messages of unknown trades is bounded
     @Test
     void givenManyPendingDisputeMessages_whenTheBoundsAreReached_thenTheOldestAreDropped() {
         List<EnvelopePayloadMessage> messages = new ArrayList<>();

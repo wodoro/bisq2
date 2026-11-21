@@ -190,7 +190,8 @@ message MuSigArbitrationRequest {
   user.UserProfile peer = 6;
   repeated chat.ChatMessage chatMessages = 7;
   network.identity.NetworkId arbitratorNetworkId = 8;
-  // 9 is planned for the evidence of ADR-0006 D9 (ADR-0009 D5 registry)
+  // Planned for the evidence of ADR-0006 D9 (ADR-0009 D5 registry); the commit which adds that field removes this line
+  reserved 9;
   // Absent in requests of earlier versions and in the cases which they stored
   optional MuSigContractSignatures contractSignatures = 10;
 }

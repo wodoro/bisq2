@@ -103,6 +103,51 @@ public final class MuSigPsbtUnsignedTx {
         return new MuSigPsbtUnsignedTx(txId(tx), outputAmounts);
     }
 
+    /**
+     * The transaction ID of a serialized transaction, with or without its witness (BIP144), as musigd's
+     * CustomCloseTrade returns it signed. The ID is the hash of the serialization without the witness.
+     *
+     * @throws IllegalArgumentException if the bytes are no complete transaction with at least one input
+     */
+    public static String txIdOfTransaction(byte[] tx) {
+        ByteBuffer buffer = ByteBuffer.wrap(tx).order(ByteOrder.LITTLE_ENDIAN);
+        byte[] version = read(buffer, 4);
+        // A transaction without witness never has 0 inputs, so a 0 here is the BIP144 marker
+        boolean hasWitness = buffer.remaining() >= 2 && tx[4] == 0x00 && tx[5] == 0x01;
+        if (hasWitness) {
+            read(buffer, 2);
+        }
+        int inputsAndOutputsStart = buffer.position();
+        int inputCount = readLength(buffer);
+        checkArgument(inputCount > 0, "The transaction has no inputs");
+        for (int i = 0; i < inputCount; i++) {
+            read(buffer, 36);
+            read(buffer, readLength(buffer));
+            read(buffer, 4);
+        }
+        int outputCount = readLength(buffer);
+        for (int i = 0; i < outputCount; i++) {
+            read(buffer, 8);
+            read(buffer, readLength(buffer));
+        }
+        int inputsAndOutputsEnd = buffer.position();
+        if (hasWitness) {
+            for (int i = 0; i < inputCount; i++) {
+                int itemCount = readLength(buffer);
+                for (int item = 0; item < itemCount; item++) {
+                    read(buffer, readLength(buffer));
+                }
+            }
+        }
+        byte[] lockTime = read(buffer, 4);
+        checkArgument(!buffer.hasRemaining(), "The transaction has trailing bytes");
+        ByteBuffer withoutWitness = ByteBuffer.allocate(8 + inputsAndOutputsEnd - inputsAndOutputsStart);
+        withoutWitness.put(version)
+                .put(tx, inputsAndOutputsStart, inputsAndOutputsEnd - inputsAndOutputsStart)
+                .put(lockTime);
+        return txId(withoutWitness.array());
+    }
+
     private static String txId(byte[] tx) {
         try {
             MessageDigest sha256 = MessageDigest.getInstance("SHA-256");

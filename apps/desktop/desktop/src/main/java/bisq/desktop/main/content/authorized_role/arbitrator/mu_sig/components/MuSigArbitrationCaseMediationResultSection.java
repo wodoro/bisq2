@@ -59,6 +59,11 @@ public class MuSigArbitrationCaseMediationResultSection {
         controller.setMediator(mediator);
     }
 
+    // The mediator's close would have refused the payouts; the arbitrator reads them as the mediator's claim only
+    public void setMediationPayoutsValid(boolean mediationPayoutsValid) {
+        controller.setMediationPayoutsValid(mediationPayoutsValid);
+    }
+
     @Slf4j
     private static class Controller implements bisq.desktop.common.view.Controller {
 
@@ -77,6 +82,10 @@ public class MuSigArbitrationCaseMediationResultSection {
 
         private void setMediator(UserProfile mediator) {
             model.setMediator(mediator);
+        }
+
+        private void setMediationPayoutsValid(boolean mediationPayoutsValid) {
+            model.setMediationPayoutsValid(mediationPayoutsValid);
         }
 
         @Override
@@ -114,6 +123,7 @@ public class MuSigArbitrationCaseMediationResultSection {
         private Optional<String> buyerPayoutAmount;
         private Optional<String> sellerPayoutAmount;
         private Optional<String> payoutAdjustmentPercentage;
+        private boolean mediationPayoutsValid = true;
 
         public Model() {
         }
@@ -133,6 +143,7 @@ public class MuSigArbitrationCaseMediationResultSection {
         private final HBox sellerPayoutAmountBox;
         private final Label summaryNotesLabel;
         private final HBox summaryNotesBox;
+        private final Label invalidPayoutsLabel;
 
         public View(VBox root, Model model, Controller controller) {
             super(root, model, controller);
@@ -179,9 +190,14 @@ public class MuSigArbitrationCaseMediationResultSection {
                     summaryNotesLabel,
                     Optional.empty());
 
+            invalidPayoutsLabel = new Label(Res.get("authorizedRole.arbitrator.mediationResult.invalidPayouts"));
+            invalidPayoutsLabel.setWrapText(true);
+            invalidPayoutsLabel.getStyleClass().add("bisq-text-yellow");
+
             root.setAlignment(Pos.CENTER_LEFT);
             root.setSpacing(10);
             root.getChildren().addAll(
+                    invalidPayoutsLabel,
                     mediatorUserNameBox,
                     payoutDistributionTypeBox,
                     reasonBox,
@@ -204,6 +220,8 @@ public class MuSigArbitrationCaseMediationResultSection {
             applyOptionalRow(sellerPayoutAmountBox, sellerPayoutAmountLabel, model.getSellerPayoutAmount());
             applyOptionalRow(payoutAdjustmentPercentageBox, payoutAdjustmentPercentageLabel, model.getPayoutAdjustmentPercentage());
             applyOptionalRow(summaryNotesBox, summaryNotesLabel, model.getSummaryNotes());
+            invalidPayoutsLabel.setVisible(!model.isMediationPayoutsValid());
+            invalidPayoutsLabel.setManaged(!model.isMediationPayoutsValid());
         }
 
         @Override

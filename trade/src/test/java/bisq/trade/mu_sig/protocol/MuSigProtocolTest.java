@@ -649,7 +649,7 @@ class MuSigProtocolTest {
                 MuSigTestPsbts.psbt());
         trade.getMyself().setMyCustomPayoutPsbt(myCustomPayoutPsbt);
         trade.getPeer().setPeersCustomPayoutPsbt(peersCustomPayoutPsbt);
-        CustomCloseTradeResponse response = new CustomCloseTradeResponse(new byte[]{7, 8, 9});
+        CustomCloseTradeResponse response = new CustomCloseTradeResponse(MuSigTestPsbts.signedTx());
         when(blockingStub.customCloseTrade(any(CustomCloseTradeRequest.class)))
                 .thenReturn(response.toProto(false));
         MuSigProtocol protocol = testCase.protocolFactory().apply(serviceProvider, trade);
@@ -669,6 +669,31 @@ class MuSigProtocolTest {
         verify(tradeService).stopCloseTradeTimeout(trade);
     }
 
+    // The trade closes only on the payout which both traders signed: a finalized tx of another txid is not stored, and
+    // the kept step alerts the user, as the daemon may have sent it
+    @Test
+    void givenCloseResponseOfAnotherTx_whenFinalizingCustomPayout_thenNothingIsStoredAndTheStepAlerts()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(true, false), CUSTOM_PAYOUT_SIGNED);
+        setCustomPayoutMediationResult(trade);
+        trade.getMyself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(MuSigTestPsbts.psbtOfOtherSigner(),
+                MuSigTestPsbts.TX_ID, 119_900, 79_900));
+        trade.getPeer().setPeersCustomPayoutPsbt(new PeerCustomPayoutPsbt(MuSigTestPsbts.TX_ID,
+                MuSigTestPsbts.psbt()));
+        when(blockingStub.customCloseTrade(any(CustomCloseTradeRequest.class)))
+                .thenReturn(new CustomCloseTradeResponse(MuSigTestPsbts.otherSignedTx()).toProto(false));
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+
+        protocol.handle(new CustomPayoutFinalizationEvent());
+
+        assertThat(trade.getTradeState()).isEqualTo(CUSTOM_PAYOUT_SIGNED);
+        assertThat(trade.getMyself().getCustomPayoutData())
+                .flatMap(MuSigCustomPayoutPartyData::getMyCustomCloseTradeResponse)
+                .isEmpty();
+        assertThat(trade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision).contains(MuSigStepDecision.ALERT);
+        verify(tradeService, never()).stopCloseTradeTimeout(trade);
+    }
+
     // ADR-0006 D5: with the peer's PSBT of the same tx stored, the commit of the own signature fires the finalization,
     // a step of its own
     @Test
@@ -680,7 +705,7 @@ class MuSigProtocolTest {
                 MuSigTestPsbts.psbtOfOtherSigner()));
         stubCustomPayoutSigning(trade);
         when(blockingStub.customCloseTrade(any(CustomCloseTradeRequest.class)))
-                .thenReturn(new CustomCloseTradeResponse(new byte[]{7, 8, 9}).toProto(false));
+                .thenReturn(new CustomCloseTradeResponse(MuSigTestPsbts.signedTx()).toProto(false));
 
         protocol.handle(new MediationResultAcceptedEvent());
 
@@ -711,6 +736,59 @@ class MuSigProtocolTest {
                 .contains(customPayoutPsbt);
         verify(blockingStub, never()).previewCustomPayoutTx(any(CustomPayoutPsbtRequest.class));
         verify(blockingStub, times(1)).signCustomPayoutTx(any(CustomPayoutPsbtRequest.class));
+    }
+
+    // A halt of trading or a raised minimum version holds back the automatic replay, which would send the PSBT to the
+    // peer without a user action; the end of the restriction resumes the trade, which fires it then
+    @Test
+    void givenDaemonSignatureWhichTheTradeDidNotStore_whenTradingIsRestricted_thenTheReplayWaits()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(true, false), DEPOSIT_TX_CONFIRMED);
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+        stubCustomPayoutSigning(trade);
+        trade.setDaemonTradeStatus(new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE,
+                "CustomPayoutSigned", Optional.empty(), 1, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0,
+                Optional.of(new MuSigDaemonTradeStatus.CustomPayout(MuSigTestPsbts.TX_ID, 119_900, 79_900, 250, false,
+                        MuSigDaemonTradeStatus.SendState.SIGNED))));
+        when(tradeService.isTradeRestricted()).thenReturn(true);
+
+        protocol.fireAutomaticStep();
+
+        assertThat(protocol.countDeferredSteps()).isZero();
+        assertThat(trade.getTradeState()).isEqualTo(DEPOSIT_TX_CONFIRMED);
+        verify(blockingStub, never()).signCustomPayoutTx(any(CustomPayoutPsbtRequest.class));
+
+        when(tradeService.isTradeRestricted()).thenReturn(false);
+        protocol.continueTrade();
+
+        assertThat(trade.getTradeState()).isEqualTo(CUSTOM_PAYOUT_SIGNED);
+    }
+
+    // The same for the finalization, which broadcasts the payout
+    @Test
+    void givenBothPsbtsOfTheSameTx_whenTradingIsRestricted_thenTheFinalizationWaits()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(true, false), CUSTOM_PAYOUT_SIGNED);
+        setCustomPayoutMediationResult(trade);
+        trade.getMyself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(MuSigTestPsbts.psbtOfOtherSigner(),
+                MuSigTestPsbts.TX_ID, 119_900, 79_900));
+        trade.getPeer().setPeersCustomPayoutPsbt(new PeerCustomPayoutPsbt(MuSigTestPsbts.TX_ID,
+                MuSigTestPsbts.psbt()));
+        when(blockingStub.customCloseTrade(any(CustomCloseTradeRequest.class)))
+                .thenReturn(new CustomCloseTradeResponse(MuSigTestPsbts.signedTx()).toProto(false));
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+        when(tradeService.isTradeRestricted()).thenReturn(true);
+
+        protocol.fireAutomaticStep();
+
+        assertThat(protocol.countDeferredSteps()).isZero();
+        assertThat(trade.getTradeState()).isEqualTo(CUSTOM_PAYOUT_SIGNED);
+        verify(blockingStub, never()).customCloseTrade(any(CustomCloseTradeRequest.class));
+
+        when(tradeService.isTradeRestricted()).thenReturn(false);
+        protocol.continueTrade();
+
+        assertThat(trade.getTradeState()).isEqualTo(CUSTOM_PAYOUT_CLOSED_TRADE);
     }
 
     // Without a daemon signature only the user's acceptance signs

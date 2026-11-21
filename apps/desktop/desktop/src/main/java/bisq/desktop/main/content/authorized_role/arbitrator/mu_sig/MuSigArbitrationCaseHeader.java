@@ -136,19 +136,9 @@ public class MuSigArbitrationCaseHeader {
             }
         }
 
+        // Opens the close form; its close button asks for the confirmation (DisputeCaseCloseConfirmation)
         void onCloseCase() {
             doClose();
-            // TODO: move this eventually to Close Controller
-            //                if (dontShowAgainService.showAgain(ARBITRATOR_CLOSE_WARNING)) {
-            //                    new Popup().warning(Res.get("authorizedRole.disputeActor.close.warning"))
-            //                            .dontShowAgainId(ARBITRATOR_CLOSE_WARNING)
-            //                            .actionButtonText(Res.get("confirmation.yes"))
-            //                            .onAction(this::doClose)
-            //                            .closeButtonText(Res.get("confirmation.no"))
-            //                            .show();
-            //                } else {
-            //                    doClose();
-            //                }
         }
 
         void onLeaveChannel() {

@@ -22,20 +22,22 @@ import bisq.common.fsm.EventHandler;
 import bisq.common.fsm.FailedEventHandling;
 import bisq.common.fsm.FsmErrorEvent;
 import bisq.common.fsm.FsmException;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.common.util.StringUtils;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigCommitPosition;
+import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
+import bisq.trade.mu_sig.MuSigCustomPayoutEligibility;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigStepDecision;
-import bisq.trade.mu_sig.MuSigCustomPayoutEligibility;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeTaskLanes;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEvent;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEventHandler;
 import bisq.trade.mu_sig.events.MuSigReportErrorMessageHandler;
-import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
+import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
 import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigStepGuard;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
@@ -258,6 +260,11 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                 || deferredSteps.stream().anyMatch(deferred -> deferred.getClass() == type);
     }
 
+    // Under the monitor. Whether an acceptance of the mediation result runs, waits or is kept for its retry
+    public boolean isMediationResultAcceptancePending() {
+        return isPending(MediationResultAcceptedEvent.class);
+    }
+
     // Under the monitor. Whether an event of the type waits in the queue of the Fsm or for the monitor, or runs
     private boolean isPending(Class<? extends Event> type) {
         return isWaitingOrInFlight(type) || getModel().getEventQueue().stream().anyMatch(type::isInstance);
@@ -381,14 +388,28 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         // musigd signed a custom payout which the trade has not stored, as a restart or a state change lost the
         // response: the step replays the stored PSBT (ADR-0006 D4). It does not sign anew, so it needs no user action
         if (MuSigCustomPayoutEligibility.hasUnrecordedSignature(trade)
-                && !isPending(MediationResultAcceptedEvent.class)) {
+                && !isPending(MediationResultAcceptedEvent.class)
+                && !isHeldByTradeRestriction(MediationResultAcceptedEvent.class)) {
             handle(new MediationResultAcceptedEvent());
         }
         if (trade.getTradeState() == MuSigTradeState.CUSTOM_PAYOUT_SIGNED
                 && MuSigCustomPayoutEligibility.canFinalize(trade)
-                && !isPending(CustomPayoutFinalizationEvent.class)) {
+                && !isPending(CustomPayoutFinalizationEvent.class)
+                && !isHeldByTradeRestriction(CustomPayoutFinalizationEvent.class)) {
             handle(new CustomPayoutFinalizationEvent());
         }
+    }
+
+    // The custom payout steps send the PSBT to the peer or broadcast the payout without a user action, so a halt of
+    // trading or a raised minimum version holds them back, as it holds back the user's acceptance and a kept step. The
+    // end of the restriction resumes the trade, which fires them again
+    private boolean isHeldByTradeRestriction(Class<? extends Event> step) {
+        if (!getServiceProvider().getMuSigTradeService().isTradeRestricted()) {
+            return false;
+        }
+        log.warn("We do not run the {} of trade {} as trading is currently not allowed", step.getSimpleName(),
+                getModel().getId());
+        return true;
     }
 
     /**
@@ -430,6 +451,15 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         if (decision == MuSigStepDecision.DROP) {
             log.warn("We drop the {} of trade {}, which failed its checks past the commit point. The trade keeps its "
                     + "state and reports nothing to the peer.", event.getClass().getSimpleName(), trade.getId());
+            // The user accepted; the UI tells why nothing was signed
+            if (event instanceof MediationResultAcceptedEvent) {
+                boolean feeTooLow = MuSigStepFailurePolicy.findMusigdException(exception)
+                        .filter(error -> error.getReason() == MusigdReason.FEE_TOO_LOW)
+                        .isPresent();
+                trade.setCustomPayoutAcceptance(feeTooLow
+                        ? MuSigCustomPayoutAcceptance.REFUSED_FEE_TOO_LOW
+                        : MuSigCustomPayoutAcceptance.REFUSED);
+            }
             return FailedEventHandling.DROP;
         }
         // A trade has one problem slot, so an alert replaces the record and the retry of another kept step; that
@@ -461,6 +491,9 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     @Override
     protected void onEventApplied(Event event) {
         MuSigTrade trade = getModel();
+        if (event instanceof MediationResultAcceptedEvent) {
+            trade.setCustomPayoutAcceptance(MuSigCustomPayoutAcceptance.NONE);
+        }
         trade.findDaemonProblem()
                 .filter(problem -> problem.getStep().equals(event.getClass().getSimpleName()))
                 .ifPresent(problem -> trade.clearDaemonProblem());

@@ -69,6 +69,31 @@ public final class MuSigTestPsbts {
         return padded.toByteArray();
     }
 
+    // The transaction of TX_ID as CustomCloseTrade returns it: signed, with a BIP144 witness of one 64 byte signature
+    // per input
+    public static byte[] signedTx() {
+        return signedTx(1);
+    }
+
+    // The signed transaction of OTHER_TX_ID
+    public static byte[] otherSignedTx() {
+        return signedTx(2);
+    }
+
+    private static byte[] signedTx(int variant) {
+        byte[] tx = unsignedTx(BUYER_OUTPUT, SELLER_OUTPUT, variant);
+        ByteArrayOutputStream signed = new ByteArrayOutputStream();
+        signed.write(tx, 0, 4);
+        signed.writeBytes(new byte[]{0x00, 0x01});
+        signed.write(tx, 4, tx.length - 8);
+        for (int input = 0; input < 2; input++) {
+            signed.writeBytes(new byte[]{0x01, 0x40});
+            signed.writeBytes(new byte[64]);
+        }
+        signed.write(tx, tx.length - 4, 4);
+        return signed.toByteArray();
+    }
+
     public static Fixture customPayout(long buyerOutput, long sellerOutput) {
         return customPayout(buyerOutput, sellerOutput, 1);
     }

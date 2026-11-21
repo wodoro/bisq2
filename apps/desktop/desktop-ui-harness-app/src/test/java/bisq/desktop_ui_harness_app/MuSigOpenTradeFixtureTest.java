@@ -21,10 +21,14 @@ import bisq.common.mu_sig.MusigdReason;
 import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
+import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
+import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeAlert;
+import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.events.seller.SellersCloseTradeTimeoutEvent;
@@ -39,6 +43,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -214,6 +219,106 @@ class MuSigOpenTradeFixtureTest {
                 .contains(MuSigOpenTradeFixture.CUSTOM_PAYOUT_TX_ID);
     }
 
+    // The daemon statuses of the custom payout stage carry the send state or the conflict which the banner shows
+    @Test
+    void theCustomPayoutStatusesCarryTheSendStateAndTheConflicts() throws Exception {
+        for (MuSigOpenTradeFixture.DaemonStatus daemonStatus : List.of(
+                MuSigOpenTradeFixture.DaemonStatus.CUSTOM_PAYOUT_QUEUED,
+                MuSigOpenTradeFixture.DaemonStatus.CUSTOM_PAYOUT_SENT,
+                MuSigOpenTradeFixture.DaemonStatus.CUSTOM_PAYOUT_REFUSED,
+                MuSigOpenTradeFixture.DaemonStatus.CUSTOM_PAYOUT_BEATEN)) {
+            MuSigTrade trade = load(MuSigOpenTradeFixture.Stage.CUSTOM_PAYOUT_SIGNED, Optional.empty());
+            MuSigOpenTradeFixture.applyDaemonStatus(trade, daemonStatus);
+            assertThat(trade.daemonTradeStatusObservable().get().customPayout()
+                    .map(MuSigDaemonTradeStatus.CustomPayout::sendState)
+                    .map(Enum::name))
+                    .as("%s", daemonStatus)
+                    .contains(daemonStatus.name().substring("CUSTOM_PAYOUT_".length()));
+        }
+
+        MuSigTrade conflictingSwap = load(MuSigOpenTradeFixture.Stage.CUSTOM_PAYOUT_SIGNED, Optional.empty());
+        MuSigOpenTradeFixture.applyDaemonStatus(conflictingSwap, MuSigOpenTradeFixture.DaemonStatus.CONFLICTING_SWAP);
+        assertThat(conflictingSwap.daemonTradeStatusObservable().get().isConflictingSwap()).isTrue();
+
+        MuSigTrade conflictingCustomPayout = load(MuSigOpenTradeFixture.Stage.CUSTOM_PAYOUT_SIGNED, Optional.empty());
+        MuSigOpenTradeFixture.applyDaemonStatus(conflictingCustomPayout,
+                MuSigOpenTradeFixture.DaemonStatus.CONFLICTING_CUSTOM_PAYOUT);
+        assertThat(conflictingCustomPayout.daemonTradeStatusObservable().get().isConflictingCustomPayout()).isTrue();
+    }
+
+    // The banner variants of a signed payout: the peer's PSBT of another transaction, and the trade closed with it
+    @Test
+    void theMismatchAndTheClosedStagesHoldTheSignedPayout() throws Exception {
+        MuSigTrade mismatch = load(MuSigOpenTradeFixture.Stage.CUSTOM_PAYOUT_MISMATCH, Optional.empty());
+        assertThat(mismatch.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+        assertThat(mismatch.getMyself().getCustomPayoutData()
+                .flatMap(MuSigCustomPayoutPartyData::getMyCustomPayoutPsbt)
+                .map(CustomPayoutPsbt::getTxId))
+                .contains(MuSigOpenTradeFixture.CUSTOM_PAYOUT_TX_ID);
+        assertThat(mismatch.getPeer().getCustomPayoutData()
+                .flatMap(MuSigCustomPayoutPartyData::getPeersCustomPayoutPsbt)
+                .map(PeerCustomPayoutPsbt::getTxId))
+                .contains(MuSigOpenTradeFixture.PEERS_CUSTOM_PAYOUT_TX_ID);
+
+        MuSigTrade closed = load(MuSigOpenTradeFixture.Stage.CUSTOM_PAYOUT_CLOSED, Optional.empty());
+        assertThat(closed.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE);
+        assertThat(closed.getMyself().getCustomPayoutData()).isPresent();
+    }
+
+    // The acceptance kept with the alert: the step of the acceptance with the decision ALERT on the mediation result
+    @Test
+    void theAlertStageKeepsTheAcceptanceWithTheAlert() throws Exception {
+        MuSigTrade trade = load(MuSigOpenTradeFixture.Stage.MEDIATION_RESULT_ALERT, Optional.empty());
+
+        assertThat(trade.getTradeDispute().getDisputeState()).isEqualTo(MuSigDisputeState.MEDIATION_CLOSED);
+        assertThat(trade.getTradeDispute().toProto(false).hasMuSigMediationResult()).isTrue();
+        assertThat(trade.findDaemonProblem()).hasValueSatisfying(problem -> {
+            assertThat(problem.getStep()).isEqualTo(MediationResultAcceptedEvent.class.getSimpleName());
+            assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.ALERT);
+        });
+        assertThat(MuSigTradeAlert.find(trade)).contains(MuSigTradeAlert.STEP_REFUSED);
+    }
+
+    // The screen of a mediation result: the case is closed with a custom payout which the buyer can accept
+    @Test
+    void theMediationResultStageHoldsACustomPayoutResult() throws Exception {
+        bisq.trade.protobuf.Trade stored = MuSigOpenTradeFixture.create(new MuSigOpenTradeFixture.Request(
+                MuSigOpenTradeFixture.Stage.MEDIATION_RESULT, true, Optional.empty()), NOW).trade();
+        assertThat(stored.getMuSigTrade().getTradeDispute().hasMuSigMediationResult()).isTrue();
+
+        // The trade reads the result which the fixture set by field names
+        MuSigTrade trade = MuSigTrade.fromProto(stored);
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        assertThat(trade.getTradeDispute().getDisputeState()).isEqualTo(MuSigDisputeState.MEDIATION_CLOSED);
+        assertThat(trade.getTradeDispute().toProto(false).hasMuSigMediationResult()).isTrue();
+        assertThat(trade.getMyself().getCustomPayoutData()).isEmpty();
+    }
+
+    // The mediation result with damaged stored rates: the trade loads with the closed case, and no rate can be read
+    @Test
+    void theDamagedRatesStageHoldsTheResultAndNoReadableRate() throws Exception {
+        MuSigTrade trade = MuSigTrade.fromProto(MuSigOpenTradeFixture.create(new MuSigOpenTradeFixture.Request(
+                MuSigOpenTradeFixture.Stage.MEDIATION_RESULT_RATES_DAMAGED, true, Optional.empty()), NOW).trade());
+
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        assertThat(trade.getTradeDispute().getDisputeState()).isEqualTo(MuSigDisputeState.MEDIATION_CLOSED);
+        assertThat(trade.getTradeDispute().toProto(false).hasMuSigMediationResult()).isTrue();
+        assertThatThrownBy(trade::getFeeRates).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void thePropertyNamesTheAcceptanceOfTheMediationResult() {
+        Map<String, String> properties = Map.of(MuSigOpenTradeFixture.STAGE_PROPERTY, "mediation_result",
+                MuSigOpenTradeFixture.CUSTOM_PAYOUT_ACCEPTANCE_PROPERTY, "refused_fee_too_low");
+
+        assertThat(MuSigOpenTradeFixture.fromProperties(properties::get))
+                .map(MuSigOpenTradeFixture.Request::customPayoutAcceptance)
+                .contains(Optional.of(MuSigCustomPayoutAcceptance.REFUSED_FEE_TOO_LOW));
+        assertThatThrownBy(() -> MuSigOpenTradeFixture.fromProperties(Map.of(MuSigOpenTradeFixture.STAGE_PROPERTY,
+                "mediation_result", MuSigOpenTradeFixture.CUSTOM_PAYOUT_ACCEPTANCE_PROPERTY, "maybe")::get))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
     // RP-30: the INSUFFICIENT_FUNDS banner of the harness shows the amounts which musigd names
     @Test
     void anUnfundedSetupNamesTheReserveShortfall() throws Exception {
@@ -268,7 +373,8 @@ class MuSigOpenTradeFixtureTest {
             case DEPOSIT_WAIT, DEPOSIT_TIMED_OUT -> PublishDepositTxEvent.class;
             case SELLER_CLOSING -> SellersCloseTradeTimeoutEvent.class;
             case BUYER, SELLER -> DepositTxConfirmedEvent.class;
-            case CUSTOM_PAYOUT_SIGNED -> MediationResultAcceptedEvent.class;
+            case CUSTOM_PAYOUT_SIGNED, MEDIATION_RESULT, MEDIATION_RESULT_ALERT, CUSTOM_PAYOUT_MISMATCH,
+                 CUSTOM_PAYOUT_CLOSED, MEDIATION_RESULT_RATES_DAMAGED -> MediationResultAcceptedEvent.class;
         };
         assertThat(trade.findDaemonProblem().map(MuSigDaemonProblem::getStep))
                 .isEqualTo(alertReason.map(reason -> expectedStep.getSimpleName()));

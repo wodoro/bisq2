@@ -25,6 +25,7 @@ import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.desktop.testutil.ViewSnapshots;
 import bisq.i18n.Res;
 import bisq.settings.SettingsService;
+import bisq.trade.mu_sig.MuSigCustomPayoutSignaturePendingException;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import javafx.scene.Scene;
@@ -149,6 +150,56 @@ class MuSigPendingTTradesUtilsTest {
                 "mu-sig-close-trade-evidence-popup"));
 
         assertThat(popupTexts()).anyMatch(text -> text.contains("stays on this device"));
+    }
+
+    // The rejection is final and opens arbitration; only the confirmation's action rejects
+    @Test
+    void theRejectionRunsOnlyWithTheConfirmation() {
+        AtomicInteger rejected = new AtomicInteger();
+
+        onFx(() -> MuSigPendingTTradesUtils.rejectConfirmation(true, rejected::incrementAndGet).show());
+        onFx(() -> ViewSnapshots.writePopupIfRequested(popupButton(Res.get("action.cancel")).getScene(),
+                "mu-sig-reject-and-arbitration-popup"));
+        assertThat(popupTexts()).anyMatch(text -> text.contains("final")).anyMatch(text -> text.contains("arbitration"));
+        onFx(() -> popupButton(Res.get("action.cancel")).fire());
+        assertThat(rejected).hasValue(0);
+
+        onFx(() -> MuSigPendingTTradesUtils.rejectConfirmation(true, rejected::incrementAndGet).show());
+        onFx(() -> popupButton(Res.get("muSig.arbitration.request.confirm.openArbitration")).fire());
+        assertThat(rejected).hasValue(1);
+    }
+
+    // Without an arbitrator the rejection is final as well, so it is confirmed too
+    @Test
+    void theRejectionWithoutArbitratorIsConfirmedToo() {
+        AtomicInteger rejected = new AtomicInteger();
+
+        onFx(() -> MuSigPendingTTradesUtils.rejectConfirmation(false, rejected::incrementAndGet).show());
+        onFx(() -> ViewSnapshots.writePopupIfRequested(popupButton(Res.get("action.cancel")).getScene(),
+                "mu-sig-reject-without-arbitrator-popup"));
+        assertThat(popupTexts()).anyMatch(text -> text.contains("No arbitrator"));
+        onFx(() -> popupButton(Res.get("muSig.mediation.result.reject")).fire());
+        assertThat(rejected).hasValue(1);
+    }
+
+    // musigd may hold the user's signature which the wallet records first: the rejection is refused with the reason
+    @Test
+    void aRejectionWhileTheSignatureIsRecordedShowsWhy() {
+        AtomicInteger rejected = new AtomicInteger();
+        boolean[] result = new boolean[2];
+
+        onFx(() -> result[0] = MuSigPendingTTradesUtils.rejectUnlessSignaturePending(() -> {
+            throw new MuSigCustomPayoutSignaturePendingException("pending");
+        }));
+        onFx(() -> ViewSnapshots.writePopupIfRequested(popupButton(Res.get("action.close")).getScene(),
+                "mu-sig-reject-signature-pending-popup"));
+        assertThat(result[0]).isFalse();
+        assertThat(popupTexts()).contains(Res.get("muSig.mediation.result.reject.signaturePending"));
+        onFx(() -> popupButton(Res.get("action.close")).fire());
+
+        onFx(() -> result[1] = MuSigPendingTTradesUtils.rejectUnlessSignaturePending(rejected::incrementAndGet));
+        assertThat(result[1]).isTrue();
+        assertThat(rejected).hasValue(1);
     }
 
     // A failed export shows one of these texts instead of the exception, which only the log file keeps

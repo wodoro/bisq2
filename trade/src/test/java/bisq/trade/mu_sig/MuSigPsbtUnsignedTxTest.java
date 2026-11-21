@@ -77,6 +77,34 @@ class MuSigPsbtUnsignedTxTest {
         }
     }
 
+    // The unsigned transaction of PSBT_HEX with a BIP144 witness of one 64 byte signature per input: the witness is
+    // not part of the transaction ID
+    @Test
+    void theTransactionIdOfASignedTransactionLeavesOutItsWitness() {
+        String unsignedTx = PSBT_HEX.substring(16, PSBT_HEX.length() - 10);
+        String witness = ("01" + "40" + "5a".repeat(64)).repeat(2);
+        String signedTx = unsignedTx.substring(0, 8) + "0001" + unsignedTx.substring(8, unsignedTx.length() - 8)
+                + witness + unsignedTx.substring(unsignedTx.length() - 8);
+
+        assertThat(MuSigPsbtUnsignedTx.txIdOfTransaction(HexFormat.of().parseHex(signedTx))).isEqualTo(TX_ID);
+        assertThat(MuSigPsbtUnsignedTx.txIdOfTransaction(HexFormat.of().parseHex(unsignedTx))).isEqualTo(TX_ID);
+        assertThat(MuSigPsbtUnsignedTx.txIdOfTransaction(MuSigTestPsbts.signedTx())).isEqualTo(MuSigTestPsbts.TX_ID);
+
+        for (String hex : List.of(
+                "",
+                "070809",
+                // The witness ends early
+                signedTx.substring(0, signedTx.length() - 8 - 2) + unsignedTx.substring(unsignedTx.length() - 8),
+                // Trailing bytes
+                signedTx + "00",
+                // No inputs
+                "02000000" + "00" + "00" + "00000000")) {
+            assertThatThrownBy(() -> MuSigPsbtUnsignedTx.txIdOfTransaction(HexFormat.of().parseHex(hex)))
+                    .as(hex)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
     @Test
     void anOutputAmountAboveTheMoneySupplyIsRefused() {
         byte[] psbt = MuSigTestPsbts.customPayout(21_000_000L * 100_000_000L + 1, 1).psbt();

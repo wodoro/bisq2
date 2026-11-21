@@ -126,7 +126,7 @@ public final class MuSigDepositParams {
     }
 
     // ceil(rate x weight / 1000), as musigd rounds a fee
-    private static long feeAt(long feeRateSatPerKwu, long weight) {
+    static long feeAt(long feeRateSatPerKwu, long weight) {
         checkArgument(feeRateSatPerKwu > 0, "The fee rate must be positive");
         return LongMath.divide(Math.multiplyExact(feeRateSatPerKwu, weight), 1000, RoundingMode.CEILING);
     }

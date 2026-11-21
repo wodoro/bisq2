@@ -22,6 +22,7 @@ import bisq.support.mediation.mu_sig.MuSigMediationPayoutResolver;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.trade.MuSigDisputeState;
+import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.user.profile.UserProfile;
 import lombok.extern.slf4j.Slf4j;
@@ -120,6 +121,54 @@ public final class MuSigCustomPayoutEligibility {
                 .flatMap(MuSigDaemonTradeStatus::customPayout)
                 .isPresent()
                 && canSign(trade);
+    }
+
+    /**
+     * Whether musigd may hold the trader's signature of the custom payout of the current mediation result which the
+     * trade has not recorded: its status reports a custom payout with the payouts of this result, which the replay
+     * records ({@link #hasUnrecordedSignature}), or the signing step is kept with an outcome in doubt (RECONCILE). musigd
+     * then closes the trade only with this payout or on the Warning path (its state CustomPayoutSigned refuses the Swap
+     * Tx), so a rejection, which would end the replay for good, waits until the signature is recorded or the doubt is
+     * resolved. A custom payout with other payouts does not count. The trade never replaces a stored mediation result,
+     * so such a signature comes from other trade data (for example a restored data directory), not from this result;
+     * its replay is refused (CONFLICTING_REPLAY), and the rejection with arbitration is the trader's way on.
+     */
+    public static boolean mayHoldUnrecordedSignatureOfTheResult(MuSigTrade trade) {
+        if (trade.getMyself().getCustomPayoutData().isPresent()) {
+            return false;
+        }
+        if (isAcceptanceKeptInDoubt(trade)) {
+            return true;
+        }
+        Optional<MuSigDaemonTradeStatus.CustomPayout> customPayout = findDaemonsCustomPayout(trade);
+        Optional<MuSigMediationResult> mediationResult = trade.getTradeDispute().getMuSigMediationResult();
+        return customPayout.isPresent() && mediationResult.isPresent() && canSign(trade)
+                && MuSigCustomPayoutValidation.isPayoutOf(customPayout.get().buyersPayoutAmountIncludingFee(),
+                customPayout.get().sellersPayoutAmountIncludingFee(), trade.getContract(), mediationResult.get());
+    }
+
+    /**
+     * Whether musigd may hold a custom payout signature of the trader: its status reports one (of any result), or the
+     * signing step is kept with an outcome in doubt. musigd then refuses the Swap Tx signature (SignSwapTx is
+     * ILLEGAL_STATE once the trader signed a custom payout), so the seller's payment receipt confirmation could not
+     * complete.
+     */
+    public static boolean mayHoldSignature(MuSigTrade trade) {
+        return findDaemonsCustomPayout(trade).isPresent() || isAcceptanceKeptInDoubt(trade);
+    }
+
+    private static Optional<MuSigDaemonTradeStatus.CustomPayout> findDaemonsCustomPayout(MuSigTrade trade) {
+        return Optional.ofNullable(trade.daemonTradeStatusObservable().get())
+                .flatMap(MuSigDaemonTradeStatus::customPayout);
+    }
+
+    // The signing call may have reached musigd: the step failed with an outcome in doubt and waits for its
+    // reconciliation with the daemon's status
+    private static boolean isAcceptanceKeptInDoubt(MuSigTrade trade) {
+        return trade.findDaemonProblem()
+                .filter(problem -> problem.getStep().equals(MediationResultAcceptedEvent.class.getSimpleName()))
+                .filter(problem -> problem.getDecision() == MuSigStepDecision.RECONCILE)
+                .isPresent();
     }
 
     /**

@@ -55,6 +55,17 @@ errors in `musigd-client.md` (rules 18 to 20).
    other local failure, for example an unreadable daemon response after `SignDepositTx`, may follow a daemon call
    whose effect is unknown: from the marker on it raises the ALERT, with the reason `UNKNOWN` and the outcome
    `MAYBE_APPLIED` in the daemon problem.
+6b. The signing step of a custom payout previews the payout (`PreviewCustomPayoutTx`, which signs and stores nothing)
+    before it signs. A preview which the daemon refuses for good for the payout's values (the outcome
+    `NOT_APPLIED_PERMANENT` with `FEE_TOO_LOW`, `PAYOUT_NOT_BUILDABLE` or `INVALID_REQUEST`, the refusals of the split
+    and the rate in `rpc.proto`), or one which fails the Java checks, is a refusal of rule 6 although the handler called
+    the daemon, as nothing in the daemon changed: the trade drops the acceptance and keeps nothing which would sign
+    later without the user, and the mediator can readjust the result. A permanent refusal for another reason concerns
+    the trade itself (for example `ILLEGAL_STATE`, `TRADE_DEGRADED`, `TRADE_QUARANTINED`, `TRADE_NOT_FOUND`), which no
+    readjustment answers: it is a failed daemon call of rule 4, which raises the ALERT. Any other failure of the
+    preview may succeed later, for example `CHAIN_BACKEND_UNAVAILABLE`, `DAEMON_NOT_READY`, a transport failure or a
+    status without an `ErrorDetail` (decoded as not applied, as the preview stores nothing). It is a failed daemon call
+    of rule 4: the step is kept and runs again with the same request.
 6a. A step is obsolete when the handler called musigd and the daemon's own state made the step unnecessary, so the
     refusal changed nothing which the trade relies on. The only case is a message G after the daemon's own forced
     close (`close-timeouts.md` rule 11), which the handler marks with `MuSigStepObsoleteException` only after

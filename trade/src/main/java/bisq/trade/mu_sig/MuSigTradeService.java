@@ -21,7 +21,9 @@ import bisq.account.accounts.Account;
 import bisq.account.accounts.AccountPayload;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpec;
+import bisq.bonded_roles.BondedRoleType;
 import bisq.bonded_roles.BondedRolesService;
+import bisq.bonded_roles.bonded_role.AuthorizedBondedRolesService;
 import bisq.bonded_roles.release.AppType;
 import bisq.bonded_roles.security_manager.alert.AlertService;
 import bisq.bonded_roles.security_manager.alert.AuthorizedAlertDataUtils;
@@ -328,6 +330,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                 muSigTraderMediationService,
                 muSigTraderArbitrationService,
                 this::findOpenTrade,
+                networkId -> isDisputeAgent(bondedRolesService.getAuthorizedBondedRolesService(), networkId),
                 this::persist);
         muSigMediationCustomPayoutService = new MuSigMediationCustomPayoutService();
 
@@ -661,7 +664,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             synchronized (pendingMessagesLock) {
                 protocol = findProtocol(tradeId);
                 if (protocol.isEmpty()) {
-                    muSigMediationCustomPayoutService.addPendingMessage(message);
+                    keepSettlementMessageOfStoredTrade(message);
                     return;
                 }
             }
@@ -703,6 +706,27 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     // anybody who knows a trade ID could end the trade otherwise. The check runs when a message is processed, also for
     // a message which was queued before the protocol existed. The take offer request creates the trade and keeps its
     // own checks.
+    // A settlement message follows a mediation result, so its trade is in the store long before; it waits only for the
+    // protocol, which the start creates after the store is read. A message of a trade the store does not hold as open
+    // (closed, or a made-up id), or of another sender than the stored trade's peer, is dropped: otherwise any peer could
+    // push the real peer's PSBT out of the bounded buffer with messages of made-up trade ids. Under pendingMessagesLock
+    private void keepSettlementMessageOfStoredTrade(MuSigTradeMessage message) {
+        String tradeId = message.getTradeId();
+        Optional<MuSigTrade> storedTrade = persistableStore.findOpenTrade(tradeId);
+        if (storedTrade.isEmpty()) {
+            // As any trade message of a closed trade (rule 7 of pending-trade-messages.md)
+            log.info("We drop the message of type {} of trade {}, which is not an open trade of this node.",
+                    message.getClass().getSimpleName(), StringUtils.sanitizeForLog(tradeId));
+            return;
+        }
+        if (!TradeMessageHandler.isMessageOfTradePeer(message, storedTrade.get())) {
+            log.warn("We drop a trade message of type {} which the trade peer did not send.",
+                    message.getClass().getSimpleName());
+            return;
+        }
+        muSigMediationCustomPayoutService.addPendingMessage(message);
+    }
+
     private static boolean isMessageOfTradePeer(MuSigTradeMessage message, MuSigProtocol protocol) {
         boolean isMessageOfTradePeer = TradeMessageHandler.isMessageOfTradePeer(message, protocol.getTrade());
         if (!isMessageOfTradePeer) {
@@ -905,10 +929,27 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
 
     /**
      * @throws MuSigPeerAccountDataMissingException without the buyer's account data, as the seller cannot check who paid
+     * @throws MuSigCustomPayoutSignaturePendingException while musigd may hold the seller's custom payout signature,
+     *                                                    which makes it refuse the Swap Tx signature
      */
     public void paymentReceiptConfirmed(MuSigTrade trade) {
         checkPeersAccountData(trade);
+        if (MuSigCustomPayoutEligibility.mayHoldSignature(trade)) {
+            recordUnrecordedCustomPayoutSignature(trade);
+            throw new MuSigCustomPayoutSignaturePendingException("musigd may hold the custom payout signature of "
+                    + "trade " + trade.getId() + ", so it would refuse the Swap Tx. The receipt confirmation waits.");
+        }
         handleMuSigTradeEvent(trade, new PaymentReceiptConfirmedEvent());
+    }
+
+    // The replay of a daemon signature which the trade did not store runs in continueTrade (fireAutomaticStep), under
+    // the trade restrictions
+    private void recordUnrecordedCustomPayoutSignature(MuSigTrade trade) {
+        if (!MuSigCustomPayoutEligibility.hasUnrecordedSignature(trade)) {
+            return;
+        }
+        submitTradeTask(trade.getId(), () -> findProtocol(trade.getId())
+                .ifPresent(protocol -> protocol.continueTrade(this::isTradeRestricted)));
     }
 
     // Both payment steps are irreversible, so they fail closed in the domain and not only in the desktop steps
@@ -1042,6 +1083,13 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                             protocolTrade.getId(), protocolTrade.getTradeState());
                     return;
                 }
+                // A second click while the step runs or is kept would sign nothing new (the daemon replays)
+                if (protocol.isMediationResultAcceptancePending()) {
+                    log.info("Ignoring MediationResultAcceptedEvent for trade {} because an acceptance is pending.",
+                            protocolTrade.getId());
+                    return;
+                }
+                protocolTrade.setCustomPayoutAcceptance(MuSigCustomPayoutAcceptance.SIGNING);
                 // A daemon step, deferred to the end of the task; its commit fires the finalization when the peer's
                 // PSBT is stored already
                 protocol.handle(new MediationResultAcceptedEvent());
@@ -1049,15 +1097,31 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         });
     }
 
+    /**
+     * @throws MuSigCustomPayoutSignaturePendingException while musigd may hold the trader's signature of this result's
+     *                                                    custom payout, which the trade has not recorded yet
+     */
     public void rejectMediationResult(MuSigTrade trade) {
         rejectMediationResult(trade, false);
     }
 
+    /**
+     * @throws MuSigCustomPayoutSignaturePendingException as {@link #rejectMediationResult}
+     */
     public void rejectMediationResultAndRequestArbitration(MuSigTrade trade) {
         rejectMediationResult(trade, true);
     }
 
+    // A rejection ends the replay of a daemon signature for good, while musigd closes a trade whose trader signed only
+    // with that payout or on the Warning path. So the rejection waits, and the replay records the signature, after
+    // which the trade waits for the peer's signature (custom payout settlement spec, "Rejection"). The handler checks
+    // it again under the monitor
     private void rejectMediationResult(MuSigTrade trade, boolean requestArbitration) {
+        if (MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult(trade)) {
+            recordUnrecordedCustomPayoutSignature(trade);
+            throw new MuSigCustomPayoutSignaturePendingException("musigd may hold the custom payout signature of "
+                    + "trade " + trade.getId() + ". The rejection waits until it is recorded.");
+        }
         submitTradeTask(trade.getId(), () -> {
             Optional<MuSigProtocol> protocol = findProtocol(trade.getId());
             if (protocol.isEmpty()) {
@@ -1070,6 +1134,10 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                 muSigProtocol.awaitNoStepInFlight();
                 processPendingDisputeAndSettlementMessages(muSigProtocol);
                 muSigProtocol.handle(new MediationResultRejectedEvent());
+                // The rejection ends a kept acceptance (and the record of a refused one)
+                if (muSigProtocol.getTrade().getMyself().isMediationResultRejected()) {
+                    muSigProtocol.getTrade().setCustomPayoutAcceptance(MuSigCustomPayoutAcceptance.NONE);
+                }
                 // Keep rejection and the arbitration request in the same task and critical section.
                 if (requestArbitration && muSigProtocol.getTrade().getMyself().isMediationResultRejected()) {
                     muSigTradeDisputeService.requestArbitration(muSigProtocol.getTrade());
@@ -2389,7 +2457,10 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         }
     }
 
-    private boolean isTradeRestricted() {
+    /**
+     * Whether a halt of trading or a minimum version which this version does not reach holds back the trade steps.
+     */
+    public boolean isTradeRestricted() {
         try {
             verifyTradingNotOnHalt();
             verifyMinVersionForTrading();
@@ -2404,7 +2475,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         synchronized (pendingMessagesLock) {
             optionalProtocol = findProtocol(tradeId);
             if (optionalProtocol.isEmpty()) {
-                muSigTradeDisputeService.addPendingDisputeMessage(tradeId, message);
+                muSigTradeDisputeService.keepPendingDisputeMessageOfAgent(tradeId, message);
                 return;
             }
         }
@@ -2417,6 +2488,17 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                 processPendingMediationSettlementMessages(protocol);
             }
         });
+    }
+
+    // Only a mediator or an arbitrator sends dispute messages to a trader. A banned role counts, as the arbitrator
+    // counts it (MuSigArbitratorService.findAuthorizedMediatorProfileIds): a ban after the trade started must not drop
+    // the agent's result of that trade
+    @VisibleForTesting
+    static boolean isDisputeAgent(AuthorizedBondedRolesService authorizedBondedRolesService, NetworkId networkId) {
+        return authorizedBondedRolesService.getAuthorizedBondedRoleStream(true)
+                .anyMatch(role -> (role.getBondedRoleType() == BondedRoleType.MEDIATOR
+                        || role.getBondedRoleType() == BondedRoleType.ARBITRATOR)
+                        && role.getProfileId().equals(networkId.getId()));
     }
 
     private void processPendingDisputeAndSettlementMessages(String tradeId) {

@@ -21,6 +21,7 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.InitWithDataController;
 import bisq.desktop.common.view.NavigationController;
+import bisq.desktop.main.content.authorized_role.DisputeCaseCloseConfirmation;
 import bisq.desktop.main.content.authorized_role.mediator.mu_sig.MuSigMediationCaseListItem;
 import bisq.desktop.main.content.authorized_role.mediator.mu_sig.components.MuSigMediationCaseDetailSection;
 import bisq.desktop.main.content.authorized_role.mediator.mu_sig.components.MuSigMediationCaseOverviewSection;
@@ -101,7 +102,7 @@ public class MuSigMediationCaseCloseController extends NavigationController impl
     }
 
     void onCloseCase() {
-        doClose();
+        DisputeCaseCloseConfirmation.popup(this::doClose).show();
     }
 
     void onClose() {

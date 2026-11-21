@@ -84,7 +84,7 @@ public final class MuSigContractSignatures implements NetworkProto {
         try {
             return Optional.of(fromProto(proto));
         } catch (UnresolvableProtobufException | RuntimeException e) {
-            log.warn("Dropping unreadable contract signatures", e);
+            log.warn("Dropping unreadable contract signatures: {}", e.toString());
             return Optional.empty();
         }
     }
@@ -104,7 +104,8 @@ public final class MuSigContractSignatures implements NetworkProto {
                     isValid(signatures.get().getTakerSignature(), contractHash,
                             contract.getTaker().getNetworkId().getPubKey().getPublicKey());
         } catch (GeneralSecurityException | RuntimeException e) {
-            log.warn("Contract signatures could not be verified", e);
+            // Peer data: no stack trace, so that repeated garbage does not flood the log
+            log.warn("Contract signatures could not be verified: {}", e.toString());
             return false;
         }
     }

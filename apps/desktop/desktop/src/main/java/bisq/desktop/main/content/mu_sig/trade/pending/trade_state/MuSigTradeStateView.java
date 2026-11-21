@@ -294,4 +294,8 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
     Label mediationBannerLabel() {
         return mediationBannerLabel;
     }
+
+    Button acceptMediationResultButton() {
+        return acceptMediationResultButton;
+    }
 }

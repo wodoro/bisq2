@@ -32,5 +32,7 @@ public final class MuSigTradeStateAutomationBinder extends AbstractDesktopAutoma
         id(view.errorMessageLabel(), "error-message");
         // The mediation banner, which also shows the state of a signed custom payout
         id(view.mediationBannerLabel(), "mediation-banner");
+        // Accept of a mediation result, which asks for a confirmation before it signs
+        id(view.acceptMediationResultButton(), "accept-mediation-result");
     }
 }

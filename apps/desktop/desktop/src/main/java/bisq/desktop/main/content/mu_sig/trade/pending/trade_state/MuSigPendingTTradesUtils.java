@@ -9,6 +9,7 @@ import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.AmountFormatter;
 import bisq.trade.mu_sig.MuSigClosedTrade;
+import bisq.trade.mu_sig.MuSigCustomPayoutSignaturePendingException;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.MuSigTradeUtils;
@@ -106,19 +107,39 @@ public class MuSigPendingTTradesUtils {
         }
     }
 
+    // A rejection is final and ends a kept acceptance, so the user confirms it, also when no arbitrator is available
     public static void rejectMediationResultAndRequestArbitration(MuSigTrade trade,
                                                                 MuSigTradeService tradeService) {
-        Optional<UserProfile> arbitrator = trade.getContract().getArbitrator();
-        if (arbitrator.isPresent()) {
-            new Popup().headline(Res.get("muSig.arbitration.request.confirm.headline"))
-                    .information(Res.get("muSig.arbitration.request.confirm.msg"))
-                    .actionButtonText(Res.get("muSig.arbitration.request.confirm.openArbitration"))
-                    .onAction(() -> tradeService.rejectMediationResultAndRequestArbitration(trade))
-                    .closeButtonText(Res.get("action.cancel"))
-                    .show();
-        } else {
-            tradeService.rejectMediationResult(trade);
-            new Popup().warning(Res.get("muSig.arbitration.request.feedback.noArbitratorAvailable")).show();
+        boolean hasArbitrator = trade.getContract().getArbitrator().isPresent();
+        rejectConfirmation(hasArbitrator, () -> {
+            if (hasArbitrator) {
+                rejectUnlessSignaturePending(() -> tradeService.rejectMediationResultAndRequestArbitration(trade));
+            } else if (rejectUnlessSignaturePending(() -> tradeService.rejectMediationResult(trade))) {
+                new Popup().warning(Res.get("muSig.arbitration.request.feedback.noArbitratorAvailable")).show();
+            }
+        }).show();
+    }
+
+    static Popup rejectConfirmation(boolean hasArbitrator, Runnable onReject) {
+        Popup popup = hasArbitrator
+                ? new Popup().headline(Res.get("muSig.arbitration.request.confirm.headline"))
+                .warning(Res.get("muSig.arbitration.request.confirm.msg"))
+                .actionButtonText(Res.get("muSig.arbitration.request.confirm.openArbitration"))
+                : new Popup().headline(Res.get("muSig.mediation.result.reject.confirm.headline"))
+                .warning(Res.get("muSig.mediation.result.reject.confirm.msg"))
+                .actionButtonText(Res.get("muSig.mediation.result.reject"));
+        return popup.onAction(onReject)
+                .closeButtonText(Res.get("action.cancel"));
+    }
+
+    // musigd may hold the user's signature of the payout, which the wallet records first; the rejection waits
+    static boolean rejectUnlessSignaturePending(Runnable rejection) {
+        try {
+            rejection.run();
+            return true;
+        } catch (MuSigCustomPayoutSignaturePendingException e) {
+            new Popup().warning(Res.get("muSig.mediation.result.reject.signaturePending")).show();
+            return false;
         }
     }
 }

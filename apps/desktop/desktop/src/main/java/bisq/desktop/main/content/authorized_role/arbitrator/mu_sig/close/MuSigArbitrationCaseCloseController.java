@@ -21,6 +21,7 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.InitWithDataController;
 import bisq.desktop.common.view.NavigationController;
+import bisq.desktop.main.content.authorized_role.DisputeCaseCloseConfirmation;
 import bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.MuSigArbitrationCaseListItem;
 import bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.components.MuSigArbitrationCaseDetailSection;
 import bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.components.MuSigArbitrationCaseOverviewSection;
@@ -101,7 +102,7 @@ public class MuSigArbitrationCaseCloseController extends NavigationController im
     }
 
     void onCloseCase() {
-        doClose();
+        DisputeCaseCloseConfirmation.popup(this::doClose).show();
     }
 
     void onClose() {

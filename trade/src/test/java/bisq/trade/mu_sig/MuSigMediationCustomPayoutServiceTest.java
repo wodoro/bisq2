@@ -52,6 +52,7 @@ import bisq.trade.MuSigDisputeState;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
+import bisq.trade.mu_sig.messages.network.MuSigTradeMessage;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.user.profile.UserProfile;
@@ -60,6 +61,7 @@ import org.junit.jupiter.api.Test;
 
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
@@ -68,6 +70,8 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class MuSigMediationCustomPayoutServiceTest {
     private static final String TX_ID = MuSigTestPsbts.TX_ID;
@@ -336,6 +340,37 @@ class MuSigMediationCustomPayoutServiceTest {
 
         assertThat(service.getPendingMessagesInReplayOrder(fixture.trade().getId()))
                 .containsExactly(first, second);
+    }
+
+    // Any peer can send settlement messages of made-up trade ids before the trade has a protocol, so the buffer is
+    // bounded per trade and in trades
+    @Test
+    void givenManyPendingMessages_whenTheBoundsAreReached_thenTheOldestAreDropped() {
+        List<MuSigTradeMessage> flooded = new ArrayList<>();
+        for (int i = 0; i <= MuSigMediationCustomPayoutService.MAX_PENDING_MESSAGES_PER_TRADE; i++) {
+            flooded.add(pendingPsbtMessage("trade-flooded"));
+        }
+        flooded.forEach(service::addPendingMessage);
+
+        assertThat(service.getPendingMessagesInReplayOrder("trade-flooded"))
+                .hasSize(MuSigMediationCustomPayoutService.MAX_PENDING_MESSAGES_PER_TRADE)
+                .doesNotContain(flooded.getFirst())
+                .endsWith(flooded.getLast());
+
+        for (int i = 0; i < MuSigMediationCustomPayoutService.MAX_TRADES_WITH_PENDING_MESSAGES; i++) {
+            service.addPendingMessage(pendingPsbtMessage("trade-" + i));
+        }
+
+        assertThat(service.getPendingMessagesInReplayOrder("trade-flooded")).isEmpty();
+        assertThat(service.getPendingMessagesInReplayOrder("trade-0")).hasSize(1);
+        assertThat(service.getPendingMessagesInReplayOrder("trade-"
+                + (MuSigMediationCustomPayoutService.MAX_TRADES_WITH_PENDING_MESSAGES - 1))).hasSize(1);
+    }
+
+    private static MuSigTradeMessage pendingPsbtMessage(String tradeId) {
+        MuSigCustomPayoutPsbtMessage message = mock(MuSigCustomPayoutPsbtMessage.class);
+        when(message.getTradeId()).thenReturn(tradeId);
+        return message;
     }
 
     private SigningFixture createValidSigningFixture() throws GeneralSecurityException, UnresolvableProtobufException {

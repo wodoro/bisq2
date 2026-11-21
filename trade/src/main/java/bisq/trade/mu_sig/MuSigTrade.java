@@ -68,6 +68,9 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
     private final transient Observable<Boolean> depositTxConfirmationOverdue = new Observable<>(false);
     // The latest GetTradeStatus of a chain snapshot (deposit timeout, Swap Tx due); set again after a restart
     private final transient Observable<MuSigDaemonTradeStatus> daemonTradeStatus = new Observable<>();
+    // The trader's acceptance of the mediation result in this run: signing, or refused and dropped
+    private final transient Observable<MuSigCustomPayoutAcceptance> customPayoutAcceptance =
+            new Observable<>(MuSigCustomPayoutAcceptance.NONE);
 
     // The own daemon's txid of the DepositTx (ContractualTxIds of GetPartialSignatures); null until it is known
     private final Observable<String> depositTxId = new Observable<>();
@@ -451,6 +454,14 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
 
     public ReadOnlyObservable<MuSigDaemonTradeStatus> daemonTradeStatusObservable() {
         return daemonTradeStatus;
+    }
+
+    public void setCustomPayoutAcceptance(MuSigCustomPayoutAcceptance acceptance) {
+        customPayoutAcceptance.set(acceptance);
+    }
+
+    public ReadOnlyObservable<MuSigCustomPayoutAcceptance> customPayoutAcceptanceObservable() {
+        return customPayoutAcceptance;
     }
 
     public void setDepositTxConfirmationOverdue(boolean overdue) {

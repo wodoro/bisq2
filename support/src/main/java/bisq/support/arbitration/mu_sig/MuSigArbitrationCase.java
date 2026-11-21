@@ -25,6 +25,7 @@ import bisq.common.proto.ProtobufUtils;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.validation.NetworkDataValidation;
 import bisq.support.arbitration.ArbitrationCaseState;
+import bisq.support.mediation.mu_sig.MuSigMediationPayoutResolver;
 import com.google.protobuf.ByteString;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -50,6 +51,11 @@ public class MuSigArbitrationCase implements PersistableProto {
     private final Observable<Optional<AccountPayload<?>>> makerAccountPayload = new Observable<>(Optional.empty());
     private final Observable<List<MuSigArbitrationIssue>> issues = new Observable<>(List.of());
     private final Observable<Boolean> arbitratorHasLeftChat = new Observable<>(false);
+    // Whether the mediator's close would have accepted the payouts of the mediation result. The appeal can be against
+    // a mediator who signed more than the pot, so the case opens with this flag for the arbitrator. It is derived
+    // from the stored request, so it is not persisted and holds for a case of an older version as well
+    @Getter
+    private final boolean mediationPayoutsValid;
 
     public MuSigArbitrationCase(MuSigArbitrationRequest muSigArbitrationRequest) {
         this(muSigArbitrationRequest,
@@ -73,6 +79,8 @@ public class MuSigArbitrationCase implements PersistableProto {
                                  boolean arbitratorHasLeftChat,
                                  List<MuSigArbitrationIssue> issues) {
         this.muSigArbitrationRequest = muSigArbitrationRequest;
+        mediationPayoutsValid = MuSigMediationPayoutResolver.hasValidPayouts(muSigArbitrationRequest.getContract(),
+                muSigArbitrationRequest.getMuSigMediationResult());
         this.requestDate = requestDate;
         this.arbitrationCaseState.set(arbitrationCaseState);
         this.muSigArbitrationResult.set(muSigArbitrationResult);

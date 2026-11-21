@@ -41,7 +41,13 @@ public final class BuyersCloseTradeTimeoutEventHandler extends MuSigTradeEventHa
 
     @Override
     protected void sendLogMessage() {
-        sendLogMessage("Buyer did not receive the seller's SwapTx signature within the close timeout.\n" +
-                "musigd closed the trade from the seller's SwapTx on the blockchain.");
+        // From CUSTOM_PAYOUT_SIGNED the cause is not a missing message: the seller's SwapTx confirmed instead
+        if (trade.getMyself().getCustomPayoutData().isPresent()) {
+            sendLogMessage("Buyer signed the custom payout of the mediation result, but the seller's SwapTx was " +
+                    "confirmed first.\nmusigd closed the trade from the seller's SwapTx on the blockchain.");
+        } else {
+            sendLogMessage("Buyer did not receive the seller's SwapTx signature within the close timeout.\n" +
+                    "musigd closed the trade from the seller's SwapTx on the blockchain.");
+        }
     }
 }

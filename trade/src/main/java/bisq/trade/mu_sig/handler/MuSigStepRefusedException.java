@@ -21,8 +21,9 @@ package bisq.trade.mu_sig.handler;
 /**
  * A step failed its checks before its handler changed anything or called musigd: a peer message failed its
  * verification, or a local event its preconditions. The failure policy tells it from a failure of the processing by
- * this type (step-failures.md rule 6). A step which called the daemon is never a refusal; MuSigStepObsoleteException
- * marks one which the daemon's state made obsolete.
+ * this type (step-failures.md rule 6). A step which called the daemon is a refusal only when that call stored nothing
+ * and the daemon refused it for good, the preview of a custom payout (rule 6b); MuSigStepObsoleteException marks one
+ * which the daemon's state made obsolete.
  */
 public final class MuSigStepRefusedException extends RuntimeException {
     public MuSigStepRefusedException(RuntimeException cause) {

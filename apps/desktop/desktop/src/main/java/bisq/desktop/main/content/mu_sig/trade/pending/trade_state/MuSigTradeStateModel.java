@@ -22,6 +22,8 @@ import bisq.desktop.common.view.Model;
 import bisq.network.p2p.services.confidential.ack.MessageDeliveryStatus;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
+import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
+import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import javafx.beans.property.BooleanProperty;
@@ -56,6 +58,12 @@ public class MuSigTradeStateModel implements Model {
     private final BooleanProperty peerMediationResultRejected = new SimpleBooleanProperty();
     private final BooleanProperty myMediationResultDecisionMade = new SimpleBooleanProperty();
     private final BooleanProperty mediationResultAcceptanceAvailable = new SimpleBooleanProperty();
+    // What became of the trader's acceptance in this run, and whether its signing step is kept for its retry
+    private final ObjectProperty<MuSigCustomPayoutAcceptance> customPayoutAcceptance =
+            new SimpleObjectProperty<>(MuSigCustomPayoutAcceptance.NONE);
+    private final BooleanProperty customPayoutAcceptanceKept = new SimpleBooleanProperty();
+    // The decision of the kept signing step of the acceptance, or null without one
+    private final ObjectProperty<MuSigStepDecision> keptCustomPayoutAcceptanceDecision = new SimpleObjectProperty<>();
     private final BooleanProperty showMediationResultDecisionButtons = new SimpleBooleanProperty();
     private final StringProperty mediationBannerText = new SimpleStringProperty();
     private final StringProperty arbitrationBannerText = new SimpleStringProperty();
@@ -86,6 +94,9 @@ public class MuSigTradeStateModel implements Model {
         peerMediationResultRejected.set(false);
         myMediationResultDecisionMade.set(false);
         mediationResultAcceptanceAvailable.set(false);
+        customPayoutAcceptance.set(MuSigCustomPayoutAcceptance.NONE);
+        customPayoutAcceptanceKept.set(false);
+        keptCustomPayoutAcceptanceDecision.set(null);
         showMediationResultDecisionButtons.set(false);
         mediationBannerText.set(null);
         arbitrationBannerText.set(null);

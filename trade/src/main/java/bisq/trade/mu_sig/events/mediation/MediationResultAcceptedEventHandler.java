@@ -18,6 +18,9 @@
 package bisq.trade.mu_sig.events.mediation;
 
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
+import bisq.common.mu_sig.MusigdException;
+import bisq.common.mu_sig.MusigdOutcome;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.util.StringUtils;
 import bisq.contract.mu_sig.MuSigContract;
@@ -39,10 +42,12 @@ import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbtRequest;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import bisq.trade.protobuf.CustomPayoutPreview;
+import bisq.wallet.musigd.MusigdErrors;
+import io.grpc.StatusRuntimeException;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.Set;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
@@ -57,6 +62,14 @@ import static com.google.common.base.Preconditions.checkState;
 public final class MediationResultAcceptedEventHandler
         extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, MediationResultAcceptedEvent>
         implements MuSigDaemonStep<MediationResultAcceptedEvent> {
+    private static final String PREVIEW_RPC = "PreviewCustomPayoutTx";
+    // The refusals of PreviewCustomPayoutTx for the split or the rate (rpc.proto): a rate outside the floor and cap or
+    // a fee above the presigned budget, a dust or negative output, a fee under the node's relay floor
+    private static final Set<MusigdReason> PAYOUT_VALUE_REFUSALS = Set.of(
+            MusigdReason.INVALID_REQUEST,
+            MusigdReason.PAYOUT_NOT_BUILDABLE,
+            MusigdReason.FEE_TOO_LOW);
+
     // Read under the monitor in prepare, used by the daemon calls without it
     private MuSigContract contract;
     private MuSigMediationResult mediationResult;
@@ -98,22 +111,41 @@ public final class MediationResultAcceptedEventHandler
         try {
             Optional<String> previewTxId = Optional.empty();
             if (!daemonSignedAlready) {
-                // Nothing is signed yet, so a refused preview, or one which fails the checks, is dropped like a refused
-                // event: the trade keeps its state and nothing is kept which would sign later without the user. The
-                // user accepts again, for example after the mediator readjusted the result (ADR-0006 A1)
-                AtomicReference<CustomPayoutPreview> preview = new AtomicReference<>();
-                MuSigStepRefusedException.wrap(() -> {
-                    preview.set(blockingStub.previewCustomPayoutTx(request.toProto(false)));
-                    MuSigCustomPayoutValidation.checkPreview(preview.get(), contract, mediationResult);
-                });
-                previewTxId = Optional.of(preview.get().getTxId());
+                // Nothing is signed yet, so a preview which the daemon refuses for good, or one which fails the checks,
+                // is dropped like a refused event: the trade keeps its state and nothing is kept which would sign later
+                // without the user. The user accepts again, for example after the mediator readjusted the result
+                // (ADR-0006 A1)
+                CustomPayoutPreview preview = previewCustomPayoutTx();
+                MuSigStepRefusedException.wrap(() ->
+                        MuSigCustomPayoutValidation.checkPreview(preview, contract, mediationResult,
+                                request.getFeeRate()));
+                previewTxId = Optional.of(preview.getTxId());
             }
             customPayoutPsbt = CustomPayoutPsbt.fromProto(blockingStub.signCustomPayoutTx(request.toProto(false)));
-            MuSigCustomPayoutValidation.checkSigningResponse(customPayoutPsbt, contract, mediationResult);
+            MuSigCustomPayoutValidation.checkSigningResponse(customPayoutPsbt, contract, mediationResult,
+                    request.getFeeRate());
             previewTxId.ifPresent(txId -> checkArgument(txId.equals(customPayoutPsbt.getTxId()),
                     "musigd signed another custom payout tx than it previewed"));
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
+        }
+    }
+
+    // Only a refusal of the payout's values is a refused step, which the mediator's readjustment can answer: a preview
+    // which may succeed later (a daemon or chain backend which is not ready, a transport failure) keeps the step for
+    // its retry, and a permanent refusal for another reason (the trade itself, such as ILLEGAL_STATE, TRADE_DEGRADED or
+    // TRADE_NOT_FOUND) is a failed daemon call, which the failure policy keeps with the alert (step-failures.md)
+    private CustomPayoutPreview previewCustomPayoutTx() {
+        try {
+            return blockingStub.previewCustomPayoutTx(request.toProto(false));
+        } catch (StatusRuntimeException e) {
+            // The preview stores nothing in the daemon, so a failure without a daemon outcome did not apply
+            MusigdException error = MusigdErrors.toMusigdException(PREVIEW_RPC, e, false);
+            if (error.getOutcome() == MusigdOutcome.NOT_APPLIED_PERMANENT
+                    && PAYOUT_VALUE_REFUSALS.contains(error.getReason())) {
+                throw new MuSigStepRefusedException(error);
+            }
+            throw error;
         }
     }
 

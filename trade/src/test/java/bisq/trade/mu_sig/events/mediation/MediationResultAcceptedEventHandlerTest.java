@@ -23,6 +23,7 @@ import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.market.Market;
+import bisq.common.mu_sig.MusigdException;
 import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
@@ -30,6 +31,8 @@ import bisq.common.proto.UnresolvableProtobufException;
 import bisq.contract.ContractService;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.identity.Identity;
+import bisq.musigd.protobuf.Outcome;
+import bisq.musigd.protobuf.Reason;
 import bisq.network.NetworkService;
 import bisq.network.identity.NetworkId;
 import bisq.offer.Direction;
@@ -49,19 +52,23 @@ import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
+import bisq.trade.mu_sig.MuSigCommitPosition;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigFeeRateNegotiation;
 import bisq.trade.mu_sig.MuSigFeeRateProvider;
+import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTestPsbts;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
+import bisq.trade.mu_sig.MusigdTestFailures;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
 import bisq.trade.mu_sig.handler.MuSigStepRefusedException;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbtRequest;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
+import bisq.trade.mu_sig.protocol.MuSigStepFailurePolicy;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.trade.protobuf.CustomPayoutPreview;
 import bisq.trade.protobuf.MusigGrpc;
@@ -69,6 +76,7 @@ import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
 import bisq.user.profile.UserProfile;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -82,6 +90,7 @@ import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -263,14 +272,73 @@ class MediationResultAcceptedEventHandlerTest {
         assertThat(trade.getMyself().getCustomPayoutData()).isEmpty();
     }
 
-    // ADR-0006 A1: the daemon previews the payout before it signs, and a payout which it refuses signs nothing. The
-    // step is refused, so the failure policy drops it past the commit point and keeps nothing which would sign later
+    // ADR-0006 A1: the daemon previews the payout before it signs, and a payout which it refuses for good signs
+    // nothing. The step is refused, so the failure policy drops it past the commit point and keeps nothing which would
+    // sign later
     @Test
-    void givenRefusedPreview_whenAccepting_thenTheStepIsRefusedAndNothingIsSigned() {
-        when(blockingStub.previewCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class)))
-                .thenThrow(Status.FAILED_PRECONDITION.asRuntimeException());
+    void givenPermanentlyRefusedPreview_whenAccepting_thenTheStepIsRefusedAndNothingIsSigned() {
+        for (Reason reason : new Reason[]{Reason.REASON_FEE_TOO_LOW, Reason.REASON_PAYOUT_NOT_BUILDABLE,
+                Reason.REASON_INVALID_REQUEST}) {
+            when(blockingStub.previewCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class)))
+                    .thenThrow(MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION, reason,
+                            Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
 
-        assertThatThrownBy(this::prepareAndCallDaemon).isInstanceOf(MuSigStepRefusedException.class);
+            Throwable failure = catchThrowable(this::prepareAndCallDaemon);
+
+            assertThat(failure).isInstanceOf(MuSigStepRefusedException.class);
+            assertThat(MuSigStepFailurePolicy.decide(MuSigCommitPosition.PAST_COMMIT_POINT, failure, false))
+                    .isEqualTo(MuSigStepDecision.DROP);
+        }
+        verify(blockingStub, never()).signCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class));
+        assertThat(trade.getMyself().getCustomPayoutData()).isEmpty();
+    }
+
+    // A permanent refusal for a reason of the trade itself is no refusal of the payout, which a readjustment by the
+    // mediator could answer: it is a failed daemon call, which the policy keeps with the alert
+    @Test
+    void givenPreviewRefusedForTheTradeItself_whenAccepting_thenTheStepAlertsAndNothingIsSigned() {
+        for (Reason reason : new Reason[]{Reason.REASON_ILLEGAL_STATE, Reason.REASON_TRADE_DEGRADED,
+                Reason.REASON_TRADE_QUARANTINED, Reason.REASON_TRADE_NOT_FOUND}) {
+            when(blockingStub.previewCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class)))
+                    .thenThrow(MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION, reason,
+                            Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+
+            Throwable failure = catchThrowable(this::prepareAndCallDaemon);
+
+            assertThat(failure).as(reason.name())
+                    .isInstanceOf(MusigdException.class).isNotInstanceOf(MuSigStepRefusedException.class);
+            assertThat(MuSigStepFailurePolicy.decide(MuSigCommitPosition.PAST_COMMIT_POINT, failure, false))
+                    .as(reason.name())
+                    .isEqualTo(MuSigStepDecision.ALERT);
+        }
+        verify(blockingStub, never()).signCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class));
+        assertThat(trade.getMyself().getCustomPayoutData()).isEmpty();
+    }
+
+    // A preview which can succeed later is no refusal: the daemon or its chain backend is not ready, or the call did
+    // not reach it. The failure policy keeps the step and runs it again, so the user's acceptance is not lost
+    @Test
+    void givenPreviewWhichMaySucceedLater_whenAccepting_thenTheStepIsKeptForItsRetry() {
+        StatusRuntimeException[] failures = {
+                Status.UNAVAILABLE.asRuntimeException(),
+                Status.DEADLINE_EXCEEDED.asRuntimeException(),
+                // Without an ErrorDetail the code decides; a preview stores nothing, so it did not apply
+                Status.FAILED_PRECONDITION.asRuntimeException(),
+                MusigdTestFailures.failure(Status.Code.UNAVAILABLE, Reason.REASON_CHAIN_BACKEND_UNAVAILABLE,
+                        Outcome.OUTCOME_NOT_APPLIED_RETRYABLE),
+                MusigdTestFailures.failure(Status.Code.UNAVAILABLE, Reason.REASON_DAEMON_NOT_READY,
+                        Outcome.OUTCOME_NOT_APPLIED_RETRYABLE)};
+        for (StatusRuntimeException rpcFailure : failures) {
+            when(blockingStub.previewCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class)))
+                    .thenThrow(rpcFailure);
+
+            Throwable failure = catchThrowable(this::prepareAndCallDaemon);
+
+            assertThat(failure).isInstanceOf(MusigdException.class).isNotInstanceOf(MuSigStepRefusedException.class);
+            assertThat(MuSigStepFailurePolicy.decide(MuSigCommitPosition.PAST_COMMIT_POINT, failure, false))
+                    .as(rpcFailure.getStatus().getCode().name())
+                    .isEqualTo(MuSigStepDecision.RETRY);
+        }
         verify(blockingStub, never()).signCustomPayoutTx(any(bisq.trade.protobuf.CustomPayoutPsbtRequest.class));
         assertThat(trade.getMyself().getCustomPayoutData()).isEmpty();
     }

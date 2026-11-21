@@ -143,18 +143,8 @@ public class MuSigMediationCaseHeader {
             if (model.getIsClosedCase().get()) {
                 doReOpen();
             } else {
+                // Opens the close form; its close button asks for the confirmation (DisputeCaseCloseConfirmation)
                 doClose();
-                // TODO: move this eventually to Close Controller
-//                if (dontShowAgainService.showAgain(MEDIATOR_CLOSE_WARNING)) {
-//                    new Popup().warning(Res.get("authorizedRole.disputeActor.close.warning"))
-//                            .dontShowAgainId(MEDIATOR_CLOSE_WARNING)
-//                            .actionButtonText(Res.get("confirmation.yes"))
-//                            .onAction(this::doClose)
-//                            .closeButtonText(Res.get("confirmation.no"))
-//                            .show();
-//                } else {
-//                    doClose();
-//                }
             }
         }
 

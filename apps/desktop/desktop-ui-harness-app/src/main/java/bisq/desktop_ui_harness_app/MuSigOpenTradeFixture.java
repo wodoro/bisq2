@@ -23,6 +23,7 @@ import bisq.common.mu_sig.MusigdReason;
 import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.common.observable.ReadOnlyObservable;
 import bisq.common.util.StringUtils;
+import bisq.contract.ContractService;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.desktop.ServiceProvider;
 import bisq.identity.Identity;
@@ -33,11 +34,13 @@ import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.TorKeyGeneration;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
 import bisq.trade.mu_sig.events.MuSigTradeEvent;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
@@ -48,6 +51,9 @@ import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.user.identity.UserIdentity;
 import bisq.user.profile.UserProfile;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.Descriptors;
+import com.google.protobuf.Message;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
@@ -76,6 +82,7 @@ final class MuSigOpenTradeFixture {
     static final String PEER_ACCOUNT_DATA_PROPERTY = STAGE_PROPERTY + ".peerAccountData";
     static final String ALERT_PROPERTY = STAGE_PROPERTY + ".alert";
     static final String DAEMON_STATUS_PROPERTY = STAGE_PROPERTY + ".daemonStatus";
+    static final String CUSTOM_PAYOUT_ACCEPTANCE_PROPERTY = STAGE_PROPERTY + ".customPayoutAcceptance";
     // The reasons of a stored daemon problem which a stage can show as its alert
     static final List<MusigdReason> ALERT_REASONS = List.of(MusigdReason.FEE_ESTIMATE_STALE,
             MusigdReason.FEES_TOO_HIGH,
@@ -85,6 +92,8 @@ final class MuSigOpenTradeFixture {
     static final int TIP_HEIGHT = 800_100;
     static final String DEPOSIT_TX_ID = "4d".repeat(32);
     static final String CUSTOM_PAYOUT_TX_ID = "c7".repeat(32);
+    // The txid of the peer's PSBT at CUSTOM_PAYOUT_MISMATCH
+    static final String PEERS_CUSTOM_PAYOUT_TX_ID = "d8".repeat(32);
     static final long USD_AMOUNT = 500;
     // The Redirect reserve and the missing amount of an INSUFFICIENT_FUNDS alert
     static final long RESERVE_SATS = 4_620;
@@ -111,7 +120,19 @@ final class MuSigOpenTradeFixture {
         // The peer reported a deposit timeout before the commit point (an unverified claim of the peer)
         PEER_DEPOSIT_TIMED_OUT(true, MuSigTradeState.FAILED_AT_PEER, MuSigTakeOfferEvent.class),
         // The buyer accepted the mediator's custom payout and signed it; the seller completes and publishes it
-        CUSTOM_PAYOUT_SIGNED(true, MuSigTradeState.CUSTOM_PAYOUT_SIGNED, MediationResultAcceptedEvent.class);
+        CUSTOM_PAYOUT_SIGNED(true, MuSigTradeState.CUSTOM_PAYOUT_SIGNED, MediationResultAcceptedEvent.class),
+        // The mediator closed the case with a custom payout, which the buyer can accept or reject
+        MEDIATION_RESULT(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED, MediationResultAcceptedEvent.class),
+        // The buyer accepted the mediation result, and the signing step is kept with the alert: musigd refused it for
+        // good for a reason of the trade (TRADE_DEGRADED), so it runs again only at the next start
+        MEDIATION_RESULT_ALERT(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED, MediationResultAcceptedEvent.class),
+        // The buyer signed the custom payout, and the seller's PSBT is of another transaction, which cannot complete it
+        CUSTOM_PAYOUT_MISMATCH(true, MuSigTradeState.CUSTOM_PAYOUT_SIGNED, MediationResultAcceptedEvent.class),
+        // The trade closed with the custom payout
+        CUSTOM_PAYOUT_CLOSED(true, MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE, MediationResultAcceptedEvent.class),
+        // The mediator closed the case with a custom payout, and the stored agreed fee rates are damaged (the prepared
+        // rate is missing), so Accept shows a warning instead of asking to sign at a rate the screen cannot show
+        MEDIATION_RESULT_RATES_DAMAGED(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED, MediationResultAcceptedEvent.class);
 
         final boolean isBuyer;
         final MuSigTradeState state;
@@ -125,6 +146,10 @@ final class MuSigOpenTradeFixture {
             this.isBuyer = isBuyer;
             this.state = state;
             this.keptStep = keptStep.getSimpleName();
+        }
+
+        boolean isMediationClosed() {
+            return this == MEDIATION_RESULT || this == MEDIATION_RESULT_ALERT || this == MEDIATION_RESULT_RATES_DAMAGED;
         }
 
         boolean isCommitted() {
@@ -148,23 +173,42 @@ final class MuSigOpenTradeFixture {
         WARNING,
         // The deposit deadline passed 6 blocks ago and the daemon takes the deposit inputs back, which raises
         // DEPOSIT_TIMED_OUT
-        RECLAIMING
+        RECLAIMING,
+        // The custom payout of the CUSTOM_PAYOUT_SIGNED stage in each send state of the daemon after its finalization
+        CUSTOM_PAYOUT_QUEUED,
+        CUSTOM_PAYOUT_SENT,
+        CUSTOM_PAYOUT_REFUSED,
+        CUSTOM_PAYOUT_BEATEN,
+        // The seller's SwapTx confirmed before the buyer's custom payout
+        CONFLICTING_SWAP,
+        // The custom payout confirmed before the trader's own Warning Tx
+        CONFLICTING_CUSTOM_PAYOUT
     }
 
     record Request(Stage stage,
                    boolean hasPeerAccountData,
                    Optional<MusigdReason> alertReason,
-                   Optional<DaemonStatus> daemonStatus) {
+                   Optional<DaemonStatus> daemonStatus,
+                   Optional<MuSigCustomPayoutAcceptance> customPayoutAcceptance) {
         Request(Stage stage, boolean hasPeerAccountData, Optional<MusigdReason> alertReason) {
             this(stage, hasPeerAccountData, alertReason, Optional.empty());
         }
+
+        Request(Stage stage,
+                boolean hasPeerAccountData,
+                Optional<MusigdReason> alertReason,
+                Optional<DaemonStatus> daemonStatus) {
+            this(stage, hasPeerAccountData, alertReason, daemonStatus, Optional.empty());
+        }
     }
 
-    // The stored trade and what the trade chat needs at runtime
+    // The stored trade and what the trade chat needs at runtime; the acceptance of the mediation result is a state of
+    // this run only (MuSigTrade.setCustomPayoutAcceptance)
     record OpenTrade(String tradeId,
                      bisq.trade.protobuf.Trade trade,
                      UserProfile peerUserProfile,
-                     Optional<DaemonStatus> daemonStatus) {
+                     Optional<DaemonStatus> daemonStatus,
+                     Optional<MuSigCustomPayoutAcceptance> customPayoutAcceptance) {
     }
 
     private MuSigOpenTradeFixture() {
@@ -209,7 +253,21 @@ final class MuSigOpenTradeFixture {
                         + List.of(DaemonStatus.values()) + ")", e);
             }
         }
-        return Optional.of(new Request(parsedStage, hasPeerAccountData, alertReason, parsedDaemonStatus));
+        String acceptance = propertyReader.apply(CUSTOM_PAYOUT_ACCEPTANCE_PROPERTY);
+        Optional<MuSigCustomPayoutAcceptance> parsedAcceptance;
+        if (acceptance == null || acceptance.isBlank()) {
+            parsedAcceptance = Optional.empty();
+        } else {
+            try {
+                parsedAcceptance = Optional.of(MuSigCustomPayoutAcceptance.valueOf(
+                        acceptance.trim().toUpperCase(Locale.ROOT)));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException("Invalid system property: " + CUSTOM_PAYOUT_ACCEPTANCE_PROPERTY
+                        + " (one of " + List.of(MuSigCustomPayoutAcceptance.values()) + ")", e);
+            }
+        }
+        return Optional.of(new Request(parsedStage, hasPeerAccountData, alertReason, parsedDaemonStatus,
+                parsedAcceptance));
     }
 
     // The user took the peer's offer an hour ago. The peer's account data arrives with the deposit messages; without it
@@ -274,7 +332,8 @@ final class MuSigOpenTradeFixture {
             trade.setPeersErrorData(TradeProtocolFailure.INSUFFICIENT_FUNDS, "",
                     "The setup passed SETUP_TTL while its step SetupTradeMessage_A was kept for wallet funds");
         }
-        if (stage == Stage.CUSTOM_PAYOUT_SIGNED) {
+        if (stage == Stage.CUSTOM_PAYOUT_SIGNED || stage == Stage.CUSTOM_PAYOUT_MISMATCH
+                || stage == Stage.CUSTOM_PAYOUT_CLOSED) {
             long pot = contract.getSecurityDeposits().getBuyerSecurityDeposit()
                     + contract.getSecurityDeposits().getSellerSecurityDeposit() + contract.getCheckedBtcSideAmount();
             long buyersPayout = pot * 3 / 5;
@@ -282,6 +341,24 @@ final class MuSigOpenTradeFixture {
             trade.getTradeDispute().setDisputeState(MuSigDisputeState.MEDIATION_CLOSED);
             trade.getMyself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(new byte[]{0x70, 0x73, 0x62, 0x74, (byte) 0xff},
                     CUSTOM_PAYOUT_TX_ID, buyersPayout, pot - buyersPayout));
+            if (stage == Stage.CUSTOM_PAYOUT_MISMATCH) {
+                trade.getPeer().setPeersCustomPayoutPsbt(new PeerCustomPayoutPsbt(PEERS_CUSTOM_PAYOUT_TX_ID,
+                        new byte[]{0x70, 0x73, 0x62, 0x74, (byte) 0xff}));
+            }
+        }
+        if (stage.isMediationClosed()) {
+            trade.getTradeDispute().setDisputeState(MuSigDisputeState.MEDIATION_CLOSED);
+        }
+        if (stage == Stage.MEDIATION_RESULT_ALERT) {
+            trade.setDaemonProblem(new MuSigDaemonProblem(stage.keptStep,
+                    MusigdReason.TRADE_DEGRADED,
+                    MusigdOutcome.NOT_APPLIED_PERMANENT,
+                    MuSigStepDecision.ALERT,
+                    1,
+                    now - TimeUnit.MINUTES.toMillis(2),
+                    now,
+                    Optional.empty(),
+                    Optional.empty()));
         }
         if (stage == Stage.PEER_DEPOSIT_TIMED_OUT) {
             trade.setPeersErrorData(TradeProtocolFailure.DEPOSIT_TIMED_OUT, "",
@@ -294,11 +371,49 @@ final class MuSigOpenTradeFixture {
         if (stage.isCommitted()) {
             muSigTrade.setDepositSigningStartedDate(takeOfferDate + TimeUnit.MINUTES.toMillis(5));
         }
+        if (stage.isMediationClosed()) {
+            long pot = contract.getSecurityDeposits().getBuyerSecurityDeposit()
+                    + contract.getSecurityDeposits().getSellerSecurityDeposit() + contract.getCheckedBtcSideAmount();
+            long buyersPayout = pot * 3 / 5;
+            setCustomPayoutMediationResult(muSigTrade, ContractService.getContractHash(contract), now,
+                    buyersPayout, pot - buyersPayout);
+        }
+        if (stage == Stage.MEDIATION_RESULT_RATES_DAMAGED) {
+            // One rate only is damaged: the trade loads and stays visible, and getFeeRates refuses
+            muSigTrade.setAgreedDepositTxFeeRate(muSigTrade.hasAgreedDepositTxFeeRate()
+                            ? muSigTrade.getAgreedDepositTxFeeRate()
+                            : 2_500)
+                    .clearAgreedPreparedTxFeeRate();
+        }
         bisq.trade.protobuf.Trade stored = proto.toBuilder()
                 .setState(stage.state.name())
                 .setMuSigTrade(muSigTrade)
                 .build();
-        return new OpenTrade(trade.getId(), stored, peerUserProfile, request.daemonStatus());
+        return new OpenTrade(trade.getId(), stored, peerUserProfile, request.daemonStatus(),
+                request.customPayoutAcceptance());
+    }
+
+    // The harness does not compile against the support module, which owns the mediation result, so the stored result
+    // is set by the field names of support.proto. The trade reads it back with MuSigMediationResult.fromProto.
+    private static void setCustomPayoutMediationResult(bisq.trade.protobuf.MuSigTrade.Builder muSigTrade,
+                                                       byte[] contractHash,
+                                                       long date,
+                                                       long buyersPayout,
+                                                       long sellersPayout) {
+        Message.Builder dispute = muSigTrade.getTradeDisputeBuilder();
+        Descriptors.FieldDescriptor resultField = dispute.getDescriptorForType().findFieldByName("muSigMediationResult");
+        Message.Builder result = dispute.newBuilderForField(resultField);
+        Descriptors.Descriptor type = result.getDescriptorForType();
+        Descriptors.FieldDescriptor reason = type.findFieldByName("mediationResultReason");
+        Descriptors.FieldDescriptor distribution = type.findFieldByName("mediationPayoutDistributionType");
+        result.setField(type.findFieldByName("date"), date)
+                .setField(type.findFieldByName("contractHash"), ByteString.copyFrom(contractHash))
+                .setField(reason, reason.getEnumType().findValueByName("MEDIATIONRESULTREASON_OTHER"))
+                .setField(distribution,
+                        distribution.getEnumType().findValueByName("MEDIATIONPAYOUTDISTRIBUTIONTYPE_CUSTOM_PAYOUT"))
+                .setField(type.findFieldByName("proposedBuyerPayoutAmount"), buyersPayout)
+                .setField(type.findFieldByName("proposedSellerPayoutAmount"), sellersPayout);
+        dispute.setField(resultField, result.build());
     }
 
     static MuSigDaemonTradeStatus toDaemonTradeStatus(DaemonStatus daemonStatus) {
@@ -316,7 +431,28 @@ final class MuSigOpenTradeFixture {
                     Optional.empty(), 6, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
             case RECLAIMING -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "Deposit",
                     Optional.empty(), 2, TIP_HEIGHT - 6, MuSigDaemonTradeStatus.DepositTimeout.RECLAIMING, 0);
+            case CUSTOM_PAYOUT_QUEUED -> withCustomPayout("BuyerReadyToRelease", Optional.empty(),
+                    MuSigDaemonTradeStatus.SendState.QUEUED);
+            case CUSTOM_PAYOUT_SENT -> withCustomPayout("BuyerReadyToRelease", Optional.empty(),
+                    MuSigDaemonTradeStatus.SendState.SENT);
+            case CUSTOM_PAYOUT_REFUSED -> withCustomPayout("BuyerReadyToRelease", Optional.empty(),
+                    MuSigDaemonTradeStatus.SendState.REFUSED);
+            case CUSTOM_PAYOUT_BEATEN -> withCustomPayout("BuyerReadyToRelease", Optional.empty(),
+                    MuSigDaemonTradeStatus.SendState.BEATEN);
+            case CONFLICTING_SWAP -> withCustomPayout("TradeClosed:Forced", Optional.of("ConflictingSwap"),
+                    MuSigDaemonTradeStatus.SendState.BEATEN);
+            case CONFLICTING_CUSTOM_PAYOUT -> withCustomPayout("TradeClosed:Custom",
+                    Optional.of("ConflictingCustomPayout"), MuSigDaemonTradeStatus.SendState.SENT);
         };
+    }
+
+    private static MuSigDaemonTradeStatus withCustomPayout(String state,
+                                                           Optional<String> errorState,
+                                                           MuSigDaemonTradeStatus.SendState sendState) {
+        return new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, state, errorState, 5, 0,
+                MuSigDaemonTradeStatus.DepositTimeout.NONE, 0,
+                Optional.of(new MuSigDaemonTradeStatus.CustomPayout(CUSTOM_PAYOUT_TX_ID, 120_000, 80_000, 2, true,
+                        sendState)));
     }
 
     // What a resume and a chain snapshot would set: no musigd answers in the harness, so nothing overwrites it
@@ -357,11 +493,17 @@ final class MuSigOpenTradeFixture {
                     Optional.empty(),
                     Optional.empty());
             log.info("Harness fixture: opened the trade chat of open MuSig trade {}", openTrade.tradeId());
-            openTrade.daemonStatus().ifPresent(daemonStatus -> serviceProvider.getTradeService()
+            if (openTrade.daemonStatus().isEmpty() && openTrade.customPayoutAcceptance().isEmpty()) {
+                return;
+            }
+            serviceProvider.getTradeService()
                     .getMuSigTradeService()
                     .findOpenTrade(openTrade.tradeId())
-                    .ifPresentOrElse(trade -> applyDaemonStatus(trade, daemonStatus),
-                            () -> log.error("Harness fixture: open MuSig trade {} not found", openTrade.tradeId())));
+                    .ifPresentOrElse(trade -> {
+                                openTrade.daemonStatus().ifPresent(daemonStatus -> applyDaemonStatus(trade, daemonStatus));
+                                openTrade.customPayoutAcceptance().ifPresent(trade::setCustomPayoutAcceptance);
+                            },
+                            () -> log.error("Harness fixture: open MuSig trade {} not found", openTrade.tradeId()));
         } catch (RuntimeException e) {
             log.error("Harness fixture: the trade chat of the open MuSig trade could not be opened", e);
         }

@@ -21,6 +21,7 @@ import bisq.desktop.main.content.mu_sig.MuSigDesktopTestTrades;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.desktop.testutil.ViewSnapshots;
 import bisq.i18n.Res;
+import bisq.trade.mu_sig.MuSigCustomPayoutSignaturePendingException;
 import bisq.trade.mu_sig.MuSigPeerAccountDataMissingException;
 import bisq.trade.mu_sig.MuSigTrade;
 import javafx.scene.layout.StackPane;
@@ -99,6 +100,23 @@ class MuSigState3aSellerConfirmPaymentReceiptTest {
     }
 
     // Without the buyer's account data the seller cannot check who paid, so the irreversible step stays disabled
+    // musigd may hold the seller's custom payout signature, and then refuses the Swap Tx signature: the domain refuses
+    // the receipt until the replay recorded it, and the seller learns why (custom-payout-settlement.md)
+    @Test
+    void aRefusalWhileMusigdMayHoldACustomPayoutSignatureShowsWhy() throws Exception {
+        doThrow(new MuSigCustomPayoutSignaturePendingException("refused in the test"))
+                .when(support.muSigTradeService).paymentReceiptConfirmed(trade);
+
+        JavaFxToolkitExtension.runOnFxThread(() -> activatedController().onPaymentReceiptConfirmed());
+        support.firePopupButton(Res.get("confirmation.yes"));
+
+        support.awaitPopupText(Res.get("muSig.trade.state.phase3a.customPayoutSignaturePending"));
+        JavaFxToolkitExtension.runOnFxThread(() -> ViewSnapshots.writePopupIfRequested(support.popupScene(),
+                "mu-sig-seller-receipt-signature-pending-popup"));
+        verify(support.muSigTradeService, times(1)).paymentReceiptConfirmed(trade);
+        support.firePopupButton(Res.get("action.close"));
+    }
+
     @Test
     void aMissingPeerAccountDisablesTheConfirmation() {
         MuSigTrade tradeWithoutPeersAccount = MuSigDesktopTestTrades.sellingTakersTrade("seller-step-missing-account");

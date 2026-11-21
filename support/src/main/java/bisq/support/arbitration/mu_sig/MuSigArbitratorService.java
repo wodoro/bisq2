@@ -70,6 +70,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -141,11 +142,14 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
     @Override
     public void onMessage(EnvelopePayloadMessage envelopePayloadMessage) {
         if (envelopePayloadMessage instanceof MuSigArbitrationRequest message) {
-            synchronized (arbitrationCaseLock) {
-                verifyArbitrationRequest(message, bannedUserService)
-                        .filter(requester -> isContractSignedByBothTraders(message))
-                        .ifPresent(requester -> processArbitrationRequest(message, requester));
-            }
+            // The checks read only the request and the network's role data, so they run before the case lock
+            acceptArbitrationRequest(message, bannedUserService,
+                    () -> findAuthorizedMediatorProfileIds(authorizedBondedRolesService))
+                    .ifPresent(requester -> {
+                        synchronized (arbitrationCaseLock) {
+                            processArbitrationRequest(message, requester);
+                        }
+                    });
         } else if (envelopePayloadMessage instanceof MuSigDisputeCasePaymentDetailsResponse message) {
             synchronized (arbitrationCaseLock) {
                 verifyDisputeCasePaymentDetailsResponse(message, this::findArbitrationCase, bannedUserService)
@@ -297,6 +301,17 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
         return Optional.of(requester);
     }
 
+    // Every check of a request before a case exists, the cheap ones before the signature verifications; the requester
+    // if all pass
+    static Optional<UserProfile> acceptArbitrationRequest(MuSigArbitrationRequest request,
+                                                          BannedUserService bannedUserService,
+                                                          Supplier<Set<String>> authorizedMediatorProfileIds) {
+        return verifyArbitrationRequest(request, bannedUserService)
+                .filter(requester -> hasAuthorizedMediator(request.getContract(), authorizedMediatorProfileIds.get()))
+                .filter(requester -> isContractSignedByBothTraders(request))
+                .filter(requester -> isMediationResultValid(request));
+    }
+
     // DR-11: a request of a contract which both traders did not sign is refused, so no trader opens a case with a
     // contract, mediator and mediation result of its own making
     static boolean isContractSignedByBothTraders(MuSigArbitrationRequest request) {
@@ -341,14 +356,6 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
             log.info("Ignoring duplicate MuSigArbitrationRequest for already existing trade {}.", tradeId);
             return;
         }
-
-        if (!isMediationResultValid(message)) {
-            return;
-        }
-        if (!hasAuthorizedMediator(message.getContract(), findAuthorizedMediatorProfileIds())) {
-            return;
-        }
-
         MuSigContract contract = message.getContract();
         Optional<UserIdentity> myArbitratorUserIdentity = findMyArbitratorUserIdentity(contract.getArbitrator());
         if (myArbitratorUserIdentity.isEmpty()) {
@@ -372,6 +379,10 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
 
         // We apply the muSigArbitrationCase after the channel is set up as clients will expect a channel
         MuSigArbitrationCase muSigArbitrationCase = new MuSigArbitrationCase(message);
+        if (!muSigArbitrationCase.isMediationPayoutsValid()) {
+            log.warn("The MuSigArbitrationRequest for trade {} carries a signed mediation result whose payouts the " +
+                    "mediator's close would refuse. We open the case with the flag for the arbitrator.", tradeId);
+        }
         addNewArbitrationCase(muSigArbitrationCase);
 
         NetworkIdWithKeyPair networkIdWithKeyPair = myUserIdentity.getNetworkIdWithKeyPair();
@@ -466,7 +477,7 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
 
     // Banned mediators count: a ban after the trade must not block the arbitration which the traders are owed. A role
     // which the network no longer holds (a retired mediator, or data not received yet) does not count.
-    private Set<String> findAuthorizedMediatorProfileIds() {
+    static Set<String> findAuthorizedMediatorProfileIds(AuthorizedBondedRolesService authorizedBondedRolesService) {
         return authorizedBondedRolesService.getAuthorizedBondedRoleStream(true)
                 .filter(role -> role.getBondedRoleType() == BondedRoleType.MEDIATOR)
                 .map(AuthorizedBondedRole::getProfileId)
@@ -530,13 +541,16 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
                     tradeId, e);
             return false;
         }
-        // DR-12: the mediator's close checked the amounts; the arbitrator does not trust that the mediator did
-        if (!MuSigMediationPayoutResolver.hasValidPayouts(contract, mediationResult)) {
-            log.warn("Ignoring MuSigArbitrationRequest for trade {} because the MuSigMediationResult payouts are invalid.",
-                    tradeId);
-            return false;
-        }
         return true;
+    }
+
+    /**
+     * Whether the amounts of the request's mediation result are within the trade's bounds, as the mediator's own close
+     * checks them. A signed result which fails is no reason to refuse the arbitration: it is the appeal against that
+     * mediator. The case opens, and the arbitrator decides without that result; its own close checks its own amounts.
+     */
+    public static boolean hasValidMediationPayouts(MuSigArbitrationRequest request) {
+        return MuSigMediationPayoutResolver.hasValidPayouts(request.getContract(), request.getMuSigMediationResult());
     }
 
     private PaymentDetailsVerification verifyPaymentDetails(MuSigContract contract,

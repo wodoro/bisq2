@@ -73,6 +73,7 @@ import bisq.trade.ServiceProvider;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
+import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
@@ -964,6 +965,49 @@ class MuSigTradeServicePendingMessageHandoffTest {
         assertThat(service.getPendingTradeMessages().isEmpty())
                 .as("the node dropped the message of the closed trade")
                 .isTrue();
+    }
+
+    // A custom payout settlement message of a closed trade is dropped as well: it would wait in the settlement buffer
+    // for a protocol which never comes
+    @Test
+    void settlementMessageOfAClosedTradeIsDroppedInsteadOfKeptAsPending() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        endTrade();
+        closeTrade();
+
+        service.onMessage(new MuSigCustomPayoutPsbtMessage("late-psbt", trade.getId(), MuSigProtocol.VERSION,
+                peerNetworkId, myNetworkId, new byte[20], MuSigTestPsbts.TX_ID, MuSigTestPsbts.psbt()));
+        awaitIdleExecutor();
+
+        assertThat(service.getMuSigMediationCustomPayoutService().getPendingMessagesInReplayOrder(trade.getId()))
+                .as("the node dropped the settlement message of the closed trade")
+                .isEmpty();
+    }
+
+    // A settlement message waits for the protocol only for an open trade of the store and from its peer: messages of
+    // made-up trade ids or of a third party would otherwise push the peer's PSBT out of the bounded buffer
+    @Test
+    void settlementMessageWaitsOnlyForAStoredTradeFromItsPeer() throws Exception {
+        MuSigCustomPayoutPsbtMessage ofThePeer = new MuSigCustomPayoutPsbtMessage("of-the-peer", trade.getId(),
+                MuSigProtocol.VERSION, peerNetworkId, myNetworkId, new byte[20], MuSigTestPsbts.TX_ID,
+                MuSigTestPsbts.psbt());
+        service.onMessage(ofThePeer);
+        service.onMessage(new MuSigCustomPayoutPsbtMessage("third-party", trade.getId(), MuSigProtocol.VERSION,
+                createNetworkId("third-party-key", 9996), myNetworkId, new byte[20], MuSigTestPsbts.TX_ID,
+                MuSigTestPsbts.psbt()));
+        for (int i = 0; i < MuSigMediationCustomPayoutService.MAX_TRADES_WITH_PENDING_MESSAGES; i++) {
+            service.onMessage(new MuSigCustomPayoutPsbtMessage("made-up-" + i, "made-up-trade-" + i,
+                    MuSigProtocol.VERSION, peerNetworkId, myNetworkId, new byte[20], MuSigTestPsbts.TX_ID,
+                    MuSigTestPsbts.psbt()));
+        }
+
+        // Before the start no trade has a protocol, so the messages are handled on this thread
+        MuSigMediationCustomPayoutService buffer = service.getMuSigMediationCustomPayoutService();
+        assertThat(buffer.getPendingMessagesInReplayOrder(trade.getId())).containsExactly(ofThePeer);
+        assertThat(buffer.getPendingMessagesInReplayOrder("made-up-trade-0")).isEmpty();
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
     }
 
     // Only an ended trade is closed (rule 1 of docs/specifications/trade/mu-sig/closed-trades.md): closing a running

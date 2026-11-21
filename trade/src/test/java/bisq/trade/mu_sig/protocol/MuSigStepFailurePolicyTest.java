@@ -346,6 +346,23 @@ class MuSigStepFailurePolicyTest {
                 Reason.REASON_DEPOSIT_RECLAIMING, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE);
 
         assertThat(decide(PAST_COMMIT_POINT, reclaiming)).isEqualTo(RETRY);
+        // The decision holds for any retryable reason; the reason of the wire value 47 sets the block interval
+        MusigdReason reason = MuSigStepFailurePolicy.findMusigdException(reclaiming).orElseThrow().getReason();
+        assertThat(reason).isEqualTo(MusigdReason.DEPOSIT_RECLAIMING);
+        assertThat(MuSigStepFailurePolicy.retryDelay(reason, 1)).isEqualTo(Duration.ofMinutes(10));
+    }
+
+    // SignCustomPayoutTx answers DEPOSIT_TIMED_OUT (permanent) once the daemon's deposit timeout reads RECLAIMED. The
+    // trade saw its DepositTx confirmed, so no daemon answer fails it: the step is kept at the block interval, and the
+    // RECLAIMED report itself raises the daemon status alert (deposit-confirmation.md rule 13)
+    @Test
+    void aCustomPayoutSignatureRefusedWithTheDepositTimeoutIsRetriedAtTheBlockInterval() {
+        StatusRuntimeException timedOut = MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                Reason.REASON_DEPOSIT_TIMED_OUT, Outcome.OUTCOME_NOT_APPLIED_PERMANENT);
+
+        assertThat(decide(PAST_COMMIT_POINT, timedOut)).isEqualTo(RETRY);
+        MusigdReason reason = MuSigStepFailurePolicy.findMusigdException(timedOut).orElseThrow().getReason();
+        assertThat(MuSigStepFailurePolicy.retryDelay(reason, 1)).isEqualTo(Duration.ofMinutes(10));
     }
 
     // GetNonceShares answers INSUFFICIENT_FUNDS (retryable) when the wallet cannot fund the deposit, its fee and the

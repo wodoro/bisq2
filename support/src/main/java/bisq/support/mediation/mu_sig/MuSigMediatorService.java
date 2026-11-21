@@ -137,11 +137,13 @@ public class MuSigMediatorService extends RateLimitedPersistenceClient<MuSigMedi
     @Override
     public void onMessage(EnvelopePayloadMessage envelopePayloadMessage) {
         if (envelopePayloadMessage instanceof MuSigMediationRequest message) {
-            synchronized (mediationCaseLock) {
-                verifyMediationRequest(message, bannedUserService)
-                        .filter(sender -> isContractSignedByBothTraders(message))
-                        .ifPresent(sender -> processMediationRequest(message, sender));
-            }
+            // The checks read only the request, so the signature checks of a flood of invalid requests do not hold
+            // the case lock; only the case mutation runs under it, as at the arbitrator
+            acceptMediationRequest(message, bannedUserService).ifPresent(sender -> {
+                synchronized (mediationCaseLock) {
+                    processMediationRequest(message, sender);
+                }
+            });
         } else if (envelopePayloadMessage instanceof MuSigDisputeCaseDataMessage message) {
             synchronized (mediationCaseLock) {
                 verifyDisputeCaseDataMessage(message, this::findMediationCase, bannedUserService)
@@ -322,6 +324,13 @@ public class MuSigMediatorService extends RateLimitedPersistenceClient<MuSigMedi
             return Optional.empty();
         }
         return Optional.of(requester);
+    }
+
+    // Every check of a request before a case exists; the requester if all pass
+    static Optional<UserProfile> acceptMediationRequest(MuSigMediationRequest request,
+                                                        BannedUserService bannedUserService) {
+        return verifyMediationRequest(request, bannedUserService)
+                .filter(sender -> isContractSignedByBothTraders(request));
     }
 
     // DR-11: a request of a contract which both traders did not sign is refused. So no trader opens a case with a

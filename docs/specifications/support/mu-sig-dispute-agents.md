@@ -17,7 +17,9 @@ requests which a MuSig mediator receives, and the arbitration requests which a M
    refuses a request, without a case, a channel or a message, unless each signature is over the hash of the request's
    contract, is under the key of the network id of its contract party (the maker's key of the offer, the taker's key
    of the contract) and verifies (`MuSigContractSignatures.areValidFor`). The requester takes both signatures from its
-   trade (`MuSigTradeDisputeService.findContractSignatures`).
+   trade (`MuSigTradeDisputeService.findContractSignatures`). A trade which has not both well-formed signatures sends
+   no request and keeps its dispute state, since the agent would refuse it and the trade would wait for an answer
+   which never comes.
 5. A trader signs the contract with the key of its identity, and each trader checks the peer's signature under the
    peer's key of the contract before the commit point: the maker in `MuSigTakeOfferRequestValidator`, the taker in
    `MuSigContractVerifier`. A trade keeps both signatures across a restart (`MuSigTradeParty`).
@@ -33,12 +35,29 @@ requests which a MuSig mediator receives, and the arbitration requests which a M
    close does (INV-0006-14): the arbitrator the mediation result (`MuSigMediationPayoutResolver.hasValidPayouts`,
    a custom payout equals the pot and keeps the minimum refund of both traders), a trader the arbitration result
    (`MuSigArbitrationPayoutResolver.hasValidPayouts`, a custom payout pays at most the pot, ADR-0006 D10 option A).
-   A result which fails is ignored like a result with an invalid signature.
+   A trader ignores an arbitration result which fails, like a result with an invalid signature. The arbitrator does
+   not refuse a request whose mediation result fails: arbitration is the appeal against that mediator. It opens the
+   case with the finding on it (`MuSigArbitrationCase.isMediationPayoutsValid`, derived from the stored request and
+   not persisted), which the arbitrator's view of the mediation result shows as a warning; its decision does not use the
+   mediation result's amounts, and its own close checks its own. The mediation result must still be signed by the
+   contract's mediator for this contract (rule 7).
 9. A trader keeps a message of a dispute agent which its trade cannot take yet (no trade or channel of the id, or a
    dispute state which the message does not follow yet) until the trade takes it
-   (`MuSigTradeDisputeService.addPendingDisputeMessage`). Any peer can send such messages with made-up trade ids, so
-   the trader keeps at most 20 messages of a trade and the messages of at most 100 trades, in memory only. Over a
-   bound the oldest message of the trade, or the trade whose first message is the oldest, is dropped (logged).
+   (`MuSigTradeDisputeService.addPendingDisputeMessage`). While no trade of the id exists, no contract can check the
+   sender, so the trader keeps the message only if its sender holds an authorized mediator or arbitrator role, as for
+   Bisq Easy (`pending-trade-messages.md` rule 5); a banned role counts, as in rule 7, so that a ban after the trade
+   started does not drop the agent's result. While the trade exists but its channel not yet, the trader keeps the
+   message only if its sender is the contract's mediator or arbitrator, whatever the role data holds. The network
+   layer binds the stated sender to the key which signed the message. A message which the trade's state cannot follow
+   yet was checked against the contract's agent already. The trader keeps at most 20 messages of a trade and the messages of at most 100 trades,
+   in memory only. Over a bound the oldest message of the trade, or the trade whose first message is the oldest, is
+   dropped (logged). The
+   custom payout settlement messages of the trade peer (PSBT and rejection), which a trader keeps while its trade has
+   no protocol (`MuSigMediationCustomPayoutService`), have the same two bounds. They follow a mediation result, so
+   their trade is in the store already: the trader keeps one only for an open trade of its store and only from that
+   trade's peer (`MuSigTradeService.keepSettlementMessageOfStoredTrade`). One of a closed trade or a made-up id is
+   dropped, as any trade message of a closed trade (`pending-trade-messages.md` rule 7), so that no other peer can
+   push the peer's PSBT out of the buffer.
 10. The size of a trader's payment details for an agent (`MuSigDisputeCasePaymentDetailsResponse`) is bounded like the
     dispute requests (`dispute-chat-history-pruning.md`, 19 984 bytes); a larger one does not parse. The embedded chat
     messages of a request have no count bound of their own: the size bound limits them, and the agent refuses a
@@ -63,6 +82,30 @@ requests which a MuSig mediator receives, and the arbitration requests which a M
   role, or after the role was removed (a retired mediator). The requester is not told and does not send again.
   - Who decides: the developers; recommended: keep the refusal (a forged mediator is the worse failure) and let a
     requester send again from the UI when no case opens.
+- **Pending dispute messages are kept in memory only.** A message which waits under rule 9, for example a closed
+  mediation case whose open message has not arrived yet, is lost when the node restarts before the trade takes it. The
+  node acknowledged it on receipt, so its mailbox entry is gone, and a restarted node does not replay it (the processed
+  messages are kept in memory until shutdown, `startup-replay.md`). The agent does not send it again. The window is
+  short (the state which the message follows usually arrives with the same mailbox delivery), and the requester can
+  ask the agent in the trade chat, but the trade does not recover by itself.
+  - Who decides: the developers; recommended: persist the pending messages of a known trade with the trade, or let a
+    trader request the agent's current case state.
 - **Trades without both signatures.** A trade which went through a restart on a build before rule 5 lost its contract
-  signatures for good; its dispute requests are refused (developer mode only, the requester logs a warning).
+  signatures for good; it sends no dispute request (rule 4; developer mode only, the requester logs a warning and the
+  UI does not tell the trader).
+  - Why it is not removed now: the signatures of such a trade are gone, so the trade cannot be repaired; it exists
+    only in the store of a developer mode build. The trade store does not skip a stored trade of another protocol
+    version, so a different BETA version (criterion 7 of `activation.md`, PM-01) alone does not keep such a trade away.
+  - What removes it: BETA criterion 11 of `activation.md` (no open MuSig trade without both contract signatures when
+    MuSig leaves developer mode), or a notice on the trade that it cannot request a dispute.
   - Who decides: the developers; recommended: accept it, MuSig was never active outside developer mode.
+- **The embedded chat messages are not authenticated.** A request carries the trade chat as the requester saw it. The
+  agent checks the trade, the channel and that each sender is one of the two traders (rule 10), but a chat message
+  carries no signature of its author, so a requester can add lines in the name of the peer. The MuSig agent views show
+  these lines like the agent's own chat and have no mark for an unverified message, unlike Bisq Easy
+  (`ChatMessagesListController.isUnverifiedForwardedMessage`). The mediator and the arbitrator decide payouts from them.
+  - Why it is not removed now: authenticated lines need signed chat messages, a chat protocol change also for the live
+    chat; the mark needs the agent screens, which have no harness fixture for review yet (BU-46, BU-47).
+  - What removes it: signed chat messages; until then the unverified mark on every embedded line in the MuSig agent
+    views, which BETA criterion 10 of `activation.md` (PM-01) asks for.
+  - Who decides: the developers and the maintainers.

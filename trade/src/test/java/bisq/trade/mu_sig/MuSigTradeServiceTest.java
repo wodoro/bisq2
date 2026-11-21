@@ -21,7 +21,10 @@ import bisq.account.accounts.fiat.NationalBankAccountPayload;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.bonded_roles.BondedRoleType;
 import bisq.bonded_roles.BondedRolesService;
+import bisq.bonded_roles.bonded_role.AuthorizedBondedRole;
+import bisq.bonded_roles.bonded_role.AuthorizedBondedRolesService;
 import bisq.bonded_roles.release.AppType;
 import bisq.bonded_roles.security_manager.alert.AlertService;
 import bisq.bonded_roles.security_manager.alert.AlertType;
@@ -42,6 +45,7 @@ import bisq.common.observable.Observable;
 import bisq.common.observable.Pin;
 import bisq.common.observable.collection.ObservableSet;
 import bisq.contract.ContractService;
+import bisq.contract.ContractSignatureData;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.identity.Identity;
 import bisq.identity.IdentityService;
@@ -58,6 +62,7 @@ import bisq.offer.options.CollateralOption;
 import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.persistence.Persistence;
 import bisq.persistence.PersistenceService;
+import bisq.security.SignatureUtil;
 import bisq.security.keys.I2PKeyGeneration;
 import bisq.security.keys.KeyBundle;
 import bisq.security.keys.KeyGeneration;
@@ -219,13 +224,49 @@ class MuSigTradeServiceTest {
             assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
 
             response.onNext(CustomCloseTradeResponse.newBuilder()
-                    .setCustomPayoutTx(ByteString.copyFrom(new byte[]{7, 8, 9})).build());
+                    .setCustomPayoutTx(ByteString.copyFrom(MuSigTestPsbts.signedTx())).build());
             response.onCompleted();
 
             fixture.finishProcessing();
             assertThat(fixture.trade.getMyself().isMediationResultRejected()).isFalse();
             assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE);
         }
+    }
+
+    // The predicate which keeps an early dispute message of a trade the node does not have yet: only an authorized
+    // mediator or arbitrator role of the sender counts, also a banned one, as a ban after the trade started must not
+    // drop the agent's result
+    @Test
+    void anEarlyDisputeMessageIsKeptOnlyFromAnAuthorizedAgentOfTheNode() {
+        AuthorizedBondedRolesService roles = mock(AuthorizedBondedRolesService.class);
+        when(roles.getAuthorizedBondedRoleStream(true)).thenAnswer(invocation -> Stream.of(
+                roleOf(BondedRoleType.MEDIATOR, "mediator-id"),
+                roleOf(BondedRoleType.ARBITRATOR, "arbitrator-id"),
+                roleOf(BondedRoleType.SECURITY_MANAGER, "security-manager-id")));
+        when(roles.getAuthorizedBondedRoleStream(false)).thenAnswer(invocation -> Stream.empty());
+        when(roles.getAuthorizedBondedRoleStream()).thenAnswer(invocation -> Stream.empty());
+
+        assertThat(MuSigTradeService.isDisputeAgent(roles, networkIdOf("mediator-id"))).isTrue();
+        assertThat(MuSigTradeService.isDisputeAgent(roles, networkIdOf("arbitrator-id"))).isTrue();
+        assertThat(MuSigTradeService.isDisputeAgent(roles, networkIdOf("security-manager-id"))).isFalse();
+        assertThat(MuSigTradeService.isDisputeAgent(roles, networkIdOf("other-id"))).isFalse();
+
+        AuthorizedBondedRolesService noRoles = mock(AuthorizedBondedRolesService.class);
+        when(noRoles.getAuthorizedBondedRoleStream(true)).thenAnswer(invocation -> Stream.empty());
+        assertThat(MuSigTradeService.isDisputeAgent(noRoles, networkIdOf("mediator-id"))).isFalse();
+    }
+
+    private static AuthorizedBondedRole roleOf(BondedRoleType type, String profileId) {
+        AuthorizedBondedRole role = mock(AuthorizedBondedRole.class);
+        when(role.getBondedRoleType()).thenReturn(type);
+        when(role.getProfileId()).thenReturn(profileId);
+        return role;
+    }
+
+    private static NetworkId networkIdOf(String id) {
+        NetworkId networkId = mock(NetworkId.class);
+        when(networkId.getId()).thenReturn(id);
+        return networkId;
     }
 
     // BI-22: the signing and the finalization of a custom payout are steps, so their musigd calls run without the
@@ -261,13 +302,14 @@ class MuSigTradeServiceTest {
         }).get(5, SECONDS)).isEqualTo("free");
     }
 
-    // A kept acceptance would sign on its retry; the rejection ends it, with its problem and its timer
+    // A kept acceptance would sign on its retry; the rejection ends it, with its problem and its timer. The daemon
+    // did not sign (a retryable refusal), so nothing of the acceptance stays with it
     @Test
     void aRejectionEndsAKeptAcceptance() throws Exception {
         try (MediationFixture fixture = new MediationFixture(true)) {
             fixture.service.acceptMediationResult(fixture.trade);
-            fixture.rpc.signing.get(5, SECONDS).onError(Status.INTERNAL
-                    .withDescription("Test signing failure").asRuntimeException());
+            fixture.rpc.signing.get(5, SECONDS).onError(MusigdTestFailures.failure(Status.Code.UNAVAILABLE,
+                    Reason.REASON_DAEMON_NOT_READY, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE));
             awaitCondition(() -> fixture.service.hasStepRetry(fixture.trade.getId()));
             assertThat(fixture.trade.findDaemonProblem()).isPresent();
 
@@ -278,6 +320,262 @@ class MuSigTradeServiceTest {
             assertThat(fixture.trade.findDaemonProblem()).isEmpty();
             assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isFalse();
             assertThat(fixture.trade.getMyself().getCustomPayoutData()).isEmpty();
+        }
+    }
+
+    // A signing call whose outcome is in doubt may have left musigd with the signature, after which musigd closes the
+    // trade only with this payout or on the Warning path. A rejection would end the acceptance for good, so it waits
+    // for the reconciliation, which records the signature or signs
+    @Test
+    void aRejectionWaitsWhileTheOutcomeOfTheSignatureIsInDoubt() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.service.acceptMediationResult(fixture.trade);
+            fixture.rpc.signing.get(5, SECONDS).onError(Status.INTERNAL
+                    .withDescription("Test signing failure").asRuntimeException());
+            awaitCondition(() -> fixture.service.hasStepRetry(fixture.trade.getId()));
+            assertThat(fixture.trade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision)
+                    .contains(MuSigStepDecision.RECONCILE);
+
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+            assertThatThrownBy(() -> fixture.service.rejectMediationResultAndRequestArbitration(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isFalse();
+            assertThat(fixture.trade.findDaemonProblem()).isPresent();
+            assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isTrue();
+            assertThat(fixture.trade.getTradeDispute().getDisputeState()).isEqualTo(MuSigDisputeState.MEDIATION_CLOSED);
+        }
+    }
+
+    // musigd reports the signature of this result which the trade lost (BI-28). A rejection would leave it unused
+    // and the cooperative close impossible, so it is refused and the replay records the signature
+    @Test
+    void aRejectionWaitsForTheReplayOfAnUnrecordedSignatureOfTheResult() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.trade.setDaemonTradeStatus(statusWithCustomPayout(119_900, 79_900));
+
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+            completeSigning(fixture.rpc.signing.get(5, SECONDS));
+            fixture.finishProcessing();
+
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isFalse();
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+            assertThat(fixture.rpc.previewCalls).hasValue(0);
+        }
+    }
+
+    // A daemon signature with other payouts (the trade never replaces its result, so it comes from other trade data,
+    // for example a restored data directory) cannot complete: musigd refuses its replay
+    // for this result. Rejecting with arbitration is the way on, so it is not held back
+    @Test
+    void aRejectionIsAppliedWhenTheDaemonsSignatureIsOfAnotherResult() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.trade.setDaemonTradeStatus(statusWithCustomPayout(99_900, 99_900));
+
+            fixture.service.rejectMediationResult(fixture.trade);
+            fixture.finishProcessing();
+
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isTrue();
+        }
+    }
+
+    // SignSwapTx is ILLEGAL_STATE once the trader signed a custom payout, so the seller's confirmation would only
+    // become a kept alert; it is refused and the replay records the signature
+    @Test
+    void theReceiptConfirmationWaitsWhileTheDaemonHoldsACustomPayoutSignature() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            fixture.trade.setDaemonTradeStatus(statusWithCustomPayout(119_900, 79_900));
+
+            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+            completeSigning(fixture.rpc.signing.get(5, SECONDS));
+            fixture.finishProcessing();
+
+            assertThat(fixture.rpc.swapSigning).isNotDone();
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+        }
+    }
+
+    private static MuSigDaemonTradeStatus statusWithCustomPayout(long buyerPayout, long sellerPayout) {
+        return new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "CustomPayoutSigned", Optional.empty(),
+                1, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0,
+                Optional.of(new MuSigDaemonTradeStatus.CustomPayout(CUSTOM_PAYOUT_TX_ID, buyerPayout, sellerPayout, 250,
+                        false, MuSigDaemonTradeStatus.SendState.SIGNED)));
+    }
+
+    // SignCustomPayoutTx answers DEPOSIT_RECLAIMING while the deposit inputs are reclaimed: the DepositTx may still
+    // confirm, so the acceptance is kept and runs again once per block interval. The dispute path stays open: the
+    // trade keeps its state and the user can still reject the result
+    @Test
+    void aCustomPayoutSignatureRefusedDuringTheReclaimWaitsForTheNextBlockInterval() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.service.acceptMediationResult(fixture.trade);
+            fixture.rpc.signing.get(5, SECONDS).onError(MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                    Reason.REASON_DEPOSIT_RECLAIMING, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE));
+            awaitCondition(() -> fixture.service.hasStepRetry(fixture.trade.getId()));
+
+            assertThat(fixture.service.findStepRetryDelay(fixture.trade.getId())).contains(Duration.ofMinutes(10));
+            assertThat(fixture.trade.findDaemonProblem()).map(MuSigDaemonProblem::getReason)
+                    .contains(MusigdReason.DEPOSIT_RECLAIMING);
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+
+            fixture.service.rejectMediationResult(fixture.trade);
+            fixture.finishProcessing();
+
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isTrue();
+            assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isFalse();
+        }
+    }
+
+    // The kept acceptance of a refusal during the reclaim signs once its retry finds the daemon ready: the trade
+    // reaches CUSTOM_PAYOUT_SIGNED with no problem and no pending acceptance left. The test runs the step as its timer
+    // would; the timer, still armed in the test, then finds no kept step
+    @Test
+    void aKeptCustomPayoutAcceptanceSignsWhenTheRetryFindsTheDaemonReady() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit").build());
+            fixture.service.acceptMediationResult(fixture.trade);
+            fixture.rpc.signing.get(5, SECONDS).onError(MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                    Reason.REASON_DEPOSIT_RECLAIMING, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE));
+            awaitCondition(() -> fixture.service.hasStepRetry(fixture.trade.getId()));
+            MuSigDaemonProblem problem = fixture.trade.findDaemonProblem().orElseThrow();
+
+            CompletableFuture<Void> retry = CompletableFuture.runAsync(() -> {
+                try {
+                    fixture.runKeptStep(problem);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            awaitCondition(() -> fixture.rpc.signingCalls.get() == 2);
+            completeSigning(fixture.rpc.latestSigning.get());
+            retry.get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.trade.customPayoutAcceptanceObservable().get()).isEqualTo(MuSigCustomPayoutAcceptance.NONE);
+            assertThat(fixture.rpc.signingCalls).hasValue(2);
+        }
+    }
+
+    // SignCustomPayoutTx answers DEPOSIT_TIMED_OUT once the deposit timeout reads RECLAIMED. The trade saw its
+    // DepositTx confirmed, so neither the answer nor the report fails it: the step waits at the block interval and the
+    // report raises the daemon status alert, which asks the user not to rely on the trade
+    @Test
+    void aCustomPayoutSignatureRefusedWithTheDepositTimeoutKeepsTheTradeAndTheReportAlerts() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.service.acceptMediationResult(fixture.trade);
+            fixture.rpc.signing.get(5, SECONDS).onError(MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                    Reason.REASON_DEPOSIT_TIMED_OUT, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+            awaitCondition(() -> fixture.service.hasStepRetry(fixture.trade.getId()));
+            assertThat(fixture.service.findStepRetryDelay(fixture.trade.getId())).contains(Duration.ofMinutes(10));
+
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit")
+                    .setDepositTimeout("RECLAIMED").build());
+            int calls = fixture.rpc.tradeStatusCalls.get();
+            fixture.service.onDepositTxStatus(fixture.trade, new MuSigDepositTxTracker(true),
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 3, 800_150));
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() > calls);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(fixture.trade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision)
+                    .contains(MuSigStepDecision.RETRY);
+            assertThat(MuSigTradeAlert.find(fixture.trade)).contains(MuSigTradeAlert.DAEMON_STATUS);
+        }
+    }
+
+    // A preview which the daemon cannot answer yet keeps the acceptance and runs it again on the retry timer, as a
+    // signature would; nothing is signed meanwhile
+    @Test
+    void aPreviewWhichTheDaemonCannotAnswerYetKeepsTheAcceptanceForItsRetry() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.rpc.previewRefusal.set(MusigdTestFailures.failure(Status.Code.UNAVAILABLE,
+                    Reason.REASON_CHAIN_BACKEND_UNAVAILABLE, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE));
+
+            fixture.service.acceptMediationResult(fixture.trade);
+            awaitCondition(() -> fixture.service.hasStepRetry(fixture.trade.getId()));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.trade.findDaemonProblem()).map(MuSigDaemonProblem::getStep)
+                    .contains(MediationResultAcceptedEvent.class.getSimpleName());
+            assertThat(fixture.trade.findDaemonProblem()).map(MuSigDaemonProblem::getReason)
+                    .contains(MusigdReason.CHAIN_BACKEND_UNAVAILABLE);
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(fixture.trade.customPayoutAcceptanceObservable().get())
+                    .isEqualTo(MuSigCustomPayoutAcceptance.SIGNING);
+
+            // A second acceptance while the first is kept runs nothing
+            fixture.service.acceptMediationResult(fixture.trade);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.rpc.previewCalls).hasValue(1);
+            assertThat(fixture.trade.getEventQueue()).filteredOn(MediationResultAcceptedEvent.class::isInstance)
+                    .hasSize(1);
+
+            // The rejection ends the kept acceptance
+            fixture.service.rejectMediationResult(fixture.trade);
+            fixture.finishProcessing();
+            assertThat(fixture.trade.customPayoutAcceptanceObservable().get())
+                    .isEqualTo(MuSigCustomPayoutAcceptance.NONE);
+        }
+    }
+
+    // A preview which the daemon refuses for good drops the acceptance: nothing is kept which would sign later
+    // without the user, who accepts again once the result changed
+    @Test
+    void aPermanentlyRefusedPreviewDropsTheAcceptance() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.rpc.previewRefusal.set(MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                    Reason.REASON_FEE_TOO_LOW, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+
+            fixture.service.acceptMediationResult(fixture.trade);
+            awaitCondition(() -> fixture.rpc.previewCalls.get() == 1);
+            fixture.finishProcessing();
+
+            assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isFalse();
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.trade.getEventQueue()).noneMatch(MediationResultAcceptedEvent.class::isInstance);
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+            assertThat(fixture.trade.getMyself().getCustomPayoutData()).isEmpty();
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            // The user sees why nothing was signed
+            assertThat(fixture.trade.customPayoutAcceptanceObservable().get())
+                    .isEqualTo(MuSigCustomPayoutAcceptance.REFUSED_FEE_TOO_LOW);
+        }
+    }
+
+    // A preview which fails the trader's own checks is a refusal without a fee cause
+    @Test
+    void aPreviewWhichFailsTheChecksIsShownAsRefused() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.rpc.previewRefusal.set(MusigdTestFailures.failure(Status.Code.INVALID_ARGUMENT,
+                    Reason.REASON_PAYOUT_NOT_BUILDABLE, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+
+            fixture.service.acceptMediationResult(fixture.trade);
+            awaitCondition(() -> fixture.rpc.previewCalls.get() == 1);
+            fixture.finishProcessing();
+
+            assertThat(fixture.trade.customPayoutAcceptanceObservable().get())
+                    .isEqualTo(MuSigCustomPayoutAcceptance.REFUSED);
+        }
+    }
+
+    // A signed acceptance leaves no acceptance state behind
+    @Test
+    void aSignedAcceptanceEndsTheSigningState() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.service.acceptMediationResult(fixture.trade);
+            completeSigning(fixture.rpc.signing.get(5, SECONDS));
+            fixture.finishProcessing();
+
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+            assertThat(fixture.trade.customPayoutAcceptanceObservable().get())
+                    .isEqualTo(MuSigCustomPayoutAcceptance.NONE);
         }
     }
 
@@ -2868,7 +3166,7 @@ class MuSigTradeServiceTest {
 
     private static void completeClosing(StreamObserver<CustomCloseTradeResponse> response) {
         response.onNext(CustomCloseTradeResponse.newBuilder()
-                .setCustomPayoutTx(ByteString.copyFrom(new byte[]{7, 8, 9})).build());
+                .setCustomPayoutTx(ByteString.copyFrom(MuSigTestPsbts.signedTx())).build());
         response.onCompleted();
     }
 
@@ -2995,6 +3293,16 @@ class MuSigTradeServiceTest {
             when(alertService.getAuthorizedAlertDataSet()).thenReturn(new ObservableSet<>());
             BondedRolesService bondedRolesService = mock(BondedRolesService.class);
             when(bondedRolesService.getAlertService()).thenReturn(alertService);
+            // The mediator of the trade holds its authorized role, so that its early messages are kept
+            AuthorizedBondedRolesService authorizedBondedRolesService = mock(AuthorizedBondedRolesService.class);
+            when(bondedRolesService.getAuthorizedBondedRolesService()).thenReturn(authorizedBondedRolesService);
+            when(authorizedBondedRolesService.getAuthorizedBondedRoleStream(true)).thenAnswer(invocation ->
+                    trade.getContract().getMediator().stream().map(mediator -> {
+                        AuthorizedBondedRole role = mock(AuthorizedBondedRole.class);
+                        when(role.getBondedRoleType()).thenReturn(BondedRoleType.MEDIATOR);
+                        when(role.getProfileId()).thenReturn(mediator.getId());
+                        return role;
+                    }));
             SettingsService settingsService = mock(SettingsService.class);
             when(settingsService.getNumDaysAfterRedactingTradeData()).thenReturn(new Observable<>(90));
             @SuppressWarnings("unchecked")
@@ -3140,6 +3448,13 @@ class MuSigTradeServiceTest {
         trade.getPeer().setAccountPayload(new NationalBankAccountPayload("peer-account", "DE", "EUR",
                 Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), "DE902",
                 Optional.empty(), Optional.empty()));
+        // Both traders signed the contract before the commit point; a dispute request carries both signatures
+        byte[] contractHash = ContractService.getContractHash(trade.getContract());
+        trade.getMyself().getContractSignatureData().set(new ContractSignatureData(contractHash,
+                SignatureUtil.sign(contractHash, keyPair.getPrivate()), keyPair.getPublic()));
+        KeyPair peerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
+        trade.getPeer().getContractSignatureData().set(new ContractSignatureData(contractHash,
+                SignatureUtil.sign(contractHash, peerKeyPair.getPrivate()), peerKeyPair.getPublic()));
         MuSigMediationResult result = new MuSigMediationResult(ContractService.getContractHash(trade.getContract()),
                 MediationResultReason.OTHER, MediationPayoutDistributionType.CUSTOM_PAYOUT,
                 // The deposits are at the 50,000 sat floor, so the pot is 200,000 sat.
@@ -3224,12 +3539,18 @@ class MuSigTradeServiceTest {
         }
 
         private final AtomicInteger previewCalls = new AtomicInteger();
+        // A refusal for every PreviewCustomPayoutTx, or null to answer
+        private final AtomicReference<StatusRuntimeException> previewRefusal = new AtomicReference<>();
 
         // ADR-0006 A1: the preview of the payout which completeSigning signs
         @Override
         public void previewCustomPayoutTx(CustomPayoutPsbtRequest request,
                                           StreamObserver<CustomPayoutPreview> responseObserver) {
             previewCalls.incrementAndGet();
+            if (previewRefusal.get() != null) {
+                responseObserver.onError(previewRefusal.get());
+                return;
+            }
             responseObserver.onNext(CustomPayoutPreview.newBuilder()
                     .setTxId(CUSTOM_PAYOUT_TX_ID)
                     .setBuyersPayoutAmountIncludingFee(119_900)

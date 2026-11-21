@@ -23,12 +23,17 @@ import bisq.support.mediation.MediationResultReason;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
+import bisq.trade.mu_sig.MuSigDaemonTradeStatus.SendState;
+import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTradeAlert;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import org.junit.jupiter.api.Test;
 
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -43,31 +48,154 @@ class MuSigTradeStateControllerTest {
         Optional<String> myTxId = Optional.of(TX_ID);
 
         assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.DEPOSIT_TX_CONFIRMED,
-                Optional.empty(), Optional.empty())).isEmpty();
+                Optional.empty(), Optional.empty(), Optional.empty())).isEmpty();
         assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.CUSTOM_PAYOUT_SIGNED,
-                Optional.empty(), myTxId))
-                .contains(Res.get("muSig.trade.pending.customPayout.signed", TX_ID))
-                // MessageFormat drops a single quote and everything up to the next one, the argument included
-                .hasValueSatisfying(text -> assertThat(text).contains(TX_ID).contains("mediator's"));
-        assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.CUSTOM_PAYOUT_SIGNED,
-                Optional.of(status("Deposit", Optional.empty(), true)), Optional.empty()))
-                .contains(Res.get("muSig.trade.pending.customPayout.sent", TX_ID));
+                Optional.empty(), myTxId, Optional.empty()))
+                .contains(Res.get("muSig.trade.pending.customPayout.signed", TX_ID));
         assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE,
-                Optional.of(status("TradeClosed:Custom", Optional.empty(), false)), myTxId))
+                Optional.of(status("TradeClosed:Custom", Optional.empty(), SendState.SENT)), myTxId, Optional.empty()))
                 .contains(Res.get("muSig.trade.pending.customPayout.closed", TX_ID));
         assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.BUYER_FORCE_CLOSED_TRADE,
-                Optional.of(status("TradeClosed:Forced", Optional.of("ConflictingSwap"), false)), myTxId))
+                Optional.of(status("TradeClosed:Forced", Optional.of("ConflictingSwap"), SendState.BEATEN)), myTxId,
+                Optional.empty()))
                 .contains(Res.get("muSig.trade.pending.customPayout.conflictingSwap"));
         assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE,
-                Optional.of(status("TradeClosed:Custom", Optional.of("ConflictingCustomPayout"), false)), myTxId))
+                Optional.of(status("TradeClosed:Custom", Optional.of("ConflictingCustomPayout"), SendState.SENT)),
+                myTxId, Optional.empty()))
                 .contains(Res.get("muSig.trade.pending.customPayout.conflictingCustomPayout"));
     }
 
-    private static MuSigDaemonTradeStatus status(String state, Optional<String> errorState, boolean finalized) {
+    // Only SENT says that the payout is published: a finalized payout which is QUEUED or REFUSED is not known to be in
+    // the network, and a BEATEN one can no longer confirm
+    @Test
+    void theCustomPayoutTextFollowsTheSendState() {
+        Map<SendState, String> keys = Map.of(
+                SendState.SIGNED, "muSig.trade.pending.customPayout.signed",
+                SendState.QUEUED, "muSig.trade.pending.customPayout.queued",
+                SendState.SENT, "muSig.trade.pending.customPayout.sent",
+                SendState.REFUSED, "muSig.trade.pending.customPayout.refused",
+                SendState.BEATEN, "muSig.trade.pending.customPayout.beaten");
+        assertThat(keys.keySet()).containsExactlyInAnyOrder(SendState.values());
+
+        for (SendState sendState : SendState.values()) {
+            assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.CUSTOM_PAYOUT_SIGNED,
+                    Optional.of(status("Deposit", Optional.empty(), sendState)), Optional.empty(), Optional.empty()))
+                    .as("Text of %s", sendState)
+                    .contains(Res.get(keys.get(sendState), TX_ID));
+        }
+
+        // MuSigDaemonTradeStatus reads a send state of a later daemon version as QUEUED (MuSigDaemonTradeStatusTest),
+        // whose text does not claim a published payout
+        assertThat(Res.get("muSig.trade.pending.customPayout.queued", TX_ID))
+                .isNotEqualTo(Res.get("muSig.trade.pending.customPayout.sent", TX_ID))
+                .doesNotContain("published");
+    }
+
+    // The peer signed another transaction: nothing can complete the payout, so the user is told to ask the mediator.
+    // The peer's PSBT of the same transaction, and a payout which musigd finalized already, show the usual texts
+    @Test
+    void aPeerSignatureOfAnotherTransactionIsShownAsTheMismatch() {
+        String peersTxId = "cd".repeat(32);
+
+        assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.CUSTOM_PAYOUT_SIGNED,
+                Optional.empty(), Optional.of(TX_ID), Optional.of(peersTxId)))
+                .contains(Res.get("muSig.trade.pending.customPayout.mismatch", TX_ID, peersTxId));
+        assertThat(Res.get("muSig.trade.pending.customPayout.mismatch", TX_ID, peersTxId))
+                .contains("mediator's").contains("peer's").doesNotContain("''");
+        assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.CUSTOM_PAYOUT_SIGNED,
+                Optional.of(status("BuyerReadyToRelease", Optional.empty(), SendState.SIGNED)), Optional.of(TX_ID),
+                Optional.of(peersTxId)))
+                .contains(Res.get("muSig.trade.pending.customPayout.mismatch", TX_ID, peersTxId));
+        assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.CUSTOM_PAYOUT_SIGNED,
+                Optional.empty(), Optional.of(TX_ID), Optional.of(TX_ID)))
+                .contains(Res.get("muSig.trade.pending.customPayout.signed", TX_ID));
+        assertThat(MuSigTradeStateController.customPayoutBannerText(MuSigTradeState.CUSTOM_PAYOUT_SIGNED,
+                Optional.of(status("BuyerReadyToRelease", Optional.empty(), SendState.SENT)), Optional.of(TX_ID),
+                Optional.of(peersTxId)))
+                .contains(Res.get("muSig.trade.pending.customPayout.sent", TX_ID));
+    }
+
+    // MessageFormat drops a single quote and everything up to the next one, an argument included; a text read without
+    // arguments is not formatted, so it must not use the doubled quote either
+    @Test
+    void theCustomPayoutTextsShowTheirApostrophesAndTheTxId() {
+        for (String key : List.of("signed", "queued", "sent", "refused", "beaten", "closed")) {
+            String text = Res.get("muSig.trade.pending.customPayout." + key, TX_ID);
+            assertThat(text).as(key).contains(TX_ID).contains("mediator's").doesNotContain("''");
+        }
+        for (String key : List.of("conflictingSwap", "conflictingCustomPayout")) {
+            assertThat(Res.get("muSig.trade.pending.customPayout." + key)).as(key).doesNotContain("''");
+        }
+    }
+
+    private static MuSigDaemonTradeStatus status(String state, Optional<String> errorState, SendState sendState) {
         return new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, state, errorState, 1, 0,
                 MuSigDaemonTradeStatus.DepositTimeout.NONE, 0,
-                Optional.of(new MuSigDaemonTradeStatus.CustomPayout(TX_ID, 120_000, 80_000, 2, finalized,
-                        MuSigDaemonTradeStatus.SendState.SIGNED)));
+                Optional.of(new MuSigDaemonTradeStatus.CustomPayout(TX_ID, 120_000, 80_000, 2,
+                        sendState != SendState.SIGNED, sendState)));
+    }
+
+    // After Accept the user sees that the payout is being signed, also while the step waits for its retry or its
+    // reconciliation, that the wallet cannot sign now (a kept step with the alert), or why nothing was signed
+    @Test
+    void theAcceptanceTextTellsSigningAndRefusal() {
+        assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.NONE,
+                Optional.empty())).isEmpty();
+        assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.SIGNING,
+                Optional.empty())).contains(Res.get("muSig.trade.pending.customPayout.acceptance.signing"));
+        for (MuSigStepDecision decision : List.of(MuSigStepDecision.RETRY, MuSigStepDecision.RECONCILE)) {
+            assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.NONE,
+                    Optional.of(decision)))
+                    .as("kept with %s, also from before a restart", decision)
+                    .contains(Res.get("muSig.trade.pending.customPayout.acceptance.signing"));
+        }
+        assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.NONE,
+                Optional.of(MuSigStepDecision.ALERT)))
+                .as("kept with the alert, which runs again only at the next start")
+                .contains(Res.get("muSig.trade.pending.customPayout.acceptance.alert"));
+        assertThat(Res.get("muSig.trade.pending.customPayout.acceptance.alert")).doesNotContain("by itself");
+        assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.REFUSED,
+                Optional.empty())).contains(Res.get("muSig.trade.pending.customPayout.acceptance.refused"));
+        assertThat(MuSigTradeStateController.customPayoutAcceptanceText(
+                MuSigCustomPayoutAcceptance.REFUSED_FEE_TOO_LOW, Optional.empty()))
+                .contains(Res.get("muSig.trade.pending.customPayout.acceptance.refusedFeeTooLow"));
+    }
+
+    // One acceptance at a time: Accept is off while one is signed or kept
+    @Test
+    void acceptanceIsUnavailableWhileOneIsSignedOrKept() {
+        MuSigTradeStateModel model = createEligibleModel();
+        MuSigTradeStateController.updateMediationResultControls(model);
+        assertThat(model.getMediationResultAcceptanceAvailable().get()).isTrue();
+
+        model.getCustomPayoutAcceptance().set(MuSigCustomPayoutAcceptance.SIGNING);
+        MuSigTradeStateController.updateMediationResultControls(model);
+        assertThat(model.getMediationResultAcceptanceAvailable().get()).isFalse();
+
+        model.getCustomPayoutAcceptance().set(MuSigCustomPayoutAcceptance.REFUSED);
+        MuSigTradeStateController.updateMediationResultControls(model);
+        assertThat(model.getMediationResultAcceptanceAvailable().get()).as("accept again after a refusal").isTrue();
+
+        model.getCustomPayoutAcceptanceKept().set(true);
+        MuSigTradeStateController.updateMediationResultControls(model);
+        assertThat(model.getMediationResultAcceptanceAvailable().get()).isFalse();
+    }
+
+    // The confirmation names both payouts from the user's side, before the mining fee, and the agreed rate in sat/vB
+    @Test
+    void theAcceptConfirmationNamesThePayoutsAndTheFeeRate() {
+        MuSigMediationResult result = new MuSigMediationResult(HexFormat.of().parseHex("ab".repeat(20)),
+                MediationResultReason.OTHER, MediationPayoutDistributionType.CUSTOM_PAYOUT, Optional.of(120_000L),
+                Optional.of(80_000L), Optional.empty(), Optional.empty());
+
+        String buyers = MuSigTradeStateController.acceptConfirmationText(true, result, 2_500L);
+        assertThat(buyers).contains("mediator's").doesNotContain("''").contains("10 sat/vB")
+                .contains("before the mining fee").doesNotContain("You receive");
+        assertThat(buyers.indexOf("0.0012")).isLessThan(buyers.indexOf("0.0008"));
+
+        String sellers = MuSigTradeStateController.acceptConfirmationText(false, result, 2_501L);
+        assertThat(sellers.indexOf("0.0008")).isLessThan(sellers.indexOf("0.0012"));
+        assertThat(sellers).contains("10.004 sat/vB");
     }
 
     // A new alert without its English text would show the key itself

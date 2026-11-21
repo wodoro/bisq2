@@ -24,6 +24,7 @@ import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.MediationResultReason;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
+import bisq.trade.protobuf.CustomPayoutPreview;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -34,6 +35,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 // ADR-0006 D2: the pot before SignCustomPayoutTx, split and fee bound after it
 class MuSigCustomPayoutValidationTest {
+    // 10 sat/vB: the largest custom payout pays 2955 sat
+    private static final long FEE_RATE = 2_500;
     private MuSigContract contract;
     private long pot;
     private long buyerGross;
@@ -89,35 +92,72 @@ class MuSigCustomPayoutValidationTest {
         refuse(buyerGross - 1, sellerGross + 1);
     }
 
+    // At a rate whose fee for the largest payout exceeds the budget, the budget is the bound
     @Test
     void theFeeStaysWithinFivePercentOfThePot() {
         long budget = pot * 5 / 100;
         long sellerFee = budget / 2;
-        accept(buyerGross - (budget - sellerFee), sellerGross - sellerFee);
-        refuse(buyerGross - (budget - sellerFee + 1), sellerGross - sellerFee);
+        long highRate = 1_000_000;
+        assertThat(MuSigDepositParams.feeAt(highRate, MuSigCustomPayoutValidation.MAX_SIGNED_CUSTOM_PAYOUT_TX_WEIGHT))
+                .isGreaterThan(budget);
+        accept(buyerGross - (budget - sellerFee), sellerGross - sellerFee, highRate);
+        refuse(buyerGross - (budget - sellerFee + 1), sellerGross - sellerFee, highRate);
+    }
+
+    // The e2e run against musigd: 250 sat/kwu and a fee of 296 sat for two P2TR outputs (1182 wu, rounded up). One sat
+    // more is a daemon defect, which the 5% budget alone (7500 sat here) would let through
+    @Test
+    void theFeeStaysWithinTheFeeOfTheLargestPayoutAtTheRequestedRate() {
+        assertThat(MuSigCustomPayoutValidation.getMaxFee(contract, 250)).isEqualTo(296);
+        accept(buyerGross - 148, sellerGross - 148, 250);
+        refuse(buyerGross - 149, sellerGross - 148, 250);
+        refuse(buyerGross - 1000, sellerGross - 1000, 250);
+    }
+
+    @Test
+    void thePreviewFeeStaysWithinTheFeeOfTheLargestPayoutAtTheRequestedRate() {
+        MuSigCustomPayoutValidation.checkPreview(preview(buyerGross - 148, sellerGross - 148, 296), contract, result,
+                250);
+        assertThatThrownBy(() -> MuSigCustomPayoutValidation.checkPreview(
+                preview(buyerGross - 149, sellerGross - 148, 297), contract, result, 250))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static CustomPayoutPreview preview(long buyerOutput, long sellerOutput, long fee) {
+        return CustomPayoutPreview.newBuilder().setTxId("ab".repeat(32)).setBuyersPayoutAmountIncludingFee(buyerOutput)
+                .setSellersPayoutAmountIncludingFee(sellerOutput).setFee(fee).build();
     }
 
     @Test
     void theTransactionIdAndOutputsMustBeThePsbts() {
         MuSigTestPsbts.Fixture fixture = MuSigTestPsbts.customPayout(buyerGross - 100, sellerGross - 100);
         assertThatThrownBy(() -> MuSigCustomPayoutValidation.checkSigningResponse(new CustomPayoutPsbt(
-                fixture.psbt(), "ab".repeat(32), buyerGross - 100, sellerGross - 100), contract, result))
+                fixture.psbt(), "ab".repeat(32), buyerGross - 100, sellerGross - 100), contract, result, FEE_RATE))
                 .isInstanceOf(IllegalArgumentException.class);
         // Fields which claim another split than the transaction pays
         assertThatThrownBy(() -> MuSigCustomPayoutValidation.checkSigningResponse(new CustomPayoutPsbt(
-                fixture.psbt(), fixture.txId(), buyerGross - 101, sellerGross - 100), contract, result))
+                fixture.psbt(), fixture.txId(), buyerGross - 101, sellerGross - 100), contract, result, FEE_RATE))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> MuSigCustomPayoutValidation.checkPsbtTxId(new byte[]{1, 2, 3}, fixture.txId()))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
     private void accept(long buyerOutput, long sellerOutput) {
-        MuSigCustomPayoutValidation.checkSigningResponse(response(buyerOutput, sellerOutput), contract, result);
+        accept(buyerOutput, sellerOutput, FEE_RATE);
+    }
+
+    private void accept(long buyerOutput, long sellerOutput, long feeRate) {
+        MuSigCustomPayoutValidation.checkSigningResponse(response(buyerOutput, sellerOutput), contract, result,
+                feeRate);
     }
 
     private void refuse(long buyerOutput, long sellerOutput) {
+        refuse(buyerOutput, sellerOutput, FEE_RATE);
+    }
+
+    private void refuse(long buyerOutput, long sellerOutput, long feeRate) {
         assertThatThrownBy(() -> MuSigCustomPayoutValidation.checkSigningResponse(
-                response(buyerOutput, sellerOutput), contract, result))
+                response(buyerOutput, sellerOutput), contract, result, feeRate))
                 .as("buyer %s, seller %s", buyerOutput, sellerOutput)
                 .isInstanceOf(IllegalArgumentException.class);
     }

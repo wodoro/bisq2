@@ -25,6 +25,7 @@ import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
+import bisq.trade.mu_sig.MuSigCustomPayoutEligibility;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
@@ -124,6 +125,12 @@ public final class MediationResultRejectedEventHandler
         if (trade.getMyself().getCustomPayoutData().isPresent()) {
             log.info("Ignoring MediationResultRejectedEvent for trade {} because local custom-payout data already exists.",
                     trade.getId());
+            return false;
+        }
+        // The rejection would end the replay of a signature which musigd may hold (MuSigTradeService)
+        if (MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult(trade)) {
+            log.info("Ignoring MediationResultRejectedEvent for trade {} because musigd may hold an unrecorded "
+                    + "custom payout signature of the result.", trade.getId());
             return false;
         }
         return true;

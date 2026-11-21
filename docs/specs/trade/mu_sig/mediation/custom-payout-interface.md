@@ -200,9 +200,11 @@ The current implementation verifies:
 * the unsigned transaction has exactly the two outputs buyer and seller with the returned actual payouts
 * with f_b and f_s the gross payout minus the actual payout of buyer and seller: f_s is not negative, f_b - f_s is 0 or
   1 (the seller pays floor(fee / 2)), and f_b + f_s is at most 5% of the pot (the presigned fee budget of ADR-0003 D2)
+  and at most ceil(rate x 1182 / 1000), the fee of the heaviest custom payout (two P2TR outputs) at the requested rate
 * no local custom-payout response was already stored, as enforced by the signing gate
 
-Java computes no fee, weight, or dust limit; the service owns them. A conforming service never fails these checks. If one
+Java computes no fee or dust limit; the service owns them. Java holds only the largest signed weight for the fee bound,
+which a re-pin of the service must re-check. A conforming service never fails these checks. If one
 fails, Java stores and sends nothing, although the service has already signed.
 
 Java stores the successful response before constructing the P2P message.

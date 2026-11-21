@@ -88,6 +88,7 @@ import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigSellerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.trade.protobuf.CustomCloseTradeRequest;
+import bisq.trade.protobuf.CustomPayoutPsbt;
 import bisq.trade.protobuf.CustomPayoutPsbtRequest;
 import bisq.trade.protobuf.GetTradeStatusRequest;
 import bisq.trade.protobuf.NonceSharesRequest;
@@ -107,6 +108,7 @@ import bisq.wallet.WalletGrpcClient;
 import bisq.wallet.musigd.MusigdErrors;
 import bisq.wallet.protobuf.GetBalanceResponse;
 import bisq.wallet.protobuf.IsWalletReadyResponse;
+import com.google.common.math.LongMath;
 import com.google.protobuf.ByteString;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
@@ -128,6 +130,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
+import java.math.RoundingMode;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.time.Duration;
@@ -178,6 +181,9 @@ class MusigdTradeE2eTest {
     private static final long QUOTE_AMOUNT = TRADE_AMOUNT * 35;
     private static final double DEPOSIT_FRACTION = 0.25;
     private static final Duration WAIT = Duration.ofSeconds(90);
+    // A trader's share of the deposit tx fee at the regtest rate (230 to 370 sat in the recorded runs); the payout fee
+    // is checked exactly, so this bound only has to hold the deposit tx fee share
+    private static final long DEPOSIT_TX_FEE_SHARE_BOUND = 2_000;
     // The regtest developer snapshot of MuSigBurningmanSnapshotService (MuSigTestTrades.SNAPSHOT): three receivers,
     // so the bound is 3. Written out, so that a change of the bound rule or of the fixture fails here
     private static final int EXPECTED_REDIRECT_RECEIVER_BOUND = 3;
@@ -663,6 +669,36 @@ class MusigdTradeE2eTest {
             assertThat(maker.tradeStatus().isCustomClosed()).isTrue();
             assertThat(maker.tradeStatus().customPayout().map(MuSigDaemonTradeStatus.CustomPayout::finalized))
                     .contains(true);
+            // A finalized payout in the mempool is queued or sent, never refused or beaten
+            assertThat(maker.tradeStatus().customPayout().orElseThrow().sendState())
+                    .isIn(MuSigDaemonTradeStatus.SendState.QUEUED, MuSigDaemonTradeStatus.SendState.SENT);
+
+            // The daemon's payouts are the mediator's gross amounts less the fee of the signed payout at the agreed
+            // rate, of which the seller pays floor(fee / 2). Both wallets pay to P2TR, so the signed weight is 1182 wu
+            // (SIGNED_CUSTOM_PAYOUT_TX_WEIGHT) and the fee is exact; a misattributed fee fails here
+            for (Trader trader : List.of(maker, taker)) {
+                MuSigDaemonTradeStatus.CustomPayout payout = trader.tradeStatus().customPayout().orElseThrow();
+                long buyersFee = buyerGross - payout.buyersPayoutAmountIncludingFee();
+                long sellersFee = pot - buyerGross - payout.sellersPayoutAmountIncludingFee();
+                long rate = trader.trade.getAgreedFeeRates().orElseThrow().preparedTxFeeRate();
+                log.info("TC02 {} custom payout {} pays fees buyer {} seller {} at {} sat/kwu", trader.role,
+                        payout, buyersFee, sellersFee, rate);
+                assertThat(payout.feeRate()).as("%s fee rate", trader.role).isEqualTo(rate);
+                assertThat(buyersFee + sellersFee).as("%s fee", trader.role)
+                        .isEqualTo(LongMath.divide(rate * 1182, 1000, RoundingMode.CEILING));
+                assertThat(sellersFee).as("%s seller's share", trader.role).isEqualTo((buyersFee + sellersFee) / 2);
+            }
+
+            // ADR-0006 D4, on which the replay of an unrecorded signature rests: the identical request returns the
+            // stored PSBT. The call bypasses the recorder, so the trade's own calls stay counted as above
+            CustomPayoutPsbtRequest takersRequest = taker.sentRequests("SignCustomPayoutTx",
+                    CustomPayoutPsbtRequest.class).get(0);
+            CustomPayoutPsbt takersFirst = taker.answers("SignCustomPayoutTx",
+                    CustomPayoutPsbt.class).get(0);
+            CustomPayoutPsbt takersReplay = taker.musig.getBlockingStub()
+                    .signCustomPayoutTx(takersRequest);
+            assertThat(takersReplay.getTxId()).isEqualTo(takersFirst.getTxId()).isEqualTo(makersTxId);
+            assertThat(takersReplay.getPsbt()).isEqualTo(takersFirst.getPsbt());
 
             // The buyer does not finalize: its daemon closes the trade once the payout confirms, and the trade
             // follows as the trade service does on the next snapshot (MuSigDaemonClosure, DR-06)
@@ -694,14 +730,18 @@ class MusigdTradeE2eTest {
             for (Trader trader : List.of(maker, taker)) {
                 boolean isBuyer = trader == taker;
                 long before = isBuyer ? takersBalanceBeforeTrade : makersBalanceBeforeTrade;
-                // The buyer put in its deposit, the seller its deposit and the trade amount; each gets its gross
-                // payout less its share of the payout fee and of the deposit tx fee
-                long expectedAround = isBuyer ? before - deposit + buyerGross
-                        : before - deposit - TRADE_AMOUNT + sellerGross;
-                log.info("TC02 {} expects a balance around {}", trader.role, expectedAround);
+                // The buyer put in its deposit, the seller its deposit and the trade amount; each gets the payout
+                // output which its daemon reports (stage 10 checked it against the gross amount and the fee) less its
+                // share of the deposit tx fee (DEPOSIT_TX_FEE_SHARE_BOUND)
+                MuSigDaemonTradeStatus.CustomPayout payout = trader.tradeStatus().customPayout().orElseThrow();
+                long expectedBeforeDepositFee = isBuyer ? before - deposit + payout.buyersPayoutAmountIncludingFee()
+                        : before - deposit - TRADE_AMOUNT + payout.sellersPayoutAmountIncludingFee();
+                log.info("TC02 {} expects a balance of {} less its deposit tx fee share ({} sat gross before)",
+                        trader.role, expectedBeforeDepositFee, isBuyer ? buyerGross : sellerGross);
                 GetBalanceResponse balance = MusigdE2eEnvironment.await(trader.role + " custom payout in the balance",
                         WAIT, () -> Optional.of(join(trader.wallet.requestBalance()))
-                                .filter(b -> Math.abs(b.getConfirmed() - expectedAround) < deposit / 10)
+                                .filter(b -> b.getConfirmed() <= expectedBeforeDepositFee)
+                                .filter(b -> expectedBeforeDepositFee - b.getConfirmed() < DEPOSIT_TX_FEE_SHARE_BOUND)
                                 .filter(b -> b.getBalance() == b.getConfirmed()));
                 log.info("TC02 {} balance after the custom payout {} (before {})", trader.role, oneLine(balance),
                         before);

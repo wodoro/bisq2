@@ -24,14 +24,16 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 @Slf4j
 final class MuSigMediationCustomPayoutService {
-    private final Map<String, CopyOnWriteArrayList<MuSigTradeMessage>> pendingMessagesByTradeId =
-            new ConcurrentHashMap<>();
+    // A settlement message of a trade without a protocol is kept only for an open trade of the store and from its
+    // peer (MuSigTradeService.keepSettlementMessageOfStoredTrade). The bounds are those of the pending dispute messages
+    static final int MAX_PENDING_MESSAGES_PER_TRADE = MuSigTradeDisputeService.MAX_PENDING_DISPUTE_MESSAGES_PER_TRADE;
+    static final int MAX_TRADES_WITH_PENDING_MESSAGES = MuSigTradeDisputeService.MAX_TRADES_WITH_PENDING_DISPUTE_MESSAGES;
+
+    private final MuSigPendingMessagesByTrade<MuSigTradeMessage> pendingMessages =
+            new MuSigPendingMessagesByTrade<>(MAX_PENDING_MESSAGES_PER_TRADE, MAX_TRADES_WITH_PENDING_MESSAGES);
 
     boolean canSignCustomPayout(MuSigTrade trade) {
         return MuSigCustomPayoutEligibility.canSign(trade);
@@ -50,10 +52,7 @@ final class MuSigMediationCustomPayoutService {
 
     // Must be called while holding the trade's protocol monitor.
     List<MuSigTradeMessage> getPendingMessagesInReplayOrder(String tradeId) {
-        List<MuSigTradeMessage> messages = pendingMessagesByTradeId.get(tradeId);
-        if (messages == null) {
-            return List.of();
-        }
+        List<MuSigTradeMessage> messages = pendingMessages.get(tradeId);
 
         // A buffered rejection wins over a buffered PSBT, while arrival order is preserved
         // between messages of the same type.
@@ -68,28 +67,21 @@ final class MuSigMediationCustomPayoutService {
     }
 
     void clear() {
-        pendingMessagesByTradeId.clear();
+        pendingMessages.clear();
     }
 
     void clearTrade(String tradeId) {
-        pendingMessagesByTradeId.remove(tradeId);
+        pendingMessages.removeTrade(tradeId);
     }
 
     // Before protocol registration, the caller holds pendingMessagesLock; afterwards it holds
     // the trade's protocol monitor. Registration coordinates the handoff between those locks.
     void addPendingMessage(MuSigTradeMessage message) {
-        pendingMessagesByTradeId
-                .computeIfAbsent(message.getTradeId(), ignored -> new CopyOnWriteArrayList<>())
-                .addIfAbsent(message);
+        pendingMessages.add(message.getTradeId(), message);
     }
 
     // Must be called while holding the trade's protocol monitor.
     void removePendingMessage(MuSigTradeMessage message) {
-        pendingMessagesByTradeId.computeIfPresent(message.getTradeId(), (tradeId, messages) -> {
-            messages.remove(message);
-            return messages.isEmpty() ? null : messages;
-        });
+        pendingMessages.remove(message.getTradeId(), message);
     }
-
-
 }

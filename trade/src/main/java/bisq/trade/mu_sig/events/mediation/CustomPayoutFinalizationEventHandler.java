@@ -23,6 +23,7 @@ import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
+import bisq.trade.mu_sig.MuSigPsbtUnsignedTx;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
 import bisq.trade.mu_sig.handler.MuSigDaemonStep;
@@ -45,6 +46,7 @@ public final class CustomPayoutFinalizationEventHandler
         implements MuSigDaemonStep<CustomPayoutFinalizationEvent> {
     // Read under the monitor in prepare, used by the daemon call without it
     private CustomCloseTradeRequest request;
+    private String myCustomPayoutTxId;
     private CustomCloseTradeResponse customCloseTradeResponse;
 
     public CustomPayoutFinalizationEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {
@@ -78,6 +80,7 @@ public final class CustomPayoutFinalizationEventHandler
                 .orElseThrow(() -> new IllegalStateException("Cannot finalize custom payout without the peer PSBT"));
         checkState(myCustomPayoutPsbt.getTxId().equals(peersCustomPayoutPsbt.getTxId()),
                 "Cannot finalize custom payout with mismatching transaction IDs");
+        myCustomPayoutTxId = myCustomPayoutPsbt.getTxId();
         request = new CustomCloseTradeRequest(trade.getId(), peersCustomPayoutPsbt.getPsbt());
     }
 
@@ -86,8 +89,10 @@ public final class CustomPayoutFinalizationEventHandler
         try {
             customCloseTradeResponse = CustomCloseTradeResponse.fromProto(
                     blockingStub.customCloseTrade(request.toProto(false)));
-            checkArgument(customCloseTradeResponse.getCustomPayoutTx().length > 0,
-                    "Custom payout transaction must not be empty");
+            // The trade closes on the payout which both traders signed, not on another tx which the daemon names
+            checkArgument(MuSigPsbtUnsignedTx.txIdOfTransaction(customCloseTradeResponse.getCustomPayoutTx())
+                            .equals(myCustomPayoutTxId),
+                    "musigd finalized another custom payout tx than the trader signed");
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
         }

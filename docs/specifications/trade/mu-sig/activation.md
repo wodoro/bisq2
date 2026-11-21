@@ -220,9 +220,15 @@ Release criteria to enter BETA (ADR-0008 D5). All must hold:
    sad paths (Warning, Redirect, Claim, Penalty, SwapTx, custom payout, and a halt during each) is on record.
 6. The maintainers have ratified ADR-0008, decided its Open points 5 and 11, and set the activation date.
 7. The BETA build's `MuSigProtocol.VERSION` differs from every version shipped in a dev mode release.
-8. The daemon allows mainnet trades last, in the daemon release that meets criteria 1 to 7 and 9.
+8. The daemon allows mainnet trades last, in the daemon release that meets criteria 1 to 7 and 9 to 11.
 9. Open trades survive a restart: the daemon launcher of ADR-0009 D7 and the committed marker of ADR-0004 D3 are
    implemented, so a restart does not end the wind-down (see "Known limitations").
+10. The MuSig dispute agent views mark every embedded chat message of a request as not verified, or the chat signs its
+    messages, so that an agent can tell the lines of a trader from lines added in the trader's name
+    (`mu-sig-dispute-agents.md`, Known limitations).
+11. No open MuSig trade lacks one of its two contract signatures when MuSig leaves developer mode. A trade which lost them
+    on an earlier developer mode build can request neither mediation nor arbitration, and its trader is not told
+    (`mu-sig-dispute-agents.md`, Known limitations).
 
 Criteria to move from BETA to GA: at least 8 weeks of BETA without unexplained loss or freeze of funds; every closure
 path observed on mainnet or in a mainnet-parameter signet run; seller-side enforcement of the buyer limit and the trade

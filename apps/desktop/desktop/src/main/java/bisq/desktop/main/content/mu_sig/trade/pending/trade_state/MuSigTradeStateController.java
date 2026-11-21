@@ -54,12 +54,16 @@ import bisq.support.mediation.mu_sig.MuSigMediationRequest;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
+import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeAlert;
 import bisq.trade.mu_sig.MuSigTradeService;
+import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
+import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.wallet.WalletService;
@@ -69,10 +73,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
+import javax.annotation.Nullable;
+import java.math.BigDecimal;
 import java.util.EnumSet;
 import java.util.Optional;
 import java.util.Set;
-import javax.annotation.Nullable;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
@@ -97,7 +102,7 @@ public class MuSigTradeStateController implements Controller {
             requestMediationDeliveryStatusPin, requestArbitrationDeliveryStatusPin,
             messageDeliveryStatusByMessageIdPin, myMediationResultRejectedPin, peerMediationResultRejectedPin,
             daemonProblemPin, daemonStatusAlertPin, daemonTradeStatusPin, depositTxStatusPin, closeTradeDelayedPin,
-            walletSyncingPin, depositTxConfirmationOverduePin;
+            walletSyncingPin, depositTxConfirmationOverduePin, customPayoutAcceptancePin;
     private Subscription channelPin;
     private long tradeSelectionVersion;
     private final Optional<WalletService> walletService;
@@ -176,8 +181,24 @@ public class MuSigTradeStateController implements Controller {
             muSigTradePhaseBox.setMuSigTrade(trade);
 
             // Each pin runs at once and on every change of an input of the alert
-            daemonProblemPin = trade.daemonProblemObservable().addObserver(problem ->
-                    updateTradeAlert(trade, selectionVersion));
+            daemonProblemPin = trade.daemonProblemObservable().addObserver(problem -> {
+                updateTradeAlert(trade, selectionVersion);
+                Optional<MuSigStepDecision> keptAcceptanceDecision = findKeptAcceptanceDecision(trade.findDaemonProblem());
+                UIThread.run(() -> {
+                    if (isSelectedTrade(trade, selectionVersion)) {
+                        model.getCustomPayoutAcceptanceKept().set(keptAcceptanceDecision.isPresent());
+                        model.getKeptCustomPayoutAcceptanceDecision().set(keptAcceptanceDecision.orElse(null));
+                        updateDisputePresentation();
+                    }
+                });
+            });
+            customPayoutAcceptancePin = trade.customPayoutAcceptanceObservable().addObserver(acceptance ->
+                    UIThread.run(() -> {
+                        if (isSelectedTrade(trade, selectionVersion)) {
+                            model.getCustomPayoutAcceptance().set(acceptance);
+                            updateDisputePresentation();
+                        }
+                    }));
             daemonStatusAlertPin = trade.daemonStatusAlertObservable().addObserver(alert ->
                     updateTradeAlert(trade, selectionVersion));
             daemonTradeStatusPin = trade.daemonTradeStatusObservable().addObserver(status -> {
@@ -348,12 +369,73 @@ public class MuSigTradeStateController implements Controller {
         }
     }
 
+    // The signature cannot be taken back, so the user confirms it with the amounts and the fee rate it signs. The trade
+    // never replaces a stored mediation result, so the step signs the result which the popup shows
     public void onAcceptMediationResult() {
         MuSigTrade trade = model.getTrade().get();
-        if (trade != null && !model.getIsTradeCompleted().get() &&
+        MuSigMediationResult result = model.getMediationResult().get();
+        if (trade != null && result != null && !model.getIsTradeCompleted().get() &&
                 model.getMediationResultAcceptanceAvailable().get()) {
-            TradeExceptionHandler.run(() -> tradeService.acceptMediationResult(trade));
+            long preparedTxFeeRate;
+            try {
+                preparedTxFeeRate = trade.getFeeRates().preparedTxFeeRate();
+            } catch (IllegalStateException e) {
+                // Damaged stored rates: the user is not asked to sign at a rate which the screen cannot show
+                new Popup().warning(Res.get("muSig.mediation.result.accept.feeRateUnavailable")).show();
+                return;
+            }
+            new Popup().headline(Res.get("muSig.mediation.result.accept.confirm.headline"))
+                    .information(acceptConfirmationText(trade.isBuyer(), result, preparedTxFeeRate))
+                    .actionButtonText(Res.get("muSig.mediation.result.accept.confirm.sign"))
+                    .onAction(() -> TradeExceptionHandler.run(() -> tradeService.acceptMediationResult(trade)))
+                    .closeButtonText(Res.get("action.cancel"))
+                    .show();
         }
+    }
+
+    @VisibleForTesting
+    static String acceptConfirmationText(boolean isBuyer,
+                                         MuSigMediationResult result,
+                                         long preparedTxFeeRate) {
+        String myAmount = formatPayout(isBuyer ? result.getProposedBuyerPayoutAmount()
+                : result.getProposedSellerPayoutAmount());
+        String peerAmount = formatPayout(isBuyer ? result.getProposedSellerPayoutAmount()
+                : result.getProposedBuyerPayoutAmount());
+        // The daemon takes the rate in sat/kwu. 1 vB is 4 wu, so sat/vB = sat/kwu * 4 / 1000
+        String feeRate = BigDecimal.valueOf(preparedTxFeeRate * 4, 3).stripTrailingZeros().toPlainString()
+                + " sat/vB";
+        return Res.get("muSig.mediation.result.accept.confirm.msg", myAmount, peerAmount, feeRate);
+    }
+
+    private static String formatPayout(Optional<Long> amount) {
+        return amount.map(sats -> AmountFormatter.formatBaseAmountWithCode(Coin.asBtcFromValue(sats)))
+                .orElse(Res.get("data.na"));
+    }
+
+    // The decision of a kept signing step of the acceptance, also of one from before a restart
+    private static Optional<MuSigStepDecision> findKeptAcceptanceDecision(Optional<MuSigDaemonProblem> problem) {
+        return problem.filter(kept -> kept.getStep().equals(MediationResultAcceptedEvent.class.getSimpleName()))
+                .map(MuSigDaemonProblem::getDecision);
+    }
+
+    // What the user learns after Accept and before the signature: it is being signed (also while the step waits for its
+    // retry or its reconciliation), the wallet cannot sign now (a kept step with the alert, which runs again only at the
+    // next start or with a new daemon), or why nothing was signed
+    @VisibleForTesting
+    static Optional<String> customPayoutAcceptanceText(MuSigCustomPayoutAcceptance acceptance,
+                                                       Optional<MuSigStepDecision> keptDecision) {
+        if (keptDecision.filter(decision -> decision == MuSigStepDecision.ALERT).isPresent()) {
+            return Optional.of(Res.get("muSig.trade.pending.customPayout.acceptance.alert"));
+        }
+        if (keptDecision.isPresent() || acceptance == MuSigCustomPayoutAcceptance.SIGNING) {
+            return Optional.of(Res.get("muSig.trade.pending.customPayout.acceptance.signing"));
+        }
+        return switch (acceptance) {
+            case REFUSED -> Optional.of(Res.get("muSig.trade.pending.customPayout.acceptance.refused"));
+            case REFUSED_FEE_TOO_LOW ->
+                    Optional.of(Res.get("muSig.trade.pending.customPayout.acceptance.refusedFeeTooLow"));
+            case NONE, SIGNING -> Optional.empty();
+        };
     }
 
     public void onRejectMediationResult() {
@@ -421,8 +503,11 @@ public class MuSigTradeStateController implements Controller {
         boolean signingState = state == MuSigTradeState.DEPOSIT_TX_CONFIRMED ||
                 state == MuSigTradeState.BUYER_INITIATED_PAYMENT ||
                 state == MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE;
+        // One acceptance at a time: Accept stays off while one is signed or kept for its retry
+        boolean acceptancePending = model.getCustomPayoutAcceptanceKept().get() ||
+                model.getCustomPayoutAcceptance().get() == MuSigCustomPayoutAcceptance.SIGNING;
         model.getMediationResultAcceptanceAvailable().set(signingState && canDecide &&
-                !model.getPeerMediationResultRejected().get());
+                !model.getPeerMediationResultRejected().get() && !acceptancePending);
     }
 
     private static boolean hasPayoutResult(@Nullable MuSigMediationResult result) {
@@ -436,7 +521,10 @@ public class MuSigTradeStateController implements Controller {
                     Optional.ofNullable(trade.daemonTradeStatusObservable().get()),
                     trade.getMyself().getCustomPayoutData()
                             .flatMap(MuSigCustomPayoutPartyData::getMyCustomPayoutPsbt)
-                            .map(CustomPayoutPsbt::getTxId));
+                            .map(CustomPayoutPsbt::getTxId),
+                    trade.getPeer().getCustomPayoutData()
+                            .flatMap(MuSigCustomPayoutPartyData::getPeersCustomPayoutPsbt)
+                            .map(PeerCustomPayoutPsbt::getTxId));
             if (customPayoutText.isPresent()) {
                 model.getMediationBannerText().set(customPayoutText.get());
                 return;
@@ -445,7 +533,11 @@ public class MuSigTradeStateController implements Controller {
             MuSigMediationResult result = model.getMediationResult().get();
             if (disputeState == MuSigDisputeState.MEDIATION_CLOSED) {
                 String details = result != null ? getMediationResultDetailsText(trade, result) : Res.get("data.na");
-                model.getMediationBannerText().set(Res.get("muSig.trade.pending.inMediation.closed", details));
+                model.getMediationBannerText().set(customPayoutAcceptanceText(model.getCustomPayoutAcceptance().get(),
+                        Optional.ofNullable(model.getKeptCustomPayoutAcceptanceDecision().get()))
+                        .map(acceptance -> Res.get("muSig.trade.pending.inMediation.closed.withAcceptance", details,
+                                acceptance))
+                        .orElseGet(() -> Res.get("muSig.trade.pending.inMediation.closed", details)));
                 return;
             } else if (disputeState == MuSigDisputeState.MEDIATION_RE_OPENED) {
                 String details = result != null ? getMediationResultDetailsText(trade, result) : Res.get("data.na");
@@ -478,13 +570,16 @@ public class MuSigTradeStateController implements Controller {
         }
     }
 
-    // The state of the custom payout which this trader signed (ADR-0006): sent and waiting for its confirmation, or how
-    // the trade ended when the payout lost a conflict. The daemon's status tells, the trade's own txid stands in for a
-    // status which did not arrive yet.
+    // The state of the custom payout which this trader signed (ADR-0006), from the daemon's send state, or how the trade
+    // ended when the payout lost a conflict. The trade's own txid stands in for a status which did not arrive yet. The
+    // daemon reads an unknown send state as QUEUED, which never claims a published payout. A peer's PSBT of another
+    // transaction cannot complete this trader's payout: the trade sends and finalizes nothing, and the user needs to
+    // tell the mediator.
     @VisibleForTesting
     static Optional<String> customPayoutBannerText(@Nullable MuSigTradeState state,
                                                    Optional<MuSigDaemonTradeStatus> daemonStatus,
-                                                   Optional<String> myCustomPayoutTxId) {
+                                                   Optional<String> myCustomPayoutTxId,
+                                                   Optional<String> peersCustomPayoutTxId) {
         if (daemonStatus.filter(MuSigDaemonTradeStatus::isConflictingSwap).isPresent()) {
             return Optional.of(Res.get("muSig.trade.pending.customPayout.conflictingSwap"));
         }
@@ -502,10 +597,21 @@ public class MuSigTradeStateController implements Controller {
         if (state == MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE) {
             return Optional.of(Res.get("muSig.trade.pending.customPayout.closed", txId));
         }
-        boolean sent = customPayout.filter(MuSigDaemonTradeStatus.CustomPayout::finalized).isPresent();
-        return Optional.of(Res.get(sent
-                ? "muSig.trade.pending.customPayout.sent"
-                : "muSig.trade.pending.customPayout.signed", txId));
+        boolean finalized = customPayout.filter(payout -> payout.sendState() != MuSigDaemonTradeStatus.SendState.SIGNED)
+                .isPresent();
+        if (!finalized && myCustomPayoutTxId.isPresent() && peersCustomPayoutTxId.isPresent()
+                && !myCustomPayoutTxId.equals(peersCustomPayoutTxId)) {
+            return Optional.of(Res.get("muSig.trade.pending.customPayout.mismatch", myCustomPayoutTxId.get(),
+                    peersCustomPayoutTxId.get()));
+        }
+        String key = customPayout.map(payout -> switch (payout.sendState()) {
+            case SIGNED -> "muSig.trade.pending.customPayout.signed";
+            case QUEUED -> "muSig.trade.pending.customPayout.queued";
+            case SENT -> "muSig.trade.pending.customPayout.sent";
+            case REFUSED -> "muSig.trade.pending.customPayout.refused";
+            case BEATEN -> "muSig.trade.pending.customPayout.beaten";
+        }).orElse("muSig.trade.pending.customPayout.signed");
+        return Optional.of(Res.get(key, txId));
     }
 
     private void updateArbitrationBannerText() {
@@ -761,6 +867,10 @@ public class MuSigTradeStateController implements Controller {
         if (daemonProblemPin != null) {
             daemonProblemPin.unbind();
             daemonProblemPin = null;
+        }
+        if (customPayoutAcceptancePin != null) {
+            customPayoutAcceptancePin.unbind();
+            customPayoutAcceptancePin = null;
         }
         if (daemonStatusAlertPin != null) {
             daemonStatusAlertPin.unbind();

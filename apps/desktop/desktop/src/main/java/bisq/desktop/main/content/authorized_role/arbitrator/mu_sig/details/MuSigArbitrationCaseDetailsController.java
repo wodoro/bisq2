@@ -87,6 +87,8 @@ public class MuSigArbitrationCaseDetailsController
                 .getMuSigArbitrationCase().getMuSigArbitrationRequest().getMuSigMediationResult());
         muSigArbitrationCaseMediationResultSection.setMediator(initData.muSigArbitrationCaseListItem
                 .getMuSigArbitrationCase().getMuSigArbitrationRequest().getContract().getMediator().orElseThrow());
+        muSigArbitrationCaseMediationResultSection.setMediationPayoutsValid(initData.muSigArbitrationCaseListItem
+                .getMuSigArbitrationCase().isMediationPayoutsValid());
 
         boolean isClosed = initData.muSigArbitrationCaseListItem
                 .getMuSigArbitrationCase()

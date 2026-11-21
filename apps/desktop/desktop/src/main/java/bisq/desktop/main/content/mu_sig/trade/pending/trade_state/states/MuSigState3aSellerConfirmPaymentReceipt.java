@@ -29,6 +29,7 @@ import bisq.desktop.components.controls.WrappingText;
 import bisq.desktop.components.controls.validator.SettableErrorValidator;
 import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
+import bisq.trade.mu_sig.MuSigCustomPayoutSignaturePendingException;
 import bisq.trade.mu_sig.MuSigPeerAccountDataMissingException;
 import bisq.trade.mu_sig.MuSigTrade;
 import com.google.common.annotations.VisibleForTesting;
@@ -143,6 +144,8 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             } catch (MuSigPeerAccountDataMissingException e) {
                 // The step checks it before the question; the domain refuses it as well
                 new Popup().warning(Res.get("muSig.trade.state.phase3a.buyersAccountMissing.seller")).show();
+            } catch (MuSigCustomPayoutSignaturePendingException e) {
+                new Popup().warning(Res.get("muSig.trade.state.phase3a.customPayoutSignaturePending")).show();
             }
         }
     }
