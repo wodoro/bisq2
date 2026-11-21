@@ -82,8 +82,8 @@ public class MuSigMediationResultSection {
         controller.setMediationCaseListItem(item);
     }
 
-    public void closeCase() {
-        controller.closeCase();
+    public boolean closeCase() {
+        return controller.closeCase();
     }
 
     public ReadOnlyBooleanProperty hasRequiredSelectionsProperty() {
@@ -411,13 +411,13 @@ public class MuSigMediationResultSection {
             return AmountFormatter.formatBaseAmount(Coin.asBtcFromValue(sats));
         }
 
-        void closeCase() {
+        boolean closeCase() {
             MuSigMediationCase muSigMediationCase = model.getMuSigMediationCaseListItem().getMuSigMediationCase();
 
             if (muSigMediationCase.getMediationCaseState() == MediationCaseState.OPEN) {
                 if (!hasRequiredSelections()) {
                     log.warn("Cannot close MuSig mediation case due to incomplete or invalid mediation result data");
-                    return;
+                    return false;
                 }
 
                 MediationResultReason selectedReason = model.getSelectedReason().get();
@@ -432,7 +432,7 @@ public class MuSigMediationResultSection {
                         (payoutAmountsRequired &&
                                 (optionalBuyerPayoutAmount.isEmpty() || optionalSellerPayoutAmount.isEmpty()))) {
                     log.warn("Cannot close MuSig mediation case because required fields are missing");
-                    return;
+                    return false;
                 }
 
                 String summaryNotes = model.getSummaryNotes().get();
@@ -444,10 +444,21 @@ public class MuSigMediationResultSection {
                         optionalSellerPayoutAmount,
                         getPayoutAdjustmentPercentageValue(),
                         summaryNotes.isEmpty() ? Optional.empty() : Optional.of(summaryNotes));
-                muSigMediatorService.closeMediationCase(muSigMediationCase, muSigMediationResult);
+                try {
+                    muSigMediatorService.closeMediationCase(muSigMediationCase, muSigMediationResult);
+                } catch (RuntimeException e) {
+                    log.error("Closing the MuSig mediation case of trade {} failed",
+                            muSigMediationCase.getMuSigMediationRequest().getTradeId(), e);
+                }
             } else {
-                muSigMediatorService.closeReOpenedMediationCase(muSigMediationCase);
+                try {
+                    muSigMediatorService.closeReOpenedMediationCase(muSigMediationCase);
+                } catch (RuntimeException e) {
+                    log.error("Closing the re-opened MuSig mediation case of trade {} failed",
+                            muSigMediationCase.getMuSigMediationRequest().getTradeId(), e);
+                }
             }
+            return muSigMediationCase.getMediationCaseState() == MediationCaseState.CLOSED;
         }
     }
 

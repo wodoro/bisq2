@@ -93,6 +93,52 @@ class MuSigTradeCompletedTableTest {
         });
     }
 
+    // warning-path.md rule 18: a trade which closed on the Warning path did not complete as agreed, so it gets no
+    // congratulation, and the buyer is not told "I paid" for a payment which the trade did not settle
+    @Test
+    void aTradeWhichDidNotCompleteAsAgreedShowsTheAgreedAmountsWithoutCongratulation() {
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            Stage stage = ViewSnapshots.show(new StackPane(), "bisq-content-bg", 900, 520);
+            MuSigTradeCompletedTable table = new MuSigTradeCompletedTable();
+            ((StackPane) stage.getScene().getRoot()).getChildren().add(table);
+            table.initialize(new Market("BTC", "EUR", "Bitcoin", "Euro"),
+                    new UserProfileDisplay(),
+                    true,
+                    "0.01000000",
+                    "350.00",
+                    "SEPA",
+                    "c92b6576",
+                    Res.get("muSig.tradeFee.none"),
+                    "Nov 14, 2023, 10:13 PM",
+                    "2 hours",
+                    "35000.00",
+                    "BTC/EUR",
+                    Optional.empty());
+            String bought = Res.get("muSig.trade.completed.header.myDirection.buyer").toUpperCase();
+            String paid = Res.get("muSig.trade.completed.header.myOutcome.buyer").toUpperCase();
+            String agreedBtc = Res.get("muSig.trade.completed.header.agreed.btc").toUpperCase();
+            String agreedAmount = Res.get("muSig.trade.completed.header.agreed.nonBtc").toUpperCase();
+            assertThat(table.isCongratulationVisible()).isTrue();
+            assertThat(texts(table)).containsSubsequence(bought, paid).doesNotContain(agreedBtc, agreedAmount);
+
+            table.setCompletedAsAgreed(false);
+            assertThat(table.isCongratulationVisible()).isFalse();
+            assertThat(texts(table)).containsSubsequence(agreedBtc, agreedAmount).doesNotContain(bought, paid);
+
+            table.setCompletedAsAgreed(true);
+            assertThat(table.isCongratulationVisible()).isTrue();
+            assertThat(texts(table)).containsSubsequence(bought, paid);
+            table.dispose();
+            stage.hide();
+        });
+    }
+
+    private static List<String> texts(Node node) {
+        List<String> texts = new ArrayList<>();
+        collectTexts(node, texts);
+        return texts;
+    }
+
     private static void collectTexts(Node node, List<String> texts) {
         if (node instanceof Labeled labeled) {
             texts.add(labeled.getText());

@@ -142,6 +142,29 @@ class MuSigCustomPayoutValidationTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    // The payout match of the rejection guard (MuSigCustomPayoutEligibility): the fee bound of the rate at which musigd
+    // signed, inclusive, with the agreed split of the fee
+    @Test
+    void aDaemonPayoutMatchesUpToTheFeeBoundOfItsRate() {
+        long maxFee = MuSigCustomPayoutValidation.getMaxFee(contract, FEE_RATE);
+        assertThat(maxFee).isEqualTo(2_955);
+        assertThat(isPayoutOf(maxFee, FEE_RATE)).isTrue();
+        assertThat(isPayoutOf(maxFee + 1, FEE_RATE)).isFalse();
+        // Inside the 5 percent budget of the pot, but above the bound of a lower rate
+        assertThat(maxFee).isLessThan(pot * MuSigCustomPayoutValidation.FEE_BUDGET_BASIS_POINTS / 10_000);
+        assertThat(isPayoutOf(maxFee, FEE_RATE / 10)).isFalse();
+        // The seller pays the lower half of an odd fee, never the higher one
+        assertThat(MuSigCustomPayoutValidation.isPayoutOf(buyerGross - 1_000, sellerGross - 1_001, contract, result,
+                FEE_RATE)).isFalse();
+    }
+
+    // A payout of the fee, the buyer paying the higher half of an odd fee
+    private boolean isPayoutOf(long fee, long feeRate) {
+        long sellerFee = fee / 2;
+        return MuSigCustomPayoutValidation.isPayoutOf(buyerGross - (fee - sellerFee), sellerGross - sellerFee,
+                contract, result, feeRate);
+    }
+
     private void accept(long buyerOutput, long sellerOutput) {
         accept(buyerOutput, sellerOutput, FEE_RATE);
     }

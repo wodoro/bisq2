@@ -185,5 +185,7 @@ public final class MuSigSellerAsMakerProtocol extends MuSigProtocol {
                 .on(CustomPayoutClosedEvent.class)
                 .run(CustomPayoutClosedEventHandler.class)
                 .to(CUSTOM_PAYOUT_CLOSED_TRADE);
+
+        configWarningPath();
     }
 }

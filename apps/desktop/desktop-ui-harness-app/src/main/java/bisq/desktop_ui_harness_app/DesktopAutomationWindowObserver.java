@@ -17,6 +17,7 @@
 
 package bisq.desktop_ui_harness_app;
 
+import bisq.desktop.components.overlay.OverlayAutomationBinder;
 import bisq.desktop.main.content.wallet.RestoreWalletPopupAutomationBinder;
 import javafx.collections.ListChangeListener;
 import javafx.scene.Parent;
@@ -41,8 +42,9 @@ final class DesktopAutomationWindowObserver {
         this(defaultBinders());
     }
 
+    // The generic overlay binder last: only the first matching binder binds a window
     static List<DesktopAutomationWindowBinder> defaultBinders() {
-        return List.of(new RestoreWalletPopupAutomationBinder());
+        return List.of(new RestoreWalletPopupAutomationBinder(), new OverlayAutomationBinder());
     }
 
     DesktopAutomationWindowObserver(List<DesktopAutomationWindowBinder> binders) {

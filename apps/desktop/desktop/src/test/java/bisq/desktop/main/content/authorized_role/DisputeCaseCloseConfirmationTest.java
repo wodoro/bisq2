@@ -99,6 +99,28 @@ class DisputeCaseCloseConfirmationTest {
         assertThat(closed).hasValue(1);
     }
 
+    @Test
+    void theCloseScreenEndsWhenTheCaseClosed() {
+        AtomicInteger closedScreens = new AtomicInteger();
+
+        onFx(() -> DisputeCaseCloseConfirmation.close(() -> true, closedScreens::incrementAndGet));
+
+        assertThat(closedScreens).hasValue(1);
+        assertThat(popupTexts()).doesNotContain(Res.get("authorizedRole.disputeActor.close.failed"));
+    }
+
+    @Test
+    void anAgentLearnsThatTheCaseIsStillOpenWhenTheCloseFailed() {
+        AtomicInteger closedScreens = new AtomicInteger();
+
+        onFx(() -> DisputeCaseCloseConfirmation.close(() -> false, closedScreens::incrementAndGet));
+        onFx(() -> ViewSnapshots.writePopupIfRequested(popupButton(Res.get("action.close")).getScene(),
+                "dispute-case-close-failed"));
+
+        assertThat(closedScreens).hasValue(0);
+        assertThat(popupTexts()).contains(Res.get("authorizedRole.disputeActor.close.failed"));
+    }
+
     private Button popupButton(String text) {
         return Window.getWindows().stream()
                 .filter(window -> window != stage && window.isShowing() && window.getScene() != null)

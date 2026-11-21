@@ -62,6 +62,12 @@ requests which a MuSig mediator receives, and the arbitration requests which a M
     dispute requests (`dispute-chat-history-pruning.md`, 19 984 bytes); a larger one does not parse. The embedded chat
     messages of a request have no count bound of their own: the size bound limits them, and the agent refuses a
     request with a message of another trade, channel or sender.
+11. An agent closes a case only after a confirmation (`DisputeCaseCloseConfirmation.popup`), as the close signs the
+    result and sends it to both traders. The close screen ends only when the case is closed afterwards
+    (`DisputeCaseCloseConfirmation.close`). The result section reads the state of the case after the service call
+    (`closeCase`). When the input is incomplete, the service refuses the result with an exception, or the case is not
+    closed afterwards (for example a re-opened mediation case without a result), the screen stays, keeps the agent's
+    input, and a warning says that the case is still open. A case which was closed already counts as closed.
 
 ## Reasons
 

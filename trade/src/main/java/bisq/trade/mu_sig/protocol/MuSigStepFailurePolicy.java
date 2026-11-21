@@ -131,15 +131,16 @@ public final class MuSigStepFailurePolicy {
         }
         // decideAfterStatus gives RETRY only for a known trade, so the status is present here.
         // A degraded trade signs nothing anew and releases no key share (TRADE_DEGRADED), so its next own step fails;
-        // the daemon still sends its stored txs and answers the peer's moves. A trade on the Warning path has no
-        // bisq2 state. The user must know of both
+        // the daemon still sends its stored txs and answers the peer's moves. The user must know of it. A trade on the
+        // Warning path follows the daemon into its own states; the trade service raises the alert only while it
+        // cannot follow (warning-path.md)
         MuSigDaemonTradeStatus known = status.orElseThrow();
         // A conflict of the custom payout is an outcome which the chain decided and the screen explains, not a fault:
         // ConflictingCustomPayout closes the trade Custom, ConflictingSwap Forced (ADR-0006 D5, D7)
         boolean conflictOutcome = known.isConflictingCustomPayout() || known.isConflictingSwap();
         boolean degraded = known.status() == MuSigDaemonTradeStatus.Status.DEGRADED
                 || (known.errorState().isPresent() && !conflictOutcome);
-        return degraded || known.isOnTheWarningPath() ? MuSigStepDecision.ALERT : MuSigStepDecision.RETRY;
+        return degraded ? MuSigStepDecision.ALERT : MuSigStepDecision.RETRY;
     }
 
     /**

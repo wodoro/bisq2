@@ -24,15 +24,20 @@ import bisq.desktop.testutil.ViewSnapshots;
 import javafx.scene.layout.StackPane;
 import javafx.stage.Stage;
 import bisq.i18n.Res;
+import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigPeerAccountDataMissingException;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.MuSigWarningPathException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+
+import java.util.List;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -169,6 +174,55 @@ class MuSigState2BuyerSendPaymentTest {
             assertThat(controller.getView().confirmFiatSentButton().isDisabled()).isFalse();
             assertThat(controller.getView().sellersAccountData().getIconButton().isVisible()).isTrue();
         });
+    }
+
+    // BU-91: a Warning Tx of either trader ends the trade on the chain, so the buyer must not pay. The status can come
+    // while the step is shown, and the handler refuses also when it is called with the disabled button
+    @Test
+    void aWarningTxOfEitherTraderDisablesTheConfirmation() throws Exception {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+
+        for (String warningState : List.of("SellersWarning", "BuyersWarning")) {
+            trade.setDaemonTradeStatus(liveStatus("DepositTxConfirmed"));
+            JavaFxToolkitExtension.runOnFxThread(() -> {
+                MuSigState2BuyerSendPayment.Controller controller = shownController();
+                assertThat(controller.getView().confirmFiatSentButton().isDisabled()).isFalse();
+                assertThat(controller.getView().warningPathHint().isVisible()).isFalse();
+
+                trade.setDaemonTradeStatus(liveStatus(warningState));
+
+                assertThat(controller.getView().confirmFiatSentButton().isDisabled()).as(warningState).isTrue();
+                // A disabled button shows no tooltip, so the reason is shown next to it
+                assertThat(controller.getView().warningPathHint().isVisible()).as(warningState).isTrue();
+                assertThat(controller.getView().warningPathHint().getText()).contains("Warning transaction");
+                // The shown step is a window of its own; the handler opens no question
+                int windows = support.numPopups();
+                controller.onConfirmFiatSent();
+                assertThat(support.numPopups()).isEqualTo(windows);
+                controller.onDeactivate();
+            });
+        }
+
+        verify(support.muSigTradeService, never()).paymentInitiated(any());
+    }
+
+    // The status changed while the question was shown; the domain refuses the step, and the step says why
+    @Test
+    void aRefusalOfTheDomainOnTheWarningPathShowsWhy() throws Exception {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+        doThrow(new MuSigWarningPathException("refused in the test"))
+                .when(support.muSigTradeService).paymentInitiated(trade);
+
+        JavaFxToolkitExtension.runOnFxThread(() -> activatedController().onConfirmFiatSent());
+        support.firePopupButton(Res.get("confirmation.yes"));
+
+        support.awaitPopupText(Res.get("muSig.trade.state.paymentStep.warningPath"));
+        support.firePopupButton(Res.get("action.close"));
+    }
+
+    static MuSigDaemonTradeStatus liveStatus(String state) {
+        return new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, state, Optional.empty(), 1, 0,
+                MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
     }
 
     // The view is added to a shown window, which activates the controller

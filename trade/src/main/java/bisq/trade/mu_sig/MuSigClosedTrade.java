@@ -65,13 +65,14 @@ public final class MuSigClosedTrade implements PersistableProto {
 
     /**
      * The closed trade of a trade in a final state. The trade is kept in full only while it is dispute evidence
-     * ({@link #isDisputeEvidence(MuSigTrade)}); otherwise the closed trade does not reference it.
+     * ({@link #isDisputeEvidence(MuSigTrade)}); otherwise the closed trade does not reference it. Its state is how the
+     * trade ended, also when a closure of the Warning path replaced the trade's own closure (MuSigTrade.getClosureState).
      */
     public static MuSigClosedTrade of(MuSigTrade trade, UserProfile myUserProfile, UserProfile peerUserProfile) {
         return new MuSigClosedTrade(trade.getId(),
                 trade.getTradeRole(),
                 trade.getContract(),
-                trade.getTradeState(),
+                trade.getClosureState(),
                 trade.getTradeCompletedDate(),
                 myUserProfile,
                 peerUserProfile,
@@ -83,13 +84,20 @@ public final class MuSigClosedTrade implements PersistableProto {
      * trade's DepositTx is spent by its payout, and before the marker no DepositTx was signed. The close of such a
      * trade keeps the full trade, which the confirmation of the close tells the user. A trade which failed because
      * the own daemon reclaimed the deposit inputs has no DepositTx on chain; the peer's report of it is not trusted.
+     * The Redirect Tx moves the funds of the trade to the redirection receivers, so a redirected trade is the evidence
+     * of a later case about them (how they are returned is open, ADR-0006 open points 5 and 6). A trade whose funds
+     * the peer took with the Claim Tx is the evidence of a support case of the trader who lost them, for example
+     * after its daemon was offline while the peer's Warning Tx waited for its answer.
      */
     public static boolean isDisputeEvidence(MuSigTrade trade) {
-        MuSigTradeState state = trade.getTradeState();
+        MuSigTradeState state = trade.getClosureState();
         boolean failed = state == MuSigTradeState.FAILED || state == MuSigTradeState.FAILED_AT_PEER;
         boolean depositReclaimed = state == MuSigTradeState.FAILED
                 && trade.getTradeProtocolFailure() == TradeProtocolFailure.DEPOSIT_TIMED_OUT;
-        return failed && trade.isCommitted() && !depositReclaimed;
+        boolean redirected = state == MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE
+                || state == MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE;
+        boolean claimedByThePeer = state == MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE;
+        return (failed && trade.isCommitted() && !depositReclaimed) || redirected || claimedByThePeer;
     }
 
     private MuSigClosedTrade(String tradeId,
@@ -174,7 +182,8 @@ public final class MuSigClosedTrade implements PersistableProto {
     }
 
     /**
-     * The full trade, only for a failed trade whose DepositTx may be unspent (rule 13 of closed-trades.md).
+     * The full trade, only while it is dispute evidence ({@link #isDisputeEvidence(MuSigTrade)}, rule 13a of
+     * closed-trades.md).
      */
     public Optional<MuSigTrade> findDisputeEvidence() {
         return disputeEvidence;

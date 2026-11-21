@@ -25,8 +25,10 @@ import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.desktop.testutil.ViewSnapshots;
 import bisq.i18n.Res;
 import bisq.settings.SettingsService;
+import bisq.trade.mu_sig.MuSigArbitrationRequestFailedException;
 import bisq.trade.mu_sig.MuSigCustomPayoutSignaturePendingException;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
@@ -43,8 +45,12 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.testfx.util.WaitForAsyncUtils;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -52,6 +58,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 // The confirmation of the close says what stays on this device (closed-trades.md rules 13 and 13a), and a failed
@@ -90,15 +98,54 @@ class MuSigPendingTTradesUtilsTest {
         Transitions.setSettingsService(null);
     }
 
+    // A cooperative closure can still change from the chain (warning-path.md rule 11), so its confirmation says so;
+    // the history keeps no key or account data either way
     @Test
     void theCloseOfACompletedTradeSaysThatTheHistoryKeepsNoKeyOrAccountData() {
         MuSigTrade trade = MuSigDesktopTestTrades.takersTrade("offer-completed");
         trade.markDepositSigningStarted(MuSigDesktopTestTrades.TAKE_OFFER_DATE);
 
-        assertThat(MuSigPendingTTradesUtils.closeTradeInfo(inState(trade, MuSigTradeState.SELLER_CLOSED_TRADE)))
-                .isEqualTo(Res.get("muSig.trade.closeTrade.info"))
-                .contains("does not keep the key and signature data")
-                .doesNotContain("30 days");
+        for (MuSigTradeState state : new MuSigTradeState[]{MuSigTradeState.SELLER_CLOSED_TRADE,
+                MuSigTradeState.BUYER_FORCE_CLOSED_TRADE, MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE}) {
+            assertThat(MuSigPendingTTradesUtils.closeTradeInfo(inState(trade, state))).as(state.name())
+                    .isEqualTo(Res.get("muSig.trade.closeTrade.info.mayChange"))
+                    .contains("can still change", "Warning transaction", "does not keep the key and signature data")
+                    .doesNotContain("30 days");
+        }
+        // A closure which musigd cannot replace any more has the plain text
+        assertThat(MuSigPendingTTradesUtils.closeTradeInfo(inState(trade, MuSigTradeState.OWN_CLAIM_CLOSED_TRADE)))
+                .isEqualTo(Res.get("muSig.trade.closeTrade.info"));
+    }
+
+    // The archive confirmation waits for the new read of the closure, so that a closure which musigd replaced is the
+    // one which the confirmation names and the history stores
+    @Test
+    void theArchiveConfirmationWaitsForTheReadOfTheClosure() {
+        MuSigTrade trade = MuSigDesktopTestTrades.takersTrade("offer-reread");
+        trade.markDepositSigningStarted(MuSigDesktopTestTrades.TAKE_OFFER_DATE);
+        MuSigTrade closed = inState(trade, MuSigTradeState.SELLER_CLOSED_TRADE);
+        MuSigTradeService tradeService = mock(MuSigTradeService.class);
+        CompletableFuture<Void> read = new CompletableFuture<>();
+        when(tradeService.rereadClosureOfClosedTrade(closed)).thenReturn(read);
+        AtomicInteger archived = new AtomicInteger();
+
+        onFx(() -> MuSigPendingTTradesUtils.readClosureAndConfirmClose(closed, tradeService,
+                archived::incrementAndGet));
+        // A second click during the wait neither reads again nor stacks a second confirmation
+        onFx(() -> MuSigPendingTTradesUtils.readClosureAndConfirmClose(closed, tradeService,
+                archived::incrementAndGet));
+        assertThat(popupTexts()).isEmpty();
+        verify(tradeService, times(1)).rereadClosureOfClosedTrade(closed);
+
+        doReturn(Optional.of(MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE)).when(closed).findWarningPathClosure();
+        read.complete(null);
+        onFx(() -> {
+        });
+
+        assertThat(popupTexts()).anyMatch(text -> text.contains("Redirect transaction"));
+        assertThat(Window.getWindows().stream().filter(window -> window != stage && window.isShowing())).hasSize(1);
+        onFx(() -> popupButton(Res.get("muSig.trade.closeTrade.info.actionButton")).fire());
+        assertThat(archived).hasValue(1);
     }
 
     @Test
@@ -117,6 +164,59 @@ class MuSigPendingTTradesUtilsTest {
         assertThat(MuSigPendingTTradesUtils.closeTradeInfo(inState(trade, MuSigTradeState.FAILED)))
                 .isEqualTo(Res.get("muSig.trade.closeTrade.info.disputeEvidence"))
                 .contains("stays on this device");
+    }
+
+    // The Redirect Tx sent the funds to the Burningman receivers, so the trade is the evidence of a support case
+    // (closed-trades.md rule 13a), also when the closure replaced the trade's own closure (ADR-0004 D6)
+    @Test
+    void theCloseOfARedirectedTradeSaysThatItsDataStaysForTheArbitration() {
+        MuSigTrade trade = MuSigDesktopTestTrades.takersTrade("offer-redirected");
+        trade.markDepositSigningStarted(MuSigDesktopTestTrades.TAKE_OFFER_DATE);
+
+        for (MuSigTradeState state : new MuSigTradeState[]{MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE,
+                MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE}) {
+            assertThat(MuSigPendingTTradesUtils.closeTradeInfo(inState(trade, state))).as(state.name())
+                    .isEqualTo(Res.get("muSig.trade.closeTrade.info.redirected"))
+                    .contains("arbitration")
+                    .doesNotContain("without a payout");
+        }
+        MuSigTrade replaced = inState(trade, MuSigTradeState.SELLER_CLOSED_TRADE);
+        doReturn(Optional.of(MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE)).when(replaced).findWarningPathClosure();
+        assertThat(MuSigPendingTTradesUtils.closeTradeInfo(replaced))
+                .isEqualTo(Res.get("muSig.trade.closeTrade.info.redirected"));
+    }
+
+    // A daemon which takes the call but does not answer does not hold the confirmation: it shows the stored closure
+    // once the wait ends
+    @Test
+    void theArchiveConfirmationDoesNotWaitLongerThanTheBoundForTheRead() throws Exception {
+        MuSigTrade trade = MuSigDesktopTestTrades.takersTrade("offer-reread-slow");
+        trade.markDepositSigningStarted(MuSigDesktopTestTrades.TAKE_OFFER_DATE);
+        MuSigTrade closed = inState(trade, MuSigTradeState.SELLER_CLOSED_TRADE);
+        MuSigTradeService tradeService = mock(MuSigTradeService.class);
+        CompletableFuture<Void> read = new CompletableFuture<>();
+        when(tradeService.rereadClosureOfClosedTrade(closed)).thenReturn(read);
+
+        onFx(() -> MuSigPendingTTradesUtils.readClosureAndConfirmClose(closed, tradeService, () -> {
+        }, Duration.ofMillis(50)));
+        WaitForAsyncUtils.waitFor(5, TimeUnit.SECONDS, () -> !popupTexts().isEmpty());
+
+        assertThat(popupTexts()).anyMatch(text -> text.contains("can still change"));
+        assertThat(read).isNotDone();
+        assertThat(MuSigPendingTTradesUtils.CLOSURE_READ_WAIT).isEqualTo(Duration.ofSeconds(5));
+    }
+
+    // The peer took the funds with the Claim Tx, so the trade is the evidence of a support case of the user
+    // (closed-trades.md rule 13a)
+    @Test
+    void theCloseOfATradeWhichThePeerClaimedSaysThatItsDataStaysAsEvidence() {
+        MuSigTrade trade = MuSigDesktopTestTrades.takersTrade("offer-claimed");
+        trade.markDepositSigningStarted(MuSigDesktopTestTrades.TAKE_OFFER_DATE);
+
+        assertThat(MuSigPendingTTradesUtils.closeTradeInfo(inState(trade, MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE)))
+                .isEqualTo(Res.get("muSig.trade.closeTrade.info.claimedByThePeer"))
+                .contains("Claim transaction", "stays on this device", "support")
+                .doesNotContain("failed");
     }
 
     // Only the archive button runs the close
@@ -186,20 +286,60 @@ class MuSigPendingTTradesUtilsTest {
     @Test
     void aRejectionWhileTheSignatureIsRecordedShowsWhy() {
         AtomicInteger rejected = new AtomicInteger();
-        boolean[] result = new boolean[2];
 
-        onFx(() -> result[0] = MuSigPendingTTradesUtils.rejectUnlessSignaturePending(() -> {
+        onFx(() -> MuSigPendingTTradesUtils.reject(() -> {
             throw new MuSigCustomPayoutSignaturePendingException("pending");
-        }));
+        }, rejected::incrementAndGet));
         onFx(() -> ViewSnapshots.writePopupIfRequested(popupButton(Res.get("action.close")).getScene(),
                 "mu-sig-reject-signature-pending-popup"));
-        assertThat(result[0]).isFalse();
         assertThat(popupTexts()).contains(Res.get("muSig.mediation.result.reject.signaturePending"));
+        assertThat(rejected).hasValue(0);
         onFx(() -> popupButton(Res.get("action.close")).fire());
 
-        onFx(() -> result[1] = MuSigPendingTTradesUtils.rejectUnlessSignaturePending(rejected::incrementAndGet));
-        assertThat(result[1]).isTrue();
+        onFx(() -> MuSigPendingTTradesUtils.reject(() -> CompletableFuture.completedFuture(true),
+                rejected::incrementAndGet));
+        WaitForAsyncUtils.waitForFxEvents();
         assertThat(rejected).hasValue(1);
+    }
+
+    // The rejection handler checks again under the trade's monitor. Its refusal is shown, and what follows a stored
+    // rejection (the popup that no arbitrator is available) does not run (WP-14 S2-3)
+    @Test
+    void aRejectionWhichTheHandlerRefusedShowsWhy() {
+        AtomicInteger rejected = new AtomicInteger();
+
+        onFx(() -> MuSigPendingTTradesUtils.reject(() -> CompletableFuture.completedFuture(false),
+                rejected::incrementAndGet));
+        WaitForAsyncUtils.waitForFxEvents();
+        onFx(() -> ViewSnapshots.writePopupIfRequested(popupButton(Res.get("action.close")).getScene(),
+                "mu-sig-reject-refused-popup"));
+
+        assertThat(popupTexts()).contains(Res.get("muSig.mediation.result.reject.refused"));
+        assertThat(rejected).hasValue(0);
+    }
+
+    // SR-60: a stored rejection whose arbitration request failed is final, so the text says that it is rejected and
+    // that the request failed, not that the rejection failed; a rejection which did not start says that it failed
+    @Test
+    void aStoredRejectionWhoseArbitrationRequestFailedSaysSo() {
+        AtomicInteger rejected = new AtomicInteger();
+
+        onFx(() -> MuSigPendingTTradesUtils.reject(() -> CompletableFuture.failedFuture(
+                new MuSigArbitrationRequestFailedException("request failed", new IllegalStateException())),
+                rejected::incrementAndGet));
+        WaitForAsyncUtils.waitForFxEvents();
+        onFx(() -> ViewSnapshots.writePopupIfRequested(popupButton(Res.get("action.close")).getScene(),
+                "mu-sig-reject-arbitration-request-failed-popup"));
+        assertThat(popupTexts()).contains(Res.get("muSig.mediation.result.reject.arbitrationRequestFailed"))
+                .doesNotContain(Res.get("muSig.mediation.result.reject.failed"));
+        assertThat(rejected).hasValue(0);
+        onFx(() -> popupButton(Res.get("action.close")).fire());
+
+        onFx(() -> MuSigPendingTTradesUtils.reject(() -> {
+            throw new RejectedExecutionException("shut down");
+        }, rejected::incrementAndGet));
+        assertThat(popupTexts()).contains(Res.get("muSig.mediation.result.reject.failed"));
+        assertThat(rejected).hasValue(0);
     }
 
     // A failed export shows one of these texts instead of the exception, which only the log file keeps

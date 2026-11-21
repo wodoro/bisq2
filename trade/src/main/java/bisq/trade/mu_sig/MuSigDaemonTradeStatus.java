@@ -58,7 +58,8 @@ public record MuSigDaemonTradeStatus(Status status,
     private static final String CONFLICTING_CUSTOM_PAYOUT = "ConflictingCustomPayout";
     private static final String CONFLICTING_SWAP = "ConflictingSwap";
     private static final String CLOSED_STATE_PREFIX = "TradeClosed";
-    // The states which follow a Warning Tx: no bisq2 step posts or answers one (ADR-0004, musigd state.rs)
+    // The states which follow a Warning Tx (ADR-0004, musigd state.rs). musigd posts, answers and claims by itself, and
+    // the trade follows these states (MuSigDaemonClosure, warning-path.md)
     public static final Set<String> WARNING_PATH_STATES = Set.of("BuyersWarning", "SellersWarning",
             "TradeClosed:BuyersRedirect", "TradeClosed:SellersRedirect", "TradeClosed:BuyersClaim",
             "TradeClosed:SellersClaim", "TradeClosed:Penalty");
@@ -236,7 +237,8 @@ public record MuSigDaemonTradeStatus(Status status,
 
     /**
      * Whether this trader's Warning Tx was posted but the Custom Payout Tx, signed before, confirmed instead; the daemon
-     * then closes the trade Custom (ADR-0006 D5, ADR-0004 D6). No bisq2 step posts a Warning Tx, so bisq2 only shows it.
+     * then closes the trade Custom (ADR-0006 D5, ADR-0004 D6), and a trade in its own Warning state follows to
+     * CUSTOM_PAYOUT_CLOSED_TRADE (MuSigDaemonClosure).
      */
     public boolean isConflictingCustomPayout() {
         return errorState.filter(CONFLICTING_CUSTOM_PAYOUT::equals).isPresent();
@@ -260,7 +262,8 @@ public record MuSigDaemonTradeStatus(Status status,
 
     /**
      * Whether the daemon's trade is in a Warning state or in a closure after a Warning Tx (Redirect, Claim, Penalty).
-     * bisq2 has no state for these, so the user must be told.
+     * The trade follows these states from OWN_WARNING_TX_POSTED and PEERS_WARNING_TX_SEEN on (MuSigDaemonClosure); the
+     * alert tells the user while it cannot (warning-path.md rule 9).
      */
     public boolean isOnTheWarningPath() {
         return WARNING_PATH_STATES.contains(state);

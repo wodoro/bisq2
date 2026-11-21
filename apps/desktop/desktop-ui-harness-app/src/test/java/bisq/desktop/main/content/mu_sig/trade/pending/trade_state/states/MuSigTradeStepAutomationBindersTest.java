@@ -55,6 +55,65 @@ class MuSigTradeStepAutomationBindersTest extends DesktopAutomationBinderTestSup
         assertId(view.swapDue(), "swap-due");
     }
 
+    @Test
+    void bindsTheDepositDeadlineOfTheSetup() {
+        MuSigState1aSetupDepositTx.View view = new MuSigState1aSetupDepositTx(
+                mock(ServiceProvider.class, RETURNS_DEEP_STUBS), trade(), mock(MuSigOpenTradeChannel.class))
+                .getView();
+
+        assertNoId(view.depositDeadline());
+
+        new MuSigSetupDepositAutomationBinder().bind(view);
+
+        assertScope(view.getRoot(), "mu-sig-setup-deposit");
+        assertId(view.depositDeadline(), "deposit-deadline");
+    }
+
+    @Test
+    void bindsThePaymentSentButtonOfTheBuyer() {
+        MuSigState2BuyerSendPayment.View view = (MuSigState2BuyerSendPayment.View) new MuSigState2BuyerSendPayment(
+                mock(ServiceProvider.class, RETURNS_DEEP_STUBS), trade(), mock(MuSigOpenTradeChannel.class))
+                .getController().getView();
+
+        assertNoId(view.confirmFiatSentButton());
+
+        new MuSigBuyerSendPaymentAutomationBinder().bind(view);
+
+        assertScope(view.getRoot(), "mu-sig-buyer-send-payment");
+        assertId(view.confirmFiatSentButton(), "confirm-payment-sent");
+    }
+
+    @Test
+    void bindsTheWarningPathTiming() {
+        MuSigStateWarningPath.View view = new MuSigStateWarningPath(
+                mock(ServiceProvider.class, RETURNS_DEEP_STUBS), trade(), mock(MuSigOpenTradeChannel.class))
+                .getView();
+
+        assertNoId(view.timing());
+
+        new MuSigWarningPathAutomationBinder().bind(view);
+
+        assertScope(view.getRoot(), "mu-sig-warning-path");
+        assertId(view.headline(), "headline");
+        assertId(view.timing(), "timing");
+    }
+
+    @Test
+    void bindsTheWarningPathOutcomeOfAClosedTrade() {
+        MuSigState4TradeClosed.View view = new MuSigState4TradeClosed(
+                mock(ServiceProvider.class, RETURNS_DEEP_STUBS), trade(), mock(MuSigOpenTradeChannel.class))
+                .getView();
+
+        assertNoId(view.warningPathOutcome());
+        assertNoId(view.closeTradeButton());
+
+        new MuSigTradeClosedAutomationBinder().bind(view);
+
+        assertScope(view.getRoot(), "mu-sig-trade-closed");
+        assertId(view.warningPathOutcome(), "warning-path-outcome");
+        assertId(view.closeTradeButton(), "close-trade");
+    }
+
     private static MuSigTrade trade() {
         return mock(MuSigTrade.class, RETURNS_DEEP_STUBS);
     }

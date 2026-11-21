@@ -19,6 +19,7 @@ package bisq.desktop_ui_harness_app;
 
 import bisq.persistence.Persistence;
 import bisq.trade.mu_sig.MuSigClosedTrade;
+import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import com.google.protobuf.Any;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -83,6 +84,28 @@ class MuSigClosedTradeFixtureTest {
                 .contains("BUYER_CLOSED_TRADE", "SELLER_CLOSED_TRADE", "FAILED");
         assertThat(proto.getTradeIdsList())
                 .containsExactlyElementsOf(closedTrades.stream().map(MuSigClosedTrade::getTradeId).toList());
+    }
+
+    // The history shows each outcome of the Warning path (warning-path.md rule 18)
+    @Test
+    void theWarningPathStoreHasEachClosureOfTheWarningPath() throws Exception {
+        assertThat(MuSigClosedTradeFixture.isWarningPath(Map.of(MuSigClosedTradeFixture.WARNING_PATH_PROPERTY,
+                "true")::get)).isTrue();
+        assertThat(MuSigClosedTradeFixture.isWarningPath(Map.<String, String>of()::get)).isFalse();
+
+        bisq.trade.protobuf.MuSigTradeStore proto = MuSigClosedTradeFixture.createStore(7, NOW, true);
+
+        List<MuSigTradeState> states = new ArrayList<>();
+        for (bisq.trade.protobuf.MuSigClosedTrade closedTradeProto : proto.getClosedTradesList()) {
+            states.add(MuSigClosedTrade.fromProto(closedTradeProto).getTradeState());
+        }
+        assertThat(states).containsExactly(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE,
+                MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE,
+                MuSigTradeState.OWN_CLAIM_CLOSED_TRADE,
+                MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE,
+                MuSigTradeState.FAILED,
+                MuSigTradeState.PENALTY_CLOSED_TRADE,
+                MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE);
     }
 
     // The persistence names the file after the simple name of the store class (PersistenceService), which is

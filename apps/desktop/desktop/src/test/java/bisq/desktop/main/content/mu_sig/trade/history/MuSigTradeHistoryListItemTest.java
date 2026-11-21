@@ -76,12 +76,41 @@ class MuSigTradeHistoryListItemTest {
     @Test
     void everyStateHasAnOutcome() {
         for (MuSigTradeState state : MuSigTradeState.values()) {
-            String expected = MuSigTrade.isCompleted(state) ? "muSig.trade.history.outcome.completed"
+            String expected = state.isWarningPathClosure() ? "muSig.trade.history.outcome." + state.name()
+                    : MuSigTrade.isCompleted(state) ? "muSig.trade.history.outcome.completed"
                     : state == MuSigTradeState.FAILED || state == MuSigTradeState.FAILED_AT_PEER
                     ? "muSig.trade.history.outcome.failed"
                     : "muSig.trade.history.outcome.closed";
             assertThat(MuSigTradeHistoryListItem.outcomeOf(state)).as("Outcome of %s", state)
                     .isEqualTo(Res.get(expected));
         }
+    }
+
+    // warning-path.md rule 18: a closure of the Warning path says how the funds left the trade, in a word or two which
+    // fit the outcome column
+    @Test
+    void aWarningPathClosureSaysHowTheFundsLeftTheTrade() {
+        assertThat(MuSigTradeHistoryListItem.outcomeOf(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE))
+                .isEqualTo("Redirected");
+        assertThat(MuSigTradeHistoryListItem.outcomeOf(MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE))
+                .isEqualTo("Redirected");
+        assertThat(MuSigTradeHistoryListItem.outcomeOf(MuSigTradeState.OWN_CLAIM_CLOSED_TRADE))
+                .isEqualTo("Own claim");
+        assertThat(MuSigTradeHistoryListItem.outcomeOf(MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE))
+                .isEqualTo("Peer claim");
+        assertThat(MuSigTradeHistoryListItem.outcomeOf(MuSigTradeState.PENALTY_CLOSED_TRADE))
+                .isEqualTo("Penalty");
+    }
+
+    // The history keeps no closed trade screen, so the tooltip says whose penalty or claim it was and what to do next
+    @Test
+    void theOutcomeDetailsOfAWarningPathClosureAreTheSentenceOfTheClosedScreen() {
+        assertThat(MuSigTradeHistoryListItem.outcomeDetailsOf(MuSigTradeState.PENALTY_CLOSED_TRADE))
+                .isEqualTo(Res.get("muSig.trade.state.phase4.warningPath.PENALTY_CLOSED_TRADE"))
+                .contains("your Bisq wallet took the funds");
+        assertThat(MuSigTradeHistoryListItem.outcomeDetailsOf(MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE))
+                .isEqualTo(Res.get("muSig.trade.state.phase4.warningPath.PEERS_CLAIM_CLOSED_TRADE"));
+        assertThat(MuSigTradeHistoryListItem.outcomeDetailsOf(MuSigTradeState.BUYER_CLOSED_TRADE))
+                .isEqualTo(MuSigTradeHistoryListItem.outcomeOf(MuSigTradeState.BUYER_CLOSED_TRADE));
     }
 }

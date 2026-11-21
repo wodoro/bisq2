@@ -17,6 +17,7 @@
 
 package bisq.desktop.main.content.mu_sig.trade.pending.trade_state;
 
+import bisq.desktop.main.content.mu_sig.MuSigDesktopTestTrades;
 import bisq.i18n.Res;
 import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.MediationResultReason;
@@ -27,9 +28,13 @@ import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus.SendState;
 import bisq.trade.mu_sig.MuSigStepDecision;
+import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeAlert;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import javax.annotation.Nullable;
 
 import java.util.HexFormat;
 import java.util.List;
@@ -38,9 +43,17 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 
 class MuSigTradeStateControllerTest {
     private static final String TX_ID = "ab".repeat(32);
+
+    // Every test reads texts, so none depends on another test having loaded the bundles first
+    @BeforeEach
+    void setUp() {
+        Res.setAndApplyLanguageTag("en");
+    }
 
     // ADR-0006: the trader sees its signed custom payout until it closes, and how a lost conflict ended the trade
     @Test
@@ -156,6 +169,10 @@ class MuSigTradeStateControllerTest {
         assertThat(Res.get("muSig.trade.pending.customPayout.acceptance.alert")).doesNotContain("by itself");
         assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.REFUSED,
                 Optional.empty())).contains(Res.get("muSig.trade.pending.customPayout.acceptance.refused"));
+        // The trade never replaces a stored mediation result (ADR-0006 D2), so the text points to the rejection with
+        // arbitration and not to a changed suggestion (WP-14 S2-5)
+        assertThat(Res.get("muSig.trade.pending.customPayout.acceptance.refused"))
+                .doesNotContain("adjust").contains("Reject it and request arbitration");
         assertThat(MuSigTradeStateController.customPayoutAcceptanceText(
                 MuSigCustomPayoutAcceptance.REFUSED_FEE_TOO_LOW, Optional.empty()))
                 .contains(Res.get("muSig.trade.pending.customPayout.acceptance.refusedFeeTooLow"));
@@ -346,5 +363,44 @@ class MuSigTradeStateControllerTest {
         return new MuSigMediationResult(HexFormat.of().parseHex("ab".repeat(20)), MediationResultReason.OTHER,
                 distributionType, noPayout ? Optional.empty() : Optional.of(90_000L),
                 noPayout ? Optional.empty() : Optional.of(60_000L), Optional.empty(), Optional.empty());
+    }
+
+    // warning-path.md rule 9: the alert of the Warning path tells that the trade has not followed the daemon's report
+    @Test
+    void onlyATradeWhichDidNotFollowIsBehindTheWarningPath() {
+        MuSigDaemonTradeStatus warning = new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.DEGRADED,
+                "BuyersWarning", Optional.empty(), 6, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
+        MuSigDaemonTradeStatus redirected = new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE,
+                "TradeClosed:SellersRedirect", Optional.empty(), 8, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
+
+        assertThat(MuSigTradeStateController.isBehindTheWarningPath(
+                inState(MuSigTradeState.DEPOSIT_TX_CONFIRMED, warning))).isTrue();
+        assertThat(MuSigTradeStateController.isBehindTheWarningPath(
+                inState(MuSigTradeState.SELLER_CLOSED_TRADE, redirected))).isTrue();
+        assertThat(MuSigTradeStateController.isBehindTheWarningPath(
+                inState(MuSigTradeState.OWN_WARNING_TX_POSTED, warning))).isFalse();
+        assertThat(MuSigTradeStateController.isBehindTheWarningPath(
+                inState(MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE, redirected))).isFalse();
+        assertThat(MuSigTradeStateController.isBehindTheWarningPath(
+                inState(MuSigTradeState.DEPOSIT_TX_CONFIRMED, null))).isFalse();
+
+        // A closure which the daemon's Redirect closure replaced follows it, as for the trade service
+        MuSigTrade replaced = inState(MuSigTradeState.SELLER_CLOSED_TRADE, redirected);
+        replaced.setWarningPathClosure(MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE);
+        assertThat(MuSigTradeStateController.isBehindTheWarningPath(replaced)).isFalse();
+        // The own Warning Tx lost to the peer's (ConflictingWarning): the trade has to follow to the peer's state
+        MuSigDaemonTradeStatus peersWarning = new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE,
+                "SellersWarning", Optional.empty(), 6, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
+        assertThat(MuSigTradeStateController.isBehindTheWarningPath(
+                inState(MuSigTradeState.OWN_WARNING_TX_POSTED, peersWarning))).isTrue();
+    }
+
+    private static MuSigTrade inState(MuSigTradeState state, @Nullable MuSigDaemonTradeStatus status) {
+        MuSigTrade trade = spy(MuSigDesktopTestTrades.takersTrade("offer-behind-" + state.ordinal()));
+        doReturn(state).when(trade).getTradeState();
+        if (status != null) {
+            trade.setDaemonTradeStatus(status);
+        }
+        return trade;
     }
 }

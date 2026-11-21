@@ -147,7 +147,8 @@ as a retry or after a restart follows the same rules, and then:
    pot. A preview which the daemon refuses for good for the payout's values (outcome `NOT_APPLIED_PERMANENT` with
    `INVALID_REQUEST`, `PAYOUT_NOT_BUILDABLE` or `FEE_TOO_LOW`), or one that fails the checks, refuses the step: past the commit point the trade drops it, keeps its state, and keeps nothing that would sign later
    without the user (`step-failures.md` rules 6 and 6b). The single signature is not used up by a payout which would
-   fail its checks, so the mediator can readjust the result and the traders accept again. A preview which may succeed
+   fail its checks. The trade never replaces a stored mediation result (ADR-0006 D2), so accepting the same result
+   again gives the same refusal, and the trader's way on is the rejection with arbitration. A preview which may succeed
    later (the daemon or its chain backend is not ready, or the call failed in transport) keeps the step, which runs
    again with the same request. A permanent refusal for a reason of the trade itself (`ILLEGAL_STATE`,
    `TRADE_DEGRADED`, `TRADE_NOT_FOUND` and the like) keeps the step with the alert (`step-failures.md` rule 6b);
@@ -176,13 +177,30 @@ timer are removed.
 Once musigd holds the trader's custom payout signature it closes the trade only with that payout or on the Warning
 path: its state `CustomPayoutSigned` refuses the Swap Tx (`SignSwapTx` is `ILLEGAL_STATE`) and the cooperative
 close. So while musigd may hold the signature of the current result which the trade has not recorded
-(`MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult`: the daemon status reports a custom payout with
-the result's payouts, or the signing step is kept with an outcome in doubt, `RECONCILE`), the trade service refuses a
-rejection (`MuSigCustomPayoutSignaturePendingException`, the screen says why) and runs the replay, which records the
-signature; the reconciliation of a step in doubt records it or signs. The rejection handler checks the same under the
-monitor. A daemon signature with other payouts (the trade never replaces its stored mediation result, so it comes
-from other trade data, for example a restored data directory) does not hold the
-rejection back: its replay is refused (`CONFLICTING_REPLAY`), and rejecting with arbitration is the way on. For the
+(`MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult`: the daemon status reports the custom payout
+which the replay would sign, or the signing step is kept with an outcome in doubt, `RECONCILE`), the trade service
+refuses a rejection (`MuSigCustomPayoutSignaturePendingException`, the screen says why) and runs the replay, which
+records the signature; the reconciliation of a step in doubt records it or signs. The rejection handler checks the
+same under the monitor, as the status or a kept step can change between the two checks. The trade service returns
+whether the rejection is stored (`rejectMediationResult` completes with `false` when the handler refused it), so the
+screen shows the handler's refusal (`muSig.mediation.result.reject.refused`), and the arbitration request and the
+notice that no arbitrator is available follow only a stored rejection. A stored rejection is final: when its
+arbitration request fails after it, the future completes with `MuSigArbitrationRequestFailedException` and the screen
+says that the suggestion is rejected and that the request failed (`muSig.mediation.result.reject.arbitrationRequestFailed`),
+not that the rejection failed (SR-60). The payout which the replay would sign has the result's payouts and the agreed prepared fee
+rate of the trade (`TradeStatus.customPayout.feeRate`, the rate of the replay's request), with a fee within the bound
+of that rate. musigd refuses a replay whose request differs from the signed one (`CONFLICTING_REPLAY`), so these do
+not hold the rejection back, and rejecting (with arbitration where an arbitrator exists) is the trader's way on in
+bisq2. It does not finish the trade: musigd in `CustomPayoutSigned` closes only with the signed payout or on the
+Warning path, and bisq2 does not post a Warning Tx yet (`warning-path.md`), so such a trade waits for that step or for
+support. The cases are:
+
+* a daemon signature with other payouts or at another rate (the trade never replaces its stored mediation result, so
+  it comes from other trade data, for example a restored data directory);
+* any daemon signature of a trade whose stored fee rates are damaged, as every replay fails before its call;
+* a replay which musigd refused as `CONFLICTING_REPLAY`, which is kept with the alert (`step-failures.md` rule 4) and
+  can never record the signature. A kept replay with the alert for another reason still holds the rejection back, as
+  it runs again at the next start. For the
 same reason a seller's payment receipt confirmation is refused while the daemon status reports any custom payout or
 the signing step is in doubt (`mayHoldSignature`). Residual: a signing response discarded after a state change during
 the call, with a daemon status which does not show the signature yet, is not seen until the next status read.
@@ -287,8 +305,9 @@ and the fee of the largest custom payout at the requested fee rate: ceil(rate x 
 weight of a payout to two P2TR outputs (`SIGNED_CUSTOM_PAYOUT_TX_WEIGHT` of musigd). The P2TR script is the longest of
 the five output scripts which a deposit allows, so a correct daemon never exceeds the bound, and a fee above it is a
 daemon defect: a preview above it refuses the step before anything is signed, and a signing response above it is not
-stored or sent. The daemon status of a custom payout is matched to the mediation result with the 5% bound only, as the
-rate at which the daemon signed is not part of the status.
+stored or sent. The daemon status of a custom payout is matched to the mediation result with the rate at which the
+daemon signed (`CustomPayoutStatus.feeRate`): it must be the agreed prepared rate, and the fee is checked against the
+bound of that rate (see Rejection).
 `MuSigCustomPayoutValidation` owns these rules; `custom-payout-interface.md` lists them. The setup escrow check is
 an identity of `MuSigDepositParams` today and only guards a later change of that mapping, so the checks after the
 response are the effective protection of the amounts. Java compares the mediator amounts without forming their sum, so
@@ -395,7 +414,8 @@ applied or the trader rejected the result. A second acceptance while one runs or
 signature cannot be taken back and names both payouts and the agreed fee rate in sat/vB
 (`MuSigTradeStateController.acceptConfirmationText`). While the acceptance is signed or its step is kept (also one kept
 before a restart, read from the daemon problem's step), the mediation banner adds that the wallet is signing and Accept
-is disabled; Reject stays. A refusal adds why nothing was signed and what the trader can do. The agreed fee rate cannot be changed (ADR-0006 D3), so a fee
+is disabled; Reject stays. A refusal adds why nothing was signed and what the trader can do: the result cannot be
+changed (ADR-0006 D2), so the text of `REFUSED` points to the rejection with arbitration and not to a new result. The agreed fee rate cannot be changed (ADR-0006 D3), so a fee
 refusal ends the cooperative path; arbitration and the timelocked exits remain.
 
 ## Failure and recovery behavior
@@ -404,7 +424,8 @@ The steps follow the failure policy of `docs/specifications/trade/mu-sig/step-fa
 trade is past the commit point, so no daemon error moves it to `FAILED`:
 
 * a preview which the daemon refuses for good for the payout's values, or a failed check before the signature, drops the acceptance (see
-  Acceptance); the user can accept again;
+  Acceptance); Accept stays available, but the same result gives the same refusal, so the screen points the user to
+  the rejection with arbitration;
 * a retryable error of `PreviewCustomPayoutTx`, `SignCustomPayoutTx` or `CustomCloseTrade` keeps the step and runs it again on the retry timer
   with the same request. `CHAIN_BACKEND_UNAVAILABLE` (no chain status or relay floor), `TX_NOT_YET_VALID` and
   `DEPOSIT_RECLAIMING` (the deposit inputs are being reclaimed, the DepositTx may still confirm) are retryable;

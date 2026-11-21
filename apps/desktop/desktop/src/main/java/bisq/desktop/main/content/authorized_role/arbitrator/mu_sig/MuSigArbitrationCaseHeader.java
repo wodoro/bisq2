@@ -65,6 +65,11 @@ public class MuSigArbitrationCaseHeader {
         return controller.view.getRoot();
     }
 
+    // For the selectors of the UI harness
+    View view() {
+        return controller.view;
+    }
+
     public void setArbitrationCaseListItem(MuSigArbitrationCaseListItem item) {
         controller.setArbitrationCaseListItem(item);
     }
@@ -208,7 +213,7 @@ public class MuSigArbitrationCaseHeader {
     }
 
     @Slf4j
-    private static class View extends bisq.desktop.common.view.View<HBox, Model, Controller> {
+    static class View extends bisq.desktop.common.view.View<HBox, Model, Controller> {
         private final static double HEIGHT = 61;
 
         private final Triple<Text, Text, VBox> tradeId;
@@ -366,6 +371,14 @@ public class MuSigArbitrationCaseHeader {
             vBox.setMinHeight(HEIGHT);
             vBox.setMaxHeight(HEIGHT);
             return new Triple<>(descriptionLabel, valueLabel, vBox);
+        }
+
+        Button closeButton() {
+            return closeButton;
+        }
+
+        Button detailsButton() {
+            return detailsButton;
         }
     }
 }

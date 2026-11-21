@@ -40,7 +40,7 @@ public class MuSigTradeHistoryListItem implements DateTableItem {
     @EqualsAndHashCode.Include
     private final String tradeId;
     private final String shortTradeId, dateString, timeString, directionalTitle, peersUserName, myUserName,
-            btcAmountString, nonBtcAmountString, priceString, paymentMethodString, myRole, outcome;
+            btcAmountString, nonBtcAmountString, priceString, paymentMethodString, myRole, outcome, outcomeDetails;
     private final long date, btcAmount, nonBtcAmount, price;
     private final Market market;
     private final UserProfile myUserProfile, peersUserProfile;
@@ -68,17 +68,30 @@ public class MuSigTradeHistoryListItem implements DateTableItem {
         paymentMethodString = contract.getNonBtcSidePaymentMethodSpec().getShortDisplayString();
         myRole = MuSigTradeFormatter.getMakerTakerRole(closedTrade.isMaker());
         outcome = outcomeOf(closedTrade.getTradeState());
+        outcomeDetails = outcomeDetailsOf(closedTrade.getTradeState());
     }
 
     // Only a trade in a final state is closed, and each final state is completed or failed. "Closed" is the fallback for
     // a final state which a later build adds (rule 14 of docs/specifications/trade/mu-sig/closed-trades.md)
     static String outcomeOf(MuSigTradeState state) {
+        // The closures of the Warning path say how the funds left the trade (warning-path.md)
+        if (state.isWarningPathClosure()) {
+            return Res.get("muSig.trade.history.outcome." + state.name());
+        }
         if (MuSigTrade.isCompleted(state)) {
             return Res.get("muSig.trade.history.outcome.completed");
         }
         return state == MuSigTradeState.FAILED || state == MuSigTradeState.FAILED_AT_PEER
                 ? Res.get("muSig.trade.history.outcome.failed")
                 : Res.get("muSig.trade.history.outcome.closed");
+    }
+
+    // The history has no closed trade screen, so the tooltip of a Warning path closure gives that screen's sentence:
+    // where the funds went and what to do next
+    static String outcomeDetailsOf(MuSigTradeState state) {
+        return state.isWarningPathClosure()
+                ? Res.get("muSig.trade.state.phase4.warningPath." + state.name())
+                : outcomeOf(state);
     }
 
     boolean matches(String searchText) {

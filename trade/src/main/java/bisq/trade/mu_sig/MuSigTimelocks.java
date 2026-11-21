@@ -1,0 +1,64 @@
+/*
+ * This file is part of Bisq.
+ *
+ * Bisq is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at
+ * your option) any later version.
+ *
+ * Bisq is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package bisq.trade.mu_sig;
+
+import bisq.common.bitcoin.BitcoinNetwork;
+
+/**
+ * The relative timelocks of the Warning, Redirect and Claim Tx and the response timing of musigd, in blocks (ADR-0002
+ * D2 and D5). musigd does not report them (GetInfo carries the network only), so bisq2 pins the values of
+ * bisq-musig 8996871 (`protocol/src/timelocks.rs`, profile digest TIMELOCK_PROFILE_DIGEST) per network.
+ * MuSigTimelocksTest pins a copy of that digest together with MuSigProtocol.VERSION (INV-0002-06): it fails when this
+ * pin no longer gives the copy, not when musigd changes. New locks in musigd need a new pin, a new copy of the digest
+ * and a bump of MuSigProtocol.VERSION.
+ *
+ * @param warning        W, the lock of the Warning Tx on the DepositTx
+ * @param redirect       R, the lock of the Redirect Tx on the Warning Tx
+ * @param claim          C, the lock of the Claim Tx on the Warning Tx
+ * @param responseMargin The blocks before the first Claim tip at which musigd sends the Redirect Tx at the latest
+ */
+public record MuSigTimelocks(int warning, int redirect, int claim, int responseMargin) {
+    static final MuSigTimelocks MAINNET = new MuSigTimelocks(1440, 1, 1440, 144);
+    static final MuSigTimelocks REGTEST = new MuSigTimelocks(5, 1, 5, 2);
+
+    /**
+     * The locks of the network of musigd. Testnet and signet use the locks of mainnet, as in musigd.
+     */
+    public static MuSigTimelocks of(BitcoinNetwork network) {
+        return switch (network) {
+            case MAINNET, TESTNET -> MAINNET;
+            case REGTEST -> REGTEST;
+        };
+    }
+
+    /**
+     * The first tip at which a node accepts the poster's Claim Tx of a Warning Tx confirmed at the given height, so the
+     * Claim Tx can be in the next block (BIP68: height + C - 1).
+     */
+    public int firstClaimTip(int warningTxHeight) {
+        return warningTxHeight + claim - 1;
+    }
+
+    /**
+     * The last tip at which musigd first sends the Redirect Tx in answer to the peer's Warning Tx confirmed at the given
+     * height (h_W + C - 1 - response margin, ADR-0002 D5).
+     */
+    public int responseDeadline(int warningTxHeight) {
+        return firstClaimTip(warningTxHeight) - responseMargin;
+    }
+}

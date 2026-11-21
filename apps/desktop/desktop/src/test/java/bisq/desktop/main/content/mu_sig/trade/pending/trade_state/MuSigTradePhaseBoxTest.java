@@ -70,11 +70,19 @@ class MuSigTradePhaseBoxTest {
             Map.entry(MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE, Optional.of(2)),
             Map.entry(MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT, Optional.of(2)),
             Map.entry(MuSigTradeState.CUSTOM_PAYOUT_SIGNED, Optional.empty()),
+            // The Warning path keeps the phase which the trade showed (warning-path.md)
+            Map.entry(MuSigTradeState.OWN_WARNING_TX_POSTED, Optional.empty()),
+            Map.entry(MuSigTradeState.PEERS_WARNING_TX_SEEN, Optional.empty()),
             Map.entry(MuSigTradeState.BUYER_CLOSED_TRADE, Optional.of(3)),
             Map.entry(MuSigTradeState.SELLER_CLOSED_TRADE, Optional.of(3)),
             Map.entry(MuSigTradeState.BUYER_FORCE_CLOSED_TRADE, Optional.of(3)),
             Map.entry(MuSigTradeState.SELLER_FORCE_CLOSED_TRADE, Optional.of(3)),
             Map.entry(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE, Optional.of(3)),
+            Map.entry(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE, Optional.of(3)),
+            Map.entry(MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE, Optional.of(3)),
+            Map.entry(MuSigTradeState.OWN_CLAIM_CLOSED_TRADE, Optional.of(3)),
+            Map.entry(MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE, Optional.of(3)),
+            Map.entry(MuSigTradeState.PENALTY_CLOSED_TRADE, Optional.of(3)),
             Map.entry(MuSigTradeState.FAILED, Optional.empty()),
             Map.entry(MuSigTradeState.FAILED_AT_PEER, Optional.empty()));
 
@@ -90,6 +98,20 @@ class MuSigTradePhaseBoxTest {
 
     // The remaining time of a trade which ended means nothing, so its clock stops. The states are listed, so that a
     // change of isFinalState shows here.
+    // warning-path.md: the regular phases end with the Warning Tx, so the box shows none of them
+    @Test
+    void theWarningPathShowsNoPhase() {
+        for (MuSigTradeState state : MuSigTradeState.values()) {
+            boolean onTheWarningPath = state == MuSigTradeState.OWN_WARNING_TX_POSTED
+                    || state == MuSigTradeState.PEERS_WARNING_TX_SEEN;
+            assertThat(MuSigTradePhaseBox.showsPhases(state)).as(state.name()).isEqualTo(!onTheWarningPath);
+            // Its deadlines are blocks, which the Warning path step shows, so the trade period is hidden too
+            assertThat(MuSigTradePhaseBox.showsTradePeriod(state)).as(state.name()).isEqualTo(!onTheWarningPath);
+        }
+    }
+
+    // The trade period also stops on the Warning path (warning-path.md rule 17), where it would run out while the
+    // block deadlines of the step still hold
     @Test
     void theClockRunsUntilTheTradeEnded() {
         Set<MuSigTradeState> clockStopped = EnumSet.of(MuSigTradeState.BUYER_CLOSED_TRADE,
@@ -97,8 +119,15 @@ class MuSigTradePhaseBoxTest {
                 MuSigTradeState.BUYER_FORCE_CLOSED_TRADE,
                 MuSigTradeState.SELLER_FORCE_CLOSED_TRADE,
                 MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE,
+                MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE,
+                MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE,
+                MuSigTradeState.OWN_CLAIM_CLOSED_TRADE,
+                MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE,
+                MuSigTradeState.PENALTY_CLOSED_TRADE,
                 MuSigTradeState.FAILED,
-                MuSigTradeState.FAILED_AT_PEER);
+                MuSigTradeState.FAILED_AT_PEER,
+                MuSigTradeState.OWN_WARNING_TX_POSTED,
+                MuSigTradeState.PEERS_WARNING_TX_SEEN);
         for (MuSigTradeState state : MuSigTradeState.values()) {
             assertThat(MuSigTradePhaseBox.isTradePeriodRunning(state)).as("Clock in %s", state)
                     .isEqualTo(!clockStopped.contains(state));

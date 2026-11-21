@@ -22,6 +22,8 @@ dependencies {
     // HarnessDesktopExecutable reaches the services, and MuSigOfferFixture builds an offer and its maker
     implementation("bisq:account")
     implementation("bisq:application")
+    // MuSigAgentRoleFixture publishes the agent roles and hands the cases to the services of the roles
+    implementation("bisq:bonded-roles")
     // MuSigOpenTradeFixture opens the trade chat of the open trade
     implementation("bisq:chat")
     implementation("bisq:common")
@@ -35,6 +37,7 @@ dependencies {
     implementation("bisq:security")
     // MuSigOpenTradeFixture marks the trade rules as confirmed, as for a user with an open trade
     implementation("bisq:settings")
+    implementation("bisq:support")
     implementation("bisq:trade")
     implementation("bisq:user")
     implementation("network:network")

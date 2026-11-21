@@ -140,13 +140,15 @@ public final class MuSigCustomPayoutValidation {
 
     /**
      * Whether the two payouts, for example those of a custom payout which musigd reports, are the payouts of the
-     * mediation result: the checks of {@link #checkSigningResponse} on the amounts, with the fee budget of the pot as
-     * the only fee bound, as the rate at which musigd signed is not known here.
+     * mediation result at the fee rate: the checks of {@link #checkSigningResponse} on the amounts, with the fee bound
+     * of that rate. musigd reports the rate at which it signed (CustomPayoutStatus.feeRate); the caller compares it.
+     *
+     * @param feeRate the fee rate in sat/kwu at which musigd signed
      */
     public static boolean isPayoutOf(long buyerPayout, long sellerPayout, MuSigContract contract,
-                                     MuSigMediationResult mediationResult) {
+                                     MuSigMediationResult mediationResult, long feeRate) {
         try {
-            checkPayouts(buyerPayout, sellerPayout, contract, mediationResult, getFeeBudget(contract));
+            checkPayouts(buyerPayout, sellerPayout, contract, mediationResult, getMaxFee(contract, feeRate));
             return true;
         } catch (IllegalArgumentException | ArithmeticException | NoSuchElementException e) {
             return false;

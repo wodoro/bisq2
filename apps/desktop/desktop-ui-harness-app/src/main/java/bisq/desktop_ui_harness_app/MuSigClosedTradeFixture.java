@@ -42,6 +42,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.TimeUnit;
@@ -56,6 +57,13 @@ import java.util.function.Function;
 @Slf4j
 final class MuSigClosedTradeFixture {
     static final String COUNT_PROPERTY = "bisq.desktopUiHarness.fixture.muSigClosedTrades";
+    // With "true" the trades which did not fail closed on the Warning path, in the order of WARNING_PATH_CLOSURES
+    static final String WARNING_PATH_PROPERTY = "bisq.desktopUiHarness.fixture.muSigClosedTrades.warningPath";
+    static final List<MuSigTradeState> WARNING_PATH_CLOSURES = List.of(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE,
+            MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE,
+            MuSigTradeState.OWN_CLAIM_CLOSED_TRADE,
+            MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE,
+            MuSigTradeState.PENALTY_CLOSED_TRADE);
     static final int MAX_COUNT = 50;
     static final String STORE_CLASS_NAME = "MuSigTradeStore";
     private static final String DATA_DIR_ARG = "--data-dir=";
@@ -81,6 +89,10 @@ final class MuSigClosedTradeFixture {
             throw new IllegalStateException("Invalid system property: " + COUNT_PROPERTY + " (1 to " + MAX_COUNT + ")");
         }
         return OptionalInt.of(value);
+    }
+
+    static boolean isWarningPath(Function<String, String> propertyReader) {
+        return Boolean.parseBoolean(propertyReader.apply(WARNING_PATH_PROPERTY));
     }
 
     // HarnessDriver starts the harness with --data-dir=<dir>, which the application uses as its data directory
@@ -124,11 +136,16 @@ final class MuSigClosedTradeFixture {
         return true;
     }
 
-    // Trade i alternates between buyer and seller as taker; every fifth trade failed before the deposit
     static bisq.trade.protobuf.MuSigTradeStore createStore(int count, long now) {
+        return createStore(count, now, false);
+    }
+
+    // Trade i alternates between buyer and seller as taker; every fifth trade failed before the deposit
+    static bisq.trade.protobuf.MuSigTradeStore createStore(int count, long now, boolean isWarningPath) {
         bisq.trade.protobuf.MuSigTradeStore.Builder builder = bisq.trade.protobuf.MuSigTradeStore.newBuilder();
         NetworkId myNetworkId = MuSigOfferFixture.createMakerNetworkId();
         UserProfile myUserProfile = createUserProfile("HarnessUser", myNetworkId);
+        int closedTrades = 0;
         for (int i = 0; i < count; i++) {
             boolean isBuyer = i % 2 == 0;
             NetworkId peerNetworkId = MuSigOfferFixture.createMakerNetworkId();
@@ -137,9 +154,14 @@ final class MuSigClosedTradeFixture {
             long takeOfferDate = now - TimeUnit.DAYS.toMillis(i) - TimeUnit.HOURS.toMillis(1);
             MuSigContract contract = createContract(peerNetworkId, myNetworkId, isBuyer, usdAmount, takeOfferDate);
             boolean isFailed = i % 5 == 4;
-            MuSigTradeState state = isFailed
-                    ? MuSigTradeState.FAILED
-                    : isBuyer ? MuSigTradeState.BUYER_CLOSED_TRADE : MuSigTradeState.SELLER_CLOSED_TRADE;
+            MuSigTradeState state;
+            if (isFailed) {
+                state = MuSigTradeState.FAILED;
+            } else if (isWarningPath) {
+                state = WARNING_PATH_CLOSURES.get(closedTrades++ % WARNING_PATH_CLOSURES.size());
+            } else {
+                state = isBuyer ? MuSigTradeState.BUYER_CLOSED_TRADE : MuSigTradeState.SELLER_CLOSED_TRADE;
+            }
             String tradeId = TradeId.fromContract(contract);
             bisq.trade.protobuf.MuSigReducedTrade.Builder reducedTrade = bisq.trade.protobuf.MuSigReducedTrade.newBuilder()
                     .setId(tradeId)
@@ -164,6 +186,17 @@ final class MuSigClosedTradeFixture {
                                                 boolean isTakerBuyer,
                                                 long usdAmount,
                                                 long takeOfferDate) {
+        return createContract(makerNetworkId, takerNetworkId, isTakerBuyer, usdAmount, takeOfferDate,
+                Optional.empty(), Optional.empty());
+    }
+
+    static MuSigContract createContract(NetworkId makerNetworkId,
+                                        NetworkId takerNetworkId,
+                                        boolean isTakerBuyer,
+                                        long usdAmount,
+                                        long takeOfferDate,
+                                        Optional<UserProfile> mediator,
+                                        Optional<UserProfile> arbitrator) {
         Direction makerDirection = isTakerBuyer ? Direction.SELL : Direction.BUY;
         MuSigOffer offer = MuSigOfferFixture.createOffer(makerNetworkId,
                 new MuSigOfferFixture.Request(makerDirection, usdAmount, false, 0,
@@ -178,8 +211,8 @@ final class MuSigClosedTradeFixture {
                 PaymentMethodSpecUtil.createPaymentMethodSpec(
                         FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE), "USD"),
                 new byte[20],
-                Optional.empty(),
-                Optional.empty(),
+                mediator,
+                arbitrator,
                 new MarketPriceSpec(),
                 Math.multiplyExact(PRICE_USD, FIAT_PRECISION_FACTOR),
                 1,

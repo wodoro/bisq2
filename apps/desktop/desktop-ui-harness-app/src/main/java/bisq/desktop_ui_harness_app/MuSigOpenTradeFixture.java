@@ -22,6 +22,7 @@ import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.common.observable.ReadOnlyObservable;
+import bisq.common.timer.Scheduler;
 import bisq.common.util.StringUtils;
 import bisq.contract.ContractService;
 import bisq.contract.mu_sig.MuSigContract;
@@ -82,6 +83,10 @@ final class MuSigOpenTradeFixture {
     static final String PEER_ACCOUNT_DATA_PROPERTY = STAGE_PROPERTY + ".peerAccountData";
     static final String ALERT_PROPERTY = STAGE_PROPERTY + ".alert";
     static final String DAEMON_STATUS_PROPERTY = STAGE_PROPERTY + ".daemonStatus";
+    // Milliseconds after the trade chat opens until the daemon status is set, so that a scenario can open a question
+    // before the status changes (a status which changes while the question is shown)
+    static final String DAEMON_STATUS_DELAY_PROPERTY = DAEMON_STATUS_PROPERTY + ".delayMs";
+    static final long MAX_DAEMON_STATUS_DELAY_MS = 300_000;
     static final String CUSTOM_PAYOUT_ACCEPTANCE_PROPERTY = STAGE_PROPERTY + ".customPayoutAcceptance";
     // The reasons of a stored daemon problem which a stage can show as its alert
     static final List<MusigdReason> ALERT_REASONS = List.of(MusigdReason.FEE_ESTIMATE_STALE,
@@ -107,6 +112,8 @@ final class MuSigOpenTradeFixture {
         BUYER(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED, DepositTxConfirmedEvent.class),
         // The buyer reported the payment and the seller confirms its receipt
         SELLER(false, MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE, DepositTxConfirmedEvent.class),
+        // The buyer as taker published the deposit transaction and waits for the maker's account data (BU-92)
+        SETUP_PUBLISHED(true, MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX, PublishDepositTxEvent.class),
         // The deposit transaction is published and the buyer waits for its block
         DEPOSIT_WAIT(true, MuSigTradeState.TAKER_RECEIVED_ACCOUNT_PAYLOAD, PublishDepositTxEvent.class),
         // The seller confirmed the payment's receipt and waits for the buyer's key (message G)
@@ -132,7 +139,22 @@ final class MuSigOpenTradeFixture {
         CUSTOM_PAYOUT_CLOSED(true, MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE, MediationResultAcceptedEvent.class),
         // The mediator closed the case with a custom payout, and the stored agreed fee rates are damaged (the prepared
         // rate is missing), so Accept shows a warning instead of asking to sign at a rate the screen cannot show
-        MEDIATION_RESULT_RATES_DAMAGED(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED, MediationResultAcceptedEvent.class);
+        MEDIATION_RESULT_RATES_DAMAGED(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED, MediationResultAcceptedEvent.class),
+        // The buyer's Warning Tx is confirmed (warning-path.md); with the daemon status WARNING the screen shows the block
+        // of the Claim Tx. A kept step ends on the Warning path, so the kept step is the one of BUYER.
+        OWN_WARNING(true, MuSigTradeState.OWN_WARNING_TX_POSTED, DepositTxConfirmedEvent.class),
+        // The seller's Warning Tx is confirmed; with the daemon status PEERS_WARNING the screen shows the response
+        // deadline of the buyer's daemon
+        PEERS_WARNING(true, MuSigTradeState.PEERS_WARNING_TX_SEEN, DepositTxConfirmedEvent.class),
+        // The buyer's daemon answered the seller's Warning Tx with the Redirect Tx
+        REDIRECT_CLOSED(true, MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE, DepositTxConfirmedEvent.class),
+        // The seller claimed the funds after the buyer's daemon did not answer its Warning Tx in time
+        CLAIM_CLOSED(true, MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE, DepositTxConfirmedEvent.class),
+        // A Penalty Tx closed the trade
+        PENALTY_CLOSED(true, MuSigTradeState.PENALTY_CLOSED_TRADE, DepositTxConfirmedEvent.class),
+        // The seller's Swap Tx closed the trade, and the daemon reported later that the seller's Redirect Tx answered the
+        // buyer's Warning Tx instead (ADR-0004 D6): the stored trade keeps the replacing closure beside its state
+        REPLACED_CLOSURE(false, MuSigTradeState.SELLER_FORCE_CLOSED_TRADE, SellersCloseTradeTimeoutEvent.class);
 
         final boolean isBuyer;
         final MuSigTradeState state;
@@ -169,8 +191,16 @@ final class MuSigOpenTradeFixture {
         SWAP_DUE_REACHED,
         // The daemon no longer watches the trade, which raises DAEMON_STATUS outside of the Warning path
         DEGRADED,
-        // A Warning Tx was published, which raises DAEMON_STATUS
+        // The buyer's Warning Tx is confirmed in the tip block. It raises DAEMON_STATUS while the trade has not followed
+        // to its Warning state (warning-path.md rule 9).
         WARNING,
+        // musigd committed the buyer's own Warning state, and its Warning Tx is not confirmed yet
+        WARNING_UNCONFIRMED,
+        // The seller's Warning Tx is confirmed in the tip block
+        PEERS_WARNING,
+        // The seller's Warning Tx has 3 confirmations, so in dev mode (regtest locks) the tip is at the response
+        // deadline of the buyer's daemon, 2 blocks before the seller's Claim Tx is valid
+        PEERS_WARNING_DEADLINE,
         // The deposit deadline passed 6 blocks ago and the daemon takes the deposit inputs back, which raises
         // DEPOSIT_TIMED_OUT
         RECLAIMING,
@@ -315,7 +345,7 @@ final class MuSigOpenTradeFixture {
                 reason == MusigdReason.INSUFFICIENT_FUNDS
                         ? Optional.of(new MusigdReserveShortfall(RESERVE_SATS, MISSING_SATS))
                         : Optional.empty())));
-        if (stage == Stage.DEPOSIT_WAIT) {
+        if (stage == Stage.DEPOSIT_WAIT || stage == Stage.SETUP_PUBLISHED) {
             trade.setDepositTxId(DEPOSIT_TX_ID);
         }
         if (stage == Stage.DEPOSIT_TIMED_OUT) {
@@ -385,6 +415,9 @@ final class MuSigOpenTradeFixture {
                             : 2_500)
                     .clearAgreedPreparedTxFeeRate();
         }
+        if (stage == Stage.REPLACED_CLOSURE) {
+            muSigTrade.setWarningPathClosure(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE.name());
+        }
         bisq.trade.protobuf.Trade stored = proto.toBuilder()
                 .setState(stage.state.name())
                 .setMuSigTrade(muSigTrade)
@@ -429,6 +462,11 @@ final class MuSigOpenTradeFixture {
                     Optional.empty(), 4, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
             case WARNING -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "BuyersWarning",
                     Optional.empty(), 6, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
+            case WARNING_UNCONFIRMED -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE,
+                    "BuyersWarning", Optional.empty(), 6, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
+            case PEERS_WARNING, PEERS_WARNING_DEADLINE -> new MuSigDaemonTradeStatus(
+                    MuSigDaemonTradeStatus.Status.LIVE, "SellersWarning", Optional.empty(), 6, 0,
+                    MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
             case RECLAIMING -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "Deposit",
                     Optional.empty(), 2, TIP_HEIGHT - 6, MuSigDaemonTradeStatus.DepositTimeout.RECLAIMING, 0);
             case CUSTOM_PAYOUT_QUEUED -> withCustomPayout("BuyerReadyToRelease", Optional.empty(),
@@ -455,14 +493,44 @@ final class MuSigOpenTradeFixture {
                         sendState)));
     }
 
+    static long daemonStatusDelayMs(Function<String, String> propertyReader) {
+        String delay = propertyReader.apply(DAEMON_STATUS_DELAY_PROPERTY);
+        if (delay == null || delay.isBlank()) {
+            return 0;
+        }
+        long value;
+        try {
+            value = Long.parseLong(delay.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException("Invalid system property: " + DAEMON_STATUS_DELAY_PROPERTY, e);
+        }
+        if (value < 0 || value > MAX_DAEMON_STATUS_DELAY_MS) {
+            throw new IllegalStateException("Invalid system property: " + DAEMON_STATUS_DELAY_PROPERTY + " (0 to "
+                    + MAX_DAEMON_STATUS_DELAY_MS + ")");
+        }
+        return value;
+    }
+
     // What a resume and a chain snapshot would set: no musigd answers in the harness, so nothing overwrites it
     static void applyDaemonStatus(MuSigTrade trade, DaemonStatus daemonStatus) {
         MuSigDaemonTradeStatus status = toDaemonTradeStatus(daemonStatus);
-        trade.setDepositTxStatus(new MuSigDepositTxStatus(DEPOSIT_TX_ID,
-                trade.getTradeState().isAfterDepositConfirmation() ? 120 : 0, TIP_HEIGHT));
+        int confirmations = trade.getTradeState().isAfterDepositConfirmation() ? 120 : 0;
+        // The Warning Tx of the Warning path is confirmed in the tip block (TradeChainStatus.spends), unless the stage
+        // says otherwise
+        int warningTxConfirmations = switch (daemonStatus) {
+            case WARNING_UNCONFIRMED -> 0;
+            case PEERS_WARNING_DEADLINE -> 3;
+            default -> 1;
+        };
+        trade.setDepositTxStatus(status.isOnTheWarningPath()
+                ? new MuSigDepositTxStatus(DEPOSIT_TX_ID, confirmations, TIP_HEIGHT, List.of(), false,
+                warningTxConfirmations)
+                : new MuSigDepositTxStatus(DEPOSIT_TX_ID, confirmations, TIP_HEIGHT));
         trade.setDaemonTradeStatus(status);
-        // As the resume decides for a committed trade (MuSigStepFailurePolicy.decideOnResume)
-        if (status.isOnTheWarningPath() || status.status() == MuSigDaemonTradeStatus.Status.DEGRADED) {
+        // As the resume decides for a committed trade (MuSigTradeService.updateWarningPathAlert and
+        // MuSigStepFailurePolicy.decideOnResume): a trade which has not followed to its Warning state alerts
+        boolean notFollowing = status.isOnTheWarningPath() && !trade.getTradeState().isWarningState();
+        if (notFollowing || status.status() == MuSigDaemonTradeStatus.Status.DEGRADED) {
             trade.setDaemonStatusAlert(true);
         }
     }
@@ -476,14 +544,19 @@ final class MuSigOpenTradeFixture {
     // trade has confirmed the trade rules; without them the open trades screen selects no trade. The channel service
     // takes calls from any thread (the maker opens the channel from a network message handler), so the observer opens
     // it on the thread which selected the identity. One channel is enough, so the observer is removed after it.
-    static void openTradeChatOnceAProfileExists(ServiceProvider serviceProvider, OpenTrade openTrade) {
+    static void openTradeChatOnceAProfileExists(ServiceProvider serviceProvider,
+                                                OpenTrade openTrade,
+                                                long daemonStatusDelayMs) {
         ReadOnlyObservable<UserIdentity> selectedUserIdentity =
                 serviceProvider.getUserService().getUserIdentityService().getSelectedUserIdentityObservable();
         ObserveOnce.runOnceWhen(selectedUserIdentity, Objects::nonNull,
-                userIdentity -> openTradeChat(serviceProvider, openTrade, userIdentity));
+                userIdentity -> openTradeChat(serviceProvider, openTrade, userIdentity, daemonStatusDelayMs));
     }
 
-    private static void openTradeChat(ServiceProvider serviceProvider, OpenTrade openTrade, UserIdentity userIdentity) {
+    private static void openTradeChat(ServiceProvider serviceProvider,
+                                      OpenTrade openTrade,
+                                      UserIdentity userIdentity,
+                                      long daemonStatusDelayMs) {
         try {
             serviceProvider.getSettingsService().setMuSigTradeRulesConfirmed(true);
             serviceProvider.getChatService().getMuSigOpenTradeChannelService().traderFindOrCreatesChannel(
@@ -500,7 +573,20 @@ final class MuSigOpenTradeFixture {
                     .getMuSigTradeService()
                     .findOpenTrade(openTrade.tradeId())
                     .ifPresentOrElse(trade -> {
-                                openTrade.daemonStatus().ifPresent(daemonStatus -> applyDaemonStatus(trade, daemonStatus));
+                                openTrade.daemonStatus().ifPresent(daemonStatus -> {
+                                    if (daemonStatusDelayMs == 0) {
+                                        applyDaemonStatus(trade, daemonStatus);
+                                    } else {
+                                        // The chain status of the stage holds until then, so only the status changes
+                                        trade.setDepositTxStatus(new MuSigDepositTxStatus(DEPOSIT_TX_ID,
+                                                trade.getTradeState().isAfterDepositConfirmation() ? 120 : 0,
+                                                TIP_HEIGHT));
+                                        Scheduler.run(() -> applyDaemonStatus(trade, daemonStatus))
+                                                .host(MuSigOpenTradeFixture.class)
+                                                .runnableName("harnessDaemonStatus")
+                                                .after(daemonStatusDelayMs);
+                                    }
+                                });
                                 openTrade.customPayoutAcceptance().ifPresent(trade::setCustomPayoutAcceptance);
                             },
                             () -> log.error("Harness fixture: open MuSig trade {} not found", openTrade.tradeId()));

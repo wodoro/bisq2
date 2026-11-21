@@ -93,6 +93,19 @@ class MuSigOpenTradeFixtureTest {
     }
 
     @Test
+    void theDaemonStatusDelayIsReadInMillisecondsWithinItsBound() {
+        assertThat(MuSigOpenTradeFixture.daemonStatusDelayMs(Map.<String, String>of()::get)).isZero();
+        assertThat(MuSigOpenTradeFixture.daemonStatusDelayMs(Map.of(
+                MuSigOpenTradeFixture.DAEMON_STATUS_DELAY_PROPERTY, " 30000 ")::get)).isEqualTo(30_000);
+        for (String invalid : List.of("-1", "300001", "soon")) {
+            assertThatThrownBy(() -> MuSigOpenTradeFixture.daemonStatusDelayMs(Map.of(
+                    MuSigOpenTradeFixture.DAEMON_STATUS_DELAY_PROPERTY, invalid)::get))
+                    .as(invalid)
+                    .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test
     void thePropertiesNameTheDaemonStatusAndTheAlertsOfWp12e() {
         assertThat(MuSigOpenTradeFixture.fromProperties(Map.of(
                 MuSigOpenTradeFixture.STAGE_PROPERTY, "deposit_wait",
@@ -119,6 +132,13 @@ class MuSigOpenTradeFixtureTest {
         assertThat(depositWait.depositTxId().get()).isEqualTo(MuSigOpenTradeFixture.DEPOSIT_TX_ID);
         assertThat(MuSigTradeAlert.find(depositWait)).isEmpty();
 
+        MuSigTrade setupPublished = load(MuSigOpenTradeFixture.Stage.SETUP_PUBLISHED, Optional.empty());
+        MuSigOpenTradeFixture.applyDaemonStatus(setupPublished, MuSigOpenTradeFixture.DaemonStatus.DEPOSIT_DEADLINE);
+        assertThat(setupPublished.getTradeState()).isEqualTo(MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        assertThat(setupPublished.isCommitted()).isTrue();
+        assertThat(setupPublished.depositTxId().get()).isEqualTo(MuSigOpenTradeFixture.DEPOSIT_TX_ID);
+        assertThat(MuSigTradeAlert.find(setupPublished)).isEmpty();
+
         MuSigTrade sellerClosing = load(MuSigOpenTradeFixture.Stage.SELLER_CLOSING, Optional.empty());
         MuSigOpenTradeFixture.applyDaemonStatus(sellerClosing, MuSigOpenTradeFixture.DaemonStatus.SWAP_DUE);
         assertThat(sellerClosing.daemonTradeStatusObservable().get().swapDueTip())
@@ -143,6 +163,46 @@ class MuSigOpenTradeFixtureTest {
         MuSigOpenTradeFixture.applyDaemonStatus(reclaiming, MuSigOpenTradeFixture.DaemonStatus.RECLAIMING);
         assertThat(reclaiming.daemonTradeStatusObservable().get().isDepositReclaimStarted()).isTrue();
         assertThat(MuSigTradeAlert.find(reclaiming)).contains(MuSigTradeAlert.DEPOSIT_TIMED_OUT);
+    }
+
+    // warning-path.md: a trade which followed to its Warning state shows the block of the next step and no alert; the
+    // closures load as stored, and the replaced closure is the closure state of the stored trade
+    @Test
+    void theWarningPathStagesShowTheWarningTxAndTheClosures() throws Exception {
+        MuSigTrade own = load(MuSigOpenTradeFixture.Stage.OWN_WARNING, Optional.empty());
+        MuSigOpenTradeFixture.applyDaemonStatus(own, MuSigOpenTradeFixture.DaemonStatus.WARNING);
+        assertThat(own.getTradeState()).isEqualTo(MuSigTradeState.OWN_WARNING_TX_POSTED);
+        assertThat(own.depositTxStatusObservable().get().findWarningTxHeight())
+                .contains(MuSigOpenTradeFixture.TIP_HEIGHT);
+        assertThat(MuSigTradeAlert.find(own)).isEmpty();
+
+        MuSigTrade peers = load(MuSigOpenTradeFixture.Stage.PEERS_WARNING, Optional.empty());
+        MuSigOpenTradeFixture.applyDaemonStatus(peers, MuSigOpenTradeFixture.DaemonStatus.PEERS_WARNING);
+        assertThat(peers.getTradeState()).isEqualTo(MuSigTradeState.PEERS_WARNING_TX_SEEN);
+        assertThat(peers.daemonTradeStatusObservable().get().isOnTheWarningPath()).isTrue();
+        assertThat(MuSigTradeAlert.find(peers)).isEmpty();
+
+        MuSigTrade unconfirmed = load(MuSigOpenTradeFixture.Stage.OWN_WARNING, Optional.empty());
+        MuSigOpenTradeFixture.applyDaemonStatus(unconfirmed, MuSigOpenTradeFixture.DaemonStatus.WARNING_UNCONFIRMED);
+        assertThat(unconfirmed.daemonTradeStatusObservable().get().isOnTheWarningPath()).isTrue();
+        assertThat(unconfirmed.depositTxStatusObservable().get().findWarningTxHeight()).isEmpty();
+        assertThat(MuSigTradeAlert.find(unconfirmed)).isEmpty();
+
+        MuSigTrade deadline = load(MuSigOpenTradeFixture.Stage.PEERS_WARNING, Optional.empty());
+        MuSigOpenTradeFixture.applyDaemonStatus(deadline, MuSigOpenTradeFixture.DaemonStatus.PEERS_WARNING_DEADLINE);
+        assertThat(deadline.depositTxStatusObservable().get().findWarningTxHeight())
+                .contains(MuSigOpenTradeFixture.TIP_HEIGHT - 2);
+
+        assertThat(load(MuSigOpenTradeFixture.Stage.REDIRECT_CLOSED, Optional.empty()).getClosureState())
+                .isEqualTo(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE);
+        assertThat(load(MuSigOpenTradeFixture.Stage.CLAIM_CLOSED, Optional.empty()).getClosureState())
+                .isEqualTo(MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE);
+        assertThat(load(MuSigOpenTradeFixture.Stage.PENALTY_CLOSED, Optional.empty()).getClosureState())
+                .isEqualTo(MuSigTradeState.PENALTY_CLOSED_TRADE);
+
+        MuSigTrade replaced = load(MuSigOpenTradeFixture.Stage.REPLACED_CLOSURE, Optional.empty());
+        assertThat(replaced.getTradeState()).isEqualTo(MuSigTradeState.SELLER_FORCE_CLOSED_TRADE);
+        assertThat(replaced.getClosureState()).isEqualTo(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE);
     }
 
     @Test
@@ -370,9 +430,10 @@ class MuSigOpenTradeFixtureTest {
         // The kept step names an event of the trade protocol, as a daemon problem of a real step does
         Class<?> expectedStep = switch (stage) {
             case SETUP, SETUP_UNFUNDED, PEER_SETUP_UNFUNDED, PEER_DEPOSIT_TIMED_OUT -> MuSigTakeOfferEvent.class;
-            case DEPOSIT_WAIT, DEPOSIT_TIMED_OUT -> PublishDepositTxEvent.class;
-            case SELLER_CLOSING -> SellersCloseTradeTimeoutEvent.class;
-            case BUYER, SELLER -> DepositTxConfirmedEvent.class;
+            case DEPOSIT_WAIT, DEPOSIT_TIMED_OUT, SETUP_PUBLISHED -> PublishDepositTxEvent.class;
+            case SELLER_CLOSING, REPLACED_CLOSURE -> SellersCloseTradeTimeoutEvent.class;
+            case BUYER, SELLER, OWN_WARNING, PEERS_WARNING, REDIRECT_CLOSED, CLAIM_CLOSED, PENALTY_CLOSED ->
+                    DepositTxConfirmedEvent.class;
             case CUSTOM_PAYOUT_SIGNED, MEDIATION_RESULT, MEDIATION_RESULT_ALERT, CUSTOM_PAYOUT_MISMATCH,
                  CUSTOM_PAYOUT_CLOSED, MEDIATION_RESULT_RATES_DAMAGED -> MediationResultAcceptedEvent.class;
         };

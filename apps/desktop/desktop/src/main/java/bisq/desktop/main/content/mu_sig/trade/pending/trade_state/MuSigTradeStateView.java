@@ -298,4 +298,8 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
     Button acceptMediationResultButton() {
         return acceptMediationResultButton;
     }
+
+    Button rejectMediationResultButton() {
+        return rejectMediationResultButton;
+    }
 }

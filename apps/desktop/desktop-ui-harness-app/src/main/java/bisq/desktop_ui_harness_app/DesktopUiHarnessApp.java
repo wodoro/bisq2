@@ -67,9 +67,14 @@ public class DesktopUiHarnessApp {
         HarnessDesktopExecutable executable = new HarnessDesktopExecutable(args);
         MuSigOfferFixture.fromProperties(System::getProperty).ifPresent(request ->
                 injectWhenInitialized(executable.applicationService(), request));
+        if (MuSigAgentRoleFixture.isRequestedInDevMode(System::getProperty)) {
+            runOnceWhenInitialized(executable.applicationService().getState(), () ->
+                    MuSigAgentRoleFixture.runOnceAProfileExists(executable.applicationService().getServiceProvider()));
+        }
+        long daemonStatusDelayMs = MuSigOpenTradeFixture.daemonStatusDelayMs(System::getProperty);
         openTrade.ifPresent(trade -> runOnceWhenInitialized(executable.applicationService().getState(), () ->
                 MuSigOpenTradeFixture.openTradeChatOnceAProfileExists(
-                        executable.applicationService().getServiceProvider(), trade)));
+                        executable.applicationService().getServiceProvider(), trade, daemonStatusDelayMs)));
 
         Stage stage = new DesktopUiHarnessStageLocator(config.stageTimeoutMs(), config.fxTimeoutMs()).awaitStage();
         // Popups are no views; they are bound when their window shows
@@ -107,7 +112,9 @@ public class DesktopUiHarnessApp {
         }
         try {
             bisq.trade.protobuf.MuSigTradeStore.Builder store = bisq.trade.protobuf.MuSigTradeStore.newBuilder();
-            closedTradeCount.ifPresent(count -> store.mergeFrom(MuSigClosedTradeFixture.createStore(count, now)));
+            boolean isWarningPath = MuSigClosedTradeFixture.isWarningPath(propertyReader);
+            closedTradeCount.ifPresent(count -> store.mergeFrom(MuSigClosedTradeFixture.createStore(count, now,
+                    isWarningPath)));
             Optional<MuSigOpenTradeFixture.OpenTrade> openTrade = openTradeRequest
                     .map(request -> MuSigOpenTradeFixture.create(request, now));
             openTrade.ifPresent(trade -> MuSigOpenTradeFixture.addTo(store, trade));

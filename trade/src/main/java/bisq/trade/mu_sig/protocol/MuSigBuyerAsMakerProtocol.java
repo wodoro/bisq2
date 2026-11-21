@@ -176,5 +176,7 @@ public final class MuSigBuyerAsMakerProtocol extends MuSigProtocol {
                 .on(BuyersCloseTradeTimeoutEvent.class)
                 .run(BuyersCloseTradeTimeoutEventHandler.class)
                 .to(BUYER_FORCE_CLOSED_TRADE);
+
+        configWarningPath();
     }
 }

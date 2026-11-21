@@ -20,6 +20,8 @@ package bisq.desktop_ui_harness_app;
 import bisq.desktop.common.view.TabViewAutomationBinder;
 import bisq.desktop.common.view.View;
 import bisq.desktop.common.view.ViewLifecycleObserver;
+import bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.MuSigArbitrationCaseHeaderAutomationBinder;
+import bisq.desktop.main.content.authorized_role.mediator.mu_sig.MuSigMediationCaseHeaderAutomationBinder;
 import bisq.desktop.main.content.bisq_easy.onboarding.BisqEasyOnboardingAutomationBinder;
 import bisq.desktop.main.content.bisq_easy.trade_wizard.TradeWizardAutomationBinder;
 import bisq.desktop.main.content.bisq_easy.trade_wizard.direction_and_market.TradeWizardDirectionAndMarketAutomationBinder;
@@ -35,8 +37,12 @@ import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.MuSigTakeOfferAut
 import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.amount.container.fix.MuSigTakeOfferFixAmountAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.listing.MuSigOfferbookAutomationBinder;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.MuSigTradeStateAutomationBinder;
+import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigBuyerSendPaymentAutomationBinder;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigDepositWaitAutomationBinder;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigSellerCloseWaitAutomationBinder;
+import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigSetupDepositAutomationBinder;
+import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigTradeClosedAutomationBinder;
+import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigWarningPathAutomationBinder;
 import bisq.desktop.main.content.trade_apps.overview.TradeOverviewAutomationBinder;
 import bisq.desktop.main.content.user.accounts.crypto_accounts.CryptoAssetAccountsAutomationBinder;
 import bisq.desktop.main.content.user.accounts.crypto_accounts.create.CreateCryptoAssetAccountAutomationBinder;
@@ -111,6 +117,12 @@ final class DesktopAutomationViewObserver implements ViewLifecycleObserver {
                 new MuSigTradeStateAutomationBinder(),
                 new MuSigDepositWaitAutomationBinder(),
                 new MuSigSellerCloseWaitAutomationBinder(),
+                new MuSigWarningPathAutomationBinder(),
+                new MuSigSetupDepositAutomationBinder(),
+                new MuSigBuyerSendPaymentAutomationBinder(),
+                new MuSigTradeClosedAutomationBinder(),
+                new MuSigMediationCaseHeaderAutomationBinder(),
+                new MuSigArbitrationCaseHeaderAutomationBinder(),
                 // Generic binders last: only the first matching binder binds a view
                 new TabViewAutomationBinder()
         );

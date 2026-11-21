@@ -274,15 +274,19 @@ class MuSigStepFailurePolicyTest {
         assertThat(MuSigStepFailurePolicy.decideOnResume(PAST_COMMIT_POINT, reorged)).isEqualTo(ALERT);
     }
 
-    // musigd 13ed411: the Warning states and the closures after a Warning Tx, which no bisq2 step makes, raise the
-    // alert at the resume; the closures that a bisq2 step can make, and its kept step then replays, do not
+    // warning-path.md: the trade follows the Warning states and the closures after a Warning Tx into states of its own,
+    // so the resume rule raises no alert for them; the trade service raises it only while the trade cannot follow
+    // (step-failures.md rule 13). A degraded trade on the Warning path keeps the alert of the degraded trade
     @Test
-    void theResumeRaisesTheAlertForADaemonStateOnTheWarningPath() {
+    void theResumeRaisesNoAlertForADaemonStateOnTheWarningPath() {
         for (String state : MuSigDaemonTradeStatus.WARNING_PATH_STATES) {
             Optional<MuSigDaemonTradeStatus> status =
                     Optional.of(statusInState(MuSigDaemonTradeStatus.Status.LIVE, state));
-            assertThat(MuSigStepFailurePolicy.decideOnResume(PAST_COMMIT_POINT, status)).as(state).isEqualTo(ALERT);
-            assertThat(MuSigStepFailurePolicy.decideOnResume(MARKER_WRITTEN, status)).as(state).isEqualTo(ALERT);
+            assertThat(MuSigStepFailurePolicy.decideOnResume(PAST_COMMIT_POINT, status)).as(state).isEqualTo(RETRY);
+            assertThat(MuSigStepFailurePolicy.decideOnResume(MARKER_WRITTEN, status)).as(state).isEqualTo(RETRY);
+            assertThat(MuSigStepFailurePolicy.decideOnResume(PAST_COMMIT_POINT,
+                    Optional.of(statusInState(MuSigDaemonTradeStatus.Status.DEGRADED, state)))).as(state)
+                    .isEqualTo(ALERT);
         }
         for (String state : new String[]{"Deposit", "SellerReadyToRelease", "TradeClosed:Cooperative",
                 "TradeClosed:Forced", "TradeClosed:Custom"}) {

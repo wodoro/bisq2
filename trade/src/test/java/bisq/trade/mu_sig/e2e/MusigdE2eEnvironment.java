@@ -32,6 +32,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * The regtest node and the two running musigd of an e2e run, as started by the toolchain script
@@ -71,6 +72,70 @@ final class MusigdE2eEnvironment {
 
     Path logFile(String role) {
         return dir.resolve(role).resolve("musigd.log");
+    }
+
+    /**
+     * Pauses the musigd of a role (SIGSTOP), as a node which is offline: it answers no call and sees no block until
+     * {@link #resumeDaemon}. e2e-java-musigd.sh starts each daemon with --data-dir of its role, which finds it.
+     *
+     * @return the process id, for {@link #resumeDaemon}
+     */
+    long pauseDaemon(String role) {
+        long pid = daemonPid(role);
+        signal(pid, "STOP");
+        return pid;
+    }
+
+    void resumeDaemon(long pid) {
+        signal(pid, "CONT");
+    }
+
+    private long daemonPid(String role) {
+        String dataDir = dir.resolve(role).resolve("data").toString();
+        try (Stream<Path> processes = Files.list(Path.of("/proc"))) {
+            List<Long> pids = processes
+                    .filter(path -> path.getFileName().toString().chars().allMatch(Character::isDigit))
+                    .filter(path -> isDaemonOf(path.resolve("cmdline"), dataDir))
+                    .map(path -> Long.parseLong(path.getFileName().toString()))
+                    .toList();
+            if (pids.size() != 1) {
+                throw new IllegalStateException("Expected one musigd with --data-dir " + dataDir + " but found "
+                        + pids);
+            }
+            return pids.get(0);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static boolean isDaemonOf(Path cmdline, String dataDir) {
+        try {
+            List<String> args = List.of(new String(Files.readAllBytes(cmdline), StandardCharsets.UTF_8).split("\0"));
+            int index = args.indexOf("--data-dir");
+            return !args.isEmpty() && args.get(0).endsWith("musigd") && index >= 0 && index + 1 < args.size()
+                    && args.get(index + 1).equals(dataDir);
+        } catch (IOException e) {
+            // A process which ended in between
+            return false;
+        }
+    }
+
+    private static void signal(long pid, String signal) {
+        try {
+            // The kill builtin of sh, as the image need not have a kill binary
+            Process process = new ProcessBuilder("sh", "-c", "kill -" + signal + " " + pid)
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+            if (!process.waitFor(CLI_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS) || process.exitValue() != 0) {
+                throw new IllegalStateException("kill -" + signal + " " + pid + " failed");
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted during kill -" + signal, e);
+        }
     }
 
     void sendToAddress(String address, long sats) {

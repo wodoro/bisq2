@@ -93,6 +93,9 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
     private volatile Optional<DamagedFeeRates> damagedFeeRates = Optional.empty();
     // A failed step which the trade keeps (ADR-0009 R2); null if there is none
     private final Observable<MuSigDaemonProblem> daemonProblem = new Observable<>();
+    // The closure of the Warning path which replaced the closure of the closed trade in the daemon (ADR-0004 D6); null
+    // if none did. Written under the protocol monitor at the resume, read by the UI and the trade history
+    private final Observable<MuSigTradeState> warningPathClosure = new Observable<>();
     // The FSM writes the state under the protocol monitor; the maker's admission decision reads
     // it under the trade creation lock on another thread, so it needs its own safe publication.
     private volatile MuSigTradeState latestTradeState;
@@ -149,8 +152,9 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
     }
 
     /**
-     * Whether the trade ended with a payout to the traders: a cooperative or forced close, or a custom payout after
-     * mediation. A failed trade did not complete.
+     * Whether a payout tx of the trade spent the deposit: a cooperative or forced close, a custom payout after
+     * mediation, or a closure of the Warning path (a Redirect Tx, a Claim Tx or a Penalty Tx). A failed
+     * trade did not complete.
      */
     public static boolean isCompleted(MuSigTradeState state) {
         return switch (state) {
@@ -158,7 +162,12 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
                  SELLER_CLOSED_TRADE,
                  BUYER_FORCE_CLOSED_TRADE,
                  SELLER_FORCE_CLOSED_TRADE,
-                 CUSTOM_PAYOUT_CLOSED_TRADE -> true;
+                 CUSTOM_PAYOUT_CLOSED_TRADE,
+                 OWN_REDIRECT_CLOSED_TRADE,
+                 PEERS_REDIRECT_CLOSED_TRADE,
+                 OWN_CLAIM_CLOSED_TRADE,
+                 PEERS_CLAIM_CLOSED_TRADE,
+                 PENALTY_CLOSED_TRADE -> true;
             default -> false;
         };
     }
@@ -193,6 +202,7 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
             damaged.preparedTxFeeRate().ifPresent(builder::setAgreedPreparedTxFeeRate);
         });
         findDaemonProblem().ifPresent(problem -> builder.setDaemonProblem(problem.toProto(serializeForHash)));
+        findWarningPathClosure().ifPresent(closure -> builder.setWarningPathClosure(closure.name()));
         return builder;
     }
 
@@ -276,6 +286,19 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
 
             if (muSigTradeProto.hasDaemonProblem()) {
                 trade.daemonProblem.set(MuSigDaemonProblem.fromProto(muSigTradeProto.getDaemonProblem()));
+            }
+
+            // Only a closure of the Warning path can replace a closure, and only that of a closed trade; any other value
+            // is not used, and the next resume reads the daemon's closure again
+            if (muSigTradeProto.hasWarningPathClosure()) {
+                MuSigTradeState closure = ProtobufUtils.enumFromProto(MuSigTradeState.class,
+                        muSigTradeProto.getWarningPathClosure(), MuSigTradeState.UNSPECIFIED);
+                if (closure.isWarningPathClosure() && MuSigDaemonClosure.mayChangeClosure(state)) {
+                    trade.warningPathClosure.set(closure);
+                } else {
+                    log.warn("The stored Warning path closure of trade {} does not fit its state {}. It is not used",
+                            trade.getShortId(), state);
+                }
             }
 
             return trade;
@@ -454,6 +477,51 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
 
     public ReadOnlyObservable<MuSigDaemonTradeStatus> daemonTradeStatusObservable() {
         return daemonTradeStatus;
+    }
+
+    /**
+     * Records the closure of the Warning path which replaced the closure of this closed trade in the daemon (ADR-0004
+     * D6). Under the monitor of the protocol.
+     *
+     * @throws IllegalArgumentException if the closure is not one of the Warning path
+     * @throws IllegalStateException    if the trade is not in a closure which the daemon can replace
+     */
+    public void setWarningPathClosure(MuSigTradeState closure) {
+        checkArgument(closure.isWarningPathClosure(), "Not a closure of the Warning path: %s", closure);
+        checkState(MuSigDaemonClosure.mayChangeClosure(getTradeState()), "The closure %s of trade %s cannot change",
+                getTradeState(), getShortId());
+        warningPathClosure.set(closure);
+    }
+
+    public Optional<MuSigTradeState> findWarningPathClosure() {
+        return Optional.ofNullable(warningPathClosure.get());
+    }
+
+    public ReadOnlyObservable<MuSigTradeState> warningPathClosureObservable() {
+        return warningPathClosure;
+    }
+
+    /**
+     * How the trade ended: the closure of the Warning path which replaced the trade's own closure in the daemon, or
+     * else the trade state.
+     */
+    public MuSigTradeState getClosureState() {
+        return findWarningPathClosure().orElseGet(this::getTradeState);
+    }
+
+    /**
+     * Whether the trade is in a Warning state, or the daemon's last trade status shows a Warning Tx of either trader or
+     * a closure of the Warning path (MuSigDaemonTradeStatus.isOnTheWarningPath). The payment steps are refused then
+     * (step-failures.md rule 13b). A missing status counts as not on the Warning path: the status is not persisted, so
+     * before the first status read of a run a trade in a payment state is let through, and the step reaches musigd,
+     * whose state check refuses it once its own state is on the Warning path. musigd moves to the peer's Warning state
+     * only when the peer's Warning Tx confirms, so a Warning Tx in the mempool is seen by neither check.
+     */
+    public boolean isOnTheWarningPath() {
+        MuSigTradeState state = getTradeState();
+        return (state != null && state.isWarningState()) || Optional.ofNullable(daemonTradeStatus.get())
+                .filter(MuSigDaemonTradeStatus::isOnTheWarningPath)
+                .isPresent();
     }
 
     public void setCustomPayoutAcceptance(MuSigCustomPayoutAcceptance acceptance) {

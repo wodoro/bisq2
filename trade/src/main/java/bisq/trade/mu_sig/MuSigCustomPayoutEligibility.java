@@ -17,6 +17,7 @@
 
 package bisq.trade.mu_sig;
 
+import bisq.common.mu_sig.MusigdReason;
 import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.mu_sig.MuSigMediationPayoutResolver;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
@@ -125,13 +126,21 @@ public final class MuSigCustomPayoutEligibility {
 
     /**
      * Whether musigd may hold the trader's signature of the custom payout of the current mediation result which the
-     * trade has not recorded: its status reports a custom payout with the payouts of this result, which the replay
-     * records ({@link #hasUnrecordedSignature}), or the signing step is kept with an outcome in doubt (RECONCILE). musigd
-     * then closes the trade only with this payout or on the Warning path (its state CustomPayoutSigned refuses the Swap
-     * Tx), so a rejection, which would end the replay for good, waits until the signature is recorded or the doubt is
-     * resolved. A custom payout with other payouts does not count. The trade never replaces a stored mediation result,
-     * so such a signature comes from other trade data (for example a restored data directory), not from this result;
-     * its replay is refused (CONFLICTING_REPLAY), and the rejection with arbitration is the trader's way on.
+     * trade has not recorded: its status reports the custom payout which the replay of this result would sign, which
+     * the replay records ({@link #hasUnrecordedSignature}), or the signing step is kept with an outcome in doubt
+     * (RECONCILE). musigd then closes the trade only with this payout or on the Warning path (its state
+     * CustomPayoutSigned refuses the Swap Tx), so a rejection, which would end the replay for good, waits until the
+     * signature is recorded or the doubt is resolved.
+     * <p>
+     * Only a payout which the replay can record counts: the result's payouts at the agreed prepared fee rate, which is
+     * the rate of the replay's request. musigd refuses a replay with another request (CONFLICTING_REPLAY), so a payout
+     * with other payouts or at another rate (from other trade data, for example a restored data directory; the trade
+     * never replaces a stored mediation result) does not count, nor does any payout of a trade whose stored rates are
+     * damaged, as every replay of it fails before its call. A replay which musigd refused as a conflicting replay does
+     * not count either: it is kept with the alert and can never record the signature. For all of these the rejection
+     * is the trader's way on in bisq2, as accepting again gives the same refusal. It does not finish the trade: musigd
+     * in CustomPayoutSigned closes only with the signed payout or on the Warning path, and bisq2 does not post a
+     * Warning Tx yet (warning-path.md), so such a trade waits for that step or for support.
      */
     public static boolean mayHoldUnrecordedSignatureOfTheResult(MuSigTrade trade) {
         if (trade.getMyself().getCustomPayoutData().isPresent()) {
@@ -140,11 +149,30 @@ public final class MuSigCustomPayoutEligibility {
         if (isAcceptanceKeptInDoubt(trade)) {
             return true;
         }
+        if (isReplayRefusedAsConflicting(trade)) {
+            if (isReplayableDaemonPayout(trade)) {
+                // musigd refuses a replay only for a request which differs from the signed one, so the two reports
+                // contradict each other. The rejection is not held back (the replay cannot record the signature)
+                log.warn("musigd refused the replay of the custom payout signature of trade {} as a conflicting "
+                        + "replay, but its status reports a payout of this result at the agreed rate. The rejection "
+                        + "is not held back. This points to a defect of musigd.", trade.getId());
+            }
+            return false;
+        }
+        return isReplayableDaemonPayout(trade);
+    }
+
+    // The daemon's payout is the one the replay of this result would sign: the result's payouts at the agreed prepared
+    // rate, within the fee bound of that rate
+    private static boolean isReplayableDaemonPayout(MuSigTrade trade) {
         Optional<MuSigDaemonTradeStatus.CustomPayout> customPayout = findDaemonsCustomPayout(trade);
         Optional<MuSigMediationResult> mediationResult = trade.getTradeDispute().getMuSigMediationResult();
-        return customPayout.isPresent() && mediationResult.isPresent() && canSign(trade)
+        Optional<Long> replayFeeRate = findPreparedTxFeeRate(trade);
+        return customPayout.isPresent() && mediationResult.isPresent() && replayFeeRate.isPresent() && canSign(trade)
+                && customPayout.get().feeRate() == replayFeeRate.get()
                 && MuSigCustomPayoutValidation.isPayoutOf(customPayout.get().buyersPayoutAmountIncludingFee(),
-                customPayout.get().sellersPayoutAmountIncludingFee(), trade.getContract(), mediationResult.get());
+                customPayout.get().sellersPayoutAmountIncludingFee(), trade.getContract(), mediationResult.get(),
+                replayFeeRate.get());
     }
 
     /**
@@ -169,6 +197,24 @@ public final class MuSigCustomPayoutEligibility {
                 .filter(problem -> problem.getStep().equals(MediationResultAcceptedEvent.class.getSimpleName()))
                 .filter(problem -> problem.getDecision() == MuSigStepDecision.RECONCILE)
                 .isPresent();
+    }
+
+    private static boolean isReplayRefusedAsConflicting(MuSigTrade trade) {
+        return trade.findDaemonProblem()
+                .filter(problem -> problem.getStep().equals(MediationResultAcceptedEvent.class.getSimpleName()))
+                .filter(problem -> problem.getDecision() == MuSigStepDecision.ALERT)
+                .filter(problem -> problem.getReason() == MusigdReason.CONFLICTING_REPLAY)
+                .isPresent();
+    }
+
+    // The rate of every signing request of the trade (MediationResultAcceptedEventHandler); empty when the stored rates
+    // are damaged, which fails every signing step before its call
+    private static Optional<Long> findPreparedTxFeeRate(MuSigTrade trade) {
+        try {
+            return Optional.of(trade.getFeeRates().preparedTxFeeRate());
+        } catch (IllegalStateException e) {
+            return Optional.empty();
+        }
     }
 
     /**

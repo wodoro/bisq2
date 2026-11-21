@@ -128,7 +128,7 @@ specification defines how bisq2 learns the confirmation and what it shows.
       headline says that the deposit transaction may never be confirmed, the info names the spend of the deposit
       funds (usually the wallet's own reclaim after the deadline) and says that no payment should be sent, and the
       line names only the deadline block. So the waiting screen does not contradict the `DEPOSIT_TIMED_OUT` alert
-      above it. The block explorer lookup stays, as it can show that the DepositTx got into a block first. Without a deadline (0) it shows nothing. The failed trade shows a text of
+      above it. The block explorer lookup stays, as it can show that the DepositTx got into a block first. Without a deadline (0) it shows nothing. The setup screen of the taker (`MuSigState1aSetupDepositTx`) shows the same line in `TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX`, as the taker published the DepositTx and the deadline counts while it waits for the maker's account data; the earlier setup states show no deadline. The failed trade shows a text of
       its own (`muSig.trade.pending.failed.DEPOSIT_TIMED_OUT`, and `failedAtPeer` for the peer's report, which only attributes the claim: "Your peer reports that ...". The report is unverified and, past the commit point, reaches a trade which goes on, so the text claims neither a reclaim nor that no payment is due) instead of
       the English reason which the trade service writes for the log.
 

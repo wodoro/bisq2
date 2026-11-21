@@ -39,6 +39,7 @@ import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -186,9 +187,10 @@ class MuSigHistoryViewTest {
         });
     }
 
-    // The cells of the price, the trade ID and the profiles have texts of other lengths in real trades than in the test
-    // trades: a price of six digits before the point, a price in BTC with eight decimals (both from the formatter of
-    // the price column), the widest short trade IDs and a user name of eleven characters. The widths are measured with
+    // The cells of the price, the trade ID, the profiles and the outcome have texts of other lengths in real trades than
+    // in the test trades: a price of six digits before the point, a price in BTC with eight decimals (both from the
+    // formatter of the price column), the widest short trade IDs, a user name of eleven characters and the outcome of
+    // each final state. The widths are measured with
     // the font of the test platform and the English headers; translated headers are longer and are not covered.
     @Test
     void thePriceTradeIdAndProfileColumnsFitTheirLongestUsualTexts() throws Exception {
@@ -203,7 +205,12 @@ class MuSigHistoryViewTest {
                         .mapToObj(c -> String.valueOf((char) c).repeat(8))
                         .toList(),
                 Res.get("muSig.trade.history.table.peerProfile"), List.of("HarnessPeer"),
-                Res.get("muSig.trade.history.table.myProfile"), List.of("HarnessUser"));
+                Res.get("muSig.trade.history.table.myProfile"), List.of("HarnessUser"),
+                Res.get("muSig.trade.history.table.outcome"), Arrays.stream(MuSigTradeState.values())
+                        .filter(MuSigTradeState::isFinalState)
+                        .map(MuSigTradeHistoryListItem::outcomeOf)
+                        .distinct()
+                        .toList());
 
         JavaFxToolkitExtension.runOnFxThread(() -> {
             MuSigHistoryController controller = new MuSigHistoryController(closedTrades);

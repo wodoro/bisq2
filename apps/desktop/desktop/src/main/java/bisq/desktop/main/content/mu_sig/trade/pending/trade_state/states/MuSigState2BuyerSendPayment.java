@@ -23,8 +23,10 @@ import bisq.account.accounts.util.AccountUtils;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentRail;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
+import bisq.common.observable.Pin;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.Icons;
+import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.ClipboardUtil;
 import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.components.controls.MaterialTextArea;
@@ -37,6 +39,7 @@ import bisq.support.moderator.ModerationRequestService;
 import bisq.trade.mu_sig.MuSigDepositTxNotConfirmedException;
 import bisq.trade.mu_sig.MuSigPeerAccountDataMissingException;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.MuSigWarningPathException;
 import bisq.user.profile.UserProfile;
 import com.google.common.annotations.VisibleForTesting;
 import de.jensd.fx.fontawesome.AwesomeIcon;
@@ -76,6 +79,9 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
     @VisibleForTesting
     static class Controller extends MuSigBaseState.Controller<Model, View> {
         private final ModerationRequestService moderationRequestService;
+        // The seller's account data is missing or banned
+        private boolean peersAccountBlocked;
+        private Pin daemonTradeStatusPin;
 
         private Controller(ServiceProvider serviceProvider,
                            MuSigTrade trade,
@@ -106,12 +112,12 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
                 // The payloads arrive with the deposit messages, before this state. Without the seller's account data
                 // the buyer cannot pay, so the confirmation stays disabled.
                 log.error("The peer's account data of trade {} is missing", trade.getShortId());
-                model.getConfirmFiatSentButtonDisabled().set(true);
+                peersAccountBlocked = true;
                 model.getAccountDataBannedValidator().setIsInvalid(false);
                 model.getAccountDataMissingValidator().setIsInvalid(true);
                 model.setSellersAccountData(Res.get("data.na"));
             } else if (muSigService.isAccountDataBanned(peersAccountPayload)) {
-                model.getConfirmFiatSentButtonDisabled().set(true);
+                peersAccountBlocked = true;
                 model.getAccountDataBannedValidator().setIsInvalid(true);
                 model.getAccountDataMissingValidator().setIsInvalid(false);
 
@@ -124,7 +130,7 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
 
                 new Popup().warning(Res.get("muSig.trade.state.phase2a.accountDataBanned.popup.warning.buyer")).show();
             } else {
-                model.getConfirmFiatSentButtonDisabled().set(false);
+                peersAccountBlocked = false;
                 model.getAccountDataBannedValidator().setIsInvalid(false);
                 model.getAccountDataMissingValidator().setIsInvalid(false);
             }
@@ -132,6 +138,9 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             if (peersAccountPayload != null) {
                 model.setSellersAccountData(peersAccountPayload.getAccountDataDisplayString());
             }
+            // A Warning Tx of either trader can come while the step is shown (BU-91)
+            daemonTradeStatusPin = trade.daemonTradeStatusObservable().addObserver(status ->
+                    UIThread.run(this::updateConfirmFiatSentButtonDisabled));
 
             Optional<AccountPayload<?>> optionalMyAccountPayload = trade.getMyself().getAccountPayload();
             if (optionalMyAccountPayload.isPresent()) {
@@ -172,6 +181,16 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
         @Override
         public void onDeactivate() {
             super.onDeactivate();
+            Optional.ofNullable(daemonTradeStatusPin).ifPresent(Pin::unbind);
+            daemonTradeStatusPin = null;
+        }
+
+        // On the Warning path the trade ends on the chain without the cooperative close, so a payment sent now could not
+        // be settled by the trade; the domain refuses it as well (MuSigTradeService.paymentInitiated)
+        private void updateConfirmFiatSentButtonDisabled() {
+            boolean onTheWarningPath = model.getTrade().isOnTheWarningPath();
+            model.getConfirmFiatSentButtonDisabled().set(peersAccountBlocked || onTheWarningPath);
+            model.getWarningPathHintVisible().set(onTheWarningPath);
         }
 
         // The domain refuses the payment while the deposit is not confirmed (MuSigTradeService.paymentInitiated). The
@@ -181,8 +200,8 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             // The disabled button is not the only way into this handler (the Enter key of a default button, a harness
             // or a later shortcut), so the handler checks the same state
             if (model.getConfirmFiatSentButtonDisabled().get()) {
-                log.warn("The payment of trade {} cannot be confirmed: the seller's account data is missing or banned",
-                        model.getTrade().getShortId());
+                log.warn("The payment of trade {} cannot be confirmed: the seller's account data is missing or banned, "
+                        + "or the trade is on the Warning path", model.getTrade().getShortId());
                 return;
             }
             Optional<MuSigDepositTxNotConfirmedException.Reason> blocker = model.getTrade().findDepositPaymentBlocker();
@@ -208,6 +227,9 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             } catch (MuSigPeerAccountDataMissingException e) {
                 // The step checks it before the question; the domain refuses it as well
                 new Popup().warning(Res.get("muSig.trade.state.phase2a.sellersAccountMissing.buyer")).show();
+            } catch (MuSigWarningPathException e) {
+                // The daemon status changed while the question was shown
+                new Popup().warning(Res.get("muSig.trade.state.paymentStep.warningPath")).show();
             }
         }
 
@@ -225,6 +247,8 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
     @VisibleForTesting
     static class Model extends MuSigBaseState.Model {
         private final BooleanProperty confirmFiatSentButtonDisabled = new SimpleBooleanProperty();
+        // A disabled button takes no mouse event, so a tooltip would not show; the reason is shown below it
+        private final BooleanProperty warningPathHintVisible = new SimpleBooleanProperty();
         private final SettableErrorValidator accountDataBannedValidator = new SettableErrorValidator(Res.get("muSig.trade.state.phase2a.accountDataBannedError.buyer"));
         private final SettableErrorValidator accountDataMissingValidator = new SettableErrorValidator(Res.get("muSig.trade.state.phase2a.sellersAccountMissing.buyer"));
         @Setter
@@ -249,6 +273,7 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
         private final MaterialTextField quoteAmount, myAccountName;
         private final WrappingText headline;
         private final HBox paymentReasonHbox;
+        private final Label warningPathHint;
 
         private View(Model model, Controller controller) {
             super(model, controller);
@@ -273,6 +298,7 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
 
             confirmFiatSentButton = new Button();
             confirmFiatSentButton.setDefaultButton(true);
+            warningPathHint = MuSigFormUtils.getWarningPathHint();
 
             VBox.setMargin(confirmFiatSentButton, new Insets(10, 0, 5, 0));
             root.getChildren().addAll(
@@ -281,7 +307,8 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
                     myAccountName,
                     sellersAccountData,
                     paymentReasonHbox,
-                    confirmFiatSentButton);
+                    confirmFiatSentButton,
+                    warningPathHint);
         }
 
         @Override
@@ -308,6 +335,13 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             confirmFiatSentButton.setText(Res.get("muSig.trade.state.phase2a.confirmFiatSent"));
             confirmFiatSentButton.setOnAction(e -> controller.onConfirmFiatSent());
             confirmFiatSentButton.disableProperty().bind(model.getConfirmFiatSentButtonDisabled());
+            warningPathHint.visibleProperty().bind(model.getWarningPathHintVisible());
+            warningPathHint.managedProperty().bind(model.getWarningPathHintVisible());
+        }
+
+        @VisibleForTesting
+        Label warningPathHint() {
+            return warningPathHint;
         }
 
         @VisibleForTesting
@@ -325,6 +359,8 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             super.onViewDetached();
 
             confirmFiatSentButton.disableProperty().unbind();
+            warningPathHint.visibleProperty().unbind();
+            warningPathHint.managedProperty().unbind();
             confirmFiatSentButton.setOnAction(null);
             quoteAmount.getIconButton().setOnAction(null);
         }

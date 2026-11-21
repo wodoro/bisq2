@@ -21,9 +21,11 @@ import bisq.common.fsm.Event;
 import bisq.trade.mu_sig.events.buyer.BuyersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEvent;
 import bisq.trade.mu_sig.events.seller.SellersCloseTradeTimeoutEvent;
+import bisq.trade.mu_sig.events.warning_path.MuSigWarningPathEvent;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -55,6 +57,108 @@ class MuSigDaemonClosureTest {
         assertThat(closure(MuSigTradeState.CUSTOM_PAYOUT_SIGNED, false, "TradeClosed:Forced")).isEmpty();
     }
 
+    // warning-path.md: the daemon's names are of the buyer and the seller, the trade's are relative to the trader
+    @Test
+    void theWarningPathMapsToTheStatesRelativeToTheTrader() {
+        Map<String, MuSigTradeState> buyer = Map.of(
+                "BuyersWarning", MuSigTradeState.OWN_WARNING_TX_POSTED,
+                "SellersWarning", MuSigTradeState.PEERS_WARNING_TX_SEEN,
+                "TradeClosed:BuyersRedirect", MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE,
+                "TradeClosed:SellersRedirect", MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE,
+                "TradeClosed:BuyersClaim", MuSigTradeState.OWN_CLAIM_CLOSED_TRADE,
+                "TradeClosed:SellersClaim", MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE,
+                "TradeClosed:Penalty", MuSigTradeState.PENALTY_CLOSED_TRADE);
+        Map<String, MuSigTradeState> seller = Map.of(
+                "SellersWarning", MuSigTradeState.OWN_WARNING_TX_POSTED,
+                "BuyersWarning", MuSigTradeState.PEERS_WARNING_TX_SEEN,
+                "TradeClosed:SellersRedirect", MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE,
+                "TradeClosed:BuyersRedirect", MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE,
+                "TradeClosed:SellersClaim", MuSigTradeState.OWN_CLAIM_CLOSED_TRADE,
+                "TradeClosed:BuyersClaim", MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE,
+                "TradeClosed:Penalty", MuSigTradeState.PENALTY_CLOSED_TRADE);
+        assertThat(buyer.keySet()).isEqualTo(MuSigDaemonTradeStatus.WARNING_PATH_STATES);
+        assertThat(seller.keySet()).isEqualTo(MuSigDaemonTradeStatus.WARNING_PATH_STATES);
+        buyer.forEach((daemonState, state) -> assertThat(
+                MuSigDaemonClosure.findWarningPathState(true, status(daemonState))).as(daemonState).contains(state));
+        seller.forEach((daemonState, state) -> assertThat(
+                MuSigDaemonClosure.findWarningPathState(false, status(daemonState))).as(daemonState).contains(state));
+        for (String daemonState : new String[]{"Deposit", "BuyerReadyToRelease", "TradeClosed:Forced",
+                "TradeClosed:Custom", "TradeClosed:Cooperative", "CustomPayoutSigned"}) {
+            assertThat(MuSigDaemonClosure.findWarningPathState(true, status(daemonState))).as(daemonState).isEmpty();
+        }
+    }
+
+    // Every open state past the commit point follows the Warning path to every higher state, also one it learns late
+    @Test
+    void everyOpenStatePastTheCommitPointFollowsTheWarningPathUpwards() {
+        for (MuSigTradeState state : MuSigTradeState.values()) {
+            for (boolean isBuyer : new boolean[]{true, false}) {
+                for (String daemonState : MuSigDaemonTradeStatus.WARNING_PATH_STATES) {
+                    MuSigTradeState target = MuSigDaemonClosure.findWarningPathState(isBuyer, status(daemonState))
+                            .orElseThrow();
+                    boolean follows = state.isPastCommitPoint() && !state.isFinalState()
+                            && target.getOrdinal() > state.getOrdinal();
+                    Optional<Event> event = closure(state, isBuyer, daemonState);
+                    if (follows) {
+                        assertThat(event).as("%s buyer %s %s", state, isBuyer, daemonState)
+                                .containsInstanceOf(MuSigWarningPathEvent.class);
+                        assertThat(((MuSigWarningPathEvent) event.get()).getTargetState()).isEqualTo(target);
+                    } else {
+                        assertThat(event).as("%s buyer %s %s", state, isBuyer, daemonState).isEmpty();
+                    }
+                }
+            }
+        }
+    }
+
+    // ConflictingCustomPayout (ADR-0004 D6): the signed custom payout confirmed instead of the own Warning Tx
+    @Test
+    void theOwnWarningStateFollowsTheCustomClose() {
+        for (boolean isBuyer : new boolean[]{true, false}) {
+            assertThat(closure(MuSigTradeState.OWN_WARNING_TX_POSTED, isBuyer, "TradeClosed:Custom"))
+                    .containsInstanceOf(CustomPayoutClosedEvent.class);
+            assertThat(closure(MuSigTradeState.PEERS_WARNING_TX_SEEN, isBuyer, "TradeClosed:Custom")).isEmpty();
+            assertThat(closure(MuSigTradeState.OWN_WARNING_TX_POSTED, isBuyer, "TradeClosed:Forced")).isEmpty();
+        }
+    }
+
+    @Test
+    void theFollowingTradeIsInTheTargetStateOrHasTheChangedClosure() {
+        MuSigDaemonTradeStatus redirect = status("TradeClosed:SellersRedirect");
+        assertThat(MuSigDaemonClosure.isFollowing(MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE, Optional.empty(), true,
+                redirect)).isTrue();
+        assertThat(MuSigDaemonClosure.isFollowing(MuSigTradeState.BUYER_CLOSED_TRADE,
+                Optional.of(MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE), true, redirect)).isTrue();
+        assertThat(MuSigDaemonClosure.isFollowing(MuSigTradeState.BUYER_INITIATED_PAYMENT, Optional.empty(), true,
+                redirect)).isFalse();
+        assertThat(MuSigDaemonClosure.isFollowing(MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE, Optional.empty(), false,
+                redirect)).isFalse();
+        assertThat(MuSigDaemonClosure.isFollowing(MuSigTradeState.BUYER_CLOSED_TRADE, Optional.empty(), true,
+                status("TradeClosed:Forced"))).isFalse();
+    }
+
+    // ADR-0004 D6: a later closure of the Warning path replaces the cooperative, forced or custom closure
+    @Test
+    void onlyACooperativeForcedOrCustomClosureChangesAndOnlyToTheWarningPath() {
+        for (MuSigTradeState state : MuSigTradeState.values()) {
+            boolean changeable = state == MuSigTradeState.BUYER_CLOSED_TRADE
+                    || state == MuSigTradeState.SELLER_CLOSED_TRADE
+                    || state == MuSigTradeState.BUYER_FORCE_CLOSED_TRADE
+                    || state == MuSigTradeState.SELLER_FORCE_CLOSED_TRADE
+                    || state == MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE;
+            assertThat(MuSigDaemonClosure.mayChangeClosure(state)).as(state.name()).isEqualTo(changeable);
+            for (String daemonState : MuSigDaemonTradeStatus.WARNING_PATH_STATES) {
+                Optional<MuSigTradeState> changed = MuSigDaemonClosure.findChangedClosure(state, false,
+                        status(daemonState));
+                boolean closure = !daemonState.endsWith("Warning");
+                assertThat(changed.isPresent()).as("%s %s", state, daemonState).isEqualTo(changeable && closure);
+            }
+            assertThat(MuSigDaemonClosure.findChangedClosure(state, true, status("TradeClosed:Forced"))).isEmpty();
+        }
+        assertThat(MuSigDaemonClosure.findChangedClosure(MuSigTradeState.SELLER_CLOSED_TRADE, false,
+                status("TradeClosed:SellersRedirect"))).contains(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE);
+    }
+
     @Test
     void noOtherStateOrStatusIsClosed() {
         for (MuSigTradeState state : MuSigTradeState.values()) {
@@ -63,6 +167,7 @@ class MuSigDaemonClosureTest {
                 assertThat(closure(state, isBuyer, "TradeClosed:Cooperative")).as("%s buyer %s", state, isBuyer)
                         .isEmpty();
                 boolean waiting = state == MuSigTradeState.CUSTOM_PAYOUT_SIGNED
+                        || state == MuSigTradeState.OWN_WARNING_TX_POSTED
                         || MuSigDaemonClosure.isWaitingForClosure(state, isBuyer);
                 if (!waiting) {
                     assertThat(closure(state, isBuyer, "TradeClosed:Forced")).as("%s buyer %s", state, isBuyer)
@@ -75,8 +180,11 @@ class MuSigDaemonClosureTest {
     }
 
     private static Optional<Event> closure(MuSigTradeState state, boolean isBuyer, String daemonState) {
-        return MuSigDaemonClosure.findClosureEvent(state, isBuyer, new MuSigDaemonTradeStatus(
-                MuSigDaemonTradeStatus.Status.LIVE, daemonState, Optional.empty(), 1, 0,
-                MuSigDaemonTradeStatus.DepositTimeout.NONE, 0));
+        return MuSigDaemonClosure.findClosureEvent(state, isBuyer, status(daemonState));
+    }
+
+    private static MuSigDaemonTradeStatus status(String daemonState) {
+        return new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, daemonState, Optional.empty(), 1, 0,
+                MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
     }
 }

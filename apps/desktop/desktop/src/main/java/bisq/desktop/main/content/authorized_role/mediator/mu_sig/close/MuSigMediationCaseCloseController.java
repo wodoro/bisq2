@@ -110,10 +110,11 @@ public class MuSigMediationCaseCloseController extends NavigationController impl
     }
 
     private void doClose() {
-        muSigMediationResultSection.closeCase();
-        if (onCloseHandler != null) {
-            onCloseHandler.run();
-        }
-        OverlayController.hide();
+        DisputeCaseCloseConfirmation.close(muSigMediationResultSection::closeCase, () -> {
+            if (onCloseHandler != null) {
+                onCloseHandler.run();
+            }
+            OverlayController.hide();
+        });
     }
 }

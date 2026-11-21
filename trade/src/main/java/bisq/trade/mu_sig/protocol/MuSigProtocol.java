@@ -35,12 +35,27 @@ import bisq.trade.mu_sig.MuSigTradeTaskLanes;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEvent;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEventHandler;
 import bisq.trade.mu_sig.events.MuSigReportErrorMessageHandler;
+import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEvent;
+import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEventHandler;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
+import bisq.trade.mu_sig.events.warning_path.MuSigWarningPathEvent;
+import bisq.trade.mu_sig.events.warning_path.MuSigWarningPathEventHandler;
+import bisq.trade.mu_sig.events.warning_path.OwnClaimClosedEvent;
+import bisq.trade.mu_sig.events.warning_path.OwnRedirectClosedEvent;
+import bisq.trade.mu_sig.events.warning_path.OwnWarningTxPostedEvent;
+import bisq.trade.mu_sig.events.warning_path.PeersClaimClosedEvent;
+import bisq.trade.mu_sig.events.warning_path.PeersRedirectClosedEvent;
+import bisq.trade.mu_sig.events.warning_path.PeersWarningTxSeenEvent;
+import bisq.trade.mu_sig.events.warning_path.PenaltyClosedEvent;
 import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigStepGuard;
+import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
+import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
+import bisq.trade.mu_sig.messages.network.handler.buyer.PaymentReceivedMessage_F_OnTheWarningPathHandler;
+import bisq.trade.mu_sig.messages.network.handler.seller.CooperativeClosureMessage_G_OnTheWarningPathHandler;
 import bisq.trade.protocol.TradeProtocol;
 import com.google.common.annotations.VisibleForTesting;
 import lombok.extern.slf4j.Slf4j;
@@ -48,8 +63,10 @@ import lombok.extern.slf4j.Slf4j;
 import javax.annotation.Nullable;
 
 import java.lang.reflect.InvocationTargetException;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
@@ -115,6 +132,48 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                 .on(MuSigPeerErrorReportAfterMarkerEvent.class)
                 .run(MuSigPeerErrorReportAfterMarkerEventHandler.class)
                 .stay();
+    }
+
+    /**
+     * The Warning path (ADR-0004 D6, warning-path.md): musigd posts, answers and claims from the chain, and the trade
+     * follows it from every open state past the commit point (MuSigDaemonClosure). A trade can learn the daemon's state
+     * late, after a restart, so every target is reachable from every lower open state. The one move between the
+     * Warning states is from the own to the peer's (ConflictingWarning), and the signed custom payout which confirmed
+     * instead of the own Warning Tx (ConflictingCustomPayout) closes the trade Custom.
+     */
+    protected void configWarningPath() {
+        List<MuSigWarningPathEvent> events = List.of(new OwnWarningTxPostedEvent(), new PeersWarningTxSeenEvent(),
+                new OwnRedirectClosedEvent(), new PeersRedirectClosedEvent(), new OwnClaimClosedEvent(),
+                new PeersClaimClosedEvent(), new PenaltyClosedEvent());
+        for (MuSigWarningPathEvent event : events) {
+            MuSigTradeState target = event.getTargetState();
+            MuSigTradeState[] sources = Arrays.stream(MuSigTradeState.nonFinalStates(true))
+                    .filter(source -> source.getOrdinal() < target.getOrdinal())
+                    .toArray(MuSigTradeState[]::new);
+            fromStates(sources)
+                    .on(event.getClass())
+                    .run(MuSigWarningPathEventHandler.class)
+                    .to(target);
+        }
+
+        from(MuSigTradeState.OWN_WARNING_TX_POSTED)
+                .on(CustomPayoutClosedEvent.class)
+                .run(CustomPayoutClosedEventHandler.class)
+                .to(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE);
+
+        // The peer's key share of a late closing message lets musigd answer the peer's Warning Tx with the Penalty Tx
+        // (MuSigKeyShareOnTheWarningPath). Also in the own Warning state, as ConflictingWarning moves it to the peer's
+        if (getModel().isBuyer()) {
+            fromStates(MuSigTradeState.OWN_WARNING_TX_POSTED, MuSigTradeState.PEERS_WARNING_TX_SEEN)
+                    .on(PaymentReceivedMessage_F.class)
+                    .run(PaymentReceivedMessage_F_OnTheWarningPathHandler.class)
+                    .stay();
+        } else {
+            fromStates(MuSigTradeState.OWN_WARNING_TX_POSTED, MuSigTradeState.PEERS_WARNING_TX_SEEN)
+                    .on(CooperativeClosureMessage_G.class)
+                    .run(CooperativeClosureMessage_G_OnTheWarningPathHandler.class)
+                    .stay();
+        }
     }
 
     @Override

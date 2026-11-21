@@ -77,8 +77,8 @@ public class MuSigArbitrationResultSection {
         controller.setArbitrationCaseListItem(item);
     }
 
-    public void closeCase() {
-        controller.closeCase();
+    public boolean closeCase() {
+        return controller.closeCase();
     }
 
     public ReadOnlyBooleanProperty hasRequiredSelectionsProperty() {
@@ -325,13 +325,13 @@ public class MuSigArbitrationResultSection {
             return AmountFormatter.formatBaseAmount(Coin.asBtcFromValue(sats));
         }
 
-        void closeCase() {
+        boolean closeCase() {
             MuSigArbitrationCase muSigArbitrationCase = model.getMuSigArbitrationCaseListItem().getMuSigArbitrationCase();
 
             if (muSigArbitrationCase.getArbitrationCaseState() == ArbitrationCaseState.OPEN) {
                 if (!hasRequiredSelections()) {
                     log.warn("Cannot close MuSig arbitration case due to incomplete or invalid arbitration result data");
-                    return;
+                    return false;
                 }
 
                 ArbitrationResultReason selectedReason = model.getSelectedReason().get();
@@ -347,8 +347,14 @@ public class MuSigArbitrationResultSection {
                         buyerPayoutAmount,
                         sellerPayoutAmount,
                         summaryNotes.isEmpty() ? Optional.empty() : Optional.of(summaryNotes));
-                muSigArbitratorService.closeArbitrationCase(muSigArbitrationCase, muSigArbitrationResult);
+                try {
+                    muSigArbitratorService.closeArbitrationCase(muSigArbitrationCase, muSigArbitrationResult);
+                } catch (RuntimeException e) {
+                    log.error("Closing the MuSig arbitration case of trade {} failed",
+                            muSigArbitrationCase.getMuSigArbitrationRequest().getTradeId(), e);
+                }
             }
+            return muSigArbitrationCase.getArbitrationCaseState() == ArbitrationCaseState.CLOSED;
         }
     }
 

@@ -33,7 +33,12 @@ class MuSigTradeCompletedDateTest {
             MuSigTradeState.SELLER_CLOSED_TRADE,
             MuSigTradeState.BUYER_FORCE_CLOSED_TRADE,
             MuSigTradeState.SELLER_FORCE_CLOSED_TRADE,
-            MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE);
+            MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE,
+            MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE,
+            MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE,
+            MuSigTradeState.OWN_CLAIM_CLOSED_TRADE,
+            MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE,
+            MuSigTradeState.PENALTY_CLOSED_TRADE);
 
     @Test
     void onlyAPayoutCompletesATrade() {
@@ -45,13 +50,18 @@ class MuSigTradeCompletedDateTest {
 
     // The state each protocol leaves for a completed state (MuSigBuyerAsTakerProtocol, MuSigSellerAsMakerProtocol and
     // their counterparts): the cooperative and the forced close follow the payment step, the custom payout follows
-    // the signed custom payout
+    // the signed custom payout, the closures of the Warning path follow a Warning state (MuSigProtocol.configWarningPath)
     private static final Map<MuSigTradeState, MuSigTradeState> PREDECESSOR_OF_COMPLETED = Map.of(
             MuSigTradeState.BUYER_CLOSED_TRADE, MuSigTradeState.BUYER_INITIATED_PAYMENT,
             MuSigTradeState.BUYER_FORCE_CLOSED_TRADE, MuSigTradeState.BUYER_INITIATED_PAYMENT,
             MuSigTradeState.SELLER_CLOSED_TRADE, MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT,
             MuSigTradeState.SELLER_FORCE_CLOSED_TRADE, MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT,
-            MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE, MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+            MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE, MuSigTradeState.CUSTOM_PAYOUT_SIGNED,
+            MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE, MuSigTradeState.PEERS_WARNING_TX_SEEN,
+            MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE, MuSigTradeState.OWN_WARNING_TX_POSTED,
+            MuSigTradeState.OWN_CLAIM_CLOSED_TRADE, MuSigTradeState.OWN_WARNING_TX_POSTED,
+            MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE, MuSigTradeState.PEERS_WARNING_TX_SEEN,
+            MuSigTradeState.PENALTY_CLOSED_TRADE, MuSigTradeState.OWN_WARNING_TX_POSTED);
 
     @Test
     void theTransitionIntoACompletedStateSetsTheDate() {

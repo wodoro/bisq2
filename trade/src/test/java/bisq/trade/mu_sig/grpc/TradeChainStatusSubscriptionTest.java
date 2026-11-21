@@ -275,6 +275,29 @@ class TradeChainStatusSubscriptionTest {
                 .depositConflicted()).isFalse();
     }
 
+    // warning-path.md: the height of a confirmed Warning Tx of either trader, h_W = tip - confirmations + 1, from which
+    // the Redirect and Claim locks count. A count above the tip is no chain fact and is dropped
+    @Test
+    void theHeightOfAConfirmedWarningTxIsKept() {
+        for (String spendClass : new String[]{"Warning(Buyer)", "Warning(Seller)"}) {
+            MuSigDepositTxStatus status = TradeChainStatusSubscription.toDepositTxStatus(snapshot(10, 800_100)
+                    .toBuilder()
+                    .addSpends(TradeOutputSpend.newBuilder().setWatchedOutput("DepositOutput")
+                            .setSpendClass(spendClass).setNumConfirmations(3))
+                    .build()).orElseThrow();
+            assertThat(status.warningTxConfirmations()).as(spendClass).isEqualTo(3);
+            assertThat(status.findWarningTxHeight()).as(spendClass).contains(800_098);
+        }
+        assertThat(TradeChainStatusSubscription.toDepositTxStatus(snapshot(10, 800_100)).orElseThrow()
+                .findWarningTxHeight()).isEmpty();
+        assertThat(TradeChainStatusSubscription.toDepositTxStatus(snapshot(10, 800_100).toBuilder()
+                .addSpends(TradeOutputSpend.newBuilder().setSpendClass("Redirect(Seller)").setNumConfirmations(2))
+                .build()).orElseThrow().findWarningTxHeight()).isEmpty();
+        assertThat(TradeChainStatusSubscription.toDepositTxStatus(snapshot(10, 5).toBuilder()
+                .addSpends(TradeOutputSpend.newBuilder().setSpendClass("Warning(Buyer)").setNumConfirmations(-1))
+                .build()).orElseThrow().findWarningTxHeight()).isEmpty();
+    }
+
     // A known answer: the txid of the genesis coinbase is the reversed double SHA-256 of its raw transaction
     @Test
     void theTxIdOfAKnownTransactionComesOutInExplorerOrder() throws Exception {

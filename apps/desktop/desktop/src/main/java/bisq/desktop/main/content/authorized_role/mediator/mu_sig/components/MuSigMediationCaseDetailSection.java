@@ -111,26 +111,14 @@ public class MuSigMediationCaseDetailSection {
             MuSigOffer offer = contract.getOffer();
             String tradeId = muSigMediationRequest.getTradeId();
 
-            Optional<CollateralOption> collateralOption = OfferOptionUtil.findCollateralOption(offer.getOfferOptions());
-            if (collateralOption.isEmpty()) {
-                log.warn("CollateralOption not found in offer options. tradeId={}", tradeId);
-                model.setSecurityDepositInfo(Optional.empty());
-            } else if (collateralOption.get().getBuyerSecurityDeposit() != collateralOption.get().getSellerSecurityDeposit()) {
-                log.warn("Buyer and seller security deposits do not match. tradeId={}", tradeId);
-                String mismatch = Res.get("authorizedRole.disputeActor.disputeCaseDetails.securityDepositMismatch");
-                model.setSecurityDepositInfo(Optional.of(new Model.SecurityDepositInfo(
-                        0,
-                        mismatch,
-                        mismatch,
-                        false)));
-            } else {
-                double securityDeposit = collateralOption.get().getBuyerSecurityDeposit();
-                model.setSecurityDepositInfo(Optional.of(new Model.SecurityDepositInfo(
-                        securityDeposit,
-                        calculateSecurityDeposit(contract, securityDeposit),
-                        PercentageFormatter.formatToPercentWithSymbol(securityDeposit, 0),
-                        true)));
-            }
+            // MuSigOffer.verify admits exactly one CollateralOption with symmetric deposits, so the buyer's deposit is
+            // the deposit of both traders
+            model.setSecurityDepositInfo(OfferOptionUtil.findCollateralOption(offer.getOfferOptions())
+                    .map(CollateralOption::getBuyerSecurityDeposit)
+                    .map(securityDeposit -> new Model.SecurityDepositInfo(
+                            securityDeposit,
+                            calculateSecurityDeposit(contract, securityDeposit),
+                            PercentageFormatter.formatToPercentWithSymbol(securityDeposit, 0))));
 
             MuSigMediationCaseListItem.Trader maker = muSigMediationCaseListItem.getMaker();
             MuSigMediationCaseListItem.Trader taker = muSigMediationCaseListItem.getTaker();
@@ -244,8 +232,7 @@ public class MuSigMediationCaseDetailSection {
         private String sellerNetworkAddress;
         private Optional<SecurityDepositInfo> securityDepositInfo = Optional.empty();
 
-        private record SecurityDepositInfo(double percentValue, String amountText, String percentText,
-                                           boolean isMatching) {
+        private record SecurityDepositInfo(double percentValue, String amountText, String percentText) {
         }
     }
 

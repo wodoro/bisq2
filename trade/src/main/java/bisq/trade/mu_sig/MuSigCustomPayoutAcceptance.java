@@ -26,7 +26,8 @@ public enum MuSigCustomPayoutAcceptance {
     NONE,
     // The signing step runs or is kept for its retry
     SIGNING,
-    // The daemon refused the payout for good or it failed the trader's checks; the mediator has to readjust it
+    // The daemon refused the payout for good or it failed the trader's checks. The trade never replaces a stored
+    // mediation result (ADR-0006 D2), so the trader's way on is the rejection with arbitration
     REFUSED,
     // The daemon refused the agreed fee rate of the trade as below the relay floor of the payout
     REFUSED_FEE_TOO_LOW

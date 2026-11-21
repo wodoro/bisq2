@@ -761,6 +761,12 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                 .map(MuSigProtocol::getTrade)
                 .filter(trade -> !trade.getTradeState().isFinalState() && trade.isCommitted())
                 .forEach(this::startDepositObservation);
+        // A closed trade which the user has not moved to the history yet reads its closure again, which the daemon can
+        // replace from the chain (ADR-0004 D6). A read of a chain fact, so the trade restrictions do not hold it back
+        tradeProtocolById.values().stream()
+                .filter(protocol -> MuSigDaemonClosure.mayChangeClosure(protocol.getTrade().getTradeState()))
+                .forEach(protocol -> submitTradeTaskOrResubmit(protocol.getTrade().getId(),
+                        () -> readClosureOfClosedTrade(protocol)));
         try {
             verifyTradingNotOnHalt();
             verifyMinVersionForTrading();
@@ -916,9 +922,11 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
      * @throws MuSigPeerAccountDataMissingException without the seller's account data, as the buyer cannot know whom to pay
      * @throws MuSigDepositTxNotConfirmedException  while the chain watch of this run does not show the DepositTx
      *                                              confirmed, for example after a reorg or before the first snapshot
+     * @throws MuSigWarningPathException            while the daemon reports the trade on the Warning path
      */
     public void paymentInitiated(MuSigTrade trade) {
         checkPeersAccountData(trade);
+        checkNotOnTheWarningPath(trade);
         Optional<MuSigDepositTxNotConfirmedException.Reason> blocker = trade.findDepositPaymentBlocker();
         if (blocker.isPresent()) {
             throw new MuSigDepositTxNotConfirmedException(blocker.get(), "The chain watch does not show the DepositTx "
@@ -929,11 +937,13 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
 
     /**
      * @throws MuSigPeerAccountDataMissingException without the buyer's account data, as the seller cannot check who paid
+     * @throws MuSigWarningPathException            while the daemon reports the trade on the Warning path
      * @throws MuSigCustomPayoutSignaturePendingException while musigd may hold the seller's custom payout signature,
      *                                                    which makes it refuse the Swap Tx signature
      */
     public void paymentReceiptConfirmed(MuSigTrade trade) {
         checkPeersAccountData(trade);
+        checkNotOnTheWarningPath(trade);
         if (MuSigCustomPayoutEligibility.mayHoldSignature(trade)) {
             recordUnrecordedCustomPayoutSignature(trade);
             throw new MuSigCustomPayoutSignaturePendingException("musigd may hold the custom payout signature of "
@@ -950,6 +960,15 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         }
         submitTradeTask(trade.getId(), () -> findProtocol(trade.getId())
                 .ifPresent(protocol -> protocol.continueTrade(this::isTradeRestricted)));
+    }
+
+    // A payment sent or confirmed while a Warning Tx is posted could not be settled by the trade, which ends on the
+    // chain (step-failures.md rule 13b). The daemon status decides, not the state of the trade
+    private static void checkNotOnTheWarningPath(MuSigTrade trade) {
+        if (trade.isOnTheWarningPath()) {
+            throw new MuSigWarningPathException("musigd reports trade " + trade.getId() + " on the Warning path. "
+                    + "The payment step is refused.");
+        }
     }
 
     // Both payment steps are irreversible, so they fail closed in the domain and not only in the desktop steps
@@ -1098,52 +1117,79 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
     }
 
     /**
+     * @return completes with whether the trader's rejection of the result is stored: false when the rejection handler
+     * refused it under the monitor (for example as the trade recorded its signature in the meantime, or musigd may
+     * hold one), or when the trade was closed already
      * @throws MuSigCustomPayoutSignaturePendingException while musigd may hold the trader's signature of this result's
      *                                                    custom payout, which the trade has not recorded yet
      */
-    public void rejectMediationResult(MuSigTrade trade) {
-        rejectMediationResult(trade, false);
+    public CompletableFuture<Boolean> rejectMediationResult(MuSigTrade trade) {
+        return rejectMediationResult(trade, false);
     }
 
     /**
+     * Arbitration is requested only together with a stored rejection.
+     *
+     * @return as {@link #rejectMediationResult}; completes exceptionally with a
+     * {@link MuSigArbitrationRequestFailedException} when the rejection is stored but the arbitration request failed
      * @throws MuSigCustomPayoutSignaturePendingException as {@link #rejectMediationResult}
      */
-    public void rejectMediationResultAndRequestArbitration(MuSigTrade trade) {
-        rejectMediationResult(trade, true);
+    public CompletableFuture<Boolean> rejectMediationResultAndRequestArbitration(MuSigTrade trade) {
+        return rejectMediationResult(trade, true);
     }
 
     // A rejection ends the replay of a daemon signature for good, while musigd closes a trade whose trader signed only
     // with that payout or on the Warning path. So the rejection waits, and the replay records the signature, after
     // which the trade waits for the peer's signature (custom payout settlement spec, "Rejection"). The handler checks
-    // it again under the monitor
-    private void rejectMediationResult(MuSigTrade trade, boolean requestArbitration) {
+    // it again under the monitor, and the returned outcome tells the caller when that check refused it
+    private CompletableFuture<Boolean> rejectMediationResult(MuSigTrade trade, boolean requestArbitration) {
         if (MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult(trade)) {
             recordUnrecordedCustomPayoutSignature(trade);
             throw new MuSigCustomPayoutSignaturePendingException("musigd may hold the custom payout signature of "
                     + "trade " + trade.getId() + ". The rejection waits until it is recorded.");
         }
+        CompletableFuture<Boolean> isRejected = new CompletableFuture<>();
         submitTradeTask(trade.getId(), () -> {
-            Optional<MuSigProtocol> protocol = findProtocol(trade.getId());
-            if (protocol.isEmpty()) {
-                log.info("Protocol with tradeId {} not found. This is expected if the trade has been closed already",
-                        trade.getId());
-                return;
-            }
-            MuSigProtocol muSigProtocol = protocol.orElseThrow();
-            synchronized (muSigProtocol) {
-                muSigProtocol.awaitNoStepInFlight();
-                processPendingDisputeAndSettlementMessages(muSigProtocol);
-                muSigProtocol.handle(new MediationResultRejectedEvent());
-                // The rejection ends a kept acceptance (and the record of a refused one)
-                if (muSigProtocol.getTrade().getMyself().isMediationResultRejected()) {
-                    muSigProtocol.getTrade().setCustomPayoutAcceptance(MuSigCustomPayoutAcceptance.NONE);
-                }
-                // Keep rejection and the arbitration request in the same task and critical section.
-                if (requestArbitration && muSigProtocol.getTrade().getMyself().isMediationResultRejected()) {
-                    muSigTradeDisputeService.requestArbitration(muSigProtocol.getTrade());
-                }
+            try {
+                isRejected.complete(handleRejection(trade, requestArbitration));
+            } catch (RuntimeException e) {
+                isRejected.completeExceptionally(e);
+                throw e;
             }
         });
+        return isRejected;
+    }
+
+    private boolean handleRejection(MuSigTrade trade, boolean requestArbitration) {
+        Optional<MuSigProtocol> protocol = findProtocol(trade.getId());
+        if (protocol.isEmpty()) {
+            log.info("Protocol with tradeId {} not found. This is expected if the trade has been closed already",
+                    trade.getId());
+            return false;
+        }
+        MuSigProtocol muSigProtocol = protocol.orElseThrow();
+        synchronized (muSigProtocol) {
+            muSigProtocol.awaitNoStepInFlight();
+            processPendingDisputeAndSettlementMessages(muSigProtocol);
+            muSigProtocol.handle(new MediationResultRejectedEvent());
+            boolean isRejected = muSigProtocol.getTrade().getMyself().isMediationResultRejected();
+            // The rejection ends a kept acceptance (and the record of a refused one)
+            if (isRejected) {
+                muSigProtocol.getTrade().setCustomPayoutAcceptance(MuSigCustomPayoutAcceptance.NONE);
+            }
+            // Keep rejection and the arbitration request in the same task and critical section.
+            if (requestArbitration && isRejected) {
+                try {
+                    muSigTradeDisputeService.requestArbitration(muSigProtocol.getTrade());
+                } catch (RuntimeException e) {
+                    log.error("The mediation result of trade {} is rejected, but its arbitration request failed",
+                            trade.getId(), e);
+                    throw new MuSigArbitrationRequestFailedException("The arbitration request of trade "
+                            + trade.getId() + " failed after the rejection was stored", e);
+                }
+            }
+            return isRejected;
+        }
     }
 
     public void removeTrade(MuSigTrade trade) {
@@ -1603,10 +1649,6 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             log.warn("musigd reports an unknown deposit timeout value for trade {}. The trade treats it as pending.",
                     tradeId);
         }
-        if (known.isOnTheWarningPath()) {
-            // Only raised here; the resume decides when it clears (step-failures.md rule 13)
-            trade.setDaemonStatusAlert(true);
-        }
         boolean beforeDepositConfirmation = isBeforeDepositConfirmation(trade);
         if (known.isDepositReclaimed() && !beforeDepositConfirmation) {
             // The trade saw its DepositTx confirmed, which the daemon's RECLAIMED contradicts (a reorg which dropped
@@ -1625,7 +1667,22 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
             failTradeWithReclaimedDeposit(protocol.get(), known);
         } else {
             followTheDaemonsClosure(protocol.get(), known);
+            updateWarningPathAlert(trade, known);
         }
+    }
+
+    // The trade follows the Warning path in states of its own, which show it (warning-path.md). The alert tells the user
+    // of a Warning path which the trade cannot follow now, for example while a trading restriction holds it back. Once
+    // the trade follows, the alert stays only for a cause of the resume rule, a degraded trade or an error state
+    // (step-failures.md rule 13)
+    private static void updateWarningPathAlert(MuSigTrade trade, MuSigDaemonTradeStatus status) {
+        if (!status.isOnTheWarningPath()) {
+            return;
+        }
+        boolean following = MuSigDaemonClosure.isFollowing(trade.getTradeState(), trade.findWarningPathClosure(),
+                trade.isBuyer(), status);
+        trade.setDaemonStatusAlert(!following || MuSigStepFailurePolicy.decideOnResume(trade.getCommitPosition(),
+                Optional.of(status)) == MuSigStepDecision.ALERT);
     }
 
     // The daemon closed the trade from the chain, and the waiting trade follows (MuSigDaemonClosure): the Forced close
@@ -1815,14 +1872,12 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                 status.ifPresent(trade::setDaemonTradeStatus);
                 boolean closedFromSwapTx = status.filter(MuSigDaemonTradeStatus::isForceClosed).isPresent();
                 boolean onTheWarningPath = status.filter(MuSigDaemonTradeStatus::isOnTheWarningPath).isPresent();
-                status.filter(value -> value.isClosed() && !value.isForceClosed()).ifPresent(value ->
-                        log.warn("musigd closed trade {} as {}, which the buyer's close timeout does not handle. The "
-                                + "trade keeps its state.", tradeId, value.state()));
-                // bisq2 has no state for the Warning path, so the buyer is told to report the trade (DAEMON_STATUS)
-                // instead of that the seller has not confirmed the payment yet. Only raised here: the resume decides
-                // when the alert clears, also one it raised for another cause
-                if (onTheWarningPath) {
-                    trade.setDaemonStatusAlert(true);
+                status.filter(value -> value.isClosed() && !value.isForceClosed() && !value.isOnTheWarningPath())
+                        .ifPresent(value -> log.warn("musigd closed trade {} as {}, which the buyer's close timeout "
+                                + "does not handle. The trade keeps its state.", tradeId, value.state()));
+                // The trade follows the Warning path, whose handler ends the close timeout (warning-path.md)
+                if (onTheWarningPath && followTheWarningPath(protocol.get(), status.get())) {
+                    return;
                 }
                 trade.setCloseTradeDelayed(!closedFromSwapTx && !onTheWarningPath);
                 if (!closedFromSwapTx) {
@@ -1836,9 +1891,11 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                 Optional<MuSigDaemonTradeStatus> status = findDaemonTradeStatusForSellersClose(tradeId);
                 status.ifPresent(trade::setDaemonTradeStatus);
                 if (status.filter(MuSigDaemonTradeStatus::isOnTheWarningPath).isPresent()) {
-                    trade.setDaemonStatusAlert(true);
-                    log.warn("musigd reports trade {} as {}, which the seller's close timeout does not handle. We "
-                            + "check again in {} min.", tradeId, status.get().state(), CLOSE_TRADE_RECHECK.toMinutes());
+                    if (followTheWarningPath(protocol.get(), status.get())) {
+                        return;
+                    }
+                    log.warn("musigd reports trade {} as {}, which the trade cannot follow now. We check again in {} "
+                            + "min.", tradeId, status.get().state(), CLOSE_TRADE_RECHECK.toMinutes());
                     scheduleCloseTradeTimeout(trade, CLOSE_TRADE_RECHECK);
                     return;
                 }
@@ -1861,6 +1918,74 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                     CLOSE_TRADE_RECHECK.toMinutes(), e);
             scheduleCloseTradeTimeout(trade, CLOSE_TRADE_RECHECK);
         }
+    }
+
+    /**
+     * Reads the closure of a closed trade which the user has not moved to the history yet again from musigd, which can
+     * replace it from the chain (ADR-0004 D6, warning-path.md rule 11). A closed trade has no chain stream, so besides
+     * the resume only this read sees a replacement while the application runs: the trade screen asks for it when it
+     * shows the closed trade and before the archive confirmation, so that the confirmation and the reduced record of
+     * the history take a replacing closure. It runs in a task of the trade. The future completes after the read, also
+     * when the read failed (logged, the closure stays as it is) and at once for a trade whose closure cannot change.
+     */
+    public CompletableFuture<Void> rereadClosureOfClosedTrade(MuSigTrade trade) {
+        Optional<MuSigProtocol> protocol = findProtocol(trade.getId());
+        if (protocol.isEmpty() || !MuSigDaemonClosure.mayChangeClosure(trade.getTradeState())) {
+            return CompletableFuture.completedFuture(null);
+        }
+        CompletableFuture<Void> read = new CompletableFuture<>();
+        try {
+            submitTradeTask(trade.getId(), () -> {
+                try {
+                    readClosureOfClosedTrade(protocol.get());
+                } finally {
+                    read.complete(null);
+                }
+            });
+        } catch (RuntimeException e) {
+            log.warn("The closure of trade {} is not read again: {}", trade.getId(), e.getClass().getSimpleName());
+            read.complete(null);
+        }
+        return read;
+    }
+
+    // Runs in a task of the trade, outside of the monitor. A closed trade takes no event (Fsm.handle), so the replaced
+    // closure is kept beside its state (MuSigTrade.getClosureState)
+    private void readClosureOfClosedTrade(MuSigProtocol protocol) {
+        MuSigTrade trade = protocol.getTrade();
+        Optional<MuSigDaemonTradeStatus> status;
+        try {
+            status = requestDaemonTradeStatus(trade.getId());
+        } catch (RuntimeException e) {
+            log.warn("GetTradeStatus for the closed trade {} failed: {}. The next start or the next view of the closed "
+                    + "trade asks again.", trade.getId(), e.getClass().getSimpleName());
+            return;
+        }
+        if (status.isEmpty()) {
+            return;
+        }
+        MuSigDaemonTradeStatus known = status.get();
+        synchronized (protocol) {
+            trade.setDaemonTradeStatus(known);
+            Optional<MuSigTradeState> closure = MuSigDaemonClosure.findChangedClosure(trade.getTradeState(),
+                    trade.isBuyer(), known);
+            if (closure.isPresent() && !closure.equals(trade.findWarningPathClosure())) {
+                log.warn("musigd replaced the closure {} of trade {} with {} from the chain (ADR-0004 D6)",
+                        trade.getTradeState(), trade.getId(), closure.get());
+                trade.setWarningPathClosure(closure.get());
+                persist();
+            }
+        }
+    }
+
+    // Whether the trade followed the daemon on the Warning path (MuSigDaemonClosure), as the snapshot check does; the
+    // alert tells the user when it cannot
+    private boolean followTheWarningPath(MuSigProtocol protocol, MuSigDaemonTradeStatus status) {
+        MuSigTrade trade = protocol.getTrade();
+        followTheDaemonsClosure(protocol, status);
+        updateWarningPathAlert(trade, status);
+        return MuSigDaemonClosure.isFollowing(trade.getTradeState(), trade.findWarningPathClosure(), trade.isBuyer(),
+                status);
     }
 
     /* --------------------------------------------------------------------- */
@@ -2089,11 +2214,13 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                     log.error("musigd reports trade {} as {}. The trade keeps its state. A mediator can help with "
                             + "the funds of the trade.", tradeId, statusText);
                     status.ifPresent(value -> followTheDaemonsClosure(protocol, value));
+                    status.ifPresent(value -> updateWarningPathAlert(trade, value));
                     return true;
                 }
                 default -> {
                     // A closure which the daemon reached while the trade was not running, as no snapshot follows it
                     status.ifPresent(value -> followTheDaemonsClosure(protocol, value));
+                    status.ifPresent(value -> updateWarningPathAlert(trade, value));
                     return true;
                 }
             }

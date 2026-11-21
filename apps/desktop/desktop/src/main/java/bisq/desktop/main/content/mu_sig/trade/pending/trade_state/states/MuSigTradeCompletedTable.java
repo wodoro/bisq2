@@ -29,6 +29,7 @@ import bisq.desktop.main.content.components.UserProfileDisplay;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingAnimation;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingState;
 import bisq.i18n.Res;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.geometry.VPos;
@@ -52,7 +53,9 @@ public class MuSigTradeCompletedTable extends VBox {
     private final BitcoinAmountDisplay bitcoinAmountDisplay;
     private final Label btcSideDirection, nonBtcSideDirection, nonBtcAmountValue, nonBtcCode,
             paymentMethodLabel, paymentMethodValue;
-    private final HBox nonBtcHBox;
+    private final HBox nonBtcHBox, headerHBox;
+    private boolean isBuyer, isBaseCurrencyBitcoin;
+    private boolean completedAsAgreed = true;
 
     public MuSigTradeCompletedTable() {
         waitingAnimation = new MuSigWaitingAnimation(MuSigWaitingState.TRADE_COMPLETED);
@@ -60,7 +63,7 @@ public class MuSigTradeCompletedTable extends VBox {
         WrappingText headline = MuSigFormUtils.getHeadline(Res.get("muSig.trade.completed.title"));
         WrappingText info = MuSigFormUtils.getInfo(Res.get("muSig.trade.completed.info"));
 
-        HBox headerHBox = createWaitingInfo(waitingAnimation, headline, info);
+        headerHBox = createWaitingInfo(waitingAnimation, headline, info);
         headerHBox.setAlignment(Pos.CENTER);
 
         Label tableTitle = new Label(Res.get("muSig.trade.completed.tableTitle").toUpperCase());
@@ -148,7 +151,9 @@ public class MuSigTradeCompletedTable extends VBox {
         int rowValue = 1;
         int col = 0;
 
-        boolean isBaseCurrencyBitcoin = market.isBaseCurrencyBitcoin();
+        this.isBuyer = isBuyer;
+        isBaseCurrencyBitcoin = market.isBaseCurrencyBitcoin();
+        updateDirectionHeaders();
         int numColumns = isBaseCurrencyBitcoin ? 5 : 4;
         GridPaneUtil.setGridPaneMultiColumnsConstraints(headerGridPane, numColumns);
 
@@ -163,13 +168,6 @@ public class MuSigTradeCompletedTable extends VBox {
 
         ++col;
         if (isBaseCurrencyBitcoin) {
-            if (isBuyer) {
-                btcSideDirection.setText(Res.get("muSig.trade.completed.header.myDirection.buyer").toUpperCase());
-                nonBtcSideDirection.setText(Res.get("muSig.trade.completed.header.myOutcome.buyer").toUpperCase());
-            } else {
-                btcSideDirection.setText(Res.get("muSig.trade.completed.header.myDirection.seller").toUpperCase());
-                nonBtcSideDirection.setText(Res.get("muSig.trade.completed.header.myOutcome.seller").toUpperCase());
-            }
             headerGridPane.add(btcSideDirection, col, rowTitle);
             headerGridPane.add(bitcoinAmountDisplay, col, rowValue);
             ++col;
@@ -177,13 +175,6 @@ public class MuSigTradeCompletedTable extends VBox {
             headerGridPane.add(nonBtcHBox, col, rowValue);
 
         } else {
-            if (isBuyer) {
-                nonBtcSideDirection.setText(Res.get("muSig.trade.completed.header.myDirection.buyer").toUpperCase());
-                btcSideDirection.setText(Res.get("muSig.trade.completed.header.myOutcome.buyer").toUpperCase());
-            } else {
-                nonBtcSideDirection.setText(Res.get("muSig.trade.completed.header.myDirection.seller").toUpperCase());
-                btcSideDirection.setText(Res.get("muSig.trade.completed.header.myOutcome.seller").toUpperCase());
-            }
             headerGridPane.add(nonBtcSideDirection, col, rowTitle);
             headerGridPane.add(nonBtcHBox, col, rowValue);
             ++col;
@@ -268,6 +259,41 @@ public class MuSigTradeCompletedTable extends VBox {
             GridPane.setMargin(txIdTitle, new Insets(-5, 0, 0, 0));
             GridPane.setMargin(txValueBox, new Insets(-5, 0, 0, 0));
         }
+    }
+
+    // A trade which closed on the Warning path did not complete as agreed: it gets no congratulation, and the amounts
+    // are the agreed ones, not what the user bought, sold, paid or received
+    public void setCompletedAsAgreed(boolean completedAsAgreed) {
+        this.completedAsAgreed = completedAsAgreed;
+        headerHBox.setVisible(completedAsAgreed);
+        headerHBox.setManaged(completedAsAgreed);
+        updateDirectionHeaders();
+    }
+
+    private void updateDirectionHeaders() {
+        String direction;
+        String outcome;
+        if (!completedAsAgreed) {
+            direction = "muSig.trade.completed.header.agreed.btc";
+            outcome = "muSig.trade.completed.header.agreed.nonBtc";
+        } else if (isBuyer) {
+            direction = "muSig.trade.completed.header.myDirection.buyer";
+            outcome = "muSig.trade.completed.header.myOutcome.buyer";
+        } else {
+            direction = "muSig.trade.completed.header.myDirection.seller";
+            outcome = "muSig.trade.completed.header.myOutcome.seller";
+        }
+        // In a market with Bitcoin as base currency the user bought or sold Bitcoin; otherwise the other currency
+        boolean directionIsBtcSide = isBaseCurrencyBitcoin || !completedAsAgreed;
+        Label directionLabel = directionIsBtcSide ? btcSideDirection : nonBtcSideDirection;
+        Label outcomeLabel = directionIsBtcSide ? nonBtcSideDirection : btcSideDirection;
+        directionLabel.setText(Res.get(direction).toUpperCase());
+        outcomeLabel.setText(Res.get(outcome).toUpperCase());
+    }
+
+    @VisibleForTesting
+    boolean isCongratulationVisible() {
+        return headerHBox.isVisible() && headerHBox.isManaged();
     }
 
     public void dispose() {

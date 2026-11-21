@@ -48,6 +48,7 @@ import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressBar;
@@ -114,17 +115,36 @@ class MuSigTradePhaseBox {
                  SELLER_CLOSED_TRADE,
                  BUYER_FORCE_CLOSED_TRADE,
                  SELLER_FORCE_CLOSED_TRADE,
-                 CUSTOM_PAYOUT_CLOSED_TRADE -> Optional.of(3);
+                 CUSTOM_PAYOUT_CLOSED_TRADE,
+                 OWN_REDIRECT_CLOSED_TRADE,
+                 PEERS_REDIRECT_CLOSED_TRADE,
+                 OWN_CLAIM_CLOSED_TRADE,
+                 PEERS_CLAIM_CLOSED_TRADE,
+                 PENALTY_CLOSED_TRADE -> Optional.of(3);
             case UNSPECIFIED,
                  CUSTOM_PAYOUT_SIGNED,
+                 OWN_WARNING_TX_POSTED,
+                 PEERS_WARNING_TX_SEEN,
                  FAILED,
                  FAILED_AT_PEER -> Optional.empty();
         };
     }
 
-    // The remaining time of a trade which ended means nothing, so the clock stops at its last value
+    // On the Warning path the trade ends on the chain, outside the regular phases. Keeping the last phase would tell a
+    // buyer to start the payment (warning-path.md, step-failures.md rule 13b), so the phases are hidden
+    static boolean showsPhases(MuSigTradeState state) {
+        return !state.isWarningState();
+    }
+
+    // The remaining time of a trade which ended means nothing, so the clock stops at its last value. On the Warning
+    // path the trade ends on the chain, and its deadlines are blocks (warning-path.md rule 17), so the clock stops
+    // and is hidden there
     static boolean isTradePeriodRunning(MuSigTradeState state) {
-        return !state.isFinalState();
+        return !state.isFinalState() && !state.isWarningState();
+    }
+
+    static boolean showsTradePeriod(MuSigTradeState state) {
+        return !state.isWarningState();
     }
 
     public static class Controller implements bisq.desktop.common.view.Controller {
@@ -205,6 +225,8 @@ class MuSigTradePhaseBox {
                 }
                 model.getRequestMediationButtonVisible().set(!state.isFinalState());
                 findPhaseIndex(state).ifPresent(model.getPhaseIndex()::set);
+                model.getPhasesVisible().set(showsPhases(state));
+                model.getTradePeriodVisible().set(showsTradePeriod(state));
                 if (!isTradePeriodRunning(state)) {
                     unbindSecondTickPin();
                 }
@@ -267,6 +289,8 @@ class MuSigTradePhaseBox {
         private final BooleanProperty requestMediationButtonVisible = new SimpleBooleanProperty();
         private final BooleanProperty isInMediation = new SimpleBooleanProperty();
         private final IntegerProperty phaseIndex = new SimpleIntegerProperty();
+        private final BooleanProperty phasesVisible = new SimpleBooleanProperty(true);
+        private final BooleanProperty tradePeriodVisible = new SimpleBooleanProperty(true);
         private final StringProperty phase1Info = new SimpleStringProperty();
         private final StringProperty phase2Info = new SimpleStringProperty();
         private final StringProperty phase3Info = new SimpleStringProperty();
@@ -281,6 +305,8 @@ class MuSigTradePhaseBox {
             requestMediationButtonVisible.set(false);
             isInMediation.set(false);
             phaseIndex.set(0);
+            phasesVisible.set(true);
+            tradePeriodVisible.set(true);
             phase1Info.set(null);
             phase2Info.set(null);
             phase3Info.set(null);
@@ -299,6 +325,7 @@ class MuSigTradePhaseBox {
         private final Button requestMediationButton;
         private final BisqMenuItem openTradeGuide;
         private final List<Triple<HBox, Label, Badge>> phaseItems;
+        private final VBox phasesVBox;
         private final ProgressBar remainingTimeProgressBar;
         private Subscription phaseIndexPin, remainingTimePin;
 
@@ -353,14 +380,16 @@ class MuSigTradePhaseBox {
             VBox.setMargin(phase1HBox, new Insets(25, 0, 0, 0));
             VBox.setMargin(tradeOptionsVBox, new Insets(40, 0, 0, 0));
             VBox.setMargin(requestMediationButton, new Insets(20, 0, 0, 0));
-            root.getChildren().addAll(
+            phasesVBox = new VBox(
                     phase1HBox,
                     getVLine(),
                     phase2HBox,
                     getVLine(),
                     phase3HBox,
                     getVLine(),
-                    phase4HBox,
+                    phase4HBox);
+            root.getChildren().addAll(
+                    phasesVBox,
                     Spacer.fillVBox(),
                     tradeOptionsVBox,
                     requestMediationButton);
@@ -372,11 +401,17 @@ class MuSigTradePhaseBox {
             phase2Label.textProperty().bind(model.getPhase2Info());
             phase3Label.textProperty().bind(model.getPhase3Info());
             phase4Label.textProperty().bind(model.getPhase4Info());
+            phasesVBox.visibleProperty().bind(model.getPhasesVisible());
+            phasesVBox.managedProperty().bind(model.getPhasesVisible());
             requestMediationButton.visibleProperty().bind(model.getRequestMediationButtonVisible());
             requestMediationButton.managedProperty().bind(model.getRequestMediationButtonVisible());
             requestMediationButton.disableProperty().bind(model.getIsInMediation());
 
             maxPeriod.textProperty().bind(model.getMaxPeriod());
+            for (Node node : List.of(maxPeriod, remainingTimeProgressBar, remainingTimeLabel)) {
+                node.visibleProperty().bind(model.getTradePeriodVisible());
+                node.managedProperty().bind(model.getTradePeriodVisible());
+            }
             remainingTimeLabel.textProperty().bind(model.getFormattedRemainingTime());
             remainingTimePin = EasyBind.subscribe(model.getRemainingTime(), remainingTime -> {
                 if (remainingTime != null) {
@@ -404,12 +439,18 @@ class MuSigTradePhaseBox {
             phase2Label.textProperty().unbind();
             phase3Label.textProperty().unbind();
             phase4Label.textProperty().unbind();
+            phasesVBox.visibleProperty().unbind();
+            phasesVBox.managedProperty().unbind();
             requestMediationButton.visibleProperty().unbind();
             requestMediationButton.managedProperty().unbind();
             requestMediationButton.disableProperty().unbind();
 
             maxPeriod.textProperty().unbind();
             remainingTimeLabel.textProperty().unbind();
+            for (Node node : List.of(maxPeriod, remainingTimeProgressBar, remainingTimeLabel)) {
+                node.visibleProperty().unbind();
+                node.managedProperty().unbind();
+            }
 
             requestMediationButton.setOnAction(null);
             openTradeGuide.setOnAction(null);

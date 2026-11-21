@@ -34,8 +34,9 @@ trade alone after the close timeout. This specification defines that timeout. It
      than 2 h (`SWAP_DUE_SNAPSHOT_STALE_AFTER`, about 12 block intervals), the daemon sends the SwapTx itself; the
      trade service logs it and checks again after 1 h (`CLOSE_TRADE_RECHECK`). An older snapshot means a stalled
      stream or chain view, on which the wait would have no end.
-   - On the Warning path (`step-failures.md` rule 13) the trade service sets `DAEMON_STATUS` and checks again
-     after 1 h.
+   - On the Warning path the trade follows the daemon (`warning-path.md`), which ends the timeout. If it cannot
+     follow, the trade service sets `DAEMON_STATUS` and checks again after 1 h. The seller's keyless close is never
+     called then, as it would race the daemon's closure or come after it.
    - In every other case, a failed or missing status, `swapDueTip` 0 (no obligation, a daemon without a chain engine
      or one not synced yet), no snapshot of this run, a stale snapshot or a due tip which the last snapshot reached, the
      seller closes alone with its SwapTx: the trade service fires `SellersCloseTradeTimeoutEvent` through the trade executor. Its
@@ -59,9 +60,9 @@ trade alone after the close timeout. This specification defines that timeout. It
      logs a warning, the trade keeps its state and the check runs again after 1 h. Moving the trade to that closure
      is dispute work (WP-14).
    - musigd reports a state on the Warning path (a Warning state, or `TradeClosed:Penalty`, a Redirect or a Claim
-     closure; `step-failures.md` rule 13): the trade service sets the alert `DAEMON_STATUS` instead of
-     `CLOSE_DELAYED`, as the seller's payment confirmation is no longer what the trade waits for. The trade keeps
-     its state and the check runs again after 1 h.
+     closure): the trade follows the daemon (`warning-path.md`), which ends the timeout and `CLOSE_DELAYED`, as the
+     seller's payment confirmation is no longer what the trade waits for. If it cannot follow, the trade service
+     sets the alert `DAEMON_STATUS` instead of `CLOSE_DELAYED` and the check runs again after 1 h.
 9. While trading is halted, the version is below the minimum, musigd cannot answer or the check fails in any other
    way, the check runs again after `CLOSE_TRADE_RECHECK`, so it never stops before the next start. A blocking call is never made under the lock of the trade's state machine: the check runs in
    a task of the trade executor, before `Fsm.handle`.
@@ -78,8 +79,9 @@ trade alone after the close timeout. This specification defines that timeout. It
     finalized the payout, which confirmed), and the buyer's `TradeClosed:Forced` moves it to
     `BUYER_FORCE_CLOSED_TRADE` (DR-06: the buyer signed the custom payout after message E, the seller confirmed the
     receipt instead, and the seller's SwapTx confirmed). The seller of that sequence waits in
-    `SELLER_CONFIRMED_PAYMENT_RECEIPT` and ends by this rule. The resume of a trade (`step-failures.md` rule 13)
-    follows the same closures, as the daemon can close a trade while bisq2 does not run.
+    `SELLER_CONFIRMED_PAYMENT_RECEIPT` and ends by this rule. Every open trade past the commit point follows the
+    Warning path the same way (`warning-path.md`). The resume of a trade (`step-failures.md` rule 13) follows the same
+    closures, as the daemon can close a trade while bisq2 does not run.
 11. A message G which comes after the daemon's own forced close is refused by `CloseTrade` with `ILLEGAL_STATE`:
     musigd stores the buyer's key share first, and the forced and the cooperative closure do not follow each other.
     The keyless `CloseTrade` of rule 7 then takes the stored share and gets `ILLEGAL_STATE` too. Both handlers ask
@@ -103,19 +105,8 @@ trade alone after the close timeout. This specification defines that timeout. It
   check repeats every hour. The buyer then needs mediation or the buyer's own exit paths of ADR-0001 (WarningTx and
   RedirectTx), which the dispute work (WP-14) adds. What removes it: that work. Who decides: the bisq2 developers.
 
-- **Proposed (needs maintainer ratification): the Warning path leaves a trade open in bisq2.** bisq2 has no state for
-  the daemon's Warning path, so a trade there keeps its last bisq2 state, cannot be closed or archived, and shows only
-  the alert `DAEMON_STATUS` (`step-failures.md` rule 20). The daemon states (musigd 13ed411,
-  `MuSigDaemonTradeStatus.WARNING_PATH_STATES`) which leave a trade open so are `BuyersWarning`, `SellersWarning`,
-  `TradeClosed:BuyersRedirect`, `TradeClosed:SellersRedirect`, `TradeClosed:BuyersClaim`, `TradeClosed:SellersClaim`
-  and `TradeClosed:Penalty`. What removes it: the Warning path work (WP-15), which maps these states to bisq2 states
-  or closed-trade outcomes. Who decides: the bisq2 developers.
-
-- **A forced closure is provisional in the daemon.** musigd 13ed411 (`protocol/src/state.rs`, ADR-0004 D6) lets
-  `TradeClosed:Forced` change to a response closure when the SwapTx did not confirm before the peer's WarningTx. The
-  allowed changes depend on the role (`precedes_for_buyer` and `precedes_for_seller`): the buyer's forced closure can
-  change to `TradeClosed:SellersClaim` or `TradeClosed:Penalty`, the seller's to `TradeClosed:SellersRedirect` or
-  `TradeClosed:BuyersClaim`. bisq2 moves the trade to its
-  final forced-closed state and does not read the daemon's status of a final trade again, so such a change is not
-  shown. `closed-trades.md` rule 13e covers only the key material. What removes it: WP-15 together with the item
-  above. Who decides: the bisq2 developers.
+- **A forced closure is provisional in the daemon.** musigd (`protocol/src/state.rs`, ADR-0004 D6) lets
+  `TradeClosed:Forced` change to a response closure when the SwapTx did not confirm before the peer's WarningTx.
+  bisq2 reads the closure of a closed trade again at each start while the user has not moved it to the history
+  (`warning-path.md` rules 10 and 11), but not while the node runs and not after the move to the history. What removes
+  it: a status read of closed trades. Who decides: the bisq2 developers.

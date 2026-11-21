@@ -163,9 +163,10 @@ class MuSigTradeAlertBannerTest {
         String other = MuSigTradeStateController.alertBannerTextKey(Optional.of(MuSigTradeAlert.DAEMON_STATUS),
                 false, true, false).orElseThrow();
 
-        assertThat(Res.get(warningPath)).contains("warning transaction", "report the trade to the mediator now")
-                .doesNotContain("restart");
-        assertThat(Res.get(other)).contains("restart").doesNotContain("warning transaction");
+        assertThat(Res.get(warningPath)).contains("Warning transaction", "has not followed",
+                        "Do not send or confirm any payment", "report the trade to the mediator")
+                .doesNotContain("restart", "does not show that path");
+        assertThat(Res.get(other)).contains("restart").doesNotContain("Warning transaction");
         assertThat(MuSigTradeStateController.alertBannerTextKey(Optional.of(MuSigTradeAlert.DEPOSIT_REORGED),
                 true, true, false)).contains("muSig.trade.pending.alert.DEPOSIT_REORGED");
     }

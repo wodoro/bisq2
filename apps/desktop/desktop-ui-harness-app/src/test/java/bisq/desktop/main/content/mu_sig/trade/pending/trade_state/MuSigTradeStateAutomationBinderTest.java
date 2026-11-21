@@ -34,6 +34,7 @@ class MuSigTradeStateAutomationBinderTest extends DesktopAutomationBinderTestSup
         assertNoId(view.errorMessageLabel());
         assertNoId(view.mediationBannerLabel());
         assertNoId(view.acceptMediationResultButton());
+        assertNoId(view.rejectMediationResultButton());
 
         new MuSigTradeStateAutomationBinder().bind(view);
 
@@ -42,5 +43,6 @@ class MuSigTradeStateAutomationBinderTest extends DesktopAutomationBinderTestSup
         assertId(view.errorMessageLabel(), "error-message");
         assertId(view.mediationBannerLabel(), "mediation-banner");
         assertId(view.acceptMediationResultButton(), "accept-mediation-result");
+        assertId(view.rejectMediationResultButton(), "reject-mediation-result");
     }
 }

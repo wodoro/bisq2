@@ -301,6 +301,9 @@ message MuSigTrade {
   // without them was set up with the constant rates of MuSigFeeRateProvider
   optional sint64 agreedDepositTxFeeRate = 10;
   optional sint64 agreedPreparedTxFeeRate = 11;
+  // The closure of the Warning path (a MuSigTradeState by name) which replaced the cooperative, forced or custom closure
+  // of the closed trade in the daemon (ADR-0004 D6). The state keeps the closure which the trade reached itself
+  optional string warningPathClosure = 12;
 }
 
 message MuSigDaemonProblem {

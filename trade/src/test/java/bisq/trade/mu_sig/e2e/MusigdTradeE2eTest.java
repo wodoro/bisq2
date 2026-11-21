@@ -87,6 +87,7 @@ import bisq.trade.mu_sig.protocol.MuSigBuyerAsTakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigSellerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.trade.protobuf.CloseTradeRequest;
 import bisq.trade.protobuf.CustomCloseTradeRequest;
 import bisq.trade.protobuf.CustomPayoutPsbt;
 import bisq.trade.protobuf.CustomPayoutPsbtRequest;
@@ -95,6 +96,8 @@ import bisq.trade.protobuf.NonceSharesRequest;
 import bisq.trade.protobuf.PartialSignaturesMessage;
 import bisq.trade.protobuf.PartialSignaturesRequest;
 import bisq.trade.protobuf.PubKeySharesRequest;
+import bisq.trade.protobuf.PublishWarningTxRequest;
+import bisq.trade.protobuf.PublishWarningTxResponse;
 import bisq.trade.protobuf.ReceiverAddressAndAmount;
 import bisq.trade.protobuf.Role;
 import bisq.trade.protocol.messages.TradeMessage;
@@ -136,6 +139,7 @@ import java.security.KeyPair;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -145,6 +149,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -747,6 +753,190 @@ class MusigdTradeE2eTest {
                         before);
             }
         });
+    }
+
+    // warning-path.md: a third trade, without a mediator, reaches the confirmed deposit. The buyer then posts its
+    // Warning Tx through the stub (no bisq2 code calls PublishWarningTx), and both trades follow the daemons' states
+    @Test
+    @Order(12)
+    void bothTradesFollowAConfirmedWarningTx() throws Exception {
+        stage("warning path", () -> {
+            BuyersWarningTx warningTx = openTradesUntilTheBuyersWarningTxIsInTheMempool();
+            String warningTxId = warningTx.txId();
+            int depositHeight = warningTx.depositHeight();
+            env.mine(1);
+            int warningHeight = env.blockCount();
+            assertThat(warningHeight).isEqualTo(depositHeight + 5);
+
+            // Each trader follows its daemon to its Warning state, as the trade service does with the next snapshot,
+            // and reads the height of the Warning Tx from its chain status stream (warning-path.md rule 14)
+            followTheDaemon(taker, "BuyersWarning", MuSigTradeState.OWN_WARNING_TX_POSTED);
+            followTheDaemon(maker, "BuyersWarning", MuSigTradeState.PEERS_WARNING_TX_SEEN);
+            for (Trader trader : List.of(maker, taker)) {
+                MusigdE2eEnvironment.await(trader.role + " reads the Warning Tx height", WAIT,
+                        () -> trader.depositStatuses.stream()
+                                .map(MuSigDepositTxStatus::findWarningTxHeight)
+                                .flatMap(Optional::stream)
+                                .filter(height -> height == warningHeight)
+                                .findAny());
+            }
+
+            // The seller's daemon answers from tip warningHeight + 1 (message grace 1), at the latest at
+            // warningHeight + 2 (response deadline), before the buyer's Claim Tx is valid at warningHeight + 4. A block
+            // is mined only when no answer came at the tip before, so the Claim Tx never becomes valid
+            Optional<String> redirectTxId = Optional.empty();
+            for (int block = 1; block <= 2 && redirectTxId.isEmpty(); block++) {
+                env.mine(1);
+                try {
+                    redirectTxId = Optional.of(MusigdE2eEnvironment.await("the seller's answer at tip "
+                            + env.blockCount(), Duration.ofSeconds(30), () -> findSpendInTheMempool(warningTxId)));
+                } catch (AssertionError e) {
+                    log.info("TC02 no answer to the Warning Tx at tip {}", env.blockCount());
+                }
+            }
+            assertThat(redirectTxId).as("the seller's daemon answered the Warning Tx").isPresent();
+            log.info("TC02 maker answered the Warning Tx with {}", redirectTxId.get());
+            env.mine(1);
+            followTheDaemon(maker, "TradeClosed:SellersRedirect", MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE);
+            followTheDaemon(taker, "TradeClosed:SellersRedirect", MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE);
+            for (Trader trader : List.of(maker, taker)) {
+                // The trades followed without a cooperative close and without a second call of their own
+                assertThat(trader.sentRequests("CloseTrade", CloseTradeRequest.class)).as(trader.role).isEmpty();
+                assertThat(trader.trade.getClosureState()).isEqualTo(trader.trade.getTradeState());
+            }
+        });
+    }
+
+    // A Warning Tx which the peer's daemon does not answer in time lets its poster claim the escrow (warning-path.md
+    // rule 16). The seller's daemon is paused (SIGSTOP) from before the buyer's Warning Tx confirms until the buyer's
+    // Claim Tx confirmed, as a node which is offline. Once it runs again it reports the buyer's claim, and the
+    // seller's trade follows from its open state straight to the closure
+    @Test
+    @Order(13)
+    void bothTradesFollowAClaimOfAnUnansweredWarningTx() throws Exception {
+        stage("claim", () -> {
+            // The Redirect Tx of stage 12 sent the deposits to the receivers, so both wallets get new funds
+            for (Trader trader : List.of(maker, taker)) {
+                long before = join(trader.wallet.requestBalance()).getConfirmed();
+                env.sendToAddress(join(trader.wallet.getUnusedAddress()).getAddress().getAddress(), FUNDING);
+                env.mine(1);
+                MusigdE2eEnvironment.await(trader.role + " new funds confirmed", WAIT,
+                        () -> Optional.of(join(trader.wallet.requestBalance()))
+                                .filter(balance -> balance.getConfirmed() >= before + FUNDING));
+            }
+            BuyersWarningTx warningTx = openTradesUntilTheBuyersWarningTxIsInTheMempool();
+            maker.stopChainStatusSubscription();
+            long sellersDaemon = env.pauseDaemon("maker");
+            log.info("TC02 paused the maker's musigd (pid {})", sellersDaemon);
+            try {
+                env.mine(1);
+                int warningHeight = env.blockCount();
+                followTheDaemon(taker, "BuyersWarning", MuSigTradeState.OWN_WARNING_TX_POSTED);
+                // Regtest C 5: the buyer's Claim Tx is valid from tip warningHeight + 4, and its daemon sends it then
+                // by itself
+                env.mine(3);
+                Optional<String> claimTxId = Optional.empty();
+                while (claimTxId.isEmpty() && env.blockCount() < warningHeight + 8) {
+                    env.mine(1);
+                    try {
+                        claimTxId = Optional.of(MusigdE2eEnvironment.await("the buyer's Claim Tx at tip "
+                                + env.blockCount(), Duration.ofSeconds(30), () -> findSpendInTheMempool(warningTx.txId())));
+                    } catch (AssertionError e) {
+                        log.info("TC02 no Claim Tx at tip {}", env.blockCount());
+                    }
+                }
+                assertThat(claimTxId).as("the buyer's daemon claimed the escrow").isPresent();
+                assertThat(env.blockCount()).as("the Claim Tx is valid from tip h_W + C - 1")
+                        .isGreaterThanOrEqualTo(warningHeight + 4);
+                log.info("TC02 taker claimed the escrow with {} at tip {}", claimTxId.get(), env.blockCount());
+                env.mine(1);
+                followTheDaemon(taker, "TradeClosed:BuyersClaim", MuSigTradeState.OWN_CLAIM_CLOSED_TRADE);
+            } finally {
+                env.resumeDaemon(sellersDaemon);
+            }
+            followTheDaemon(maker, "TradeClosed:BuyersClaim", MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE);
+            for (Trader trader : List.of(maker, taker)) {
+                assertThat(trader.sentRequests("CloseTrade", CloseTradeRequest.class)).as(trader.role).isEmpty();
+                assertThat(trader.trade.getClosureState()).isEqualTo(trader.trade.getTradeState());
+            }
+        });
+    }
+
+    private record BuyersWarningTx(String txId, int depositHeight) {
+    }
+
+    // New trades of both traders up to the confirmed deposit, and the buyer's Warning Tx in the mempool
+    private BuyersWarningTx openTradesUntilTheBuyersWarningTxIsInTheMempool() {
+        for (Trader trader : List.of(maker, taker)) {
+            trader.stopChainStatusSubscription();
+            trader.exchanges.clear();
+            trader.received.clear();
+        }
+        createTrades();
+        taker.protocol.handle(new MuSigTakeOfferEvent());
+        pumpMessages();
+        String depositTxId = maker.trade.getDepositTxId();
+        MusigdE2eEnvironment.await("deposit tx " + depositTxId + " in the mempool", WAIT,
+                () -> Optional.of(env.isInMempool(depositTxId)).filter(Boolean::booleanValue));
+        for (Trader trader : List.of(maker, taker)) {
+            trader.startChainStatusSubscription();
+        }
+        env.mine(1);
+        int depositHeight = env.blockCount();
+        for (Trader trader : List.of(maker, taker)) {
+            MusigdE2eEnvironment.await(trader.role + " deposit confirmed", WAIT,
+                    () -> trader.depositStatuses.stream()
+                            .filter(status -> status.txId().equals(depositTxId))
+                            .filter(MuSigDepositTxStatus::isConfirmed)
+                            .findAny());
+            trader.protocol.handle(new DepositTxConfirmedEvent());
+            assertThat(trader.trade.getTradeState()).as(describe(trader))
+                    .isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        }
+
+        // Regtest W 5: the Warning Tx is valid from tip depositHeight + 4. The daemon refuses it with
+        // TX_NOT_YET_VALID until its chain engine has seen that tip
+        env.mine(4);
+        PublishWarningTxResponse warning = MusigdE2eEnvironment.await("the buyer's Warning Tx is accepted", WAIT,
+                () -> Optional.of(taker.musig.getBlockingStub().publishWarningTx(PublishWarningTxRequest.newBuilder()
+                        .setTradeId(taker.trade.getId())
+                        .build())));
+        log.info("TC02 taker posted its Warning Tx ({} bytes, CPFP child {})", warning.getWarningTx().size(),
+                warning.hasCpfpChildTx());
+        String warningTxId = txId(env.bitcoinCli("decoderawtransaction",
+                HexFormat.of().formatHex(warning.getWarningTx().toByteArray())));
+        MusigdE2eEnvironment.await("the Warning Tx " + warningTxId + " in the mempool", WAIT,
+                () -> Optional.of(env.isInMempool(warningTxId)).filter(Boolean::booleanValue));
+        return new BuyersWarningTx(warningTxId, depositHeight);
+    }
+
+    // As the trade service follows the daemon (MuSigDaemonClosure): the event comes from the state, the role and the
+    // status only
+    private void followTheDaemon(Trader trader, String daemonState, MuSigTradeState expected) {
+        MuSigDaemonTradeStatus status = MusigdE2eEnvironment.await(trader.role + " daemon in " + daemonState, WAIT,
+                () -> Optional.of(trader.tradeStatus()).filter(s -> s.state().equals(daemonState)));
+        log.info("TC02 {} daemon trade status {}", trader.role, status);
+        trader.protocol.handle(MuSigDaemonClosure.findClosureEvent(trader.trade.getTradeState(), trader == taker,
+                status).orElseThrow());
+        assertThat(trader.trade.getTradeState()).as(describe(trader)).isEqualTo(expected);
+    }
+
+    // A tx in the mempool which spends the given tx
+    private Optional<String> findSpendInTheMempool(String txId) {
+        Matcher mempool = Pattern.compile("[0-9a-f]{64}").matcher(env.bitcoinCli("getrawmempool"));
+        while (mempool.find()) {
+            String candidate = mempool.group();
+            if (!candidate.equals(txId) && env.rawTransaction(candidate).contains(txId)) {
+                return Optional.of(candidate);
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static String txId(String decodedTransaction) {
+        Matcher matcher = Pattern.compile("\"txid\"\\s*:\\s*\"([0-9a-f]{64})\"").matcher(decodedTransaction);
+        assertThat(matcher.find()).as("txid in %s", decodedTransaction).isTrue();
+        return matcher.group(1);
     }
 
     private UserProfile mediatorProfile() {

@@ -20,6 +20,8 @@ package bisq.desktop.main.content.authorized_role;
 import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
 
+import java.util.function.BooleanSupplier;
+
 /**
  * The close of a MuSig mediation or arbitration case signs the agent's result and sends it to both traders, who act
  * on it. It cannot be changed afterwards, so the agent confirms it each time (no "do not show again").
@@ -34,5 +36,17 @@ public final class DisputeCaseCloseConfirmation {
                 .actionButtonText(Res.get("authorizedRole.disputeActor.close"))
                 .onAction(onClose)
                 .closeButtonText(Res.get("action.cancel"));
+    }
+
+    /**
+     * Runs {@code onClosed} only if {@code closeCase} reports a closed case. Otherwise the agent learns that the case
+     * is still open, and the close screen stays, so that they can check the result and close it again.
+     */
+    public static void close(BooleanSupplier closeCase, Runnable onClosed) {
+        if (closeCase.getAsBoolean()) {
+            onClosed.run();
+        } else {
+            new Popup().warning(Res.get("authorizedRole.disputeActor.close.failed")).show();
+        }
     }
 }

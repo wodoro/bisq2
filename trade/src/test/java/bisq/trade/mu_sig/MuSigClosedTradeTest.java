@@ -182,6 +182,40 @@ class MuSigClosedTradeTest {
                 .isTrue();
     }
 
+    // closed-trades.md rule 13a, warning-path.md rule 13: the Redirect Tx moved the funds to the redirection receivers,
+    // and the peer's Claim Tx took them, so the trade is the evidence of a later case, also when the closure replaced a
+    // cooperative one (ADR-0004 D6); the own Claim and a Penalty closure are reduced, with the closure as the state of
+    // the history
+    @Test
+    void aRedirectedTradeIsDisputeEvidenceAndTheHistoryShowsTheReplacedClosure() {
+        for (MuSigTradeState state : new MuSigTradeState[]{MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE,
+                MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE, MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE}) {
+            assertThat(MuSigClosedTrade.isDisputeEvidence(inState(tradeWithSecrets().trade(), state))).as(state.name())
+                    .isTrue();
+        }
+        assertThat(MuSigClosedTrade.isDisputeEvidence(inState(tradeWithSecrets().trade(),
+                MuSigTradeState.OWN_CLAIM_CLOSED_TRADE))).isFalse();
+        TradeWithSecrets fixture = tradeWithSecrets();
+        MuSigTrade replaced = inState(fixture.trade(), MuSigTradeState.SELLER_CLOSED_TRADE);
+        replaced.setWarningPathClosure(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE);
+        MuSigClosedTrade closedTrade = MuSigClosedTrade.of(replaced,
+                userProfile(replaced.getMyself().getNetworkId(), "me"),
+                userProfile(replaced.getPeer().getNetworkId(), "peer"));
+        assertThat(closedTrade.getTradeState()).isEqualTo(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE);
+        assertThat(closedTrade.findDisputeEvidence()).isPresent();
+
+        TradeWithSecrets claimed = tradeWithSecrets();
+        MuSigTrade penalty = inState(claimed.trade(), MuSigTradeState.BUYER_FORCE_CLOSED_TRADE);
+        penalty.setWarningPathClosure(MuSigTradeState.PENALTY_CLOSED_TRADE);
+        MuSigClosedTrade reduced = MuSigClosedTrade.of(penalty,
+                userProfile(penalty.getMyself().getNetworkId(), "me"),
+                userProfile(penalty.getPeer().getNetworkId(), "peer"));
+        assertThat(reduced.getTradeState()).isEqualTo(MuSigTradeState.PENALTY_CLOSED_TRADE);
+        assertThat(reduced.findDisputeEvidence()).isEmpty();
+        byte[] written = reduced.toProto(false).toByteArray();
+        claimed.secrets().forEach(secret -> assertThat(contains(written, secret)).isFalse());
+    }
+
     // A build before the reduced record stored every closed trade with the full trade (field 1). The load reduces it,
     // and the store reports that, so that the service writes the reduced store at once.
     @Test

@@ -22,7 +22,9 @@ import bisq.account.accounts.AccountPayload;
 import bisq.account.accounts.crypto.CryptoAssetAccountPayload;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
+import bisq.common.observable.Pin;
 import bisq.desktop.ServiceProvider;
+import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.components.controls.MaterialTextArea;
 import bisq.desktop.components.controls.WrappingText;
@@ -32,11 +34,13 @@ import bisq.i18n.Res;
 import bisq.trade.mu_sig.MuSigCustomPayoutSignaturePendingException;
 import bisq.trade.mu_sig.MuSigPeerAccountDataMissingException;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.MuSigWarningPathException;
 import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
+import javafx.scene.control.Label;
 import javafx.scene.layout.VBox;
 import lombok.Getter;
 import lombok.Setter;
@@ -65,6 +69,9 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
 
     @VisibleForTesting
     static class Controller extends MuSigBaseState.Controller<Model, View> {
+        private boolean peersAccountDataMissing;
+        private Pin daemonTradeStatusPin;
+
         private Controller(ServiceProvider serviceProvider, MuSigTrade trade, MuSigOpenTradeChannel channel) {
             super(serviceProvider, trade, channel);
         }
@@ -95,7 +102,11 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
                 log.error("The peer's account data of trade {} is missing", trade.getShortId());
             }
             model.getAccountDataMissingValidator().setIsInvalid(peersAccountDataMissing);
-            model.getConfirmPaymentReceiptButtonDisabled().set(peersAccountDataMissing);
+            this.peersAccountDataMissing = peersAccountDataMissing;
+            updateConfirmPaymentReceiptButtonDisabled();
+            // A Warning Tx of either trader can come while the step is shown (BU-91)
+            daemonTradeStatusPin = trade.daemonTradeStatusObservable().addObserver(status ->
+                    UIThread.run(this::updateConfirmPaymentReceiptButtonDisabled));
             if (peersAccountPayload instanceof CryptoAssetAccountPayload cryptoAssetAccountPayload) {
                 model.setVerifyReceiptInfo(Res.get("muSig.trade.state.phase3a.verifyReceipt.account.crypto",
                         model.getNonBtcCurrencyCode(), cryptoAssetAccountPayload.getAddress()));
@@ -118,14 +129,24 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         @Override
         public void onDeactivate() {
             super.onDeactivate();
+            Optional.ofNullable(daemonTradeStatusPin).ifPresent(Pin::unbind);
+            daemonTradeStatusPin = null;
+        }
+
+        // On the Warning path the trade ends on the chain without the cooperative close, so the confirmation would
+        // release the seller's side for nothing; the domain refuses it as well (MuSigTradeService.paymentReceiptConfirmed)
+        private void updateConfirmPaymentReceiptButtonDisabled() {
+            boolean onTheWarningPath = model.getTrade().isOnTheWarningPath();
+            model.getConfirmPaymentReceiptButtonDisabled().set(peersAccountDataMissing || onTheWarningPath);
+            model.getWarningPathHintVisible().set(onTheWarningPath);
         }
 
         void onPaymentReceiptConfirmed() {
             // The disabled button is not the only way into this handler (the Enter key of a default button, a harness
             // or a later shortcut), so the handler checks the same state
             if (model.getConfirmPaymentReceiptButtonDisabled().get()) {
-                log.warn("The receipt of trade {} cannot be confirmed: the buyer's account data is missing",
-                        model.getTrade().getShortId());
+                log.warn("The receipt of trade {} cannot be confirmed: the buyer's account data is missing, or the "
+                        + "trade is on the Warning path", model.getTrade().getShortId());
                 return;
             }
             MuSigTradeActionConfirmation.create(
@@ -146,6 +167,9 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
                 new Popup().warning(Res.get("muSig.trade.state.phase3a.buyersAccountMissing.seller")).show();
             } catch (MuSigCustomPayoutSignaturePendingException e) {
                 new Popup().warning(Res.get("muSig.trade.state.phase3a.customPayoutSignaturePending")).show();
+            } catch (MuSigWarningPathException e) {
+                // The daemon status changed while the question was shown
+                new Popup().warning(Res.get("muSig.trade.state.paymentStep.warningPath")).show();
             }
         }
     }
@@ -162,6 +186,8 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         @Setter
         private boolean isFiatAccount;
         private final BooleanProperty confirmPaymentReceiptButtonDisabled = new SimpleBooleanProperty();
+        // A disabled button takes no mouse event, so a tooltip would not show; the reason is shown below it
+        private final BooleanProperty warningPathHintVisible = new SimpleBooleanProperty();
         private final SettableErrorValidator accountDataMissingValidator = new SettableErrorValidator(Res.get("muSig.trade.state.phase3a.buyersAccountMissing.seller"));
 
         protected Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
@@ -172,6 +198,7 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
     public static class View extends MuSigBaseState.View<Model, Controller> {
         private final WrappingText headline;
         private final Button confirmPaymentReceiptButton;
+        private final Label warningPathHint;
         private final WrappingText verifyBuyersAccountInfo, verifyReceiptInfo;
         private final MaterialTextArea buyersAccountData;
 
@@ -190,7 +217,9 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             VBox.setMargin(verifyBuyersAccountInfo, new Insets(10, 0, 0, 0));
             VBox.setMargin(verifyReceiptInfo, new Insets(10, 0, 0, 0));
             VBox.setMargin(confirmPaymentReceiptButton, new Insets(5, 0, 10, 0));
-            root.getChildren().addAll(headline, verifyBuyersAccountInfo, buyersAccountData, verifyReceiptInfo, confirmPaymentReceiptButton);
+            warningPathHint = MuSigFormUtils.getWarningPathHint();
+            root.getChildren().addAll(headline, verifyBuyersAccountInfo, buyersAccountData, verifyReceiptInfo,
+                    confirmPaymentReceiptButton, warningPathHint);
         }
 
         @Override
@@ -220,6 +249,13 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             confirmPaymentReceiptButton.setText(Res.get("muSig.trade.state.phase3a.fiatReceivedButton"));
             confirmPaymentReceiptButton.setOnAction(e -> controller.onPaymentReceiptConfirmed());
             confirmPaymentReceiptButton.disableProperty().bind(model.getConfirmPaymentReceiptButtonDisabled());
+            warningPathHint.visibleProperty().bind(model.getWarningPathHintVisible());
+            warningPathHint.managedProperty().bind(model.getWarningPathHintVisible());
+        }
+
+        @VisibleForTesting
+        Label warningPathHint() {
+            return warningPathHint;
         }
 
         @VisibleForTesting
@@ -242,6 +278,8 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             super.onViewDetached();
 
             confirmPaymentReceiptButton.disableProperty().unbind();
+            warningPathHint.visibleProperty().unbind();
+            warningPathHint.managedProperty().unbind();
             confirmPaymentReceiptButton.setOnAction(null);
         }
     }

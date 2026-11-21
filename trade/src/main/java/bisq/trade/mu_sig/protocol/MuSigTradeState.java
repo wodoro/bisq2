@@ -59,6 +59,14 @@ public enum MuSigTradeState implements State {
     // Custom payout path
     CUSTOM_PAYOUT_SIGNED(false, true),
 
+    // Warning path (ADR-0004 D6). OWN_WARNING_TX_POSTED follows musigd's own Warning state, which musigd commits
+    // before the own Warning Tx leaves, so that tx may not be broadcast or confirmed yet (musigd state.rs).
+    // PEERS_WARNING_TX_SEEN follows a confirmed Warning Tx of the peer. The names are relative to the trader, so that
+    // the one move between them, the peer's Warning Tx confirmed instead of the own one (ConflictingWarning), rises in
+    // the order for both roles
+    OWN_WARNING_TX_POSTED(false, true),
+    PEERS_WARNING_TX_SEEN(false, true),
+
     // Cooperative path
     BUYER_CLOSED_TRADE(true),
     SELLER_CLOSED_TRADE(true),
@@ -68,6 +76,16 @@ public enum MuSigTradeState implements State {
     SELLER_FORCE_CLOSED_TRADE(true),
 
     CUSTOM_PAYOUT_CLOSED_TRADE(true),
+
+    // Closures of the Warning path, which musigd reaches from the chain: the answer to a Warning Tx with the Redirect
+    // Tx, the Claim Tx of an unanswered Warning Tx, and the Penalty Tx of a Warning Tx whose key share its poster gave
+    // away. musigd reports TradeClosed:Penalty only for its own Penalty Tx, which took the peer's escrow (state.rs
+    // ClosureType::Penalty; it never posts its own Warning Tx after it released its key share), so it has one state
+    OWN_REDIRECT_CLOSED_TRADE(true),
+    PEERS_REDIRECT_CLOSED_TRADE(true),
+    OWN_CLAIM_CLOSED_TRADE(true),
+    PEERS_CLAIM_CLOSED_TRADE(true),
+    PENALTY_CLOSED_TRADE(true),
 
     FAILED(true),
     FAILED_AT_PEER(true);
@@ -83,13 +101,27 @@ public enum MuSigTradeState implements State {
             BUYER_INITIATED_PAYMENT,
             SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
             SELLER_CONFIRMED_PAYMENT_RECEIPT,
-            CUSTOM_PAYOUT_SIGNED);
+            CUSTOM_PAYOUT_SIGNED,
+            OWN_WARNING_TX_POSTED,
+            PEERS_WARNING_TX_SEEN);
+    // A Warning Tx can be mined only from W blocks after the DepositTx, so the Warning states follow its confirmation
     private static final Set<MuSigTradeState> AFTER_DEPOSIT_CONFIRMATION = EnumSet.of(
             DEPOSIT_TX_CONFIRMED,
             BUYER_INITIATED_PAYMENT,
             SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
             SELLER_CONFIRMED_PAYMENT_RECEIPT,
-            CUSTOM_PAYOUT_SIGNED);
+            CUSTOM_PAYOUT_SIGNED,
+            OWN_WARNING_TX_POSTED,
+            PEERS_WARNING_TX_SEEN);
+    private static final Set<MuSigTradeState> WARNING_STATES = EnumSet.of(
+            OWN_WARNING_TX_POSTED,
+            PEERS_WARNING_TX_SEEN);
+    private static final Set<MuSigTradeState> WARNING_PATH_CLOSURES = EnumSet.of(
+            OWN_REDIRECT_CLOSED_TRADE,
+            PEERS_REDIRECT_CLOSED_TRADE,
+            OWN_CLAIM_CLOSED_TRADE,
+            PEERS_CLAIM_CLOSED_TRADE,
+            PENALTY_CLOSED_TRADE);
 
     /**
      * For a taker's trade: whether the maker answered the take offer request. The taker leaves TAKER_INITIALIZED_TRADE
@@ -105,6 +137,21 @@ public enum MuSigTradeState implements State {
      */
     public boolean isAfterDepositConfirmation() {
         return AFTER_DEPOSIT_CONFIRMATION.contains(this);
+    }
+
+    /**
+     * Whether the trade is on the Warning path and waits for its closure from the chain: musigd reports a confirmed
+     * Warning Tx of the peer, or its own Warning state, whose Warning Tx may not be broadcast or confirmed yet.
+     */
+    public boolean isWarningState() {
+        return WARNING_STATES.contains(this);
+    }
+
+    /**
+     * Whether the trade closed with the Redirect, Claim or Penalty Tx of the Warning path.
+     */
+    public boolean isWarningPathClosure() {
+        return WARNING_PATH_CLOSURES.contains(this);
     }
 
     private final boolean isFinalState;

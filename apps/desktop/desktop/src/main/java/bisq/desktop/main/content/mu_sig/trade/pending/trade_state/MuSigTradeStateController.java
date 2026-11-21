@@ -40,6 +40,7 @@ import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigSt
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigState3aSellerConfirmPaymentReceipt;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigState3bSellerWaitForBuyerToCloseTrade;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigState4TradeClosed;
+import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigStateWarningPath;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.i18n.Res;
 import bisq.mu_sig.MuSigService;
@@ -56,6 +57,7 @@ import bisq.trade.MuSigDisputeState;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
+import bisq.trade.mu_sig.MuSigDaemonClosure;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigStepDecision;
@@ -224,7 +226,7 @@ public class MuSigTradeStateController implements Controller {
                         return;
                     }
                     model.getTradeState().set(state);
-                    applyTradeAlert(MuSigTradeAlert.find(trade), isOnTheWarningPath(trade));
+                    applyTradeAlert(MuSigTradeAlert.find(trade), isBehindTheWarningPath(trade));
                     if (myCustomPayoutSigned) {
                         model.getMyMediationResultDecisionMade().set(true);
                     }
@@ -341,7 +343,7 @@ public class MuSigTradeStateController implements Controller {
     }
 
     void onCloseTrade() {
-        MuSigPendingTTradesUtils.closeTradeConfirmation(model.getTrade().get(), this::doCloseTrade).show();
+        MuSigPendingTTradesUtils.readClosureAndConfirmClose(model.getTrade().get(), tradeService, this::doCloseTrade);
     }
 
     private void doCloseTrade() {
@@ -724,11 +726,22 @@ public class MuSigTradeStateController implements Controller {
             }
             case CUSTOM_PAYOUT_SIGNED -> model.getPhaseAndInfoVisible().set(false);
 
+            // The daemon follows the chain on the Warning path (warning-path.md)
+            case OWN_WARNING_TX_POSTED,
+                 PEERS_WARNING_TX_SEEN -> {
+                model.getStateInfoVBox().set(new MuSigStateWarningPath(serviceProvider, trade, channel).getRoot());
+            }
+
             case BUYER_CLOSED_TRADE,
                  SELLER_CLOSED_TRADE,
                  BUYER_FORCE_CLOSED_TRADE,
                  SELLER_FORCE_CLOSED_TRADE,
-                 CUSTOM_PAYOUT_CLOSED_TRADE -> {
+                 CUSTOM_PAYOUT_CLOSED_TRADE,
+                 OWN_REDIRECT_CLOSED_TRADE,
+                 PEERS_REDIRECT_CLOSED_TRADE,
+                 OWN_CLAIM_CLOSED_TRADE,
+                 PEERS_CLAIM_CLOSED_TRADE,
+                 PENALTY_CLOSED_TRADE -> {
                 model.getStateInfoVBox().set(new MuSigState4TradeClosed(serviceProvider, trade, channel).getRoot());
             }
             case FAILED -> {
@@ -754,7 +767,7 @@ public class MuSigTradeStateController implements Controller {
     // Called on the thread which changed the trade
     private void updateTradeAlert(MuSigTrade trade, long selectionVersion) {
         Optional<MuSigTradeAlert> alert = MuSigTradeAlert.find(trade);
-        boolean onTheWarningPath = isOnTheWarningPath(trade);
+        boolean onTheWarningPath = isBehindTheWarningPath(trade);
         UIThread.run(() -> {
             if (isSelectedTrade(trade, selectionVersion)) {
                 applyTradeAlert(alert, onTheWarningPath);
@@ -762,9 +775,16 @@ public class MuSigTradeStateController implements Controller {
         });
     }
 
-    private static boolean isOnTheWarningPath(MuSigTrade trade) {
-        return Optional.ofNullable(trade.daemonTradeStatusObservable().get())
+    // musigd reports the Warning path, and the trade has not followed it yet (warning-path.md rule 9), decided as the
+    // trade service decides it (MuSigDaemonClosure.isFollowing), so that a replaced closure counts as followed. A trade
+    // which followed shows the path in its own state, so an alert there has the general text
+    @VisibleForTesting
+    static boolean isBehindTheWarningPath(MuSigTrade trade) {
+        MuSigTradeState state = trade.getTradeState();
+        return state != null && Optional.ofNullable(trade.daemonTradeStatusObservable().get())
                 .filter(MuSigDaemonTradeStatus::isOnTheWarningPath)
+                .filter(status -> !MuSigDaemonClosure.isFollowing(state, trade.findWarningPathClosure(),
+                        trade.isBuyer(), status))
                 .isPresent();
     }
 

@@ -77,6 +77,8 @@ public class MuSigHistoryView extends View<VBox, MuSigHistoryModel, MuSigHistory
                 .minWidth(90)
                 .comparator(Comparator.comparing(MuSigTradeHistoryListItem::getOutcome))
                 .valueSupplier(MuSigTradeHistoryListItem::getOutcome)
+                // A translation can be longer than the column, and a Warning path closure needs its full sentence
+                .tooltipSupplier(MuSigTradeHistoryListItem::getOutcomeDetails)
                 .build());
         tableView.getColumns().add(new BisqTableColumn.Builder<MuSigTradeHistoryListItem>()
                 .title(Res.get("muSig.trade.history.table.market"))

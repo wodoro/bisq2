@@ -34,6 +34,7 @@ import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -57,6 +58,7 @@ public final class TradeChainStatusSubscription {
     static final int MAX_ALERTS = 16;
     private static final int MAX_ALERT_LENGTH = 200;
     private static final String DEPOSIT_CONFLICTED = "DepositConflicted";
+    private static final Set<String> WARNING_SPEND_CLASSES = Set.of("Warning(Buyer)", "Warning(Seller)");
     // Shown and logged, so without control or bidi characters
     private static final Pattern NOT_PRINTABLE = Pattern.compile("[\\p{Cc}\\p{Cf}\\u2028\\u2029]");
 
@@ -268,7 +270,14 @@ public final class TradeChainStatusSubscription {
         boolean depositConflicted = snapshot.getSpendsList().stream()
                 .map(TradeOutputSpend::getSpendClass)
                 .anyMatch(DEPOSIT_CONFLICTED::equals);
+        // The two Warning Txs conflict, so at most one confirms. A count above the blocks up to the tip is dropped
+        int warningTxConfirmations = (int) snapshot.getSpendsList().stream()
+                .filter(spend -> WARNING_SPEND_CLASSES.contains(spend.getSpendClass()))
+                .mapToLong(spend -> Integer.toUnsignedLong(spend.getNumConfirmations()))
+                .filter(value -> value <= tipHeight)
+                .max()
+                .orElse(0);
         return Optional.of(new MuSigDepositTxStatus(HexFormat.of().formatHex(reversed), confirmations, tipHeight,
-                alerts, depositConflicted));
+                alerts, depositConflicted, warningTxConfirmations));
     }
 }

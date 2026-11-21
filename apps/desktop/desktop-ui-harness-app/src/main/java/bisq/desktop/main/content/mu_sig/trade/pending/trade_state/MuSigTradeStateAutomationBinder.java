@@ -34,5 +34,7 @@ public final class MuSigTradeStateAutomationBinder extends AbstractDesktopAutoma
         id(view.mediationBannerLabel(), "mediation-banner");
         // Accept of a mediation result, which asks for a confirmation before it signs
         id(view.acceptMediationResultButton(), "accept-mediation-result");
+        // Reject of a mediation result, which asks for a confirmation before it stores the rejection
+        id(view.rejectMediationResultButton(), "reject-mediation-result");
     }
 }

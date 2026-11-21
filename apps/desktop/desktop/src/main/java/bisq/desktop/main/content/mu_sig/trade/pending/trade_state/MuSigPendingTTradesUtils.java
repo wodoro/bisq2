@@ -4,23 +4,34 @@ import bisq.common.encoding.Csv;
 import bisq.common.file.FileMutatorUtils;
 import bisq.common.monetary.Monetary;
 import bisq.contract.mu_sig.MuSigContract;
+import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.FileChooserUtil;
 import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.AmountFormatter;
+import bisq.trade.mu_sig.MuSigArbitrationRequestFailedException;
 import bisq.trade.mu_sig.MuSigClosedTrade;
 import bisq.trade.mu_sig.MuSigCustomPayoutSignaturePendingException;
+import bisq.trade.mu_sig.MuSigDaemonClosure;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.MuSigTradeUtils;
+import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.user.profile.UserProfile;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.scene.Scene;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 @Slf4j
 public class MuSigPendingTTradesUtils {
@@ -33,9 +44,58 @@ public class MuSigPendingTTradesUtils {
                 .closeButtonText(Res.get("action.cancel"));
     }
 
+    // A daemon which takes the call but does not answer would hold the confirmation until the call deadline
+    static final Duration CLOSURE_READ_WAIT = Duration.ofSeconds(5);
+    // The trades whose archive confirmation waits for the read; only the UI thread reads and writes it. A second click
+    // during the wait would otherwise stack a second confirmation, and both could run the close
+    private static final Set<String> TRADES_WAITING_FOR_THE_CLOSURE_READ = new HashSet<>();
+
+    // musigd can replace a cooperative, forced or custom closure from the chain (warning-path.md rule 11), and a
+    // running node sees that only with a new read. The confirmation waits for it, up to CLOSURE_READ_WAIT, so that its
+    // text and the record of the history take a replacing closure. After a failed or slow read it shows the stored
+    // closure, whose text says that it can still change; the record takes the closure at the archive click
+    public static void readClosureAndConfirmClose(MuSigTrade trade,
+                                                  MuSigTradeService tradeService,
+                                                  Runnable onArchive) {
+        readClosureAndConfirmClose(trade, tradeService, onArchive, CLOSURE_READ_WAIT);
+    }
+
+    @VisibleForTesting
+    static void readClosureAndConfirmClose(MuSigTrade trade,
+                                           MuSigTradeService tradeService,
+                                           Runnable onArchive,
+                                           Duration wait) {
+        if (!TRADES_WAITING_FOR_THE_CLOSURE_READ.add(trade.getId())) {
+            return;
+        }
+        CompletableFuture<Void> read;
+        try {
+            read = tradeService.rereadClosureOfClosedTrade(trade);
+        } catch (RuntimeException e) {
+            log.warn("The closure of trade {} is not read again before the archive", trade.getId(), e);
+            read = CompletableFuture.completedFuture(null);
+        }
+        read.copy()
+                .completeOnTimeout(null, wait.toMillis(), TimeUnit.MILLISECONDS)
+                .whenComplete((nil, throwable) -> UIThread.run(() -> {
+                    TRADES_WAITING_FOR_THE_CLOSURE_READ.remove(trade.getId());
+                    closeTradeConfirmation(trade, onArchive).show();
+                }));
+    }
+
     static String closeTradeInfo(MuSigTrade trade) {
-        return MuSigClosedTrade.isDisputeEvidence(trade)
-                ? Res.get("muSig.trade.closeTrade.info.disputeEvidence")
+        MuSigTradeState closure = trade.getClosureState();
+        if (closure == MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE || closure == MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE) {
+            return Res.get("muSig.trade.closeTrade.info.redirected");
+        }
+        if (closure == MuSigTradeState.PEERS_CLAIM_CLOSED_TRADE) {
+            return Res.get("muSig.trade.closeTrade.info.claimedByThePeer");
+        }
+        if (MuSigClosedTrade.isDisputeEvidence(trade)) {
+            return Res.get("muSig.trade.closeTrade.info.disputeEvidence");
+        }
+        return MuSigDaemonClosure.mayChangeClosure(closure)
+                ? Res.get("muSig.trade.closeTrade.info.mayChange")
                 : Res.get("muSig.trade.closeTrade.info");
     }
 
@@ -113,9 +173,11 @@ public class MuSigPendingTTradesUtils {
         boolean hasArbitrator = trade.getContract().getArbitrator().isPresent();
         rejectConfirmation(hasArbitrator, () -> {
             if (hasArbitrator) {
-                rejectUnlessSignaturePending(() -> tradeService.rejectMediationResultAndRequestArbitration(trade));
-            } else if (rejectUnlessSignaturePending(() -> tradeService.rejectMediationResult(trade))) {
-                new Popup().warning(Res.get("muSig.arbitration.request.feedback.noArbitratorAvailable")).show();
+                reject(() -> tradeService.rejectMediationResultAndRequestArbitration(trade), () -> {
+                });
+            } else {
+                reject(() -> tradeService.rejectMediationResult(trade), () ->
+                        new Popup().warning(Res.get("muSig.arbitration.request.feedback.noArbitratorAvailable")).show());
             }
         }).show();
     }
@@ -132,14 +194,34 @@ public class MuSigPendingTTradesUtils {
                 .closeButtonText(Res.get("action.cancel"));
     }
 
-    // musigd may hold the user's signature of the payout, which the wallet records first; the rejection waits
-    static boolean rejectUnlessSignaturePending(Runnable rejection) {
+    // musigd may hold the user's signature of the payout, which the wallet records first; the rejection waits. The
+    // rejection handler checks the same again under the trade's monitor, and its refusal is shown as well, so the user
+    // never takes a refused rejection for a stored one. onRejected follows only a stored rejection. A rejection which
+    // is stored while its arbitration request failed is final, so it is not reported as failed (SR-60)
+    static void reject(Supplier<CompletableFuture<Boolean>> rejection, Runnable onRejected) {
+        CompletableFuture<Boolean> isRejected;
         try {
-            rejection.run();
-            return true;
+            isRejected = rejection.get();
         } catch (MuSigCustomPayoutSignaturePendingException e) {
             new Popup().warning(Res.get("muSig.mediation.result.reject.signaturePending")).show();
-            return false;
+            return;
+        } catch (RuntimeException e) {
+            // For example the executor refused the task while the application shuts down
+            log.error("The rejection of the mediation result was not started", e);
+            new Popup().warning(Res.get("muSig.mediation.result.reject.failed")).show();
+            return;
         }
+        isRejected.whenComplete((rejected, throwable) -> UIThread.run(() -> {
+            if (throwable instanceof MuSigArbitrationRequestFailedException) {
+                new Popup().warning(Res.get("muSig.mediation.result.reject.arbitrationRequestFailed")).show();
+            } else if (throwable != null) {
+                log.error("The rejection of the mediation result failed", throwable);
+                new Popup().warning(Res.get("muSig.mediation.result.reject.failed")).show();
+            } else if (rejected) {
+                onRejected.run();
+            } else {
+                new Popup().warning(Res.get("muSig.mediation.result.reject.refused")).show();
+            }
+        }));
     }
 }

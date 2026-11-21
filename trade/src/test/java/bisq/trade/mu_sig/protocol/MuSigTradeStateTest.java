@@ -20,6 +20,7 @@ package bisq.trade.mu_sig.protocol;
 import org.junit.jupiter.api.Test;
 
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Set;
 
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.*;
@@ -44,18 +45,23 @@ class MuSigTradeStateTest {
         Set<MuSigTradeState> answered = EnumSet.of(TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES,
                 TAKER_SIGNED_DEPOSIT_TX, TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX, TAKER_RECEIVED_ACCOUNT_PAYLOAD,
                 DEPOSIT_TX_CONFIRMED, BUYER_INITIATED_PAYMENT, SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
-                SELLER_CONFIRMED_PAYMENT_RECEIPT, CUSTOM_PAYOUT_SIGNED);
+                SELLER_CONFIRMED_PAYMENT_RECEIPT, CUSTOM_PAYOUT_SIGNED, OWN_WARNING_TX_POSTED, PEERS_WARNING_TX_SEEN);
         Set<MuSigTradeState> afterConfirmation = EnumSet.of(DEPOSIT_TX_CONFIRMED, BUYER_INITIATED_PAYMENT,
-                SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE, SELLER_CONFIRMED_PAYMENT_RECEIPT, CUSTOM_PAYOUT_SIGNED);
+                SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE, SELLER_CONFIRMED_PAYMENT_RECEIPT, CUSTOM_PAYOUT_SIGNED,
+                OWN_WARNING_TX_POSTED, PEERS_WARNING_TX_SEEN);
         Set<MuSigTradeState> pastCommitPoint = EnumSet.of(MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX,
                 TAKER_SIGNED_DEPOSIT_TX, TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
                 MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX, TAKER_RECEIVED_ACCOUNT_PAYLOAD, DEPOSIT_TX_CONFIRMED,
                 BUYER_INITIATED_PAYMENT, SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE, SELLER_CONFIRMED_PAYMENT_RECEIPT,
-                CUSTOM_PAYOUT_SIGNED);
+                CUSTOM_PAYOUT_SIGNED, OWN_WARNING_TX_POSTED, PEERS_WARNING_TX_SEEN);
+        Set<MuSigTradeState> warningStates = EnumSet.of(OWN_WARNING_TX_POSTED, PEERS_WARNING_TX_SEEN);
+        Set<MuSigTradeState> warningPathClosures = EnumSet.of(OWN_REDIRECT_CLOSED_TRADE, PEERS_REDIRECT_CLOSED_TRADE,
+                OWN_CLAIM_CLOSED_TRADE, PEERS_CLAIM_CLOSED_TRADE, PENALTY_CLOSED_TRADE);
         Set<MuSigTradeState> knownStates = EnumSet.of(UNSPECIFIED, INIT, TAKER_INITIALIZED_TRADE,
                 MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES, BUYER_CLOSED_TRADE, SELLER_CLOSED_TRADE,
                 BUYER_FORCE_CLOSED_TRADE, SELLER_FORCE_CLOSED_TRADE, CUSTOM_PAYOUT_CLOSED_TRADE, FAILED,
                 FAILED_AT_PEER);
+        knownStates.addAll(warningPathClosures);
         knownStates.addAll(answered);
         knownStates.addAll(pastCommitPoint);
 
@@ -65,6 +71,29 @@ class MuSigTradeStateTest {
             assertThat(state.isAfterDepositConfirmation()).as(state.name())
                     .isEqualTo(afterConfirmation.contains(state));
             assertThat(state.isPastCommitPoint()).as(state.name()).isEqualTo(pastCommitPoint.contains(state));
+            assertThat(state.isWarningState()).as(state.name()).isEqualTo(warningStates.contains(state));
+            assertThat(state.isWarningPathClosure()).as(state.name()).isEqualTo(warningPathClosures.contains(state));
+        }
+    }
+
+    // The Fsm takes a transition only to a higher ordinal, and the Warning path edges and MuSigDaemonClosure filter by
+    // it (warning-path.md rule 2). So the order of the constants decides which moves of musigd the trade can follow:
+    // ConflictingWarning needs the own Warning state below the peer's, ConflictingCustomPayout the own Warning state
+    // below CUSTOM_PAYOUT_CLOSED_TRADE, and a closure must not be below a Warning state. A reorder fails here
+    @Test
+    void theWarningPathStatesKeepTheirOrder() {
+        List<MuSigTradeState> order = List.of(CUSTOM_PAYOUT_SIGNED, OWN_WARNING_TX_POSTED, PEERS_WARNING_TX_SEEN,
+                CUSTOM_PAYOUT_CLOSED_TRADE, OWN_REDIRECT_CLOSED_TRADE, PEERS_REDIRECT_CLOSED_TRADE,
+                OWN_CLAIM_CLOSED_TRADE, PEERS_CLAIM_CLOSED_TRADE, PENALTY_CLOSED_TRADE, FAILED);
+        for (int i = 1; i < order.size(); i++) {
+            assertThat(order.get(i - 1).getOrdinal()).as("%s before %s", order.get(i - 1), order.get(i))
+                    .isLessThan(order.get(i).getOrdinal());
+        }
+        // Every other open state past the commit point can move to both Warning states
+        for (MuSigTradeState state : MuSigTradeState.nonFinalStates(true)) {
+            if (!state.isWarningState()) {
+                assertThat(state.getOrdinal()).as(state.name()).isLessThan(OWN_WARNING_TX_POSTED.getOrdinal());
+            }
         }
     }
 }

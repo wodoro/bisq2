@@ -113,8 +113,8 @@ public final class MediationResultAcceptedEventHandler
             if (!daemonSignedAlready) {
                 // Nothing is signed yet, so a preview which the daemon refuses for good, or one which fails the checks,
                 // is dropped like a refused event: the trade keeps its state and nothing is kept which would sign later
-                // without the user. The user accepts again, for example after the mediator readjusted the result
-                // (ADR-0006 A1)
+                // without the user. The single signature is not used up, so the user can still reject the result and
+                // request arbitration (ADR-0006 A1)
                 CustomPayoutPreview preview = previewCustomPayoutTx();
                 MuSigStepRefusedException.wrap(() ->
                         MuSigCustomPayoutValidation.checkPreview(preview, contract, mediationResult,
@@ -131,7 +131,7 @@ public final class MediationResultAcceptedEventHandler
         }
     }
 
-    // Only a refusal of the payout's values is a refused step, which the mediator's readjustment can answer: a preview
+    // Only a refusal of the payout's values is a refused step, which the trader answers with the rejection: a preview
     // which may succeed later (a daemon or chain backend which is not ready, a transport failure) keeps the step for
     // its retry, and a permanent refusal for another reason (the trade itself, such as ILLEGAL_STATE, TRADE_DEGRADED or
     // TRADE_NOT_FOUND) is a failed daemon call, which the failure policy keeps with the alert (step-failures.md)

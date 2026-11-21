@@ -60,9 +60,10 @@ errors in `musigd-client.md` (rules 18 to 20).
     `NOT_APPLIED_PERMANENT` with `FEE_TOO_LOW`, `PAYOUT_NOT_BUILDABLE` or `INVALID_REQUEST`, the refusals of the split
     and the rate in `rpc.proto`), or one which fails the Java checks, is a refusal of rule 6 although the handler called
     the daemon, as nothing in the daemon changed: the trade drops the acceptance and keeps nothing which would sign
-    later without the user, and the mediator can readjust the result. A permanent refusal for another reason concerns
-    the trade itself (for example `ILLEGAL_STATE`, `TRADE_DEGRADED`, `TRADE_QUARANTINED`, `TRADE_NOT_FOUND`), which no
-    readjustment answers: it is a failed daemon call of rule 4, which raises the ALERT. Any other failure of the
+    later without the user. The trade never replaces a stored mediation result (ADR-0006 D2), so the trader answers
+    the refusal with the rejection and arbitration. A permanent refusal for another reason concerns the trade itself
+    (for example `ILLEGAL_STATE`, `TRADE_DEGRADED`, `TRADE_QUARANTINED`, `TRADE_NOT_FOUND`), which no rejection of the
+    payout's values answers: it is a failed daemon call of rule 4, which raises the ALERT. Any other failure of the
     preview may succeed later, for example `CHAIN_BACKEND_UNAVAILABLE`, `DAEMON_NOT_READY`, a transport failure or a
     status without an `ErrorDetail` (decoded as not applied, as the preview stores nothing). It is a failed daemon call
     of rule 4: the step is kept and runs again with the same request.
@@ -108,18 +109,37 @@ errors in `musigd-client.md` (rules 18 to 20).
       `TRADE_NOT_FOUND`, lets it go on, and the next step decides by rule 4.
     - From the marker on: as rule 11 for a step that was not refused. A trade which the daemon does not know, cannot
       load or reports as `aborted` past the commit point, a trade reported as `degraded` or with an error state
-      such as `Reorged` or `StaleStore`, and a trade in a daemon state on the Warning path
-      (`MuSigDaemonTradeStatus.isOnTheWarningPath`: `BuyersWarning`, `SellersWarning`, and the closures
-      `TradeClosed:Penalty`, `:BuyersRedirect`, `:SellersRedirect`, `:BuyersClaim`, `:SellersClaim`) raises the alert.
+      such as `Reorged` or `StaleStore`, raises the alert.
       The alert is not persisted: it is the transient `MuSigTrade.daemonStatusAlertObservable()` and a log line, and
       the next resume sets it again or clears it. The trade keeps its state and goes on. The user must know of a
       degraded trade because musigd still sends its stored txs and answers the peer's moves, but refuses every own
-      step which signs or releases a key share (rule 13a). The user must know of the Warning path because no bisq2
-      step posts or answers a Warning Tx and bisq2 has no state for it: musigd moves `BuyersWarning` and
-      `SellersWarning` on to `TradeClosed:Penalty` (a late key share) or to a Redirect or Claim closure by itself
-      (RP-03, RP-07). The closures which a bisq2 step makes (`TradeClosed:Cooperative`, `:Forced`, `:Custom`) raise
-      no alert: the kept step of the trade replays them.
+      step which signs or releases a key share (rule 13a). A daemon state on the Warning path
+      (`MuSigDaemonTradeStatus.isOnTheWarningPath`: `BuyersWarning`, `SellersWarning`, and the closures
+      `TradeClosed:Penalty`, `:BuyersRedirect`, `:SellersRedirect`, `:BuyersClaim`, `:SellersClaim`) raises no alert
+      by this rule: the trade follows it into a state which shows it (`warning-path.md`), and the trade service raises
+      the alert only while the trade cannot follow (`warning-path.md` rule 9). The closures which a bisq2 step makes
+      (`TradeClosed:Cooperative`, `:Forced`, `:Custom`) raise no alert: the kept step of the trade replays them.
+    - The resume then follows a closure which the daemon reached while the trade was not running, as the snapshots
+      do (`close-timeouts.md` rule 10, `warning-path.md` rule 6). A closed trade which the user has not moved to the
+      history yet reads its closure again (`warning-path.md` rule 11).
     - If `GetTradeStatus` fails, the trade goes on without it.
+13b. While the daemon's last trade status is on the Warning path, or the trade is in a Warning state
+    (`MuSigTrade.isOnTheWarningPath`), the trade ends on the chain and not with the payment steps, so a payment sent or
+    confirmed then could not be settled by the trade. The trade service refuses both payment steps
+    (`paymentInitiated`, `paymentReceiptConfirmed`) with `MuSigWarningPathException`, and the desktop disables the
+    buttons of both steps for a Warning Tx of either trader (BU-91). The status decides on the payment screen: a trade
+    which follows the daemon leaves the payment states for a state of the Warning path (`warning-path.md`), but a
+    trade which a trading restriction holds in its state stays on the payment screen, and a status which a snapshot, a
+    close timeout or the resume read disables the buttons then. The trade state covers a call in a Warning state
+    before the first status read of a run (an API call, for example), which would otherwise wait unseen in the event
+    queue, as a Warning state has no payment transition. A refusal while the question was shown says why
+    (`muSig.trade.state.paymentStep.warningPath`). Limits: a missing status counts as not on the Warning path, and
+    musigd moves to the peer's Warning state only when the peer's Warning Tx confirms (`TradeChainStatus.spends` lists
+    confirmed spends only). Before the first status read of a run, and while the peer's Warning Tx is in the mempool,
+    neither the buttons nor the trade service refuse the step; musigd's state check refuses it once its state is on
+    the Warning path, and a release of the seller's key share during the mempool window races the Warning Tx, which
+    musigd answers with the Redirect Tx if the Warning Tx wins. The payment steps run on the UI thread, so they read
+    no status from musigd themselves.
 13a. musigd refuses each step of a degraded trade which signs or releases a key share with `TRADE_DEGRADED`
     (FAILED_PRECONDITION, NOT_APPLIED_PERMANENT). At bisq-musig 13ed411 the gate is on ten handlers of
     `rpc/src/server.rs`: `GetNonceShares`, `GetPartialSignatures`, `SignDepositTx`, `PublishDepositTx`, `SignSwapTx`,
@@ -219,12 +239,14 @@ errors in `musigd-client.md` (rules 18 to 20).
       or the status check of a snapshot found `RECLAIMED` for a trade past `DEPOSIT_TX_CONFIRMED`
       (`deposit-confirmation.md` rule 13).
       The user is asked to report the trade to the mediator if the problem stays after a restart of the wallet. While
-      the daemon's last trade status is on the Warning path, the banner has a text of its own
-      (`muSig.trade.pending.alert.DAEMON_STATUS.warningPath`): a restart does not help there, so the user is asked to
-      keep Bisq running and online and to report the trade to the mediator now. The text also tells both roles not
-      to send or confirm a payment until the mediator has answered, as the payment screen below it stays usable. Every path that raises the alert from
-      a daemon status (the resume, the status check of a snapshot, the close timeouts) keeps that status on the trade. The text claims nothing about what
-      the daemon does on that path; its handling is WP-15's.
+      the daemon's last trade status is on the Warning path and the trade has not followed it to a state of
+      `warning-path.md` rule 1, the banner has a text of its own
+      (`muSig.trade.pending.alert.DAEMON_STATUS.warningPath`): the trade follows once it can (for example after a
+      halt of trading), and a restart does not help, so the user is asked to keep Bisq running and online, and to
+      report the trade to the mediator if the message stays. The text also tells both roles not to send or confirm a
+      payment, as the payment screen below it stays usable. A trade which followed shows the Warning path in its own
+      step, so an alert there (a degraded trade) has the general text. Every path that raises the alert from a daemon
+      status (the resume, the status check of a snapshot, the close timeouts) keeps that status on the trade.
     - `DEPOSIT_REORGED`: the trade moved on after the confirmation, and the daemon's chain watch shows the DepositTx
       without a confirmation (`deposit-confirmation.md` rule 9). The buyer cannot confirm the payment meanwhile:
       `MuSigTradeService.paymentInitiated` throws `MuSigDepositTxNotConfirmedException` with its reason, and the view

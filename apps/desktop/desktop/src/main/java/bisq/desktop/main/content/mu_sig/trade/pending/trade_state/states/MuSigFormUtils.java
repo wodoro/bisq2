@@ -21,8 +21,10 @@ import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.components.controls.MaterialTextArea;
 import bisq.desktop.components.controls.MaterialTextField;
 import bisq.desktop.components.controls.WrappingText;
+import bisq.i18n.Res;
 import bisq.presentation.formatters.TimeFormatter;
 import javafx.geometry.Insets;
+import javafx.scene.control.Label;
 import javafx.scene.layout.VBox;
 
 import javax.annotation.Nullable;
@@ -52,6 +54,16 @@ public class MuSigFormUtils {
 
     public static WrappingText getInfo(@Nullable String text) {
         return new WrappingText(text, "bisq-easy-trade-state-info");
+    }
+
+    // The reason why a payment step is disabled on the Warning path (step-failures.md rule 13b)
+    public static Label getWarningPathHint() {
+        Label hint = new Label(Res.get("muSig.trade.state.paymentStep.warningPath.hint"));
+        hint.setWrapText(true);
+        hint.getStyleClass().add("bisq-text-yellow");
+        hint.setVisible(false);
+        hint.setManaged(false);
+        return hint;
     }
 
     public static MaterialTextField getTextField(String description, String value, boolean isEditable) {

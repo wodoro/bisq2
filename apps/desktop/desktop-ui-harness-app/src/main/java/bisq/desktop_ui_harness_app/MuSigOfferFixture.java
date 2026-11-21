@@ -200,7 +200,11 @@ final class MuSigOfferFixture {
     }
 
     static NetworkId createMakerNetworkId() {
-        KeyPair keyPair = KeyGeneration.generateDefaultEcKeyPair();
+        return createNetworkId(KeyGeneration.generateDefaultEcKeyPair());
+    }
+
+    // A made-up node: nothing listens on the port, so a message to it is not delivered
+    static NetworkId createNetworkId(KeyPair keyPair) {
         Address address = Address.from("127.0.0.1", UNUSED_LOCAL_PORT);
         return new NetworkId(new AddressByTransportTypeMap(Map.of(address.getTransportType(), address)),
                 new PubKey(keyPair.getPublic(), "harness-maker"));
