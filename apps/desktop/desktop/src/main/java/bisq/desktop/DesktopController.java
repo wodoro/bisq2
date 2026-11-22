@@ -401,7 +401,7 @@ public class DesktopController extends NavigationController {
     }
 
     private boolean isLocked() {
-        // todo (deferred) add wallet support
+        // Locked by the app password only, not the wallet one. See docs/specifications/security/password-protection.md
         return userIdentityService.isDataStoreEncrypted();
     }
 }

@@ -27,6 +27,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WalletSendErrorsTest {
     @BeforeAll
@@ -123,5 +124,22 @@ class WalletSendErrorsTest {
         assertEquals(WalletSendErrors.toMessage(refusedInternal), WalletSendErrors.toSendFailureMessage(refusedInternal));
         assertEquals(Res.get("wallet.send.error.outcomeUnknown", WalletSendErrors.toMessage(maybePaid)),
                 WalletSendErrors.toSendFailureMessage(maybePaid));
+    }
+
+    // wallet-state.md, broadcast failure rule 1: the daemon took a payment back which the node refused
+    // (BROADCAST_REJECTED, mapped to DAEMON_ERROR), or the node still starts up (-28, CHAIN_BACKEND_UNAVAILABLE)
+    @Test
+    void aRefusedBroadcastWhichTheDaemonTookBackHasAKnownOutcome() {
+        WalletException takenBack = new WalletException(WalletException.Reason.DAEMON_ERROR, "payment refused by the node",
+                Optional.of("payment refused by the node"), null, Optional.empty(),
+                Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT));
+        WalletException nodeStarting = new WalletException(WalletException.Reason.DAEMON_UNAVAILABLE, "node starts up",
+                Optional.of("node starts up"), null, Optional.empty(), Optional.of(MusigdOutcome.NOT_APPLIED_RETRYABLE));
+
+        assertEquals(Res.get("wallet.send.error.failed", "payment refused by the node"),
+                WalletSendErrors.toSendFailureMessage(takenBack));
+        assertEquals(Res.get("wallet.protectWallet.error.daemonUnavailable"),
+                WalletSendErrors.toSendFailureMessage(nodeStarting));
+        assertTrue(WalletSendErrors.findUnbroadcastTxId(takenBack).isEmpty(), "no recorded transaction to rebroadcast");
     }
 }

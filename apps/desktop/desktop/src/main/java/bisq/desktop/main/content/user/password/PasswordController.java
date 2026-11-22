@@ -28,8 +28,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import javax.annotation.Nullable;
 
-// TODO (deferred) if walletService is present we want to encrypt the wallet file.
-// Wallet encryption is not implemented yet in the wallet domain
+// App password: identity store only, not funds; tab off. See docs/specifications/security/password-protection.md
 @Slf4j
 public class PasswordController implements Controller {
     @Getter

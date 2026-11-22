@@ -29,7 +29,7 @@ public class UserView extends ContentTabView<UserModel, UserController> {
         super(model, controller);
 
         addTab(Res.get("user.userProfile"), NavigationTarget.USER_PROFILE);
-        // We wait for supporting a password protection until there is a wallet integrated
+        // App password tab stays off. See docs/specifications/security/password-protection.md
         //addTab(Res.get("user.password"), NavigationTarget.PASSWORD);
         addTab(Res.get("user.fiatPaymentAccounts"), NavigationTarget.FIAT_PAYMENT_ACCOUNTS);
 

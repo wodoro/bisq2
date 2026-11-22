@@ -7,7 +7,8 @@ A secret is data which lets somebody act as the node or as one of its identities
 node:
 
 - a private key: an EC private key, the private key of an onion service (Tor), the private key of an I2P destination;
-- the control password of the Tor control port, and the auth cookie of an external Tor.
+- the control password of the Tor control port, and the auth cookie of an external Tor;
+- the wallet password, the seed words of the wallet, and the cookie token of musigd.
 
 ## Problem
 
@@ -68,6 +69,7 @@ payment account data. On a node without the API, the EC private keys were not in
    that its profiles cannot be linked.
 6. The node does not log bridge lines (see `docs/specifications/network/tor-startup.md`). The log which Tor writes
    itself is outside these rules; that specification describes what it contains.
+7. **gRPC frames.** The loggers of grpc-netty and of Netty (`io.grpc.netty`, which includes the shaded classes of grpc-netty-shaded, and `io.netty`) never log below INFO, whatever log level the user sets (`LogSetup`, and `logback.xml` for a process which does not call `LogSetup`). The pins are on these parent loggers, so a logback configuration which the user supplies (`-Dlogback.configurationFile`) can still set a child logger, for example the shaded `NettyClientHandler`, to debug, and a configuration with `scan="true"` drops the pins at its next reload. Such a configuration is outside this rule. At debug level the HTTP/2 frame logger of grpc-netty writes the headers of each call to musigd, which carry its cookie token, and the first 64 bytes of each message as hex. The messages of `OpenOrCreateWallet`, `ChangePassword`, `GetSeedWords`, `RestoreWallet` and `SendToAddress` carry the wallet password or the seed words.
 
 ## Reasons
 

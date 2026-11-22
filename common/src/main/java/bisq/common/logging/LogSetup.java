@@ -30,14 +30,26 @@ import ch.qos.logback.core.util.FileSize;
 import com.google.common.base.Charsets;
 import org.slf4j.LoggerFactory;
 
+import java.util.List;
+
 public class LogSetup {
     private static final String CONSOLE_APPENDER_NAME = "CONSOLE_APPENDER";
     private static final String STDERR_APPENDER_NAME = "STDERR_APPENDER";
     private static Logger logbackLogger;
     public static final Level DEFAULT_LOG_LEVEL = Level.INFO;
+    // At debug level, Netty's HTTP/2 frame logger of gRPC writes the first 64 bytes of each message and the headers.
+    // The calls to musigd carry the wallet password, the seed words and the cookie token, so these loggers never log
+    // below INFO (docs/specifications/security/secrets-in-logs.md). logback.xml pins them as well.
+    private static final List<String> WIRE_LOGGER_NAMES = List.of("io.grpc.netty", "io.netty");
 
     public static void setLevel(Level logLevel) {
         logbackLogger.setLevel(logLevel);
+        pinWireLoggers(logbackLogger.getLoggerContext(), logLevel);
+    }
+
+    private static void pinWireLoggers(LoggerContext loggerContext, Level rootLevel) {
+        Level level = rootLevel.isGreaterOrEqual(Level.INFO) ? rootLevel : Level.INFO;
+        WIRE_LOGGER_NAMES.forEach(name -> loggerContext.getLogger(name).setLevel(level));
     }
 
     public static void setup(String fileName) {
@@ -71,6 +83,7 @@ public class LogSetup {
 
         rootLogger.addAppender(appender);
         rootLogger.setLevel(DEFAULT_LOG_LEVEL);
+        pinWireLoggers(loggerContext, DEFAULT_LOG_LEVEL);
         logbackLogger = rootLogger;
     }
 
@@ -154,5 +167,6 @@ public class LogSetup {
         logbackLogger = loggerContext.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
         logbackLogger.addAppender(appender);
         logbackLogger.setLevel(logLevel);
+        pinWireLoggers(loggerContext, logLevel);
     }
 }

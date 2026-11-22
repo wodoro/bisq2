@@ -20,6 +20,8 @@ package bisq.desktop.common.view;
 import bisq.desktop.navigation.NavigationTarget;
 import javafx.scene.Parent;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -36,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Also covers the history-recording behaviour behind #4821 (automatic tab selection must not push a
  * history entry).
  */
+@ResourceLock(value = "Navigation", mode = ResourceAccessMode.READ_WRITE)
 class NavigationControllerTest {
 
     // --- history: automatic tab selection dispatches but must not record a history entry (#4821) ---
@@ -90,6 +93,78 @@ class NavigationControllerTest {
         }
     }
 
+    // --- closing the wallet setup wizard: dispatch reaches only the hosts on the target's path ---
+    // Characterization of the close of the setup wizard: its close button navigates to MAIN. Dispatch visits
+    // only the hosts on the path of the target, so MAIN reaches PRIMARY_STAGE and no host below it, and the primary
+    // stage host which shows MAIN already selects nothing. The content selection therefore stays as it was: closing
+    // the wizard leaves the user on the wallet screen, where the dashboard reminds of the seed words backup
+    // (docs/specifications/wallet/wallet-state.md, seed words backup rule 6).
+
+    @Test
+    void navigateToMainReachesOnlyThePrimaryStageHost() {
+        List<NavigationTarget> processOrder = new ArrayList<>();
+        RecordingController primaryStage = new RecordingController(NavigationTarget.PRIMARY_STAGE, processOrder);
+        RecordingController main = new RecordingController(NavigationTarget.MAIN, processOrder);
+        RecordingController content = new RecordingController(NavigationTarget.CONTENT, processOrder);
+        RecordingController wallet = new RecordingController(NavigationTarget.WALLET, processOrder);
+        addHosts(primaryStage, main, content, wallet);
+        try {
+            Navigation.navigateTo(NavigationTarget.MAIN);
+
+            assertEquals(List.of(NavigationTarget.MAIN), primaryStage.received);
+            assertEquals(List.of(NavigationTarget.PRIMARY_STAGE), processOrder);
+        } finally {
+            removeHosts(primaryStage, main, content, wallet);
+        }
+    }
+
+    @Test
+    void navigateToSetupWalletReachesNoHostOfTheMainScreen() {
+        List<NavigationTarget> processOrder = new ArrayList<>();
+        RecordingController primaryStage = new RecordingController(NavigationTarget.PRIMARY_STAGE, processOrder);
+        RecordingController main = new RecordingController(NavigationTarget.MAIN, processOrder);
+        RecordingController content = new RecordingController(NavigationTarget.CONTENT, processOrder);
+        RecordingController wallet = new RecordingController(NavigationTarget.WALLET, processOrder);
+        addHosts(primaryStage, main, content, wallet);
+        try {
+            Navigation.navigateTo(NavigationTarget.SETUP_WALLET);
+
+            assertEquals(List.of(), main.received);
+            assertEquals(List.of(), content.received);
+            assertEquals(List.of(), wallet.received);
+        } finally {
+            removeHosts(primaryStage, main, content, wallet);
+        }
+    }
+
+    @Test
+    void aHostWhichAlreadyShowsMainLooksUpNoController() {
+        LookupCountingController primaryStage = new LookupCountingController();
+        primaryStage.model.setResolvedTarget(Optional.of(NavigationTarget.MAIN));
+        Navigation.addNavigationController(NavigationTarget.PRIMARY_STAGE, primaryStage);
+        try {
+            Navigation.navigateTo(NavigationTarget.MAIN);
+
+            assertEquals(List.of(), primaryStage.lookedUp);
+            assertEquals(Optional.of(NavigationTarget.MAIN), primaryStage.model.getResolvedTarget(),
+                    "the resolved target stays MAIN");
+        } finally {
+            Navigation.removeNavigationController(NavigationTarget.PRIMARY_STAGE, primaryStage);
+        }
+    }
+
+    private static void addHosts(RecordingController... hosts) {
+        for (RecordingController host : hosts) {
+            Navigation.addNavigationController(host.host, host);
+        }
+    }
+
+    private static void removeHosts(RecordingController... hosts) {
+        for (RecordingController host : hosts) {
+            Navigation.removeNavigationController(host.host, host);
+        }
+    }
+
     // --- resolveChildTarget: which segment of a target's path sits directly under a host ---
 
     @Test
@@ -121,6 +196,45 @@ class NavigationControllerTest {
     void resolveChildTarget_targetEqualsHost_empty() {
         assertEquals(Optional.empty(),
                 NavigationController.resolveChildTarget(NavigationTarget.CHAT, NavigationTarget.CHAT));
+    }
+
+    // Keeps the real processNavigationTarget and records each child target it looks up a controller for
+    private static class LookupCountingController extends NavigationController {
+        private final List<NavigationTarget> lookedUp = new ArrayList<>();
+        private final NavigationModel model = new NavigationModel() {
+            @Override
+            public NavigationTarget getDefaultNavigationTarget() {
+                return NavigationTarget.MAIN;
+            }
+        };
+
+        private LookupCountingController() {
+            super(NavigationTarget.PRIMARY_STAGE);
+        }
+
+        @Override
+        protected Optional<? extends Controller> createController(NavigationTarget navigationTarget) {
+            lookedUp.add(navigationTarget);
+            return Optional.empty();
+        }
+
+        @Override
+        protected NavigationModel getModel() {
+            return model;
+        }
+
+        @Override
+        public View<? extends Parent, ? extends Model, ? extends Controller> getView() {
+            return null;
+        }
+
+        @Override
+        public void onActivate() {
+        }
+
+        @Override
+        public void onDeactivate() {
+        }
     }
 
     /**

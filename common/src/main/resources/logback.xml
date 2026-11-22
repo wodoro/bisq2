@@ -10,6 +10,11 @@
         </encoder>
     </appender>
 
+    <!-- At DEBUG the gRPC frame logger writes the start of each message to musigd, which can hold the wallet password
+         or the seed words, and the cookie token. These loggers stay at INFO whatever the root level (LogSetup). -->
+    <logger name="io.grpc.netty" level="INFO"/>
+    <logger name="io.netty" level="INFO"/>
+
     <root>
         <appender-ref ref="CONSOLE_APPENDER"/>
     </root>
