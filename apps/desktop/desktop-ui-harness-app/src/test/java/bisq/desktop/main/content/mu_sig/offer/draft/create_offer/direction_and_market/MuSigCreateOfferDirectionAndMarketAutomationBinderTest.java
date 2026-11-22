@@ -33,11 +33,13 @@ class MuSigCreateOfferDirectionAndMarketAutomationBinderTest extends DesktopAuto
 
         assertNoScope(view.getRoot());
         assertNoId(view.buyAction());
+        assertNoId(view.tradePairAction());
 
         new MuSigCreateOfferDirectionAndMarketAutomationBinder().bind(view);
 
         assertScope(view.getRoot(), "mu-sig-create-offer-direction-market");
         assertId(view.buyAction(), "buy");
         assertId(view.sellAction(), "sell");
+        assertId(view.tradePairAction(), "trade-pair");
     }
 }

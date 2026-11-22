@@ -33,8 +33,8 @@ class MuSigOfferDetailsModel implements Model {
     private String quoteSideCurrencyCode;
     private String price;
     private String priceDetails;
-    private String quoteSidePaymentMethodDescription;
-    private String quoteSidePaymentMethods;
+    private String takerSidePaymentMethodDescription;
+    private String takerSidePaymentMethods;
     private String id;
     private String date;
     private String makersTradeTerms;

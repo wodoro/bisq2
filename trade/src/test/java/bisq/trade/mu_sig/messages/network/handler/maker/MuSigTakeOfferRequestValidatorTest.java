@@ -21,6 +21,9 @@ import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.account.payment_method.stable_coin.StableCoinPaymentMethod;
+import bisq.account.payment_method.stable_coin.StableCoinPaymentMethodSpec;
+import bisq.account.payment_method.stable_coin.StableCoinPaymentRail;
 import bisq.burningman.mu_sig.BurningmanSnapshot;
 import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
 import bisq.common.application.DevMode;
@@ -928,6 +931,53 @@ class MuSigTakeOfferRequestValidatorTest {
                 PriceQuote.fromFiatPrice(50_000, "USD"),
                 paymentRail);
         return createContract(offer, 2_000_000L, 10_000_000L, offer.getPriceSpec(),
+                Optional.of(mediatorProfile), Optional.of(arbitratorProfile));
+    }
+
+    // INV-0008-07 for the rail: outside DEV the taker side of a BTC/fiat offer has fiat payment methods only.
+    // MuSigOffer.fromProto refuses a quote side spec of another class on a BTC/fiat market, so no network offer can
+    // carry one; the guard is the policy line behind it. A spy changes only the quote side spec getter of the same
+    // real offer, and the logged policy rejection pins the refusal to the guard. Rule 1 of payment-methods.md reads the
+    // fields, not the getter, so it passes the spy: DEV, which skips the guard, accepts it.
+    @Test
+    void betaAndGaRefuseANonFiatPaymentMethodOnTheTakerSideOfABtcFiatOffer() {
+        PaymentMethodSpec<?> fiatSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(
+                FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ACH_TRANSFER), "USD");
+        PaymentMethodSpec<?> stableCoinSpec = new StableCoinPaymentMethodSpec(
+                StableCoinPaymentMethod.fromPaymentRail(StableCoinPaymentRail.USDT_ERC20));
+        for (MuSigReleasePhase phase : List.of(MuSigReleasePhase.BETA, MuSigReleasePhase.GA)) {
+            assertEconomicsAccepted(contractOfOfferWithQuoteSideSpec(fiatSpec), phase);
+
+            assertThat(loggedRefusals(contractOfOfferWithQuoteSideSpec(stableCoinSpec), phase))
+                    .singleElement()
+                    .asString()
+                    .contains("rejection=PAYMENT_METHOD_NOT_SUPPORTED");
+        }
+        assertEconomicsAccepted(contractOfOfferWithQuoteSideSpec(stableCoinSpec), MuSigReleasePhase.DEV);
+    }
+
+    // Every policy rejection fails with OFFER_NOT_AVAILABLE and the same exception text; only the warning which reject()
+    // logs names the rule: "The offer is not allowed in this release. rejection=<Rejection>" (validateEconomics).
+    // A change of that log text fails these tests.
+    private List<String> loggedRefusals(MuSigContract contract, MuSigReleasePhase phase) {
+        Logger validatorLogger = (Logger) LoggerFactory.getLogger(MuSigTakeOfferRequestValidator.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        validatorLogger.addAppender(appender);
+        try {
+            assertEconomicsRejected(contract, TradeProtocolFailure.OFFER_NOT_AVAILABLE, phase);
+        } finally {
+            validatorLogger.detachAppender(appender);
+            appender.stop();
+        }
+        return appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+    }
+
+    private MuSigContract contractOfOfferWithQuoteSideSpec(PaymentMethodSpec<?> quoteSideSpec) {
+        // 0.01 BTC at 50,000 USD is 500 USD, inside the BETA limit of ACH
+        MuSigOffer offer = org.mockito.Mockito.spy(createOffer(new BaseSideFixedAmountSpec(1_000_000L)));
+        org.mockito.Mockito.doReturn(List.of(quoteSideSpec)).when(offer).getQuoteSidePaymentMethodSpecs();
+        return createContract(offer, 1_000_000L, 5_000_000L, offer.getPriceSpec(),
                 Optional.of(mediatorProfile), Optional.of(arbitratorProfile));
     }
 

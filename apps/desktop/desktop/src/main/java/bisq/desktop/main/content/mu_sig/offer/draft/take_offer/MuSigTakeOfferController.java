@@ -176,7 +176,7 @@ public class MuSigTakeOfferController extends NavigationController implements In
 
         TakeOfferValidationException.Reason validationFailure = model.getTakeOfferValidationFailure();
         if (validationFailure != null) {
-            new Popup().warning(getValidationWarning(validationFailure)).show();
+            new Popup().warning(MuSigTakeOfferWarnings.validationWarning(validationFailure)).show();
             onClose();
             return;
         }
@@ -367,7 +367,8 @@ public class MuSigTakeOfferController extends NavigationController implements In
             return;
         }
         Double deviation = takeOfferService.getPriceService().getPriceDeviation();
-        if (deviation == null) {
+        if (deviation == null
+                || !MuSigTakeOfferWarnings.isPriceDeviationWarningAllowed(takeOfferService.getHandoffBlockReason())) {
             return;
         }
         double threshold = settingsService.getPriceDeviationWarningThreshold().get();
@@ -383,7 +384,9 @@ public class MuSigTakeOfferController extends NavigationController implements In
                     }
                     Double currentDeviation = takeOfferService.getPriceService().getPriceDeviation();
                     double currentThreshold = settingsService.getPriceDeviationWarningThreshold().get();
-                    if (currentDeviation == null || Math.abs(currentDeviation) <= currentThreshold) {
+                    if (currentDeviation == null || Math.abs(currentDeviation) <= currentThreshold
+                            || !MuSigTakeOfferWarnings.isPriceDeviationWarningAllowed(
+                            takeOfferService.getHandoffBlockReason())) {
                         warnedAboutPriceDeviation = false;
                         return;
                     }
@@ -396,17 +399,6 @@ public class MuSigTakeOfferController extends NavigationController implements In
         } else {
             warnedAboutPriceDeviation = false;
         }
-    }
-
-    private static String getValidationWarning(TakeOfferValidationException.Reason reason) {
-        return switch (reason) {
-            case OWN_OFFER -> Res.get("muSig.takeOffer.validation.ownOffer");
-            case NO_MARKET_PRICE -> Res.get("muSig.takeOffer.validation.noMarketPrice");
-            case AMOUNT_OUTSIDE_LIMITS -> Res.get("muSig.takeOffer.validation.amountOutsideLimits");
-            case MARKET_NOT_SUPPORTED -> Res.get("muSig.offer.policy.marketNotSupported");
-            case SECURITY_DEPOSIT_NOT_SUPPORTED -> Res.get("muSig.offer.policy.securityDepositNotSupported");
-            default -> Res.get("muSig.takeOffer.validation.invalidOffer");
-        };
     }
 
     void onTakeOffer() {

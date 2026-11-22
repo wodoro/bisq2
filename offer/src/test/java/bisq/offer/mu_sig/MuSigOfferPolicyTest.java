@@ -17,6 +17,18 @@
 
 package bisq.offer.mu_sig;
 
+import bisq.account.payment_method.PaymentMethodSpec;
+import bisq.account.payment_method.cbdc.CbdcPaymentMethod;
+import bisq.account.payment_method.cbdc.CbdcPaymentMethodSpec;
+import bisq.account.payment_method.cbdc.CbdcPaymentRail;
+import bisq.account.payment_method.crypto.CryptoPaymentMethod;
+import bisq.account.payment_method.crypto.CryptoPaymentMethodSpec;
+import bisq.account.payment_method.fiat.FiatPaymentMethod;
+import bisq.account.payment_method.fiat.FiatPaymentMethodSpec;
+import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.account.payment_method.stable_coin.StableCoinPaymentMethod;
+import bisq.account.payment_method.stable_coin.StableCoinPaymentMethodSpec;
+import bisq.account.payment_method.stable_coin.StableCoinPaymentRail;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
 import bisq.common.mu_sig.MuSigReleasePhase;
@@ -143,6 +155,73 @@ class MuSigOfferPolicyTest {
                 .isInstanceOf(MuSigOfferPolicyException.class)
                 .extracting(e -> ((MuSigOfferPolicyException) e).getRejection())
                 .isEqualTo(MuSigOfferPolicy.Rejection.SECURITY_DEPOSIT_NOT_SUPPORTED);
+    }
+
+    // The trade amount limits of BETA and GA are defined per fiat rail; a non-fiat payment method on the taker side of a
+    // BTC/fiat offer would get the full cap. The offer message refuses such a method today because its currency list
+    // has only its asset code (offer/payment-methods.md, rule 1); this guard also holds for a future non-fiat method
+    // which lists a fiat currency. The offers are mocks, so the currency rule does not hide the guard.
+    @ParameterizedTest
+    @EnumSource(value = MuSigReleasePhase.class, names = {"BETA", "GA"})
+    void betaAndGaRefuseANonFiatPaymentMethodOnTheTakerSideOfABtcFiatOffer(MuSigReleasePhase phase) {
+        for (PaymentMethodSpec<?> nonFiatSpec : nonFiatSpecs()) {
+            MuSigOffer offer = offer(BTC_USD, List.of(new CollateralOption(0.25, 0.25)), List.of(fiatSpec(), nonFiatSpec));
+
+            assertThat(MuSigOfferPolicy.findRejection(offer, phase))
+                    .as(nonFiatSpec.getClass().getSimpleName())
+                    .contains(MuSigOfferPolicy.Rejection.PAYMENT_METHOD_NOT_SUPPORTED);
+        }
+    }
+
+    @Test
+    void devAcceptsANonFiatPaymentMethodOnTheTakerSideOfABtcFiatOffer() {
+        for (PaymentMethodSpec<?> nonFiatSpec : nonFiatSpecs()) {
+            MuSigOffer offer = offer(BTC_USD, List.of(new CollateralOption(0.25, 0.25)), List.of(nonFiatSpec));
+
+            assertThat(MuSigOfferPolicy.findRejection(offer, MuSigReleasePhase.DEV)).isEmpty();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(MuSigReleasePhase.class)
+    void fiatPaymentMethodsAreAcceptedInEveryPhase(MuSigReleasePhase phase) {
+        MuSigOffer offer = offer(BTC_USD, List.of(new CollateralOption(0.25, 0.25)), List.of(fiatSpec(), fiatSpec()));
+
+        assertThat(MuSigOfferPolicy.findRejection(offer, phase)).isEmpty();
+    }
+
+    // The market is the first reason: an altcoin offer is not supported as a market, whatever its payment methods
+    @Test
+    void theMarketRejectionComesBeforeThePaymentMethodRejection() {
+        MuSigOffer offer = offer(XMR_BTC, List.of(new CollateralOption(0.25, 0.25)), List.of(), List.of(
+                new CryptoPaymentMethodSpec(new CryptoPaymentMethod("XMR"))));
+
+        assertThat(MuSigOfferPolicy.findRejection(offer, MuSigReleasePhase.BETA))
+                .contains(MuSigOfferPolicy.Rejection.MARKET_NOT_SUPPORTED);
+    }
+
+    private static List<PaymentMethodSpec<?>> nonFiatSpecs() {
+        return List.of(new StableCoinPaymentMethodSpec(StableCoinPaymentMethod.fromPaymentRail(StableCoinPaymentRail.USDT_ERC20)),
+                new CryptoPaymentMethodSpec(new CryptoPaymentMethod("XMR")),
+                new CbdcPaymentMethodSpec(CbdcPaymentMethod.fromPaymentRail(CbdcPaymentRail.values()[0])));
+    }
+
+    private static PaymentMethodSpec<?> fiatSpec() {
+        return new FiatPaymentMethodSpec(FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE));
+    }
+
+    private static MuSigOffer offer(Market market, List<CollateralOption> options, List<PaymentMethodSpec<?>> quoteSideSpecs) {
+        return offer(market, options, quoteSideSpecs, List.of());
+    }
+
+    private static MuSigOffer offer(Market market,
+                                    List<CollateralOption> options,
+                                    List<PaymentMethodSpec<?>> quoteSideSpecs,
+                                    List<PaymentMethodSpec<?>> baseSideSpecs) {
+        MuSigOffer offer = offer(market, options);
+        when(offer.getQuoteSidePaymentMethodSpecs()).thenReturn(quoteSideSpecs);
+        when(offer.getBaseSidePaymentMethodSpecs()).thenReturn(baseSideSpecs);
+        return offer;
     }
 
     private static MuSigOffer offer(Market market, List<CollateralOption> options) {

@@ -22,8 +22,10 @@ import bisq.account.accounts.Account;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentRail;
 import bisq.account.protocol_type.TradeProtocolType;
+import bisq.bonded_roles.market_price.MarketPrice;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.market.Market;
+import bisq.common.market.MarketRepository;
 import bisq.common.monetary.Monetary;
 import bisq.common.monetary.MonetaryRange;
 import bisq.common.monetary.PriceQuote;
@@ -101,6 +103,9 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
     private final IdentityService identityService;
     @Nullable
     private MuSigOffer muSigOffer;
+    // The market price behind the published market price quote; its age decides whether it is still usable
+    @Nullable
+    private MarketPrice marketPrice;
     @Nullable
     private Pin marketPricePin;
     private boolean rangeCollapsed;
@@ -176,9 +181,19 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             validate(muSigOffer);
             // Single market price lookup: the presence requirement and the quote resolution must
             // not diverge, and no service state is touched before all checks have passed.
-            PriceQuote marketPriceQuote = findPositiveMarketPriceQuote(muSigOffer)
+            MarketPrice marketPrice = PriceUtil.findUsableMarketPrice(marketPriceService, muSigOffer.getMarket())
                     .orElseThrow(() -> new TakeOfferValidationException(Reason.NO_MARKET_PRICE,
-                            "No market price available for market " + muSigOffer.getMarket().getMarketCodes()));
+                            "No usable market price available for market " + muSigOffer.getMarket().getMarketCodes()));
+            if (!hasUsableBtcUsdMarketPrice()) {
+                throw new TakeOfferValidationException(Reason.NO_BTC_USD_MARKET_PRICE,
+                        "No usable BTC/USD market price available for the USD-defined amount limits");
+            }
+            PriceQuote marketPriceQuote = marketPrice.getPriceQuote();
+            Optional<Reason> priceBoundViolation = findPriceBoundViolation(muSigOffer, marketPriceQuote);
+            if (priceBoundViolation.isPresent()) {
+                throw new TakeOfferValidationException(priceBoundViolation.get(), "The price bound of offer "
+                        + muSigOffer.getId() + " refuses the take. reason=" + priceBoundViolation.get());
+            }
             PriceQuote priceQuote = resolvePriceQuote(muSigOffer, marketPriceQuote);
 
             this.muSigOffer = muSigOffer;
@@ -186,6 +201,7 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             directionService.initialize(muSigOffer);
             // Dependencies before triggers: UI refreshes are driven by the quote and deviation
             // observables and read the market quote, so it must be published first.
+            this.marketPrice = marketPrice;
             priceService.setMarketPriceQuote(marketPriceQuote);
             priceService.setPriceDeviation(calculateDeviation(priceQuote, marketPriceQuote));
             priceService.setPriceQuote(priceQuote);
@@ -225,6 +241,7 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
     // update completes before the state is cleared here.
     private synchronized void resetState() {
         muSigOffer = null;
+        marketPrice = null;
         marketService.initialize(null);
         directionService.initialize(null);
         priceService.setPriceQuote(null);
@@ -292,15 +309,75 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
     }
 
     public synchronized Optional<Handoff> getHandoff() {
-        PriceQuote marketPriceQuote = priceService.getMarketPriceQuote();
+        // One read of the state, so that the gate and the snapshot cannot see different values
+        MuSigOffer offer = muSigOffer;
+        MarketPrice marketPrice = this.marketPrice;
         TradeAmount fixTradeAmount = amountService.getFixTradeAmount();
-        if (marketPriceQuote == null || fixTradeAmount == null || !amountService.isAmountValid()
-                || !hasPositiveSides(fixTradeAmount)) {
+        if (findHandoffBlockReason(offer, marketPrice, fixTradeAmount).isPresent()) {
             return Optional.empty();
         }
         return Optional.of(new Handoff(fixTradeAmount.getBaseSideAmount(),
                 fixTradeAmount.getQuoteSideAmount(),
-                marketPriceQuote.getValue()));
+                marketPrice.getPriceQuote().getValue()));
+    }
+
+    /**
+     * Why the hand-off is blocked now, or empty when the offer can be taken (take-offer.md, "Price" and "Amount
+     * limits"). It is computed from the current state at each call and nothing is latched, so a block lifts when the
+     * market price recovers. A missing market price of the offer market comes first, as it leaves the price bound
+     * undecided; a missing BTC/USD price of the amount limits comes next, with its own reason, as the price of the offer
+     * market is then current. The price bound comes before the amount, so that the taker is not sent to an amount which
+     * no amount can fix. The age of the market price and of the BTC/USD price is checked at each call, as a price can
+     * become too old while no newer one arrives. Without an offer (before initialization or after dispose) the reason
+     * is INVALID_OFFER, whose text is the neutral one.
+     */
+    public synchronized Optional<Reason> getHandoffBlockReason() {
+        return findHandoffBlockReason(muSigOffer, marketPrice, amountService.getFixTradeAmount());
+    }
+
+    private Optional<Reason> findHandoffBlockReason(@Nullable MuSigOffer offer,
+                                                    @Nullable MarketPrice marketPrice,
+                                                    @Nullable TradeAmount fixTradeAmount) {
+        if (offer == null) {
+            return Optional.of(Reason.INVALID_OFFER);
+        }
+        if (marketPrice == null || !marketPrice.isValidDate()) {
+            return Optional.of(Reason.NO_MARKET_PRICE);
+        }
+        if (!hasUsableBtcUsdMarketPrice()) {
+            return Optional.of(Reason.NO_BTC_USD_MARKET_PRICE);
+        }
+        Optional<Reason> priceBoundViolation = findPriceBoundViolation(offer, marketPrice.getPriceQuote());
+        if (priceBoundViolation.isPresent()) {
+            return priceBoundViolation;
+        }
+        if (fixTradeAmount == null || !amountService.isAmountValid() || !hasPositiveSides(fixTradeAmount)) {
+            return Optional.of(Reason.AMOUNT_OUTSIDE_LIMITS);
+        }
+        return Optional.empty();
+    }
+
+    // The USD-defined amount limits convert through the BTC/USD price, and the maker validator checks them only with a
+    // BTC/USD price younger than 12 hours. It is read at each call, as it can become too old while no newer one arrives.
+    private boolean hasUsableBtcUsdMarketPrice() {
+        return PriceUtil.findUsableMarketPrice(marketPriceService, MarketRepository.getUSDBitcoinMarket()).isPresent();
+    }
+
+    // The one market-dependent price check of the take (PriceLimits.evaluate, shared with the offerbook). Only a fixed
+    // price can leave the bound by a market move; validate has refused the structural violations before.
+    private static Optional<Reason> findPriceBoundViolation(MuSigOffer offer, PriceQuote marketPriceQuote) {
+        return switch (PriceLimits.evaluate(offer.getPriceSpec(), offer.getMarket(), Optional.of(marketPriceQuote))) {
+            case WITHIN_BOUNDS -> Optional.empty();
+            case FIXED_PRICE_OUT_OF_BOUNDS -> Optional.of(Reason.FIXED_PRICE_OUT_OF_BOUNDS);
+            // A quote of another market or a non-positive one leaves the bound undecided: fail closed. The take passes a
+            // usable price of the offer market, so this points to a range which does not fit the monetary type.
+            case NO_USABLE_MARKET_PRICE -> {
+                log.warn("The price bound of offer {} is undecided at the market price {} of {}; the take fails closed",
+                        offer.getShortId(), marketPriceQuote.getValue(), offer.getMarket().getMarketCodes());
+                yield Optional.of(Reason.NO_MARKET_PRICE);
+            }
+            case STRUCTURAL_VIOLATION -> Optional.of(Reason.INVALID_OFFER);
+        };
     }
 
     private synchronized void handleMarketPriceUpdate() {
@@ -308,11 +385,13 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
         if (offer == null) {
             return;
         }
-        findPositiveMarketPriceQuote(offer)
-                .ifPresentOrElse(marketPriceQuote -> {
+        PriceUtil.findUsableMarketPrice(marketPriceService, offer.getMarket())
+                .ifPresentOrElse(marketPrice -> {
+                    PriceQuote marketPriceQuote = marketPrice.getPriceQuote();
                     PriceQuote priceQuote = resolvePriceQuote(offer, marketPriceQuote);
                     boolean quoteChanged = !priceQuote.equals(priceService.getPriceQuote());
                     // Same publish order as at initialization: dependencies before triggers.
+                    this.marketPrice = marketPrice;
                     priceService.setMarketPriceQuote(marketPriceQuote);
                     priceService.setPriceDeviation(calculateDeviation(priceQuote, marketPriceQuote));
                     priceService.setPriceQuote(priceQuote);
@@ -320,20 +399,13 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
                     // (take-offer.md, "Amount limits", background changes).
                     recalculateAmountConstraints(false, quoteChanged);
                 }, () -> {
-                    // The market price disappeared (or is non-positive) while the take process is
-                    // open. Keep the resolved quote for display but mark market price and deviation
-                    // unknown; blocking the confirmation is handled with the review concern.
+                    // The market price disappeared (or is non-positive or too old) while the take
+                    // process is open. Keep the resolved quote for display but mark market price and
+                    // deviation unknown; blocking the confirmation is handled with the review concern.
+                    this.marketPrice = null;
                     priceService.setMarketPriceQuote(null);
                     priceService.setPriceDeviation(null);
                 });
-    }
-
-    // A non-positive market price is treated as no price: it cannot drive a deviation
-    // (getPercentageToMarketPrice requires a positive value) and must never be resolved into a
-    // quote or persisted into a contract.
-    private Optional<PriceQuote> findPositiveMarketPriceQuote(MuSigOffer offer) {
-        return PriceUtil.findMarketPriceQuote(marketPriceService, offer.getMarket())
-                .filter(marketPriceQuote -> marketPriceQuote.getValue() > 0);
     }
 
     // Both quotes come from the same lookup, so the deviation always matches the resolved quote.
@@ -366,8 +438,10 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
                             + offer.getProtocolTypes());
         }
         // Any local identity, including retired ones: deleting a user profile retires the
-        // identity but its offers survive, and this client still owns the maker key.
-        if (identityService.findAnyIdentityByNetworkId(offer.getMakerNetworkId()).isPresent()) {
+        // identity but its offers survive, and this client still owns the maker key. Found by
+        // the key ID: the addresses of the identity's network ID change when the user adds a
+        // transport, while the offer keeps the earlier ones.
+        if (identityService.findAnyIdentityById(offer.getMakerNetworkId().getId()).isPresent()) {
             throw new TakeOfferValidationException(Reason.OWN_OFFER,
                     "Offer " + offer.getId() + " was created by one of our own identities");
         }
@@ -418,6 +492,7 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             Reason reason = switch (rejection) {
                 case MARKET_NOT_SUPPORTED -> Reason.MARKET_NOT_SUPPORTED;
                 case SECURITY_DEPOSIT_NOT_SUPPORTED -> Reason.SECURITY_DEPOSIT_NOT_SUPPORTED;
+                case PAYMENT_METHOD_NOT_SUPPORTED -> Reason.PAYMENT_METHOD_NOT_SUPPORTED;
             };
             throw new TakeOfferValidationException(reason,
                     "Offer " + offer.getId() + " is not allowed in this release: " + rejection);
@@ -724,7 +799,8 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
         TradeAmountLimitUtils.Rates rates = TradeAmountLimitUtils.findRates(marketPriceService, market)
                 // The USD-defined limits need the BTC/USD market price, which can be missing while
                 // the offer market's price is present
-                .orElseThrow(() -> new TakeOfferValidationException(Reason.NO_MARKET_PRICE,
+                .orElseThrow(() -> new TakeOfferValidationException(
+                        hasUsableBtcUsdMarketPrice() ? Reason.NO_MARKET_PRICE : Reason.NO_BTC_USD_MARKET_PRICE,
                         "The market prices needed for the amount limits of " + market.getMarketCodes() + " are missing"));
         TradeAmount absoluteMin = TradeAmountLimitUtils.toTradeAmountLimit(rates, market, resolvedQuote,
                 AbsoluteAmountLimitsProvider.MIN_TRADE_AMOUNT_IN_USD);

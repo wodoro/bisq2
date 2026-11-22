@@ -17,8 +17,6 @@
 
 package bisq.desktop.main.content.mu_sig.offer.offer_details;
 
-import bisq.account.payment_method.PaymentMethodSpec;
-import bisq.account.payment_method.PaymentMethodSpecFormatter;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.market.Market;
 import bisq.common.monetary.PriceQuote;
@@ -40,16 +38,17 @@ import lombok.Getter;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.List;
 import java.util.Optional;
 
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.createSecurityDepositInfo;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.formatDepositAmountAsBTC;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.formatFixedOfferAmounts;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.formatRangeOfferAmounts;
+import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.formatTakerSidePaymentMethods;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.formatTradeFeeLine;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.getOfferAmounts;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.getPriceDetails;
+import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsHelper.getTakerSidePaymentMethodDescription;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsRecords.Amount;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsRecords.FixAtMarketPriceDetails;
 import static bisq.desktop.main.content.mu_sig.offer.offer_details.MuSigOfferDetailsRecords.FixPriceDetails;
@@ -153,13 +152,8 @@ public class MuSigOfferDetailsController implements InitWithDataController<MuSig
         ).orElse("");
         model.setPriceDetails(priceDetails);
 
-        List<PaymentMethodSpec<?>> quoteSidePaymentMethodSpecs = muSigOffer.getQuoteSidePaymentMethodSpecs();
-        model.setQuoteSidePaymentMethods(PaymentMethodSpecFormatter.fromPaymentMethodSpecs(quoteSidePaymentMethodSpecs));
-        model.setQuoteSidePaymentMethodDescription(
-                quoteSidePaymentMethodSpecs.size() == 1
-                        ? Res.get("muSig.offer.details.quoteSidePaymentMethodDescription")
-                        : Res.get("muSig.offer.details.quoteSidePaymentMethodDescriptions")
-        );
+        model.setTakerSidePaymentMethods(formatTakerSidePaymentMethods(muSigOffer));
+        model.setTakerSidePaymentMethodDescription(getTakerSidePaymentMethodDescription(muSigOffer));
 
         Optional<SecurityDepositInfo> securityDepositInfo = createSecurityDepositInfo(muSigOffer, offerAmounts);
         if (securityDepositInfo.isEmpty()) {
@@ -188,7 +182,7 @@ public class MuSigOfferDetailsController implements InitWithDataController<MuSig
         }
 
         // Same test as MuSigOfferListItem: an offer of one of the viewer's identities is the viewer's own offer
-        boolean isMyOffer = identityService.findActiveIdentity(muSigOffer.getMakerNetworkId()).isPresent();
+        boolean isMyOffer = identityService.findActiveIdentityById(muSigOffer.getMakerNetworkId().getId()).isPresent();
         model.setFee(formatTradeFeeLine(muSigOffer, offerAmounts, isMyOffer));
 
         model.setId(muSigOffer.getId());

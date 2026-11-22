@@ -36,7 +36,13 @@ public class TakeOfferValidationException extends RuntimeException {
         INVALID_OFFER_OPTIONS,
         MARKET_NOT_SUPPORTED,
         SECURITY_DEPOSIT_NOT_SUPPORTED,
-        AMOUNT_OUTSIDE_LIMITS
+        AMOUNT_OUTSIDE_LIMITS,
+        // The fixed price is outside the price bound of the current market price (take-offer.md, "Price")
+        FIXED_PRICE_OUT_OF_BOUNDS,
+        PAYMENT_METHOD_NOT_SUPPORTED,
+        // The price of the offer market is usable, but the BTC/USD price which converts the USD-defined amount limits is
+        // missing or too old, so the amount limits cannot be checked (take-offer.md, "Price")
+        NO_BTC_USD_MARKET_PRICE
     }
 
     private final Reason reason;

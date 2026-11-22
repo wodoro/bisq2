@@ -30,5 +30,6 @@ public final class MuSigCreateOfferDirectionAndMarketAutomationBinder extends Ab
         scope(view.getRoot(), "mu-sig-create-offer-direction-market");
         id(view.buyAction(), "buy");
         id(view.sellAction(), "sell");
+        id(view.tradePairAction(), "trade-pair");
     }
 }

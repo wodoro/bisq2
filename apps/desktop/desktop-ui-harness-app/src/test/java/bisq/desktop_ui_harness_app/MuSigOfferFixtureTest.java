@@ -20,6 +20,7 @@ package bisq.desktop_ui_harness_app;
 import bisq.account.payment_method.crypto.CryptoPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.market.MarketRepository;
+import bisq.common.monetary.PriceQuote;
 import bisq.common.network.Address;
 import bisq.network.identity.NetworkId;
 import bisq.offer.Direction;
@@ -28,6 +29,8 @@ import bisq.offer.amount.spec.QuoteSideRangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
+import bisq.offer.price.spec.FixPriceSpec;
+import bisq.offer.price.spec.MarketPriceSpec;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -148,6 +151,46 @@ class MuSigOfferFixtureTest {
                 .satisfies(option -> assertThat(((AccountOption) option).getPaymentMethod().getPaymentRail())
                         .isEqualTo(FiatPaymentRail.ZELLE));
         assertThat(offer.getOfferOptions()).filteredOn(CollateralOption.class::isInstance).hasSize(1);
+    }
+
+    // MB02: a fixed price lets a scenario place the offer inside or outside the price bound of the market price
+    @Test
+    void aFixedUsdPriceCanBeChosenForAUsdOffer() {
+        MuSigOfferFixture.Request request = MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.FIXED_PRICE_PROPERTY, "115000")::get).orElseThrow();
+
+        MuSigOffer offer = MuSigOfferFixture.createOffer(MuSigOfferFixture.createMakerNetworkId(), request);
+
+        assertThat(offer.getPriceSpec()).isEqualTo(new FixPriceSpec(PriceQuote.fromFiatPrice(115_000, "USD")));
+        assertThat(MuSigOfferFixture.createOffer(MuSigOfferFixture.createMakerNetworkId(),
+                new MuSigOfferFixture.Request(Direction.SELL, 100, false, 0, MuSigOfferFixture.MarketChoice.USD, false))
+                .getPriceSpec()).isEqualTo(new MarketPriceSpec());
+    }
+
+    @Test
+    void aFixedPriceIsAPositiveUsdPriceOfTheUsdMarket() {
+        for (String price : List.of("0", "-1", "ten", "NaN")) {
+            assertThatThrownBy(() -> MuSigOfferFixture.fromProperties(Map.of(
+                    MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                    MuSigOfferFixture.FIXED_PRICE_PROPERTY, price)::get))
+                    .as(price)
+                    .isInstanceOf(IllegalStateException.class);
+        }
+        assertThatThrownBy(() -> MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.MARKET_PROPERTY, "XMR",
+                MuSigOfferFixture.FIXED_PRICE_PROPERTY, "115000")::get))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void theOfferCanBeTheUsersOwn() {
+        assertThat(MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.OWN_PROPERTY, "true")::get).orElseThrow().own()).isTrue();
+        assertThat(MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL")::get).orElseThrow().own()).isFalse();
     }
 
     // The take validation requires one AccountOption per offered payment method

@@ -47,6 +47,8 @@ public class MuSigCreateOfferDirectionAndMarketModel implements Model {
     private final StringProperty sellButtonText = new SimpleStringProperty();
 
     private final ObjectProperty<MarketTypeListItem> selectedMarketTypeListItem = new SimpleObjectProperty<>();
+    // False while the release phase allows the BTC/fiat markets only: the market type table would have one row
+    private final BooleanProperty marketTypeSelectable = new SimpleBooleanProperty(true);
     private final ObjectProperty<MarketListItem> selectedMarketListItem = new SimpleObjectProperty<>();
     private final StringProperty paymentCurrencySearchText = new SimpleStringProperty();
     private final ObjectProperty<StackPane> tradePairImage = new SimpleObjectProperty<>();

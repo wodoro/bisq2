@@ -55,6 +55,7 @@ public class DropdownMenu extends HBox {
     @Setter
     private boolean openToTheRight = false;
     private Double prefWidth = null;
+    private boolean selectable = true;
     protected ImageView defaultIcon, activeIcon;
     protected ImageView buttonIcon;
     @Getter
@@ -170,7 +171,23 @@ public class DropdownMenu extends HBox {
         }
     }
 
+    /**
+     * A menu which is not selectable shows its content only: no chevron, no popup, no hover state. For a menu which
+     * offers one choice only.
+     */
+    public void setSelectable(boolean selectable) {
+        this.selectable = selectable;
+        setMouseTransparent(!selectable);
+        if (!selectable) {
+            contextMenu.hide();
+        }
+        applySelectable(buttonIcon);
+    }
+
     protected void toggleContextMenu() {
+        if (!selectable) {
+            return;
+        }
         if (!contextMenu.isShowing()) {
             contextMenu.setAnchorLocation(getAnchorLocation());
             Bounds bounds = localToScreen(getBoundsInLocal());
@@ -188,6 +205,13 @@ public class DropdownMenu extends HBox {
             buttonIcon = newIcon;
             getChildren().add(buttonIcon);
         }
+        applySelectable(buttonIcon);
+    }
+
+    // The hidden chevron keeps its space, so that the content does not move when the menu becomes selectable and
+    // stays aligned with the same menu in a selectable state
+    private void applySelectable(ImageView icon) {
+        icon.setVisible(selectable);
     }
 
     private void attachListeners() {

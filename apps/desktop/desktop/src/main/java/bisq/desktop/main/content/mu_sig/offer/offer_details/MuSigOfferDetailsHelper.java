@@ -17,6 +17,7 @@
 
 package bisq.desktop.main.content.mu_sig.offer.offer_details;
 
+import bisq.account.payment_method.PaymentMethodSpecFormatter;
 import bisq.bonded_roles.market_price.MarketPrice;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.asset.Asset;
@@ -296,5 +297,23 @@ class MuSigOfferDetailsHelper {
                 AmountFormatter.formatBaseAmount(fixedOfferAmounts.baseSide().amount()),
                 AmountFormatter.formatQuoteAmount(fixedOfferAmounts.quoteSide().amount())
         );
+    }
+
+    /** The payment methods of the side the taker chooses from: the non-Bitcoin side, which the market decides. */
+    static String formatTakerSidePaymentMethods(MuSigOffer offer) {
+        return PaymentMethodSpecFormatter.fromPaymentMethodSpecs(MuSigOffer.takerSidePaymentMethodSpecs(offer));
+    }
+
+    // A BTC/fiat market keeps its fiat texts; on other markets the taker side is not fiat
+    static String getTakerSidePaymentMethodDescription(MuSigOffer offer) {
+        boolean isSingle = MuSigOffer.takerSidePaymentMethodSpecs(offer).size() == 1;
+        if (offer.getMarket().isBtcFiatMarket()) {
+            return isSingle
+                    ? Res.get("muSig.offer.details.quoteSidePaymentMethodDescription")
+                    : Res.get("muSig.offer.details.quoteSidePaymentMethodDescriptions");
+        }
+        return isSingle
+                ? Res.get("muSig.offer.details.takerSidePaymentMethodDescription")
+                : Res.get("muSig.offer.details.takerSidePaymentMethodDescriptions");
     }
 }

@@ -19,7 +19,6 @@ package bisq.desktop.main.content.mu_sig.offer.draft.create_offer.direction_and_
 
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.market.Market;
-import bisq.common.market.MarketRepository;
 import bisq.common.observable.Pin;
 import bisq.common.util.StringUtils;
 import bisq.desktop.ServiceProvider;
@@ -28,13 +27,18 @@ import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.main.content.components.MarketImageComposition;
 import bisq.desktop.main.content.mu_sig.offer.listing.MarketType;
+import bisq.desktop.main.content.mu_sig.offer.listing.MuSigAllowedMarkets;
 import bisq.i18n.Res;
+import bisq.identity.IdentityService;
 import bisq.offer.Direction;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferbookPolicy;
 import bisq.offer.mu_sig.MuSigOfferbookService;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.direction.DirectionSelection;
 import bisq.offer.mu_sig.use_case.create_offer.market.MarketSelection;
+import bisq.settings.SettingsService;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.scene.layout.StackPane;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -58,6 +62,8 @@ public class MuSigCreateOfferDirectionAndMarketController implements Controller 
     private final Runnable onNextHandler;
     private final MarketPriceService marketPriceService;
     private final MuSigOfferbookService muSigOfferbookService;
+    private final SettingsService settingsService;
+    private final IdentityService identityService;
     private final Set<Subscription> subscriptions = new HashSet<>();
     private final Set<Pin> pins = new HashSet<>();
     private final DirectionSelection directionSelection;
@@ -72,6 +78,8 @@ public class MuSigCreateOfferDirectionAndMarketController implements Controller 
         this.onNextHandler = onNextHandler;
         marketPriceService = serviceProvider.getBondedRolesService().getMarketPriceService();
         muSigOfferbookService = serviceProvider.getOfferService().getMuSigOfferService().getMuSigOfferbookService();
+        identityService = serviceProvider.getIdentityService();
+        settingsService = serviceProvider.getSettingsService();
 
         List<MarketTypeListItem> marketTypeListItems = List.of(
                 new MarketTypeListItem(MarketType.FIAT),
@@ -81,9 +89,20 @@ public class MuSigCreateOfferDirectionAndMarketController implements Controller 
         view = new MuSigCreateOfferDirectionAndMarketView(model, this);
     }
 
+    @VisibleForTesting
+    MuSigCreateOfferDirectionAndMarketModel getModel() {
+        return model;
+    }
+
     @Override
     public void onActivate() {
         model.getPaymentCurrencySearchText().set("");
+        model.getMarketTypeSelectable().set(MuSigAllowedMarkets.isMarketTypeSelectable());
+        Market draftMarket = marketSelection.getMarket();
+        if (draftMarket != null && !MuSigAllowedMarkets.isAllowed(draftMarket)) {
+            marketSelection.onSetMarket(MuSigAllowedMarkets.getFallbackMarket(
+                    Optional.ofNullable(settingsService.getMuSigLastSelectedFiatMarket().get())));
+        }
 
         pins.add(FxBindings.bind(model.getDisplayDirection()).to(directionSelection.displayDirectionObservable()));
 
@@ -107,15 +126,12 @@ public class MuSigCreateOfferDirectionAndMarketController implements Controller 
             }
 
             Market selectedMarket = marketSelection.getMarket();
-            List<Market> markets;
-            if (selectedMarketTypeListItem.getMarketType() == MarketType.FIAT) {
-                markets = MarketRepository.getAllFiatMarkets();
-            } else {
-                markets = MarketRepository.getAllCryptoAssetMarkets();
-            }
+            List<Market> markets = MuSigAllowedMarkets.getMarkets(selectedMarketTypeListItem.getMarketType());
             // We do not update num offers dynamically as the selection drop down is not expected to stay open long.
-            // One pass over the offers, not one per market, as this runs on the UI thread.
+            // One pass over the offers, not one per market, as this runs on the UI thread. Counts the offers which
+            // the offerbook lists.
             Map<Market, Long> numOffersByMarket = muSigOfferbookService.getOffers().stream()
+                    .filter(offer -> MuSigOfferbookPolicy.isListed(offer, marketPriceService, identityService))
                     .collect(Collectors.groupingBy(MuSigOffer::getMarket, Collectors.counting()));
             List<MarketListItem> items = markets.stream()
                     .filter(marketPriceService::hasMarketPrice)
@@ -163,7 +179,8 @@ public class MuSigCreateOfferDirectionAndMarketController implements Controller 
     }
 
     void onSelectMarketTypeListItem(MarketTypeListItem listItem) {
-        if (listItem != null) {
+        if (listItem != null
+                && (listItem.getMarketType() == MarketType.FIAT || model.getMarketTypeSelectable().get())) {
             model.getSelectedMarketTypeListItem().set(listItem);
         }
     }

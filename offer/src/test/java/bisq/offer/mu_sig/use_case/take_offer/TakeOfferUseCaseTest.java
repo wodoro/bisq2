@@ -26,8 +26,12 @@ import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.account.payment_method.stable_coin.StableCoinPaymentMethod;
+import bisq.account.payment_method.stable_coin.StableCoinPaymentMethodSpec;
+import bisq.account.payment_method.stable_coin.StableCoinPaymentRail;
 import bisq.account.protocol_type.TradeProtocolType;
 import bisq.bonded_roles.market_price.MarketPrice;
+import bisq.bonded_roles.market_price.MarketPriceProviderInfo;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.application.DevMode;
 import bisq.common.locale.Country;
@@ -58,6 +62,7 @@ import bisq.offer.amount.spec.BaseSideRangeAmountSpec;
 import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
 import bisq.offer.amount.spec.QuoteSideRangeAmountSpec;
 import bisq.offer.price.spec.FixPriceSpec;
+import bisq.offer.mu_sig.use_case.create_offer.price.limits.PriceLimits;
 import bisq.offer.price.spec.FloatPriceSpec;
 import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.offer.price.spec.PriceSpec;
@@ -120,6 +125,7 @@ public class TakeOfferUseCaseTest {
 
     private void stubMarketPrice(PriceQuote quote) {
         MarketPrice marketPrice = mock(MarketPrice.class);
+        when(marketPrice.isValidDate()).thenReturn(true);
         when(marketPrice.getPriceQuote()).thenReturn(quote);
         when(marketPriceService.findMarketPrice(market)).thenReturn(Optional.of(marketPrice));
         // The USD-defined amount limits convert through the market price of the offer market and
@@ -130,6 +136,7 @@ public class TakeOfferUseCaseTest {
     private void fireMarketPriceUpdate(PriceQuote quote) {
         stubMarketPrice(quote);
         MarketPrice marketPrice = mock(MarketPrice.class);
+        when(marketPrice.isValidDate()).thenReturn(true);
         when(marketPrice.getPriceQuote()).thenReturn(quote);
         marketPriceByCurrencyMap.put(market, marketPrice);
     }
@@ -157,6 +164,7 @@ public class TakeOfferUseCaseTest {
 
     private void stubXmrMarketPrice(PriceQuote quote) {
         MarketPrice marketPrice = mock(MarketPrice.class);
+        when(marketPrice.isValidDate()).thenReturn(true);
         when(marketPrice.getPriceQuote()).thenReturn(quote);
         when(marketPriceService.findMarketPrice(xmrMarket)).thenReturn(Optional.of(marketPrice));
         when(marketPriceService.findMarketPriceQuote(xmrMarket)).thenReturn(Optional.of(quote));
@@ -165,6 +173,7 @@ public class TakeOfferUseCaseTest {
     private void fireXmrMarketPriceUpdate(PriceQuote quote) {
         stubXmrMarketPrice(quote);
         MarketPrice marketPrice = mock(MarketPrice.class);
+        when(marketPrice.isValidDate()).thenReturn(true);
         when(marketPrice.getPriceQuote()).thenReturn(quote);
         marketPriceByCurrencyMap.put(xmrMarket, marketPrice);
     }
@@ -203,9 +212,22 @@ public class TakeOfferUseCaseTest {
     @Test
     public void ownOfferIsRejected() {
         TakeOfferUseCase useCase = createUseCase();
-        when(identityService.findAnyIdentityByNetworkId(any(NetworkId.class))).thenReturn(Optional.of(mock(Identity.class)));
+        when(identityService.findAnyIdentityById(any())).thenReturn(Optional.of(mock(Identity.class)));
 
         assertRejected(useCase, validOffer(), Reason.OWN_OFFER);
+    }
+
+    // The offer keeps the network ID of its creation; the identity gets new addresses when the user adds a transport.
+    // The lookup by the whole network ID then finds nothing, the lookup by the key ID finds the identity.
+    @Test
+    public void ownOfferWhoseNetworkIdHasEarlierAddressesIsRejected() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        when(offer.getMakerNetworkId().getId()).thenReturn("maker-key-id");
+        when(identityService.findAnyIdentityByNetworkId(any(NetworkId.class))).thenReturn(Optional.empty());
+        when(identityService.findAnyIdentityById("maker-key-id")).thenReturn(Optional.of(mock(Identity.class)));
+
+        assertRejected(useCase, offer, Reason.OWN_OFFER);
     }
 
     @Test
@@ -215,7 +237,7 @@ public class TakeOfferUseCaseTest {
         // any-identity lookup (active + retired + default), not the active-only one.
         TakeOfferUseCase useCase = createUseCase();
         when(identityService.findActiveIdentity(any(NetworkId.class))).thenReturn(Optional.empty());
-        when(identityService.findAnyIdentityByNetworkId(any(NetworkId.class))).thenReturn(Optional.of(mock(Identity.class)));
+        when(identityService.findAnyIdentityById(any())).thenReturn(Optional.of(mock(Identity.class)));
 
         assertRejected(useCase, validOffer(), Reason.OWN_OFFER);
     }
@@ -266,6 +288,298 @@ public class TakeOfferUseCaseTest {
         when(offer.getPriceSpec()).thenReturn(mock(PriceSpec.class));
 
         assertRejected(useCase, offer, Reason.INVALID_OFFER);
+    }
+
+    /* --------------------------------------------------------------------- */
+    // Price bound of a fixed price (take-offer.md, "Price"): PriceLimits.evaluate against the current market price
+    /* --------------------------------------------------------------------- */
+
+    // -10% and +50% of the market price of 100,000 USD, written out so that a drift of rangeFor is caught here too
+    @Test
+    public void fixedPriceAtEitherEdgeOfTheBoundIsAccepted() {
+        for (PriceQuote edge : List.of(PriceQuote.fromFiatPrice(90_000, "USD"), PriceQuote.fromFiatPrice(150_000, "USD"))) {
+            TakeOfferUseCase useCase = createUseCase();
+            MuSigOffer offer = validOffer();
+            when(offer.getPriceSpec()).thenReturn(new FixPriceSpec(edge));
+
+            useCase.initialize(offer);
+
+            assertEquals(edge, useCase.getPriceService().getPriceQuote());
+            assertTrue(useCase.getHandoffBlockReason().isEmpty());
+        }
+    }
+
+    @Test
+    public void fixedPriceOneTickOutsideEitherEdgeIsRejectedWithoutState() {
+        long lowerEdge = PriceQuote.fromFiatPrice(90_000, "USD").getValue();
+        long upperEdge = PriceQuote.fromFiatPrice(150_000, "USD").getValue();
+        for (long value : new long[]{lowerEdge - 1, upperEdge + 1}) {
+            TakeOfferUseCase useCase = createUseCase();
+            MuSigOffer offer = validOffer();
+            when(offer.getPriceSpec()).thenReturn(new FixPriceSpec(PriceQuote.fromPrice(value, market)));
+
+            assertRejected(useCase, offer, Reason.FIXED_PRICE_OUT_OF_BOUNDS);
+
+            assertNull(useCase.getPriceService().getPriceQuote());
+            assertNull(useCase.getPriceService().getMarketPriceQuote());
+            assertNull(useCase.getAmountService().getFixTradeAmount());
+            assertTrue(useCase.getHandoff().isEmpty());
+        }
+    }
+
+    // The bound applies to the fixed price only: a floating offer at the edge of its percentage is still takeable
+    @Test
+    public void floatingOfferAtTheEdgeOfItsPercentageIsUnchanged() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        when(offer.getPriceSpec()).thenReturn(new FloatPriceSpec(PriceLimits.MAX_PERCENTAGE_FROM_MARKET_PRICE));
+
+        useCase.initialize(offer);
+
+        assertTrue(useCase.getHandoff().isPresent());
+        assertTrue(useCase.getHandoffBlockReason().isEmpty());
+    }
+
+    @Test
+    public void marketMoveOutOfTheBoundBlocksTheHandoffUntilTheMarketPriceRecovers() {
+        Account<?, ?> wiseAccount = accountFor(wiseMethod);
+        TakeOfferUseCase useCase = createUseCase(market -> List.of(wiseAccount));
+        MuSigOffer offer = validOffer();
+        // +10% at the initial market price of 100,000 USD
+        when(offer.getPriceSpec()).thenReturn(new FixPriceSpec(PriceQuote.fromFiatPrice(110_000, "USD")));
+        useCase.initialize(offer);
+        TradeAmount amountsBefore = useCase.getAmountService().getFixTradeAmount();
+        assertTrue(useCase.getHandoff().isPresent());
+
+        // 110,000 is more than 50% above 70,000
+        fireMarketPriceUpdate(PriceQuote.fromFiatPrice(70_000, "USD"));
+
+        assertTrue(useCase.getHandoff().isEmpty());
+        assertEquals(Optional.of(Reason.FIXED_PRICE_OUT_OF_BOUNDS), useCase.getHandoffBlockReason());
+
+        fireMarketPriceUpdate(marketPriceQuote);
+
+        assertTrue(useCase.getHandoffBlockReason().isEmpty());
+        TakeOfferUseCase.Handoff handoff = useCase.getHandoff().orElseThrow();
+        assertEquals(amountsBefore, useCase.getAmountService().getFixTradeAmount());
+        assertEquals(amountsBefore.getBaseSideAmount(), handoff.baseSideAmount());
+        assertEquals(amountsBefore.getQuoteSideAmount(), handoff.quoteSideAmount());
+    }
+
+    // The price block names the cause even when the amount is invalid too, so the taker is not sent to the amount
+    @Test
+    public void thePriceBlockTakesPrecedenceOverTheAmountBlock() {
+        Market eurMarket = new Market("BTC", "EUR", "Bitcoin", "Euro");
+        PriceQuote btcEurQuote = PriceQuote.fromFiatPrice(100_000, "EUR");
+        stubEurMarketPrice(eurMarket, btcEurQuote);
+        MuSigOffer offer = offerWithMethods(Direction.BUY, advancedCashMethod);
+        Account<?, ?> acAccount = accountFor(advancedCashMethod);
+        TakeOfferUseCase eurUseCase = createUseCase(market -> List.of(acAccount));
+        when(offer.getMarket()).thenReturn(eurMarket);
+        when(offer.getPriceSpec()).thenReturn(new FixPriceSpec(btcEurQuote));
+        when(offer.getAmountSpec()).thenReturn(new QuoteSideFixedAmountSpec(Fiat.fromFaceValue(9_500, "EUR").getValue()));
+        when(offer.hasAmountRange()).thenReturn(false);
+        eurUseCase.initialize(offer);
+
+        fireEurMarketPriceUpdate(eurMarket, PriceQuote.fromFiatPrice(90_000, "EUR"));
+        assertEquals(Optional.of(Reason.AMOUNT_OUTSIDE_LIMITS), eurUseCase.getHandoffBlockReason());
+
+        // 100,000 is more than 50% above 60,000; the amount stays outside the limits as well
+        fireEurMarketPriceUpdate(eurMarket, PriceQuote.fromFiatPrice(60_000, "EUR"));
+        assertFalse(eurUseCase.getAmountService().isAmountValid());
+        assertEquals(Optional.of(Reason.FIXED_PRICE_OUT_OF_BOUNDS), eurUseCase.getHandoffBlockReason());
+        assertTrue(eurUseCase.getHandoff().isEmpty());
+    }
+
+    // A market price whose range does not fit the monetary type leaves the bound undecided: the take fails closed
+    @Test
+    public void aMarketPriceWhoseBoundOverflowsRejectsAFixedPriceTakeAsMissingMarketPrice() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        when(offer.getPriceSpec()).thenReturn(new FixPriceSpec(marketPriceQuote));
+        PriceQuote overflowingQuote = PriceQuote.fromPrice(7_000_000_000_000_000_000L, market);
+        MarketPrice overflowingPrice = marketPrice(overflowingQuote, true);
+        when(marketPriceService.findMarketPrice(market)).thenReturn(Optional.of(overflowingPrice));
+
+        assertRejected(useCase, offer, Reason.NO_MARKET_PRICE);
+
+        assertNull(useCase.getPriceService().getMarketPriceQuote());
+        assertTrue(useCase.getHandoff().isEmpty());
+    }
+
+    @Test
+    public void aMarketPriceUpdateWhoseBoundOverflowsBlocksTheHandoffAsMissingMarketPrice() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        when(offer.getPriceSpec()).thenReturn(new FixPriceSpec(marketPriceQuote));
+        useCase.initialize(offer);
+        assertTrue(useCase.getHandoff().isPresent());
+
+        fireMarketPriceUpdate(PriceQuote.fromPrice(7_000_000_000_000_000_000L, market));
+
+        assertEquals(Optional.of(Reason.NO_MARKET_PRICE), useCase.getHandoffBlockReason());
+        assertTrue(useCase.getHandoff().isEmpty());
+    }
+
+    @Test
+    public void aMissingMarketPriceBlocksTheHandoffWithItsOwnReason() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        when(offer.getPriceSpec()).thenReturn(new FixPriceSpec(PriceQuote.fromFiatPrice(110_000, "USD")));
+        useCase.initialize(offer);
+
+        MarketPrice zeroPrice = mock(MarketPrice.class);
+        when(zeroPrice.isValidDate()).thenReturn(true);
+        PriceQuote zeroQuote = PriceQuote.fromFiatPrice(0, "USD");
+        when(zeroPrice.getPriceQuote()).thenReturn(zeroQuote);
+        when(marketPriceService.findMarketPrice(market)).thenReturn(Optional.of(zeroPrice));
+        when(marketPriceService.findMarketPriceQuote(market)).thenReturn(Optional.of(zeroQuote));
+        marketPriceByCurrencyMap.put(market, zeroPrice);
+
+        assertEquals(Optional.of(Reason.NO_MARKET_PRICE), useCase.getHandoffBlockReason());
+        assertTrue(useCase.getHandoff().isEmpty());
+    }
+
+    // The store keeps persisted market prices of any age; the maker validator accepts only one younger than 12 hours
+    @Test
+    public void aMarketPriceOlderThanTwelveHoursRejectsTheTakeWithoutState() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        when(offer.getPriceSpec()).thenReturn(new FixPriceSpec(marketPriceQuote));
+        MarketPrice oldPrice = marketPrice(marketPriceQuote, false);
+        when(marketPriceService.findMarketPrice(market)).thenReturn(Optional.of(oldPrice));
+
+        assertRejected(useCase, offer, Reason.NO_MARKET_PRICE);
+
+        assertNull(useCase.getPriceService().getMarketPriceQuote());
+        assertTrue(useCase.getHandoff().isEmpty());
+    }
+
+    // No newer market price arrives, so no observer runs: the hand-off checks the age itself
+    @Test
+    public void aMarketPriceWhichBecomesTooOldWhileTheTakeIsOpenBlocksTheHandoff() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        MarketPrice price = marketPrice(marketPriceQuote, true);
+        when(marketPriceService.findMarketPrice(market)).thenReturn(Optional.of(price));
+        useCase.initialize(offer);
+        assertTrue(useCase.getHandoff().isPresent());
+
+        when(price.isValidDate()).thenReturn(false);
+
+        assertEquals(Optional.of(Reason.NO_MARKET_PRICE), useCase.getHandoffBlockReason());
+        assertTrue(useCase.getHandoff().isEmpty());
+    }
+
+    @Test
+    public void aMarketPriceUpdateToATooOldPriceBlocksTheHandoff() {
+        TakeOfferUseCase useCase = createUseCase();
+        useCase.initialize(validOffer());
+        MarketPrice oldPrice = marketPrice(marketPriceQuote, false);
+        when(marketPriceService.findMarketPrice(market)).thenReturn(Optional.of(oldPrice));
+
+        marketPriceByCurrencyMap.put(market, oldPrice);
+
+        assertNull(useCase.getPriceService().getMarketPriceQuote());
+        assertEquals(Optional.of(Reason.NO_MARKET_PRICE), useCase.getHandoffBlockReason());
+        assertTrue(useCase.getHandoff().isEmpty());
+    }
+
+    // The fixtures above stub isValidDate; these run the age rule of a real MarketPrice
+    @Test
+    public void aRealMarketPriceThirteenHoursOldRejectsTheTake() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        MarketPrice oldPrice = marketPriceHoursOld(marketPriceQuote, 13);
+        when(marketPriceService.findMarketPrice(market)).thenReturn(Optional.of(oldPrice));
+
+        assertRejected(useCase, offer, Reason.NO_MARKET_PRICE);
+    }
+
+    @Test
+    public void aRealMarketPriceElevenHoursOldIsUsable() {
+        TakeOfferUseCase useCase = createUseCase();
+        MuSigOffer offer = validOffer();
+        MarketPrice price = marketPriceHoursOld(marketPriceQuote, 11);
+        when(marketPriceService.findMarketPrice(market)).thenReturn(Optional.of(price));
+
+        useCase.initialize(offer);
+
+        assertEquals(Optional.empty(), useCase.getHandoffBlockReason());
+    }
+
+    // The store keeps the quote of a persisted BTC/USD price of any age, so the USD-defined limits are computable, but
+    // the maker validator checks them only with a BTC/USD price younger than 12 hours
+    @Test
+    public void aBtcUsdMarketPriceThirteenHoursOldRejectsTheTakeOfAnEurOffer() {
+        Market eurMarket = new Market("BTC", "EUR", "Bitcoin", "Euro");
+        stubEurMarketPrice(eurMarket, PriceQuote.fromFiatPrice(100_000, "EUR"));
+        Account<?, ?> acAccount = accountFor(advancedCashMethod);
+        TakeOfferUseCase eurUseCase = createUseCase(market -> List.of(acAccount));
+        MuSigOffer offer = fixedAmountEurOffer(eurMarket);
+        MarketPrice oldBtcUsdPrice = marketPriceHoursOld(marketPriceQuote, 13);
+        when(marketPriceService.findMarketPrice(market)).thenReturn(Optional.of(oldBtcUsdPrice));
+        when(marketPriceService.findMarketPriceQuote(market)).thenReturn(Optional.of(marketPriceQuote));
+
+        // The EUR price is current and shown, so the reason names the BTC/USD price of the amount limits
+        assertRejected(eurUseCase, offer, Reason.NO_BTC_USD_MARKET_PRICE);
+
+        assertNull(eurUseCase.getPriceService().getMarketPriceQuote());
+        assertNull(eurUseCase.getAmountService().getAmountSpec());
+    }
+
+    // An old price of the offer market leaves the price bound undecided, so it comes before the BTC/USD price
+    @Test
+    public void anOldEurMarketPriceRejectsTheTakeAsMissingMarketPriceAlsoWithAFreshBtcUsdPrice() {
+        Market eurMarket = new Market("BTC", "EUR", "Bitcoin", "Euro");
+        stubEurMarketPrice(eurMarket, PriceQuote.fromFiatPrice(100_000, "EUR"));
+        MarketPrice oldEurPrice = marketPriceHoursOld(PriceQuote.fromFiatPrice(100_000, "EUR"), 13);
+        when(marketPriceService.findMarketPrice(eurMarket)).thenReturn(Optional.of(oldEurPrice));
+        Account<?, ?> acAccount = accountFor(advancedCashMethod);
+        TakeOfferUseCase eurUseCase = createUseCase(market -> List.of(acAccount));
+        MuSigOffer offer = fixedAmountEurOffer(eurMarket);
+        when(marketPriceService.findMarketPrice(market)).thenReturn(Optional.of(marketPriceHoursOld(marketPriceQuote, 1)));
+
+        assertRejected(eurUseCase, offer, Reason.NO_MARKET_PRICE);
+    }
+
+    // No newer BTC/USD price arrives, so no observer runs: the hand-off checks its age itself
+    @Test
+    public void aBtcUsdMarketPriceWhichBecomesTooOldWhileTheTakeIsOpenBlocksTheHandoff() {
+        Market eurMarket = new Market("BTC", "EUR", "Bitcoin", "Euro");
+        stubEurMarketPrice(eurMarket, PriceQuote.fromFiatPrice(100_000, "EUR"));
+        Account<?, ?> acAccount = accountFor(advancedCashMethod);
+        TakeOfferUseCase eurUseCase = createUseCase(market -> List.of(acAccount));
+        MuSigOffer offer = fixedAmountEurOffer(eurMarket);
+        MarketPrice btcUsdPrice = marketPrice(marketPriceQuote, true);
+        when(marketPriceService.findMarketPrice(market)).thenReturn(Optional.of(btcUsdPrice));
+        eurUseCase.initialize(offer);
+        assertEquals(Optional.empty(), eurUseCase.getHandoffBlockReason());
+
+        when(btcUsdPrice.isValidDate()).thenReturn(false);
+
+        assertEquals(Optional.of(Reason.NO_BTC_USD_MARKET_PRICE), eurUseCase.getHandoffBlockReason());
+        assertTrue(eurUseCase.getHandoff().isEmpty());
+    }
+
+    @Test
+    public void aDisposedUseCaseBlocksTheHandoff() {
+        TakeOfferUseCase useCase = createUseCase();
+        useCase.initialize(validOffer());
+
+        useCase.dispose();
+
+        assertEquals(Optional.of(Reason.INVALID_OFFER), useCase.getHandoffBlockReason());
+        assertTrue(useCase.getHandoff().isEmpty());
+    }
+
+    // A late UI callback must not explain a closed take with a missing market price
+    @Test
+    public void anUninitializedUseCaseBlocksTheHandoffAsAnInvalidOffer() {
+        TakeOfferUseCase useCase = createUseCase();
+
+        assertEquals(Optional.of(Reason.INVALID_OFFER), useCase.getHandoffBlockReason());
+        assertTrue(useCase.getHandoff().isEmpty());
     }
 
     @Test
@@ -376,6 +690,19 @@ public class TakeOfferUseCaseTest {
         when(offer.getOfferOptions()).thenReturn(options);
 
         assertRejected(useCase, offer, Reason.SECURITY_DEPOSIT_NOT_SUPPORTED);
+    }
+
+    // INV-0008-07 for the rail (MuSigOfferPolicy): outside DEV a BTC/fiat offer offers fiat payment methods only. The
+    // offer is a mock, so rule 1 of payment-methods.md does not refuse the stable coin spec first.
+    @Test
+    public void nonFiatPaymentMethodOnTheTakerSideIsRejectedOutsideDev() {
+        DevMode.setDevMode(false);
+        TakeOfferUseCase useCase = createUseCase();
+        StableCoinPaymentMethod usdt = StableCoinPaymentMethod.fromPaymentRail(StableCoinPaymentRail.USDT_ERC20);
+        MuSigOffer offer = offerWithMethods(Direction.BUY, usdt);
+        when(offer.getQuoteSidePaymentMethodSpecs()).thenReturn(List.of(new StableCoinPaymentMethodSpec(usdt)));
+
+        assertRejected(useCase, offer, Reason.PAYMENT_METHOD_NOT_SUPPORTED);
     }
 
     @Test
@@ -1052,9 +1379,13 @@ public class TakeOfferUseCaseTest {
         TakeOfferUseCase useCase = createUseCase(market -> List.of(wiseAccount));
         MuSigOffer offer = validOffer();
         applyFixedAmount(offer, 500);
-        // An internally consistent fixed price can still be absurd: 500 USD at 8e14 USD/BTC
-        // rounds to 0 sats on the base side while the quote side stays within all limits.
-        when(offer.getPriceSpec()).thenReturn(new FixPriceSpec(PriceQuote.fromFiatPrice(800_000_000_000_000L, "USD")));
+        // An internally consistent fixed price can still be absurd: 500 USD at 2e11 USD/BTC
+        // rounds to 0 sats on the base side while the quote side stays within all limits. The
+        // market price is as absurd, so the fixed price is inside its price bound and the amount
+        // check is reached.
+        PriceQuote absurdQuote = PriceQuote.fromFiatPrice(200_000_000_000L, "USD");
+        stubMarketPrice(absurdQuote);
+        when(offer.getPriceSpec()).thenReturn(new FixPriceSpec(absurdQuote));
 
         assertRejected(useCase, offer, Reason.AMOUNT_OUTSIDE_LIMITS);
     }
@@ -1234,6 +1565,7 @@ public class TakeOfferUseCaseTest {
         TakeOfferUseCase useCase = createUseCase();
         PriceQuote zeroQuote = new PriceQuote(0, Coin.asBtcFromValue(1L), Fiat.fromFaceValue(100_000, "USD"));
         MarketPrice zeroPrice = mock(MarketPrice.class);
+        when(zeroPrice.isValidDate()).thenReturn(true);
         when(zeroPrice.getPriceQuote()).thenReturn(zeroQuote);
         when(marketPriceService.findMarketPrice(market)).thenReturn(Optional.of(zeroPrice));
         when(marketPriceService.findMarketPriceQuote(market)).thenReturn(Optional.of(zeroQuote));
@@ -1252,6 +1584,7 @@ public class TakeOfferUseCaseTest {
         // treated as no price, blocking confirmation (no marketPrice=0 contract).
         PriceQuote zeroQuote = new PriceQuote(0, Coin.asBtcFromValue(1L), Fiat.fromFaceValue(100_000, "USD"));
         MarketPrice zeroPrice = mock(MarketPrice.class);
+        when(zeroPrice.isValidDate()).thenReturn(true);
         when(zeroPrice.getPriceQuote()).thenReturn(zeroQuote);
         when(marketPriceService.findMarketPrice(market)).thenReturn(Optional.of(zeroPrice));
         when(marketPriceService.findMarketPriceQuote(market)).thenReturn(Optional.of(zeroQuote));
@@ -1807,6 +2140,7 @@ public class TakeOfferUseCaseTest {
 
     private void stubEurMarketPrice(Market eurMarket, PriceQuote quote) {
         MarketPrice marketPrice = mock(MarketPrice.class);
+        when(marketPrice.isValidDate()).thenReturn(true);
         when(marketPrice.getPriceQuote()).thenReturn(quote);
         when(marketPriceService.findMarketPrice(eurMarket)).thenReturn(Optional.of(marketPrice));
         when(marketPriceService.findMarketPriceQuote(eurMarket)).thenReturn(Optional.of(quote));
@@ -1815,6 +2149,7 @@ public class TakeOfferUseCaseTest {
     private void fireEurMarketPriceUpdate(Market eurMarket, PriceQuote quote) {
         stubEurMarketPrice(eurMarket, quote);
         MarketPrice marketPrice = mock(MarketPrice.class);
+        when(marketPrice.isValidDate()).thenReturn(true);
         when(marketPrice.getPriceQuote()).thenReturn(quote);
         marketPriceByCurrencyMap.put(eurMarket, marketPrice);
     }
@@ -1848,7 +2183,7 @@ public class TakeOfferUseCaseTest {
     private TakeOfferUseCase createUseCase(TakeOfferDraftCookieStore cookieStore) {
         stubMarketPrice(marketPriceQuote);
         when(marketPriceService.getMarketPriceByCurrencyMap()).thenReturn(marketPriceByCurrencyMap);
-        when(identityService.findAnyIdentityByNetworkId(any(NetworkId.class))).thenReturn(Optional.empty());
+        when(identityService.findAnyIdentityById(any())).thenReturn(Optional.empty());
         return new TakeOfferUseCase(marketPriceService,
                 identityService,
                 cookieStore,
@@ -1858,7 +2193,7 @@ public class TakeOfferUseCaseTest {
     private TakeOfferUseCase createUseCase(bisq.offer.mu_sig.use_case.dependencies.AccountsProvider accountsProvider) {
         stubMarketPrice(marketPriceQuote);
         when(marketPriceService.getMarketPriceByCurrencyMap()).thenReturn(marketPriceByCurrencyMap);
-        when(identityService.findAnyIdentityByNetworkId(any(NetworkId.class))).thenReturn(Optional.empty());
+        when(identityService.findAnyIdentityById(any())).thenReturn(Optional.empty());
         return new TakeOfferUseCase(marketPriceService,
                 identityService,
                 mock(TakeOfferDraftCookieStore.class),
@@ -1942,6 +2277,28 @@ public class TakeOfferUseCaseTest {
         when(account.getPaymentMethod()).thenReturn(paymentMethod);
         when(account.getAccountPayload()).thenAnswer(invocation -> payload);
         return account;
+    }
+
+    private static MarketPrice marketPrice(PriceQuote quote, boolean validDate) {
+        MarketPrice marketPrice = mock(MarketPrice.class);
+        when(marketPrice.getPriceQuote()).thenReturn(quote);
+        when(marketPrice.isValidDate()).thenReturn(validDate);
+        return marketPrice;
+    }
+
+    // A MarketPrice as the store holds it, so that isValidDate applies the real 12 hour rule. The provider is a mock, as
+    // the provider names are resource texts, which these tests do not load.
+    private static MarketPrice marketPriceHoursOld(PriceQuote quote, long hours) {
+        return new MarketPrice(quote, System.currentTimeMillis() - TimeUnit.HOURS.toMillis(hours),
+                mock(MarketPriceProviderInfo.class));
+    }
+
+    private MuSigOffer fixedAmountEurOffer(Market eurMarket) {
+        MuSigOffer offer = offerWithMethods(Direction.BUY, advancedCashMethod);
+        when(offer.getMarket()).thenReturn(eurMarket);
+        when(offer.getAmountSpec()).thenReturn(new QuoteSideFixedAmountSpec(Fiat.fromFaceValue(5_000, "EUR").getValue()));
+        when(offer.hasAmountRange()).thenReturn(false);
+        return offer;
     }
 
     private static void assertRejected(TakeOfferUseCase useCase, MuSigOffer offer, Reason expectedReason) {

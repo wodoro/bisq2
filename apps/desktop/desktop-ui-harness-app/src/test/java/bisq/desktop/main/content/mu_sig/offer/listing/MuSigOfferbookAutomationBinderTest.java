@@ -18,6 +18,7 @@
 package bisq.desktop.main.content.mu_sig.offer.listing;
 
 import bisq.desktop.automation.DesktopAutomationMetadata;
+import bisq.desktop.main.content.mu_sig.offer.MuSigOfferUtil;
 import bisq.desktop_ui_harness_app.DesktopAutomationBinderTestSupport;
 import javafx.application.Platform;
 import javafx.beans.property.ReadOnlyObjectWrapper;
@@ -64,6 +65,62 @@ class MuSigOfferbookAutomationBinderTest extends DesktopAutomationBinderTestSupp
         assertId(view.marketTypeMenu(), "market-type");
         assertId(view.fiatMarketsAction(), "fiat");
         assertId(view.otherMarketsAction(), "other");
+    }
+
+    // MB02: the user's offer has its action buttons in a box which shows while the row is selected. The label selects
+    // the row; the details button gets its selector only while it shows.
+    @Test
+    void theUsersOfferAndItsDetailsButtonAreTaggedOnlyWhileTheyShow() {
+        Label myOffer = new Label();
+        myOffer.getStyleClass().add(MuSigOfferbookView.MY_OFFER_LABEL_BOX_STYLE_CLASS);
+        Button details = new Button();
+        details.getStyleClass().add(MuSigOfferbookView.SHOW_OFFER_DETAILS_STYLE_CLASS);
+        HBox actions = new HBox(details);
+        actions.setVisible(false);
+        Button spareDetails = new Button();
+        spareDetails.getStyleClass().add(MuSigOfferbookView.SHOW_OFFER_DETAILS_STYLE_CLASS);
+        HBox spareRow = new HBox(spareDetails);
+        spareRow.setVisible(false);
+        VBox table = new VBox(new HBox(myOffer, actions), spareRow);
+
+        MuSigOfferbookAutomationBinder.tagOfferCells(table);
+
+        assertId(myOffer, MuSigOfferbookAutomationBinder.MY_OFFER_ID);
+        assertNoId(details);
+
+        actions.setVisible(true);
+        MuSigOfferbookAutomationBinder.tagOfferCells(table);
+
+        assertId(details, MuSigOfferbookAutomationBinder.OFFER_DETAILS_ID);
+        assertNoId(spareDetails);
+
+        actions.setVisible(false);
+        MuSigOfferbookAutomationBinder.tagOfferCells(table);
+
+        assertNoId(details);
+    }
+
+    // BT-23#2: a cell keeps the marker hidden while its offer is inside the bound or not the user's
+    @Test
+    void thePriceOutsideBoundMarkerIsTaggedOnlyWhileItShows() {
+        Label hiddenMarker = new Label();
+        hiddenMarker.getStyleClass().add(MuSigOfferUtil.PRICE_OUTSIDE_BOUND_MARKER_STYLE_CLASS);
+        hiddenMarker.setVisible(false);
+        Label marker = new Label();
+        marker.getStyleClass().add(MuSigOfferUtil.PRICE_OUTSIDE_BOUND_MARKER_STYLE_CLASS);
+        marker.setVisible(false);
+        VBox table = new VBox(new HBox(hiddenMarker), new HBox(marker));
+
+        MuSigOfferbookAutomationBinder.tagOfferCells(table);
+
+        assertNoId(hiddenMarker);
+        assertNoId(marker);
+
+        marker.setVisible(true);
+        MuSigOfferbookAutomationBinder.tagOfferCells(table);
+
+        assertNoId(hiddenMarker);
+        assertId(marker, MuSigOfferbookAutomationBinder.PRICE_OUTSIDE_BOUND_ID);
     }
 
     // The market list reuses its cells, so the selectors follow the market which a cell shows

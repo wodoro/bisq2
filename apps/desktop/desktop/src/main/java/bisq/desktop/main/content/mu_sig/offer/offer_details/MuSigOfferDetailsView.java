@@ -51,7 +51,7 @@ class MuSigOfferDetailsView extends View<VBox, MuSigOfferDetailsModel, MuSigOffe
 
     private final Button closeButton;
     private final Label offerDate, makersTradeTermsDescription, direction, quoteSideAmountDescription,
-            baseSideAmountDescription, quoteSidePaymentMethodDescription, quoteSidePaymentMethod, offerId,
+            baseSideAmountDescription, takerSidePaymentMethodDescription, takerSidePaymentMethod, offerId,
             securityDepositInfoIcon;
     private final TextFlow quoteSideAmount, baseSideAmount, price, priceDetails, securityDeposit, fee;
     private final BisqMenuItem offerIdCopyButton;
@@ -154,14 +154,14 @@ class MuSigOfferDetailsView extends View<VBox, MuSigOfferDetailsModel, MuSigOffe
 
         // Fiat payment methods
         rowIndex++;
-        quoteSidePaymentMethodDescription = new Label();
-        quoteSidePaymentMethodDescription.getStyleClass().add(DESCRIPTION_STYLE);
-        gridPane.add(quoteSidePaymentMethodDescription, 0, rowIndex);
+        takerSidePaymentMethodDescription = new Label();
+        takerSidePaymentMethodDescription.getStyleClass().add(DESCRIPTION_STYLE);
+        gridPane.add(takerSidePaymentMethodDescription, 0, rowIndex);
 
-        quoteSidePaymentMethod = new Label();
-        quoteSidePaymentMethod.getStyleClass().add(VALUE_STYLE);
-        GridPane.setColumnSpan(quoteSidePaymentMethod, 3);
-        gridPane.add(quoteSidePaymentMethod, 1, rowIndex);
+        takerSidePaymentMethod = new Label();
+        takerSidePaymentMethod.getStyleClass().add(VALUE_STYLE);
+        GridPane.setColumnSpan(takerSidePaymentMethod, 3);
+        gridPane.add(takerSidePaymentMethod, 1, rowIndex);
 
 
         // Details
@@ -282,8 +282,8 @@ class MuSigOfferDetailsView extends View<VBox, MuSigOfferDetailsModel, MuSigOffe
         TextFlowUtils.updateTextFlow(price, model.getPrice());
         TextFlowUtils.updateTextFlow(priceDetails, model.getPriceDetails());
 
-        quoteSidePaymentMethodDescription.setText(model.getQuoteSidePaymentMethodDescription());
-        quoteSidePaymentMethod.setText(model.getQuoteSidePaymentMethods());
+        takerSidePaymentMethodDescription.setText(model.getTakerSidePaymentMethodDescription());
+        takerSidePaymentMethod.setText(model.getTakerSidePaymentMethods());
 
         offerId.setText(model.getId());
         offerDate.setText(model.getDate());

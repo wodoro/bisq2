@@ -75,6 +75,9 @@ import java.util.Map;
 public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, MuSigOfferbookController> {
     static final String TAKE_OFFER_BUTTON_STYLE_CLASS = "mu-sig-offerbook-offerlist-take-offer-button";
     static final String FAVOURITE_LABEL_STYLE_CLASS = "favourite-label";
+    static final String MY_OFFER_LABEL_BOX_STYLE_CLASS = "mu-sig-offerbook-offerlist-myOffer-label-box";
+    // Lookup hooks of the desktop UI harness (MuSigOfferbookAutomationBinder); they have no CSS rule
+    static final String SHOW_OFFER_DETAILS_STYLE_CLASS = "mu-sig-offerbook-offerlist-show-offer-details";
     private static final double HEADER_HEIGHT = 61;
     private static final double LIST_CELL_HEIGHT = 53;
     private static final double MARKET_LIST_WIDTH = 210;
@@ -108,7 +111,7 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
     private Subscription selectedMarketItemPin, marketListViewSelectionPin, favouritesListViewNeedsHeightUpdatePin,
             favouritesListViewSelectionPin, selectedMarketFilterPin, selectedMarketSortTypePin, shouldShowAppliedFiltersPin,
             selectedOffersFilterPin, activeMarketPaymentsCountPin, selectedMarketTypePin, selectedMuSigOfferPin,
-            offersPlaceholderTextPin;
+            offersPlaceholderTextPin, marketTypeSelectablePin;
 
     public MuSigOfferbookView(MuSigOfferbookModel model, MuSigOfferbookController controller) {
         super(new VBox(), model, controller);
@@ -174,6 +177,10 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
         marketPrice.textProperty().bind(model.getMarketPrice());
         favouritesListView.visibleProperty().bind(model.getShouldShowFavouritesListView());
         favouritesListView.managedProperty().bind(model.getShouldShowFavouritesListView());
+        marketTypeSelectablePin = EasyBind.subscribe(model.getMarketTypeSelectable(), selectable -> {
+            baseCurrencySelectionMenu.setSelectable(selectable);
+            otherMarketsMenuItem.setVisible(selectable);
+        });
         withOffersDisplayHint.visibleProperty().bind(model.getSelectedMarketsFilter().isEqualTo(MuSigFilters.MarketFilter.WITH_OFFERS));
         withOffersDisplayHint.managedProperty().bind(model.getSelectedMarketsFilter().isEqualTo(MuSigFilters.MarketFilter.WITH_OFFERS));
         onlyFavouritesDisplayHint.visibleProperty().bind(model.getSelectedMarketsFilter().isEqualTo(MuSigFilters.MarketFilter.FAVOURITES));
@@ -261,6 +268,7 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
         favouritesListView.dispose();
         marketListView.dispose();
 
+        marketTypeSelectablePin.unsubscribe();
         marketsSearchBox.textProperty().unbindBidirectional(model.getMarketsSearchBoxText());
         marketTitle.textProperty().unbind();
         marketDescription.textProperty().unbind();
@@ -595,7 +603,7 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
                 myOfferLabelBox.setPrefHeight(PREF_HEIGHT);
                 myOfferLabelBox.setMaxHeight(PREF_HEIGHT);
                 myOfferLabelBox.getChildren().add(myOfferLabel);
-                myOfferLabelBox.getStyleClass().add("mu-sig-offerbook-offerlist-myOffer-label-box");
+                myOfferLabelBox.getStyleClass().add(MY_OFFER_LABEL_BOX_STYLE_CLASS);
                 myOfferLabelBox.setAlignment(Pos.CENTER);
 
                 myOfferActionsMenuBox.setMinWidth(PREF_WIDTH);
@@ -609,6 +617,7 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
 
                 showOfferDetails.useIconOnly();
                 showOfferDetails.setTooltip(Res.get("muSig.offer.listing.table.cell.showOfferDetails"));
+                showOfferDetails.getStyleClass().add(SHOW_OFFER_DETAILS_STYLE_CLASS);
 
                 removeOfferMenuItem.useIconOnly();
                 removeOfferMenuItem.setTooltip(Res.get("offer.delete"));

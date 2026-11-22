@@ -30,6 +30,7 @@ import bisq.offer.Direction;
 import javafx.geometry.Bounds;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.TableCell;
@@ -136,6 +137,8 @@ public class MuSigCreateOfferDirectionAndMarketView extends View<StackPane, MuSi
         });
 
         marketTypeTableView.initialize();
+        marketTypeTableView.visibleProperty().bind(model.getMarketTypeSelectable());
+        marketTypeTableView.managedProperty().bind(model.getMarketTypeSelectable());
         marketTypeTableView.setOnMouseClicked(e ->
                 controller.onSelectMarketTypeListItem(marketTypeTableView.getSelectionModel().getSelectedItem()));
 
@@ -178,6 +181,8 @@ public class MuSigCreateOfferDirectionAndMarketView extends View<StackPane, MuSi
 
         marketsTableView.dispose();
         marketTypeTableView.dispose();
+        marketTypeTableView.visibleProperty().unbind();
+        marketTypeTableView.managedProperty().unbind();
         paymentCurrencySearchBox.textProperty().unbindBidirectional(model.getPaymentCurrencySearchText());
 
         marketsTableView.setOnMouseClicked(null);
@@ -319,5 +324,14 @@ public class MuSigCreateOfferDirectionAndMarketView extends View<StackPane, MuSi
 
     Button sellAction() {
         return sellButton;
+    }
+
+    // Opens the market selector popup with the market type table
+    Node tradePairAction() {
+        return tradePairBox;
+    }
+
+    Node marketTypeTable() {
+        return marketTypeTableView;
     }
 }

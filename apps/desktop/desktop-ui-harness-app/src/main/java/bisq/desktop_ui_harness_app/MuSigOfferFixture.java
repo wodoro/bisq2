@@ -26,7 +26,9 @@ import bisq.common.encoding.Hex;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
 import bisq.common.network.Address;
+import bisq.common.monetary.PriceQuote;
 import bisq.common.network.AddressByTransportTypeMap;
+import bisq.common.observable.ReadOnlyObservable;
 import bisq.common.util.StringUtils;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.components.cathash.CatHash;
@@ -41,12 +43,15 @@ import bisq.offer.mu_sig.MuSigOfferMessage;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.options.OfferOption;
+import bisq.offer.price.spec.FixPriceSpec;
 import bisq.offer.price.spec.MarketPriceSpec;
+import bisq.offer.price.spec.PriceSpec;
 import bisq.security.DigestUtil;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.security.pow.ProofOfWork;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
+import bisq.user.identity.UserIdentity;
 import bisq.user.profile.UserProfile;
 import lombok.extern.slf4j.Slf4j;
 
@@ -56,7 +61,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -65,7 +72,8 @@ import java.util.function.Function;
 /**
  * Puts a MuSig offer of a made-up maker into the offerbook, so that a scenario can take an offer without a second
  * node. Only the harness uses it, and only when the system property names the maker's direction. The maker's
- * address is a local port where nothing listens, so a take request never reaches a peer.
+ * address is a local port where nothing listens, so a take request never reaches a peer. With the own property the
+ * offer is one of the user's instead, so that a scenario can show the user's offer without publishing it.
  */
 @Slf4j
 final class MuSigOfferFixture {
@@ -79,6 +87,10 @@ final class MuSigOfferFixture {
     static final String MARKET_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.market";
     // true makes the amount a range, so that the take flow shows its amount step
     static final String RANGE_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.range";
+    // A fixed price in USD per BTC instead of the market price; USD market only
+    static final String FIXED_PRICE_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.fixedPrice";
+    // true makes the offer one of the user's own: its maker is the selected user identity, added once a profile exists
+    static final String OWN_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.own";
     static final long DEFAULT_USD_AMOUNT = 100;
     static final Market BTC_USD = new Market("BTC", "USD", "Bitcoin", "US Dollar");
     // Bitcoin amounts of an XMR offer, a few hundred USD at a market price around 100,000 USD
@@ -99,7 +111,17 @@ final class MuSigOfferFixture {
                    boolean malformed,
                    long profileDelayMs,
                    MarketChoice market,
-                   boolean range) {
+                   boolean range,
+                   OptionalDouble fixedUsdPrice,
+                   boolean own) {
+        Request(Direction makerDirection,
+                long usdAmount,
+                boolean malformed,
+                long profileDelayMs,
+                MarketChoice market,
+                boolean range) {
+            this(makerDirection, usdAmount, malformed, profileDelayMs, market, range, OptionalDouble.empty(), false);
+        }
     }
 
     private MuSigOfferFixture() {
@@ -147,7 +169,23 @@ final class MuSigOfferFixture {
             throw new IllegalStateException("Invalid system property: " + MARKET_PROPERTY + " (USD or XMR)", e);
         }
         boolean range = Boolean.parseBoolean(propertyReader.apply(RANGE_PROPERTY));
-        return Optional.of(new Request(makerDirection, amount, malformed, profileDelayMs, marketChoice, range));
+        String fixedPrice = propertyReader.apply(FIXED_PRICE_PROPERTY);
+        OptionalDouble fixedUsdPrice;
+        try {
+            fixedUsdPrice = fixedPrice == null || fixedPrice.isBlank()
+                    ? OptionalDouble.empty()
+                    : OptionalDouble.of(Double.parseDouble(fixedPrice.trim()));
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException("Invalid system property: " + FIXED_PRICE_PROPERTY, e);
+        }
+        if (fixedUsdPrice.isPresent() && (marketChoice != MarketChoice.USD
+                || !Double.isFinite(fixedUsdPrice.getAsDouble()) || fixedUsdPrice.getAsDouble() <= 0)) {
+            throw new IllegalStateException("Invalid system property: " + FIXED_PRICE_PROPERTY
+                    + " (a positive USD price, USD market only)");
+        }
+        boolean own = Boolean.parseBoolean(propertyReader.apply(OWN_PROPERTY));
+        return Optional.of(new Request(makerDirection, amount, malformed, profileDelayMs, marketChoice, range,
+                fixedUsdPrice, own));
     }
 
     // At the market price. USD: a USD amount paid with Zelle. XMR: a Bitcoin amount paid in XMR, as the create offer
@@ -175,10 +213,16 @@ final class MuSigOfferFixture {
                 request.makerDirection(),
                 isXmr ? MarketRepository.getXmrBtcMarket() : BTC_USD,
                 createAmountSpec(request),
-                new MarketPriceSpec(),
+                createPriceSpec(request),
                 List.of(paymentMethod),
                 offerOptions,
                 MuSigProtocol.VERSION);
+    }
+
+    private static PriceSpec createPriceSpec(Request request) {
+        return request.fixedUsdPrice().isPresent()
+                ? new FixPriceSpec(PriceQuote.fromFiatPrice(request.fixedUsdPrice().getAsDouble(), "USD"))
+                : new MarketPriceSpec();
     }
 
     private static QuoteSideAmountSpec createAmountSpec(Request request) {
@@ -212,6 +256,10 @@ final class MuSigOfferFixture {
 
     // The data arrives as if from the network, through the listeners which the data service calls
     static void inject(ServiceProvider serviceProvider, Request request) {
+        if (request.own()) {
+            injectOwnOnceAProfileExists(serviceProvider, request);
+            return;
+        }
         NetworkId makerNetworkId = createMakerNetworkId();
         ProofOfWork proofOfWork = serviceProvider.getUserService().getUserIdentityService()
                 .mintNymProofOfWork(makerNetworkId.getPubKeyHash());
@@ -236,6 +284,21 @@ final class MuSigOfferFixture {
         };
         addInOrder(request.profileDelayMs(), addProfile, addOffer,
                 CompletableFuture.delayedExecutor(request.profileDelayMs(), TimeUnit.MILLISECONDS));
+    }
+
+    // The user's profile is created in the onboarding of the scenario. The offer is not published; it arrives as if
+    // from the network, as the user's offer does after a restart.
+    private static void injectOwnOnceAProfileExists(ServiceProvider serviceProvider, Request request) {
+        ReadOnlyObservable<UserIdentity> selectedUserIdentity =
+                serviceProvider.getUserService().getUserIdentityService().getSelectedUserIdentityObservable();
+        ObserveOnce.runOnceWhen(selectedUserIdentity, Objects::nonNull, userIdentity -> {
+            MuSigOffer offer = createOffer(userIdentity.getUserProfile().getNetworkId(), request);
+            serviceProvider.getOfferService().getMuSigOfferService().getMuSigOfferbookService()
+                    .onAuthenticatedDataAdded(new DefaultAuthenticatedData(new MuSigOfferMessage(offer)));
+            log.info("Harness fixture: own MuSig offer {} ({} BTC, market {}, {}) arrived",
+                    offer.getShortId(), request.makerDirection(), offer.getMarket().getMarketCodes(),
+                    offer.getPriceSpec());
+        });
     }
 
     // Offer and profile are separate network data. Usually the profile is known first; with a delay the offer arrives

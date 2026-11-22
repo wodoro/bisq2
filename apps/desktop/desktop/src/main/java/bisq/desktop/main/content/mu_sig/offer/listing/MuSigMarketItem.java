@@ -19,12 +19,9 @@ package bisq.desktop.main.content.mu_sig.offer.listing;
 
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.market.Market;
-import bisq.common.observable.Pin;
 import bisq.common.util.StringUtils;
-import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
-import bisq.mu_sig.MuSigService;
 import bisq.settings.FavouriteMarketsService;
 import bisq.user.profile.UserProfileService;
 import javafx.beans.property.SimpleBooleanProperty;
@@ -50,23 +47,20 @@ public class MuSigMarketItem {
     private final FavouriteMarketsService favouriteMarketsService;
     private final MarketPriceService marketPriceService;
     private final UserProfileService userProfileService;
-    private final MuSigService muSigService;
+    // Set by MuSigOfferbookController, which counts the offers of all market items in one pass
     private final SimpleLongProperty numOffers = new SimpleLongProperty(0);
     private final SimpleBooleanProperty isFavourite = new SimpleBooleanProperty(false);
     private final SimpleStringProperty numMarketNotifications = new SimpleStringProperty();
     private final String relevantMarketCode, relevantCurrencyDisplayName;
-    private Pin offersPin;
 
     MuSigMarketItem(Market market,
                     FavouriteMarketsService favouriteMarketsService,
                     MarketPriceService marketPriceService,
-                    UserProfileService userProfileService,
-                    MuSigService muSigService) {
+                    UserProfileService userProfileService) {
         this.market = market;
         this.favouriteMarketsService = favouriteMarketsService;
         this.marketPriceService = marketPriceService;
         this.userProfileService = userProfileService;
-        this.muSigService = muSigService;
 
         if (market.isCrypto()) {
             relevantMarketCode = market.getBaseCurrencyCode();
@@ -77,15 +71,6 @@ public class MuSigMarketItem {
         }
 
 //        refreshNotifications();
-        initialize();
-    }
-
-    private void initialize() {
-        offersPin = muSigService.getObservableOffers().addObserver(this::updateNumOffers);
-    }
-
-    public void dispose() {
-        offersPin.unbind();
     }
 
 //    void refreshNotifications() {
@@ -100,20 +85,6 @@ public class MuSigMarketItem {
 //        }
 //        numMarketNotifications.set(value);
 //    }
-
-    private void updateNumOffers() {
-        UIThread.run(() -> {
-            long numOffers = muSigService.getOffers().stream()
-                    .filter(offer -> {
-                        Market offerMarket = offer.getMarket();
-                        boolean isBaseMarket = offerMarket.getBaseCurrencyCode().equals(market.getBaseCurrencyCode());
-                        boolean isQuoteMarket = offerMarket.getQuoteCurrencyCode().equals(market.getQuoteCurrencyCode());
-                        return isBaseMarket && isQuoteMarket;
-                    })
-                    .count();
-            getNumOffers().set(numOffers);
-        });
-    }
 
     @Override
     public String toString() {

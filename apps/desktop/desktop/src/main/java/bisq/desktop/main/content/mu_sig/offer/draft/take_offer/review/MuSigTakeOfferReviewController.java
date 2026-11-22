@@ -36,6 +36,7 @@ import bisq.desktop.main.content.mu_sig.MuSigSecurityDepositDisplay;
 import bisq.desktop.main.content.mu_sig.MuSigTradeFeeDisplay;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigPriceInput;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigReviewDataDisplay;
+import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.MuSigTakeOfferWarnings;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.i18n.Res;
 import bisq.mu_sig.MuSigService;
@@ -44,6 +45,7 @@ import bisq.offer.amount.OfferAmountUtil;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigTakerFunding;
 import bisq.offer.mu_sig.use_case.take_offer.TakeOfferUseCase;
+import bisq.offer.mu_sig.use_case.take_offer.TakeOfferValidationException;
 import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.PriceUtil;
 import bisq.offer.price.spec.FloatPriceSpec;
@@ -70,6 +72,7 @@ import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfileIgnoredException;
 import bisq.wallet.WalletService;
 import bisq.wallet.vo.BalanceBreakdown;
+import com.google.common.annotations.VisibleForTesting;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
@@ -125,6 +128,11 @@ public class MuSigTakeOfferReviewController implements Controller {
 
         model = new MuSigTakeOfferReviewModel();
         view = new MuSigTakeOfferReviewView(model, this, muSigReviewDataDisplay.getRoot());
+    }
+
+    @VisibleForTesting
+    MuSigTakeOfferReviewModel getModel() {
+        return model;
     }
 
     public void init(MuSigOffer muSigOffer) {
@@ -204,19 +212,13 @@ public class MuSigTakeOfferReviewController implements Controller {
         if (model.getTakeOfferStatus().get() != MuSigTakeOfferReviewModel.TakeOfferStatus.NOT_STARTED) {
             return false;
         }
-        // Runtime invalidation gate: without a current market price the take cannot proceed
-        // (take-offer.md, Price). The block lifts as soon as a price arrives again.
-        if (takeOfferService.getPriceService().getMarketPriceQuote() == null) {
-            new Popup().warning(Res.get("muSig.takeOffer.validation.noMarketPrice"))
-                    .owner(view.getRoot())
-                    .show();
-            return false;
-        }
-        // Background invalidation gate: a market price update (or a payment method change on a
-        // fixed offer) can push the amount outside the effective limits; the amount is never
-        // clamped, confirmation is blocked instead and the block lifts on recovery.
-        if (!takeOfferService.getAmountService().isAmountValid()) {
-            new Popup().warning(Res.get("muSig.takeOffer.validation.amountOutsideLimits"))
+        // Runtime invalidation gate (take-offer.md, "Price" and "Amount limits"): a market price
+        // update can remove the market price, move a fixed price outside its price bound, or push
+        // the amount outside the effective limits (also a payment method change on a fixed
+        // offer). Nothing is clamped; confirmation is blocked and the block lifts on recovery.
+        Optional<TakeOfferValidationException.Reason> blockReason = takeOfferService.getHandoffBlockReason();
+        if (blockReason.isPresent()) {
+            new Popup().warning(MuSigTakeOfferWarnings.validationWarning(blockReason.get()))
                     .owner(view.getRoot())
                     .show();
             return false;
@@ -249,7 +251,8 @@ public class MuSigTakeOfferReviewController implements Controller {
         // so reading them separately could hand off a torn pair (take-offer.md, "Handoff").
         TakeOfferUseCase.Handoff handoff = takeOfferService.getHandoff().orElse(null);
         if (handoff == null) {
-            new Popup().warning(Res.get("muSig.takeOffer.validation.amountOutsideLimits"))
+            // The state changed after the gate above; name the current block, never guess the amount.
+            new Popup().warning(MuSigTakeOfferWarnings.handoffUnavailableWarning(takeOfferService.getHandoffBlockReason()))
                     .owner(view.getRoot())
                     .show();
             return;

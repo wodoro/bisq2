@@ -34,6 +34,7 @@ import bisq.offer.amount.OfferAmountFormatter;
 import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.amount.spec.RangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferbookPolicy;
 import bisq.offer.options.OfferOption;
 import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.PriceUtil;
@@ -48,6 +49,8 @@ import bisq.user.profile.UserProfileService;
 import bisq.user.reputation.ReputationScore;
 import bisq.user.reputation.ReputationService;
 import com.google.common.base.Joiner;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.SimpleBooleanProperty;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.ToString;
@@ -60,7 +63,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 @Slf4j
 @Getter
@@ -93,6 +95,8 @@ public class MuSigOfferListItem {
             priceTooltip = Res.get("data.na"),
             offerPriceWithSpec = Res.get("data.na");
     private long priceAsLong = 0;
+    // The offerbook does not show the offer to other users
+    private final BooleanProperty ownOfferPriceOutsideBound = new SimpleBooleanProperty();
 
     /**
      * Empty while the maker's profile is unknown: the offer and the profile are separate network data, so the offer can
@@ -139,7 +143,10 @@ public class MuSigOfferListItem {
         this.marketPriceService = marketPriceService;
         this.userProfileService = userProfileService;
 
-        isMyOffer = identityService.findActiveIdentity(offer.getMakerNetworkId()).isPresent();
+        // By the key ID, as MuSigOfferbookPolicy.isListed and the take do: the addresses of an identity's network ID
+        // change when the user adds a transport, while its offers keep the earlier ones. Active identities only, as
+        // before: the row actions of an own offer (remove) need an active identity.
+        isMyOffer = identityService.findActiveIdentityById(offer.getMakerNetworkId().getId()).isPresent();
         quoteCurrencyCode = offer.getMarket().getQuoteCurrencyCode();
         PriceSpec priceSpec = offer.getPriceSpec();
         hasFixPrice = priceSpec instanceof FixPriceSpec;
@@ -168,13 +175,13 @@ public class MuSigOfferListItem {
         offerDateString = DateFormatter.formatDateTime(offerDate);
         deposit = formatDeposit(offer.getOfferOptions());
 
+        List<PaymentMethodSpec<?>> takerSidePaymentMethodSpecs = MuSigOffer.takerSidePaymentMethodSpecs(offer);
         paymentMethodsAsString = Joiner.on("\n")
-                .join((market.isBaseCurrencyBitcoin() ? offer.getQuoteSidePaymentMethodSpecs() : offer.getBaseSidePaymentMethodSpecs())
-                        .stream()
+                .join(takerSidePaymentMethodSpecs.stream()
                         .map(PaymentMethodSpec::getPaymentMethod)
                         .map(PaymentMethod::getDisplayString)
                         .collect(Collectors.toList()));
-        paymentMethods = market.isBaseCurrencyBitcoin() ? retrieveAndSortQuoteSidePaymentMethods() : retrieveAndSortBaseSidePaymentMethods();
+        paymentMethods = sortPaymentMethods(takerSidePaymentMethodSpecs);
         paymentMethodCurrencyCode = market.isBaseCurrencyBitcoin() ? market.getQuoteCurrencyCode() : market.getBaseCurrencyCode();
 
         accountAvailableByPaymentMethod = paymentMethods.stream().collect(Collectors.toMap(paymentMethod -> paymentMethod,
@@ -197,12 +204,22 @@ public class MuSigOfferListItem {
         maker = makerUserProfile.getUserName();
 
         marketPriceByCurrencyMapPin = marketPriceService.getMarketPriceByCurrencyMap().addObserver(() ->
-                UIThread.run(this::updatePriceSpecAsPercent));
+                UIThread.run(() -> {
+                    updatePriceSpecAsPercent();
+                    updateOwnOfferPriceOutsideBound();
+                }));
         updatePriceSpecAsPercent();
+        updateOwnOfferPriceOutsideBound();
     }
 
     public void dispose() {
         marketPriceByCurrencyMapPin.unbind();
+    }
+
+    // The text which a screen reader reads for the price cell while the marker shows: price, percentage, bound text
+    public String getPriceOutsideBoundAccessibleText() {
+        return Res.get("muSig.offer.listing.priceOutsideBounds.accessibleText",
+                getPriceWithCodeString(), getFormattedPercentagePrice(), MuSigOfferUtil.getPriceOutsideBoundTooltip());
     }
 
     public boolean isMakerIgnored() {
@@ -234,19 +251,13 @@ public class MuSigOfferListItem {
                 });
     }
 
-    private List<PaymentMethod<?>> retrieveAndSortBaseSidePaymentMethods() {
-        Stream<PaymentMethod<?>> stream = offer.getBaseSidePaymentMethodSpecs().stream()
-                .map(PaymentMethodSpec::getPaymentMethod);
-        return stream
-                .sorted(Comparator.comparing((PaymentMethod<?> method) -> method.isCustomPaymentMethod())
-                        .thenComparing(PaymentMethod::getDisplayString))
-                .toList();
+    private void updateOwnOfferPriceOutsideBound() {
+        ownOfferPriceOutsideBound.set(isMyOffer && MuSigOfferbookPolicy.isOutsideBound(offer, marketPriceService));
     }
 
-    private List<PaymentMethod<?>> retrieveAndSortQuoteSidePaymentMethods() {
-        Stream<PaymentMethod<?>> stream = offer.getQuoteSidePaymentMethodSpecs().stream()
-                .map(PaymentMethodSpec::getPaymentMethod);
-        return stream
+    private static List<PaymentMethod<?>> sortPaymentMethods(List<PaymentMethodSpec<?>> paymentMethodSpecs) {
+        return paymentMethodSpecs.stream()
+                .<PaymentMethod<?>>map(PaymentMethodSpec::getPaymentMethod)
                 .sorted(Comparator.comparing((PaymentMethod<?> method) -> method.isCustomPaymentMethod())
                         .thenComparing(PaymentMethod::getDisplayString))
                 .toList();

@@ -20,6 +20,7 @@ package bisq.desktop.main.content.mu_sig.offer.listing;
 import bisq.account.AccountService;
 import bisq.bonded_roles.BondedRolesService;
 import bisq.bonded_roles.market_price.MarketPriceService;
+import bisq.common.application.DevMode;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
 import bisq.common.observable.Observable;
@@ -39,6 +40,8 @@ import bisq.user.UserService;
 import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfileService;
 import bisq.user.reputation.ReputationService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -70,8 +73,22 @@ class MuSigOfferbookRestartTest {
     private static final Market BTC_EUR = fiatMarket("EUR");
     private static final Market BTC_CHF = fiatMarket("CHF");
 
+    private boolean wasDevMode;
+
+    @BeforeEach
+    void rememberDevMode() {
+        wasDevMode = DevMode.isDevMode();
+    }
+
+    @AfterEach
+    void restoreDevMode() {
+        DevMode.setDevMode(wasDevMode);
+    }
+
+    // Only dev mode allows the other markets (BT-28#2); outside it a stored other market falls back to a fiat market
     @Test
     void aMarketOfOtherMarketsAndTheFavouritesOfBothTypesSurviveARestart() {
+        DevMode.setDevMode(true);
         Persistence<SettingsStore> persistence = persistence();
         SettingsService firstSession = settingsService(persistence);
         firstSession.initialize().join();

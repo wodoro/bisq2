@@ -18,6 +18,7 @@
 package bisq.desktop.main.content.mu_sig.offer.listing;
 
 import bisq.desktop.automation.DesktopAutomationMetadata;
+import bisq.desktop.main.content.mu_sig.offer.MuSigOfferUtil;
 import bisq.desktop_ui_harness_app.AbstractDesktopAutomationViewBinder;
 import javafx.beans.value.ChangeListener;
 import javafx.event.EventHandler;
@@ -36,6 +37,11 @@ import java.util.function.Consumer;
 
 public final class MuSigOfferbookAutomationBinder extends AbstractDesktopAutomationViewBinder<MuSigOfferbookView> {
     static final String TAKE_OFFER_ID = "take-offer";
+    // A click on the label of the user's first offer selects its row, which shows the row's action buttons
+    static final String MY_OFFER_ID = "my-offer";
+    static final String OFFER_DETAILS_ID = "offer-details";
+    // The marker of the user's offer whose price is outside the bound, which other users do not see
+    static final String PRICE_OUTSIDE_BOUND_ID = "price-outside-bound";
     static final String MARKET_TYPES_SCOPE = "mu-sig-offerbook-market-types";
     // Ids per market code in lower case, for example market-eur, add-favourite-eur, favourite-eur, remove-favourite-eur
     static final String MARKET_PREFIX = "market-";
@@ -71,7 +77,7 @@ public final class MuSigOfferbookAutomationBinder extends AbstractDesktopAutomat
 
         // The tables create and reuse their cells after the view attached. After each layout pulse the selectors move
         // to the cells which show the item.
-        tagAfterEveryLayout(view.offerTable(), MuSigOfferbookAutomationBinder::tagFirstTakeOfferButton);
+        tagAfterEveryLayout(view.offerTable(), MuSigOfferbookAutomationBinder::tagOfferCells);
         tagAfterEveryLayout(view.marketList(), table -> tagMarketCells(table, MARKET_PREFIX, ADD_FAVOURITE_PREFIX));
         tagAfterEveryLayout(view.favouritesList(), table -> tagMarketCells(table, FAVOURITE_PREFIX, REMOVE_FAVOURITE_PREFIX));
     }
@@ -97,15 +103,37 @@ public final class MuSigOfferbookAutomationBinder extends AbstractDesktopAutomat
         tagging.run();
     }
 
+    static void tagOfferCells(Parent table) {
+        tagFirstTakeOfferButton(table);
+        tagFirstVisible(table, MuSigOfferbookView.MY_OFFER_LABEL_BOX_STYLE_CLASS, MY_OFFER_ID);
+        tagFirstVisible(table, MuSigOfferbookView.SHOW_OFFER_DETAILS_STYLE_CLASS, OFFER_DETAILS_ID);
+        tagFirstVisible(table, MuSigOfferUtil.PRICE_OUTSIDE_BOUND_MARKER_STYLE_CLASS, PRICE_OUTSIDE_BOUND_ID);
+    }
+
     static void tagFirstTakeOfferButton(Parent table) {
+        tagFirstVisible(table, MuSigOfferbookView.TAKE_OFFER_BUTTON_STYLE_CLASS, TAKE_OFFER_ID);
+    }
+
+    // The offer table reuses its cells; a hidden node keeps no selector, so the selector is on a node which shows
+    static void tagFirstVisible(Parent table, String styleClass, String id) {
         boolean tagged = false;
-        for (Node button : table.lookupAll("." + MuSigOfferbookView.TAKE_OFFER_BUTTON_STYLE_CLASS)) {
-            button.getProperties().remove(DesktopAutomationMetadata.ID_KEY);
-            if (!tagged && button.isVisible() && button.getParent() != null) {
-                DesktopAutomationMetadata.setId(button, TAKE_OFFER_ID);
+        for (Node node : table.lookupAll("." + styleClass)) {
+            node.getProperties().remove(DesktopAutomationMetadata.ID_KEY);
+            if (!tagged && isShown(node)) {
+                DesktopAutomationMetadata.setId(node, id);
                 tagged = true;
             }
         }
+    }
+
+    // The action buttons of the user's offer are in a box which is hidden while the row is not selected
+    private static boolean isShown(Node node) {
+        for (Node current = node; current != null; current = current.getParent()) {
+            if (!current.isVisible()) {
+                return false;
+            }
+        }
+        return node.getParent() != null;
     }
 
     // The market cell is the one with the favourite star. A cell which turns empty drops its star, so every cell loses

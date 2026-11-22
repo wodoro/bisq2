@@ -94,9 +94,7 @@ public class MuSigTakeOfferPaymentController implements Controller {
                 takeOfferPaymentMethodService.getAccountsByPaymentMethod();
         model.getAccountsByPaymentMethod().putAll(accountsByPaymentMethod);
 
-        List<PaymentMethodSpec<?>> offeredPaymentMethodSpecs = market.isBaseCurrencyBitcoin()
-                ? muSigOffer.getQuoteSidePaymentMethodSpecs()
-                : muSigOffer.getBaseSidePaymentMethodSpecs();
+        List<PaymentMethodSpec<?>> offeredPaymentMethodSpecs = MuSigOffer.takerSidePaymentMethodSpecs(muSigOffer);
         boolean isSinglePaymentMethod = offeredPaymentMethodSpecs.size() == 1;
         model.setSinglePaymentMethod(isSinglePaymentMethod);
         if (isSinglePaymentMethod) {

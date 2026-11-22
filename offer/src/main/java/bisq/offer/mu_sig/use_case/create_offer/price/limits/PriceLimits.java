@@ -26,6 +26,7 @@ import bisq.offer.price.spec.FixPriceSpec;
 import bisq.offer.price.spec.FloatPriceSpec;
 import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.offer.price.spec.PriceSpec;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.Optional;
 
@@ -41,6 +42,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
  * (take-offer.md, "Price"): one rule on the resolved quote for every price specification, so
  * what the create flow can produce is exactly what is inside the bound.
  */
+@Slf4j
 public class PriceLimits {
     public static final double MIN_PERCENTAGE_FROM_MARKET_PRICE = -0.1;
     public static final double MAX_PERCENTAGE_FROM_MARKET_PRICE = 0.5;
@@ -111,8 +113,9 @@ public class PriceLimits {
      * {@link #rangeFor(PriceQuote)} inclusive. The market-dependent part is decided only with a positive market price
      * of the same market; without one a fixed price gets {@link Verdict#NO_USABLE_MARKET_PRICE}, and the caller decides
      * what that means (the take fails closed, the offerbook does not hide the offer for it). A check of a fixed price
-     * against the market price uses this method, not a range check of its own. Never throws on the price
-     * specification; the market price quote is local data of the price feed.
+     * against the market price uses this method, not a range check of its own. Never throws: the price specification
+     * is peer data, and a market price so large that an end of its range does not fit the monetary type leaves the
+     * bound undecided as well ({@link Verdict#NO_USABLE_MARKET_PRICE}).
      */
     public static Verdict evaluate(PriceSpec priceSpec, Market market, Optional<PriceQuote> marketPriceQuote) {
         if (findStructuralViolation(priceSpec, market).isPresent()) {
@@ -129,7 +132,16 @@ public class PriceLimits {
         // rangeFor builds both ends with PriceQuote.fromPrice, so they have the canonical precision of the market
         // whatever the precision of the market price quote is. FixPriceSpec.verify requires the canonical precision
         // of the fixed price, so the raw values compare like PriceQuote.clamp does.
-        PriceQuoteRange range = rangeFor(usableMarketPriceQuote.get());
+        PriceQuoteRange range;
+        try {
+            range = rangeFor(usableMarketPriceQuote.get());
+        } catch (ArithmeticException e) {
+            // The market price is local data, so this points to a broken price source; the take then fails closed and
+            // logs it as a warning. Debug here, as the offerbook evaluates every listed offer at each price update.
+            log.debug("The price bound of a market price does not fit the monetary type. market={}, marketPrice={}",
+                    market.getMarketCodes(), usableMarketPriceQuote.get().getValue());
+            return Verdict.NO_USABLE_MARKET_PRICE;
+        }
         long value = fixPriceSpec.getPriceQuote().getValue();
         return value < range.getMin().getValue() || value > range.getMax().getValue()
                 ? Verdict.FIXED_PRICE_OUT_OF_BOUNDS

@@ -199,6 +199,18 @@ public class IdentityService extends RateLimitedPersistenceClient<IdentityStore>
         }
     }
 
+    /**
+     * Finds an active identity by its ID, the hash of its public key. Like {@link #findAnyIdentityById}, the addresses
+     * of a network ID do not matter, but the default and the retired identities are not searched.
+     */
+    public Optional<Identity> findActiveIdentityById(String id) {
+        synchronized (lock) {
+            return getActiveIdentityByTag().values().stream()
+                    .filter(identity -> identity.getId().equals(id))
+                    .findFirst();
+        }
+    }
+
     public Optional<Identity> findRetiredIdentityByNetworkId(NetworkId networkId) {
         synchronized (lock) {
             return getRetired().stream()

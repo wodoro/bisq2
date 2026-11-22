@@ -205,6 +205,15 @@ class PriceLimitsTest {
                 .isEqualTo(FIXED_PRICE_OUT_OF_BOUNDS);
     }
 
+    // 1.5 times this market price does not fit a long at the USD precision, so the range cannot be built
+    @Test
+    void marketPriceWhoseRangeOverflowsLeavesTheBoundUndecidedAndDoesNotThrow() {
+        PriceQuote overflowingMarket = PriceQuote.fromPrice(7_000_000_000_000_000_000L, BTC_USD);
+
+        assertThat(PriceLimits.evaluate(fixed(MIN_VALUE, BTC_USD), BTC_USD, Optional.of(overflowingMarket)))
+                .isEqualTo(NO_USABLE_MARKET_PRICE);
+    }
+
     private static PriceSpec fixed(long value, Market market) {
         return new FixPriceSpec(PriceQuote.fromPrice(value, market));
     }

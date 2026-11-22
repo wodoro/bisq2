@@ -17,6 +17,7 @@
 
 package bisq.offer.mu_sig;
 
+import bisq.account.payment_method.fiat.FiatPaymentMethodSpec;
 import bisq.common.asset.CryptoAssetRepository;
 import bisq.common.market.Market;
 import bisq.common.mu_sig.MuSigReleasePhase;
@@ -36,7 +37,8 @@ public final class MuSigOfferPolicy {
 
     public enum Rejection {
         MARKET_NOT_SUPPORTED,
-        SECURITY_DEPOSIT_NOT_SUPPORTED
+        SECURITY_DEPOSIT_NOT_SUPPORTED,
+        PAYMENT_METHOD_NOT_SUPPORTED
     }
 
     private MuSigOfferPolicy() {
@@ -58,6 +60,9 @@ public final class MuSigOfferPolicy {
         if (!isMarketAllowed(offer.getMarket(), phase)) {
             return Optional.of(Rejection.MARKET_NOT_SUPPORTED);
         }
+        if (!arePaymentMethodsAllowed(offer, phase)) {
+            return Optional.of(Rejection.PAYMENT_METHOD_NOT_SUPPORTED);
+        }
         Optional<CollateralOption> collateralOption = OfferOptionUtil.findCollateralOption(offer.getOfferOptions());
         if (collateralOption.isEmpty() || !isDepositAllowed(collateralOption.get(), phase)) {
             return Optional.of(Rejection.SECURITY_DEPOSIT_NOT_SUPPORTED);
@@ -77,6 +82,20 @@ public final class MuSigOfferPolicy {
             return false;
         }
         return phase == MuSigReleasePhase.DEV || market.isBtcFiatMarket();
+    }
+
+    /**
+     * BETA and GA allow fiat payment methods only on the fiat side of a BTC/fiat offer: the trade amount limits are
+     * defined per fiat rail, so a non-fiat method would get the full cap. Rule 1 of offer/payment-methods.md refuses
+     * the non-fiat methods of today, as their currency is their own asset; this rule also holds for a future non-fiat
+     * method which lists a fiat currency. DEV allows every method for tests.
+     */
+    public static boolean arePaymentMethodsAllowed(MuSigOffer offer, MuSigReleasePhase phase) {
+        if (phase == MuSigReleasePhase.DEV || !offer.getMarket().isBtcFiatMarket()) {
+            return true;
+        }
+        return MuSigOffer.takerSidePaymentMethodSpecs(offer).stream()
+                .allMatch(FiatPaymentMethodSpec.class::isInstance);
     }
 
     public static boolean hasBitcoinLeg(Market market) {

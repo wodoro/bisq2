@@ -21,6 +21,7 @@ import bisq.application.State;
 import bisq.common.application.DevMode;
 import bisq.common.observable.ReadOnlyObservable;
 import bisq.common.platform.PlatformUtils;
+import bisq.desktop.common.view.Navigation;
 import bisq.desktop.common.view.ViewLifecycleObservers;
 import bisq.desktop_app.DesktopApplicationService;
 import bisq.desktop_automation.DesktopAutomationServer;
@@ -67,6 +68,13 @@ public class DesktopUiHarnessApp {
         HarnessDesktopExecutable executable = new HarnessDesktopExecutable(args);
         MuSigOfferFixture.fromProperties(System::getProperty).ifPresent(request ->
                 injectWhenInitialized(executable.applicationService(), request));
+        MarketPriceFixture.fromProperties(System::getProperty).ifPresent(request ->
+                runOnceWhenInitialized(executable.applicationService().getState(), () -> applyInDevModeOnly(
+                        DevMode::isDevMode, () -> MarketPriceFixture.apply(
+                                executable.applicationService().getServiceProvider().getBondedRolesService()
+                                        .getMarketPriceService(),
+                                request,
+                                Navigation.getCurrentNavigationTarget()))));
         if (MuSigAgentRoleFixture.isRequestedInDevMode(System::getProperty)) {
             runOnceWhenInitialized(executable.applicationService().getState(), () ->
                     MuSigAgentRoleFixture.runOnceAProfileExists(executable.applicationService().getServiceProvider()));
@@ -137,6 +145,19 @@ public class DesktopUiHarnessApp {
             inject.run();
         } catch (RuntimeException e) {
             log.error("Harness fixture: the MuSig offer could not be added", e);
+        }
+    }
+
+    // The market prices are for dev-mode scenarios only, like the offer
+    static void applyInDevModeOnly(BooleanSupplier isDevMode, Runnable apply) {
+        if (!isDevMode.getAsBoolean()) {
+            log.warn("Harness fixture: the market price needs application.devMode=true and is not set");
+            return;
+        }
+        try {
+            apply.run();
+        } catch (RuntimeException e) {
+            log.error("Harness fixture: the market price could not be set", e);
         }
     }
 

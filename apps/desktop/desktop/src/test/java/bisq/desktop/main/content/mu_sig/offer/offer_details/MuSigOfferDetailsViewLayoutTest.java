@@ -95,8 +95,8 @@ class MuSigOfferDetailsViewLayoutTest {
             model.setQuoteSideAmount(Res.get("muSig.offer.details.quoteSideRangeAmount", "180.00", "900.00", "USD"));
             model.setPrice(Res.get("muSig.offer.details.price", "90,000.00", "BTC/USD"));
             model.setPriceDetails(Res.get("muSig.offer.details.priceDetails.marketPrice"));
-            model.setQuoteSidePaymentMethodDescription(Res.get("muSig.offer.details.quoteSidePaymentMethodDescription"));
-            model.setQuoteSidePaymentMethods("Zelle");
+            model.setTakerSidePaymentMethodDescription(Res.get("muSig.offer.details.quoteSidePaymentMethodDescription"));
+            model.setTakerSidePaymentMethods("Zelle");
             model.setId("4a1b2c3d-5e6f-7a8b-9c0d-1e2f3a4b5c6d");
             model.setDate("Nov 18, 2026, 2:35 PM");
             model.setSecurityDeposit(Res.get("muSig.offer.details.securityDeposit.rangeAmount",

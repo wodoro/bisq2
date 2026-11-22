@@ -4,7 +4,8 @@ Status: the following rules were added by the MuSig completion work. They are Pr
 ratification):
 
 * under [Offer as root input](#offer-as-root-input): the release phase policy among the checks of the offer, the payment method rule among the checks of the offer and of the maker validator, and the used trade IDs of the trade store
-* under [Price](#price): the reason of a rejection for a missing market price
+* under [Price](#price): the reason of a rejection for a missing market price, the age limit of a usable market price, the price bound (its envelope, the refusal at initialization, the block at hand-off) and the offerbook rule which hides the offers of other users outside the bound
+* under [Shared offer policy](#shared-offer-policy): the one-way dependency of the take offer package on the create offer package
 * under [User-specific trade amount limit](#user-specific-trade-amount-limit): the value and the residual of the limit, the factors of higher tiers, the inputs which no limit or rule uses, and the role of the maker's profile
 * under [Wallet affordability check](#wallet-affordability-check): the whole check
 * under [Review](#review): the trade fee and the two outcome rules
@@ -53,8 +54,7 @@ use case validates it at the trust boundary (per `docs/dev/input_validation_poli
   market. This is an integrity rule of every offer (see
   [`../fixed-price.md`](../fixed-price.md)): an offer which breaks it fails at parsing and
   does not reach the take process. The use case keeps its check as a second check.
-* the resolved price quote must lie within the maximum deviation from the current
-  market price, once that bound is defined (see Price)
+* a fixed price must lie inside the price bound of the current market price (`FIXED_PRICE_OUT_OF_BOUNDS`, see Price)
 * the taker-selectable side (the non-Bitcoin side) must contain between one and four
   payment method specifications, matching the create-offer bounds
 * the offer options must contain exactly one `CollateralOption`, with equal buyer and
@@ -79,7 +79,10 @@ In addition to the trust-boundary validation, the take process checks preconditi
 initialization:
 
 * the offer must not have been created by any of the user's local user profile
-  identities (own offers are rejected regardless of the currently selected profile)
+  identities (own offers are rejected regardless of the currently selected profile).
+  The identity is found by the ID of the maker's key (`IdentityService.findAnyIdentityById`),
+  not by the whole network ID: the addresses of an identity's network ID change when the
+  user adds a transport, while the offer keeps the network ID of its creation
 * the offer must list the MuSig protocol among its supported protocol types, otherwise
   it is rejected
 * if the user has already taken this offer before, taking is still allowed but requires
@@ -112,6 +115,10 @@ They are derived once at initialization and do not change for the lifetime of th
 process — for price this means the price *specification* is fixed; the *resolved quote*
 still follows market price updates (see Price). The only user selections are the
 **payment method/account** and, for range offers, the **trade amount**.
+
+#### Shared offer policy
+
+The take offer process uses the rules of the create offer process instead of copies of them: the take offer package (`bisq.offer.mu_sig.use_case.take_offer`) uses the sub-packages `amount`, `amount.limits`, `payment_method` and `price.limits` of the create offer package (`bisq.offer.mu_sig.use_case.create_offer`). The dependency is one way: the create offer package does not use the take offer package. A rule which both processes apply, such as the price bound (`PriceLimits`), therefore has one definition. The offerbook policy (`bisq.offer.mu_sig.MuSigOfferbookPolicy`) also uses `price.limits`, so that the offerbook and the take decide the price bound with the same rule.
 
 Status note: Altcoin-Bitcoin markets are specified throughout this document for congruence with the create-offer specification and are supported by the domain model, but only DEV (dev mode) allows them: BETA and GA allow Bitcoin-Fiat markets only (`MuSigOfferPolicy.isMarketAllowed`). The exit criteria before such a market may open outside DEV are listed in the create-offer specification, section [Markets and release phases](create-offer.md#markets-and-release-phases). They include the per-asset validation of crypto-asset accounts and a fresh market price for the USD based limit conversions.
 
@@ -238,43 +245,44 @@ A current market price is required for every take process, regardless of the pri
 specification kind: fixed price offers need no market price for quote *resolution*, but
 the USD-defined limit conversions and the trade handoff require one. If no market price
 is available, the take process cannot proceed and an error state is surfaced instead of
-a partially initialized flow. The reason of that rejection is a missing market price
-only when a needed price is missing: the BTC/USD price of the USD-defined limits can be
-missing while the price of the offer market exists. An offer whose amounts cannot be
+a partially initialized flow. A market price, the one of the offer market as well as the
+BTC/USD price of the USD-defined limits, counts as available only while it is positive and
+younger than 12 hours (`MarketPrice.isValidDate`, the age which the maker validator accepts
+for both): the store also holds persisted prices of any age, which can be far from the market
+after the node was offline. Without a usable price of the offer market the reason is the
+missing market price (`NO_MARKET_PRICE`). With a usable price of the offer market and a missing
+or too old BTC/USD price the reason is the missing BTC/USD price (`NO_BTC_USD_MARKET_PRICE`):
+the header and the review then show a current price of the offer market, so the text of that
+reason says that the amount limits cannot be checked without a current BTC/USD reference price.
+The age is counted from the timestamp of
+the price itself. The network accepts a timestamp up to two hours ahead of the local clock
+(`NetworkDataValidation.validateDate`), so a price can stay usable for up to about 14 hours
+after it arrives. An offer whose amounts cannot be
 computed for another reason (an unknown amount specification, or an overflow at the
 resolved price) is rejected as an invalid offer.
 
 The resolved price quote is used to calculate the **passive amount** from the active
 amount and to convert USD-defined limits.
 
-Fixed price offers have no create-side bound, so a fixed price can sit arbitrarily far
-from the current market price. The take process applies the following rules:
+The take process applies two price rules, the deviation warning and the price bound:
 
-* The take process shows a **deviation warning** when the resolved price quote deviates
-  from the current market price by more than a configurable threshold — a user setting
-  with a 10% default. The mechanism mirrors Bisq 1's deviation warning (Bisq 1 defaults
-  to 15%); the 10% default is the product choice here. The setting is distinct from the
-  existing max-trade-price-deviation setting (Bisq Easy's peer-price tolerance, 5%
-  default) — implementations must not reuse that knob. The warning is keyed on the
-  resolved quote, so it applies regardless of price-specification kind; in practice
-  floating offers are bounded at creation (−10% to +50%) but can still exceed the
-  threshold. The warning informs; it does not block the take.
-* Beyond a **maximum deviation** (bound TBD; a fixed rule, not a user setting), such
-  offers are treated as invalid in the offerbook and cannot be taken; makers running
-  extreme fixed prices accept that their offers become invalid when the distance to
-  the market price grows too large. Whether invalid offers are hidden or shown as
-  invalid is an offerbook-domain decision, outside the take-offer use case (note:
-  distinct from the maker-side deactivate-offer action in the current codebase).
-  Because the market price is client-local and the offerbook cannot be assumed to have
-  filtered, the take process rejects an offer beyond the maximum deviation at
-  initialization; if the market price crosses the bound while a take is open,
-  confirmation is blocked with a reason and lifts on recovery, following the
-  background-change rules in Amount limits. The bound's value is an open product
-  decision, to be settled with the offerbook-domain design; until it is defined, only
-  the warning rule applies.
-* The maximum bound takes precedence over the warning: an offer beyond it is rejected
-  or blocked outright, with no warning dialog; the warning covers deviations between
-  the user threshold and the maximum bound.
+* The take process shows a **deviation warning** when the resolved price quote deviates from the current market price by more than a configurable threshold, a user setting with a 10% default. The mechanism mirrors Bisq 1's deviation warning (Bisq 1 defaults to 15%); the 10% default is the product choice here. The setting is distinct from the existing max-trade-price-deviation setting (Bisq Easy's peer-price tolerance, 5% default); implementations must not reuse that knob. The warning is keyed on the resolved quote, so it applies regardless of price-specification kind. The warning informs; it does not block the take.
+* The **price bound** is the envelope of the create offer process: from -10% to +50% of the current market price, both ends inclusive (`PriceLimits.rangeFor`, the same range which the create offer process uses for the price it lets the maker choose). A floating price outside the percentages -10% to +50% violates the bound for every market price and is rejected as described in [Offer as root input](#offer-as-root-input). A fixed price is checked against the range of the current market price of the offer market. `PriceLimits.evaluate` is the only check which depends on the market price, and every caller uses it:
+  * At initialization the take process rejects a fixed price outside the bound (`FIXED_PRICE_OUT_OF_BOUNDS`) with a text which names the bound and says that the offer can be taken again when the market price comes closer. No take state remains.
+  * The market price is client-local and can change while a take is open, so the bound is evaluated again at every hand-off with the market price of that moment. While a fixed price is outside it, the confirmation is blocked with the same text and the hand-off is empty; the block lifts when the market price comes back, following the background-change rules in Amount limits. The price block takes precedence over an amount block, and a missing market price blocks with its own reason. A take process without an offer (not initialized, or closed) blocks as an invalid offer.
+  * Without a usable market price (none, a price which is not positive or is 12 hours old or older, or one whose range does not fit the monetary type) the bound is not decided. The take fails closed with the missing market price reason, at initialization and at every hand-off; the hand-off checks the age of the offer market price and of the BTC/USD price itself, as a price can become too old while no newer one arrives. A missing or too old BTC/USD price blocks with the missing BTC/USD price reason, after the check of the offer market price and before the price bound. The offerbook does not hide the offer for that reason.
+* The price bound takes precedence over the warning: an offer outside it is rejected or blocked outright, with no warning dialog; the warning covers deviations between the user threshold and the bound.
+
+The MuSig offerbook applies the same bound (`PriceLimits.evaluate` with the current market price of the offer market) to its offer table and to the offer counts of its market list and of the market table of the create offer wizard:
+
+* An offer of another user whose price is outside the bound is not listed, as the take refuses it. It is listed again when the market price comes closer. The market list counts only the listed offers.
+* The user's own offers (of any of the user's identities, as the own offer check above) are always listed. An offer of an active (not retired) own identity, found by the key ID as well (`IdentityService.findActiveIdentityById`), is shown as the user's offer, with the row actions of an own offer instead of a take button; outside the bound it carries a marker whose tooltip says that the clients of other users hide it and refuse to take it, and that a modified or older client can still take it.
+* Without a usable market price (as defined above, including its age) the bound hides no offer.
+* The offerbook decides the bound, including the age of the market price, when a market price arrives and when an offer is added or removed; the offer table also when the shown market or a filter changes. A price which becomes 12 hours old while none of these happens keeps the earlier decision until the next one. This can keep an offer hidden longer, never list one too early, and the take checks the age itself and fails closed.
+
+The price bound is a rule of the taking client. The maker validator does not check it for a fixed price: `MuSigTakeOfferRequestValidator.validatePriceTolerance` uses the fixed price as it is and reads no market price for it. A modified or older client can therefore take an offer outside the bound, at the price which the maker set. The texts state this and do not promise more. A check by the maker would remove this, but it changes what a maker accepts (a maker without a fresh market price, or with a market price on the other side of an edge, would refuse takes of fixed price offers), so it is an open decision for the maintainers.
+
+The values -10% and +50% are the proposal of this specification; the final values are a product confirmation item.
 
 #### Dependencies / update triggers
 
@@ -283,8 +291,7 @@ from the current market price. The take process applies the following rules:
 * If the market price updates while the take process is open, the resolved quote for
   floating and market price offers is refreshed and passive amounts and USD conversions
   are recomputed. The entered (active) amount is treated as the stable value.
-* Market price updates re-evaluate the deviation warning and the maximum-deviation
-  bound while the process is open.
+* Market price updates re-evaluate the deviation warning and the price bound while the process is open. The offerbook evaluates the bound again at every market price update.
 
 ---
 

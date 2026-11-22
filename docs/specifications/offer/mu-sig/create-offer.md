@@ -8,7 +8,7 @@ ratification):
   `NoUsableBurningmanSnapshotException`)
 * under [User-specific trade amount limit](#user-specific-trade-amount-limit): the content of the limit overlay
 * under [Direction](#direction): the roles paragraph (Bitcoin-side buyer and seller on every market)
-* under [Market](#market): the section [Markets and release phases](#markets-and-release-phases) and its exit criteria
+* under [Market](#market): the section [Markets and release phases](#markets-and-release-phases) and its exit criteria, including the payment method rule of Bitcoin-Fiat offers and the market lists of the offer screens. Its subsection [UX shape options for non-fiat markets](#ux-shape-options-for-non-fiat-markets) lists options and sets no rule
 * under [Amount](#amount): the section [Amount display precision](#amount-display-precision)
 
 The list of the three stored price specifications under [Price](#price) was also added. It records the existing
@@ -80,7 +80,15 @@ The rule fails closed: a release that moves `MuSigReleasePhase.RELEASE` from BET
 
 Tests: `MuSigOfferPolicyTest` (`betaAndGaAllowOnlyBtcFiatMarkets`, `devAllowsEveryMarketWithABitcoinLeg`, `betaAndGaRefuseAnAltcoinOfferWithATypedRejection`), `MuSigTakeOfferRequestValidatorTest.betaAndGaRefuseAMarketThatIsNotBtcFiat`, and `MarketTest` for the markets that are not Bitcoin-Fiat markets.
 
-Planned, not yet implemented on this branch: outside DEV, the quote side of a Bitcoin-Fiat offer carries fiat payment methods only (today a non-fiat rail on that side gets the full cap), and the offerbook and the create flow offer only the markets that the phase allows (today they also list crypto markets, and the policy refuses the offer at publish).
+Outside DEV, the fiat side of a Bitcoin-Fiat offer carries fiat payment methods only (`MuSigOfferPolicy.arePaymentMethodsAllowed`, rejection `PAYMENT_METHOD_NOT_SUPPORTED`). The trade amount limits are defined per fiat rail, so a non-fiat rail on that side would get the full cap. The create flow refuses to publish such an offer, the take flow rejects it at initialization, and the maker validator refuses its take request. Rule 1 of [`../payment-methods.md`](../payment-methods.md) already refuses the non-fiat methods of today, because their currency is their own asset; this rule also holds for a future non-fiat method which lists a fiat currency.
+
+The offerbook and the create offer wizard list only the markets which the phase allows (`MuSigAllowedMarkets`, which applies `MuSigOfferPolicy.isMarketAllowed`):
+
+* With Bitcoin-Fiat markets only (BETA and GA), the offerbook shows the market type as a plain title: no menu, no chevron, no "Other markets" item. The wizard shows no market type table.
+* A stored market or market type which the phase does not allow falls back to the last selected Bitcoin-Fiat market, or to the default Bitcoin-Fiat market when none is stored.
+* DEV shows both market types as before.
+
+Tests: `MuSigOfferPolicyTest` (the payment method rule in BETA, GA and DEV), `TakeOfferUseCaseTest.nonFiatPaymentMethodOnTheTakerSideIsRejectedOutsideDev`, `MuSigTakeOfferRequestValidatorTest.betaAndGaRefuseANonFiatPaymentMethodOnTheTakerSideOfABtcFiatOffer`, `MuSigOfferbookMarketPhaseTest` and `MuSigCreateOfferDirectionAndMarketPhaseTest` (market lists, plain title, fallback, BETA and DEV).
 
 Exit criteria before any market that is not a Bitcoin-Fiat market may open outside DEV:
 
@@ -89,8 +97,18 @@ Exit criteria before any market that is not a Bitcoin-Fiat market may open outsi
 3. Each listed asset has an address validator, and the account form uses it.
 4. A new ADR sets the altcoin cap and a rule for new accounts (ADR-0008 Open point 12).
 5. A signed asset ban or an equivalent emergency stop exists.
-6. The Bitcoin-side buyer and seller mapping of Altcoin-Bitcoin markets is tested. The offer domain part is tested (`MuSigOfferTest` and the roles paragraph under [Direction](#direction)); the desktop screens that derive the sides themselves are not yet switched to the shared helpers or tested.
+6. The Bitcoin-side buyer and seller mapping of Altcoin-Bitcoin markets is tested. The offer domain part is tested (`MuSigOfferTest` and the roles paragraph under [Direction](#direction)). The desktop offer screens (offer list, payment step of the take wizard, offer details dialog) take the taker side from `MuSigOffer.takerSidePaymentMethodSpecs`; `MuSigOfferDetailsHelperTest` covers an XMR/BTC offer. The trade screens are not yet reviewed for this mapping.
 7. A decision exists on the user-specific limit for markets that are not Bitcoin-Fiat markets.
+
+##### UX shape options for non-fiat markets
+
+This subsection lists options for showing non-fiat markets once one may open outside DEV. It sets no rule and records no choice of the maintainers. Each option has a cost on the MuSig side, because the limits of ADR-0008 (musig repository, `concept/decisions/0008-limits-deposits-activation.md`) and the guards above (the market rule and the payment method rule, maintenance action BT-28) treat each kind of market differently.
+
+* **Own markets**: altcoins and stablecoins get markets of their own, as `XMR/BTC` or `BTC/USDT` today in DEV. MuSig-side cost: each market needs a price source with staleness handling, its own cap (exit criterion 4) and the user-specific limit decision (exit criterion 7); a stablecoin market is not a Bitcoin-Fiat market, so the fiat limits do not apply.
+* **Stablecoins as fiat payment methods**: a USD stablecoin is a payment method of `BTC/USD`, with a filter in the offerbook to find those offers. MuSig-side cost: the payment method rule above refuses it today; it needs a rail factor and a deliberate chargeback risk class (exit criterion 1), and the per-rail limits then apply to it.
+* **A separate "USD Stablecoin Markets" entry**: the market type menu gets a third entry which lists the stablecoin markets apart from the other markets. MuSig-side cost: as for own markets, plus a third market type in the offerbook and the wizard.
+
+With every option the labels "Fiat markets" and "Other markets" stay. While a phase allows one market type only (BETA and GA today), the offerbook shows that type as a plain title. Bisq Easy lists Bitcoin-Fiat markets and fiat payment methods only, and none of the options changes Bisq Easy.
 
 ---
 

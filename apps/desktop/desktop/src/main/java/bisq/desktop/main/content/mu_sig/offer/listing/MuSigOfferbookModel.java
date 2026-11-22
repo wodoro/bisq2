@@ -68,7 +68,8 @@ public class MuSigOfferbookModel implements Model {
     private final Predicate<MuSigOfferListItem> muSigOfferListItemsPredicate = item ->
             getMuSigOffersFilterPredicate().test(item)
                     && getMuSigMarketFilterPredicate().test(item)
-                    && getPaymentMethodFilterPredicate().test(item);
+                    && getPaymentMethodFilterPredicate().test(item)
+                    && getPriceBoundPredicate().test(item);
     private final Predicate<MuSigOfferListItem> muSigMarketFilterPredicate = item ->
             getSelectedMarketItem().get() == null
                     || getSelectedMarketItem().get().getMarket() == null
@@ -77,8 +78,12 @@ public class MuSigOfferbookModel implements Model {
     private Predicate<MuSigOfferListItem> muSigOffersFilterPredicate = item -> true;
     @Setter
     private Predicate<MuSigOfferListItem> paymentMethodFilterPredicate = item -> true;
+    @Setter
+    private Predicate<MuSigOfferListItem> priceBoundPredicate = item -> true;
 
     private final ObjectProperty<MarketType> selectedMarketType = new SimpleObjectProperty<>();
+    // False while the release phase allows the BTC/fiat markets only: the market type is then a plain title
+    private final BooleanProperty marketTypeSelectable = new SimpleBooleanProperty(true);
     private final ObservableList<MuSigMarketItem> marketItems = FXCollections.observableArrayList();
     private final FilteredList<MuSigMarketItem> filteredMarketItems = new FilteredList<>(marketItems);
     private final SortedList<MuSigMarketItem> sortedMarketItems = new SortedList<>(filteredMarketItems);

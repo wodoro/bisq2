@@ -130,4 +130,16 @@ public class PriceUtil {
     public static Optional<PriceQuote> findMarketPriceQuote(MarketPriceService marketPriceService, Market market) {
         return marketPriceService.findMarketPrice(market).map(MarketPrice::getPriceQuote).stream().findAny();
     }
+
+    /**
+     * A market price which a price check can rely on: positive and younger than 12 hours (MarketPrice.isValidDate).
+     * A non-positive price cannot drive a deviation and must never be resolved into a quote or persisted into a
+     * contract. The store also holds persisted prices of any age, which can be far from the market after a node was
+     * offline. The MuSig maker validator accepts only a price of that age (take-offer.md, "Price").
+     */
+    public static Optional<MarketPrice> findUsableMarketPrice(MarketPriceService marketPriceService, Market market) {
+        return marketPriceService.findMarketPrice(market)
+                .filter(marketPrice -> marketPrice.getPriceQuote().getValue() > 0)
+                .filter(MarketPrice::isValidDate);
+    }
 }

@@ -25,7 +25,6 @@ import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.asset.CryptoAsset;
 import bisq.common.asset.CryptoAssetRepository;
 import bisq.common.market.Market;
-import bisq.common.market.MarketRepository;
 import bisq.common.observable.Pin;
 import bisq.common.observable.collection.CollectionObserver;
 import bisq.common.proto.ProtobufUtils;
@@ -46,6 +45,7 @@ import bisq.i18n.Res;
 import bisq.identity.IdentityService;
 import bisq.mu_sig.MuSigService;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferbookPolicy;
 import bisq.presentation.formatters.PriceFormatter;
 import bisq.settings.CookieKey;
 import bisq.settings.FavouriteMarketsService;
@@ -65,6 +65,7 @@ import org.fxmisc.easybind.Subscription;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -85,7 +86,10 @@ public class MuSigOfferbookController implements Controller {
     private final AccountService accountService;
     private final MuSigOfferbookListing listing;
     private Pin selectedMarketPin, favouriteMarketsPin, marketPriceByCurrencyMapPin, selectedMuSigOfferPin,
-            userProfileIgnoredPin;
+            userProfileIgnoredPin, offersPin;
+    // The offers of the table which the price bound hides, as of the last refilter. A market price update refilters
+    // only when this set changes: a refilter replaces the table rows, which resets the selection.
+    private Set<String> offerIdsHiddenByPriceBound = Set.of();
     private Subscription selectedMarketItemPin, marketsSearchBoxTextPin, selectedMarketFilterPin, selectedMarketSortTypePin,
             selectedOffersFilterPin, activeMarketPaymentsCountPin, selectedMarketPricePin, selectedMarketTypePin,
             selectedMarketFromModelPin;
@@ -126,6 +130,7 @@ public class MuSigOfferbookController implements Controller {
         selectedMarketPin = FxBindings.bindBiDir(model.getSelectedMarket())
                 .to(settingsService.getSelectedMuSigMarket(), settingsService::setSelectedMuSigMarket);
 
+        model.getMarketTypeSelectable().set(MuSigAllowedMarkets.isMarketTypeSelectable());
         selectBaseCurrency();
 
         selectedMarketTypePin = EasyBind.subscribe(model.getSelectedMarketType(), selectedMarketType -> {
@@ -133,25 +138,32 @@ public class MuSigOfferbookController implements Controller {
                 if (selectedMarketType == MarketType.FIAT) {
                     // BTC/Fiat
                     model.getMarketsIconId().set("fiat-markets");
-                    updateMarketItems(MarketRepository.getAllFiatMarkets());
                 } else {
                     // Crypto/Btc
                     model.getMarketsIconId().set("other-markets");
-                    updateMarketItems(MarketRepository.getAllCryptoAssetMarkets());
                 }
+                updateMarketItems(MuSigAllowedMarkets.getMarkets(selectedMarketType));
                 model.getMarketListTitle().set(selectedMarketType.getDisplayString());
                 updateSelectedMuSigMarketWithBaseCurrency(selectedMarketType);
                 updateFavouriteMarketsObserver();
             }
         });
 
+        model.setPriceBoundPredicate(item -> isListed(item.getOffer()));
         listing.activate(muSigService.getObservableOffers(), userProfileService.getUserProfileById(), UIThread::run);
+        offersPin = muSigService.getObservableOffers().addObserver(this::updateNumOffers);
 
         marketPriceByCurrencyMapPin = marketPriceService.getMarketPriceByCurrencyMap().addObserver(() ->
                 UIThread.run(() -> {
                     model.setMarketPricePredicate(item -> marketPriceService.getMarketPriceByCurrencyMap().isEmpty() ||
                             marketPriceService.getMarketPriceByCurrencyMap().containsKey(item.getMarket()));
+                    // The price bound of the offers depends on the market price. The counts come first, as the
+                    // market filter "With offers" and the sort order read them.
+                    updateNumOffers();
                     updateFilteredMarketItems();
+                    if (!findOfferIdsHiddenByPriceBound().equals(offerIdsHiddenByPriceBound)) {
+                        updateFilteredMuSigOfferListItems();
+                    }
 
                     if (selectedMarketPricePin != null) {
                         selectedMarketPricePin.unsubscribe();
@@ -264,6 +276,7 @@ public class MuSigOfferbookController implements Controller {
     @Override
     public void onDeactivate() {
         listing.deactivate();
+        offersPin.unbind();
 
         selectedMarketPin.unbind();
         favouriteMarketsPin.unbind();
@@ -365,6 +378,9 @@ public class MuSigOfferbookController implements Controller {
     }
 
     void onSelectMarketType(MarketType marketsType) {
+        if (marketsType == MarketType.OTHER && !model.getMarketTypeSelectable().get()) {
+            return;
+        }
         model.getSelectedMarketType().set(marketsType);
     }
 
@@ -406,7 +422,7 @@ public class MuSigOfferbookController implements Controller {
 
     private void updateSelectedMuSigMarketWithBaseCurrency(MarketType marketType) {
         if (marketType == MarketType.FIAT) {
-            findMarketItem(settingsService.getMuSigLastSelectedFiatMarket().get())
+            findMarketItem(MuSigAllowedMarkets.getFallbackMarket(Optional.ofNullable(settingsService.getMuSigLastSelectedFiatMarket().get())))
                     .ifPresent(item -> model.getSelectedMarketItem().set(item));
         } else {
             findMarketItem(settingsService.getMuSigLastSelectedOtherMarket().get())
@@ -419,10 +435,37 @@ public class MuSigOfferbookController implements Controller {
                 .map(market -> new MuSigMarketItem(market,
                         favouriteMarketsService,
                         marketPriceService,
-                        userProfileService,
-                        muSigService))
+                        userProfileService))
                 .collect(Collectors.toList());
         model.getMarketItems().setAll(marketItems);
+        updateNumOffers();
+    }
+
+    // One pass over the offers for all market items, as this runs on the UI thread at every offer change and every
+    // market price update. Counts the offers which the table lists, without the table filters.
+    private void updateNumOffers() {
+        UIThread.run(() -> {
+            Map<Market, Long> numOffersByMarket = muSigService.getOffers().stream()
+                    .filter(this::isListed)
+                    .collect(Collectors.groupingBy(MuSigOffer::getMarket, Collectors.counting()));
+            model.getMarketItems().forEach(item ->
+                    item.getNumOffers().set(numOffersByMarket.getOrDefault(item.getMarket(), 0L)));
+        });
+    }
+
+    // Of the shown market only: a bound crossing in another market changes no row of the table. A change of the
+    // selected market refilters and so recomputes the set.
+    private Set<String> findOfferIdsHiddenByPriceBound() {
+        return model.getMuSigOfferListItems().stream()
+                .filter(model.getMuSigMarketFilterPredicate())
+                .map(MuSigOfferListItem::getOffer)
+                .filter(offer -> !isListed(offer))
+                .map(MuSigOffer::getId)
+                .collect(Collectors.toSet());
+    }
+
+    private boolean isListed(MuSigOffer offer) {
+        return MuSigOfferbookPolicy.isListed(offer, marketPriceService, identityService);
     }
 
     private void updateActiveMarketPaymentsCount() {
@@ -479,6 +522,7 @@ public class MuSigOfferbookController implements Controller {
     }
 
     private void updateFilteredMuSigOfferListItems() {
+        offerIdsHiddenByPriceBound = findOfferIdsHiddenByPriceBound();
         model.getFilteredMuSigOfferListItems().setPredicate(null);
         model.getFilteredMuSigOfferListItems().setPredicate(model.getMuSigOfferListItemsPredicate());
     }
@@ -603,7 +647,8 @@ public class MuSigOfferbookController implements Controller {
         CryptoAsset baseAsset = Optional.ofNullable(model.getSelectedMarket().get())
                 .flatMap(market -> CryptoAssetRepository.find(market.getBaseCurrencyCode()))
                 .orElse(CryptoAssetRepository.BITCOIN);
-        if (baseAsset.equals(CryptoAssetRepository.BITCOIN)) {
+        // A stored market of a type which the release phase does not allow falls back to the BTC/fiat markets
+        if (baseAsset.equals(CryptoAssetRepository.BITCOIN) || !model.getMarketTypeSelectable().get()) {
             model.getSelectedMarketType().set(MarketType.FIAT);
         } else {
             model.getSelectedMarketType().set(MarketType.OTHER);

@@ -31,6 +31,7 @@ import bisq.desktop.common.utils.KeyHandlerUtil;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.main.content.mu_sig.MuSigSecurityDepositDisplay;
 import bisq.desktop.main.content.mu_sig.MuSigTradeFeeDisplay;
+import bisq.desktop.main.content.mu_sig.offer.MuSigOfferPolicyTexts;
 import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigReviewDataDisplay;
 import bisq.desktop.navigation.NavigationTarget;
@@ -173,11 +174,7 @@ public class MuSigCreateOfferReviewController implements Controller {
             onPublishRefused(Res.get("muSig.offer.create.rateLimitsExceeded.publish.warning"));
             return;
         } catch (MuSigOfferPolicyException e) {
-            String key = switch (e.getRejection()) {
-                case MARKET_NOT_SUPPORTED -> "muSig.offer.policy.marketNotSupported";
-                case SECURITY_DEPOSIT_NOT_SUPPORTED -> "muSig.offer.policy.securityDepositNotSupported";
-            };
-            onPublishRefused(Res.get(key));
+            onPublishRefused(MuSigOfferPolicyTexts.get(e.getRejection()));
             return;
         } catch (NoUsableBurningmanSnapshotException e) {
             onPublishRefused(Res.get("muSig.offer.create.noBurningmanSnapshot.warning"));
