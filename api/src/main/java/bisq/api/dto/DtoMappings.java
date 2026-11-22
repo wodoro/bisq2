@@ -1165,6 +1165,7 @@ public class DtoMappings {
                 case FEE_RATE_NOT_AGREED -> TradeProtocolFailure.FEE_RATE_NOT_AGREED;
                 case DEPOSIT_TIMED_OUT -> TradeProtocolFailure.DEPOSIT_TIMED_OUT;
                 case INSUFFICIENT_FUNDS -> TradeProtocolFailure.INSUFFICIENT_FUNDS;
+                case SETUP_EXPIRED -> TradeProtocolFailure.SETUP_EXPIRED;
             };
         }
 
@@ -1186,6 +1187,7 @@ public class DtoMappings {
                 case FEE_RATE_NOT_AGREED -> TradeProtocolFailureDto.FEE_RATE_NOT_AGREED;
                 case DEPOSIT_TIMED_OUT -> TradeProtocolFailureDto.DEPOSIT_TIMED_OUT;
                 case INSUFFICIENT_FUNDS -> TradeProtocolFailureDto.INSUFFICIENT_FUNDS;
+                case SETUP_EXPIRED -> TradeProtocolFailureDto.SETUP_EXPIRED;
             };
         }
     }

@@ -227,6 +227,40 @@ class AuthorizedAlertDataUtilsTest {
     }
 
     @Test
+    void accountDataOfABanAlertIsBanned() {
+        AuthorizedAlertData ban = createBanAlert("ban-1", "Peter Tosh,123456789");
+
+        assertThat(AuthorizedAlertDataUtils.isAccountDataBanned(Stream.of(ban), "IBAN: 123456789")).isTrue();
+        assertThat(AuthorizedAlertDataUtils.isAccountDataBanned(Stream.of(ban), "IBAN: 987654321")).isFalse();
+    }
+
+    // Each check reads the alerts at call time: a ban which two alerts carry stays while one of them is left
+    @Test
+    void theSameBanInTwoAlertsStillMatchesAfterOneIsDropped() {
+        AuthorizedAlertData first = createBanAlert("ban-1", "Peter Tosh");
+        AuthorizedAlertData second = createBanAlert("ban-2", "Peter Tosh");
+
+        assertThat(AuthorizedAlertDataUtils.isAccountDataBanned(Stream.of(first, second), "Peter Tosh")).isTrue();
+        assertThat(AuthorizedAlertDataUtils.isAccountDataBanned(Stream.of(second), "Peter Tosh")).isTrue();
+    }
+
+    // Only BANNED_ACCOUNT_DATA alerts ban account data, for every app type
+    @Test
+    void accountDataInAnotherAlertTypeIsNotBanned() {
+        AuthorizedAlertData emergency = new AuthorizedAlertData("emergency-1", NOW, AlertType.EMERGENCY,
+                Optional.of("Headline"), Optional.of("Message"), false, false, Optional.empty(), Optional.empty(),
+                "0123456789abcdef0123456789abcdef01234567", false, Optional.of("Peter Tosh"), AppType.DESKTOP);
+        AuthorizedAlertData info = createAlert("info-1", AppType.DESKTOP, 0, AlertType.INFO, false, false);
+
+        assertThat(AuthorizedAlertDataUtils.isAccountDataBanned(Stream.of(emergency, info), "Peter Tosh")).isFalse();
+    }
+
+    @Test
+    void noAlertBansNoAccountData() {
+        assertThat(AuthorizedAlertDataUtils.isAccountDataBanned(Stream.empty(), "Peter Tosh")).isFalse();
+    }
+
+    @Test
     void findMinRequiredVersionForTradingOfAnyMakerPicksTheHighestOverMakerAppTypes() {
         AuthorizedAlertData desktop = createAlert("req-desktop", AppType.DESKTOP, 10, AlertType.EMERGENCY, false, true, Optional.of("2.1.15"));
         AuthorizedAlertData mobileNode = createAlert("req-mobile-node", AppType.MOBILE_NODE, 30, AlertType.EMERGENCY, false, true, Optional.of("2.1.14"));
@@ -281,6 +315,12 @@ class AuthorizedAlertDataUtilsTest {
     }
 
     // ---- helpers ----
+
+    private AuthorizedAlertData createBanAlert(String id, String bannedAccountData) {
+        return new AuthorizedAlertData(id, NOW, AlertType.BANNED_ACCOUNT_DATA, Optional.empty(), Optional.empty(),
+                false, false, Optional.empty(), Optional.empty(), "0123456789abcdef0123456789abcdef01234567", false,
+                Optional.of(bannedAccountData), AppType.MOBILE_CLIENT);
+    }
 
     private AuthorizedAlertData createAlert(String id, AppType appType, int relativeOffset, AlertType alertType,
                                             boolean haltTrading, boolean requireVersionForTrading) {

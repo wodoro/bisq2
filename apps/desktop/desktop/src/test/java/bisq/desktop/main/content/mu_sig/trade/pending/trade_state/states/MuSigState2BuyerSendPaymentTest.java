@@ -225,6 +225,24 @@ class MuSigState2BuyerSendPaymentTest {
                 MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
     }
 
+    // Record BT-35: the step reports banned account data through MuSigService, which sends the displayed account data
+    // once per trade, never the stored payload. The step does not confirm the payment
+    @Test
+    void bannedAccountDataIsReportedThroughTheServiceAndThePaymentIsNotSent() throws Exception {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+        when(support.serviceProvider.getMuSigService().isAccountDataBanned(any())).thenReturn(true);
+        MuSigOpenTradeChannel channel = channel();
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            new MuSigState2BuyerSendPayment(support.serviceProvider, trade, channel).getController().onActivate();
+        });
+        support.firePopupButton(Res.get("action.close"));
+
+        verify(support.serviceProvider.getMuSigService(), times(1)).reportBannedAccountData(trade, channel.getPeer());
+        verify(support.serviceProvider.getSupportService(), never()).getModerationRequestService();
+        verify(support.muSigTradeService, never()).paymentInitiated(any());
+    }
+
     // The view is added to a shown window, which activates the controller
     private MuSigState2BuyerSendPayment.Controller shownController() {
         MuSigState2BuyerSendPayment.Controller controller = new MuSigState2BuyerSendPayment(support.serviceProvider,

@@ -35,12 +35,10 @@ import bisq.desktop.components.controls.WrappingText;
 import bisq.desktop.components.controls.validator.SettableErrorValidator;
 import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
-import bisq.support.moderator.ModerationRequestService;
 import bisq.trade.mu_sig.MuSigDepositTxNotConfirmedException;
 import bisq.trade.mu_sig.MuSigPeerAccountDataMissingException;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigWarningPathException;
-import bisq.user.profile.UserProfile;
 import com.google.common.annotations.VisibleForTesting;
 import de.jensd.fx.fontawesome.AwesomeIcon;
 import javafx.beans.property.BooleanProperty;
@@ -78,7 +76,6 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
 
     @VisibleForTesting
     static class Controller extends MuSigBaseState.Controller<Model, View> {
-        private final ModerationRequestService moderationRequestService;
         // The seller's account data is missing or banned
         private boolean peersAccountBlocked;
         private Pin daemonTradeStatusPin;
@@ -87,8 +84,6 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
                            MuSigTrade trade,
                            MuSigOpenTradeChannel channel) {
             super(serviceProvider, trade, channel);
-
-            moderationRequestService = serviceProvider.getSupportService().getModerationRequestService();
         }
 
         @Override
@@ -121,12 +116,9 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
                 model.getAccountDataBannedValidator().setIsInvalid(true);
                 model.getAccountDataMissingValidator().setIsInvalid(false);
 
-                UserProfile peer = model.getChannel().getPeer();
-                String peerUserName = peer.getUserName();
-
-                // Report to moderator
-                String message = "Account data of " + peerUserName + " is banned: " + peersAccountPayload;
-                moderationRequestService.reportUserProfile(peer, message);
+                // The service reports the displayed account data once per trade, not the stored payload, which can
+                // hold private data
+                muSigService.reportBannedAccountData(trade, model.getChannel().getPeer());
 
                 new Popup().warning(Res.get("muSig.trade.state.phase2a.accountDataBanned.popup.warning.buyer")).show();
             } else {

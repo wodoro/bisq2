@@ -125,6 +125,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static bisq.trade.StoreWriteWaits.awaitNoWritePending;
@@ -134,6 +135,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
@@ -243,7 +245,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
                 new KeyBundle("my-key-bundle", KeyGeneration.generateDefaultEcKeyPair(),
                         TorKeyGeneration.generateKeyPair(),
                         I2PKeyGeneration.generateKeyPair()));
-        trade = createSellerAsMakerTradeAtInit();
+        trade = createStoredSellerAsMakerTrade();
         service = spy(new MuSigTradeService(new MuSigTradeService.Config(TestMusigdCookie.forPort(server.getPort())),
                 serviceProvider, AppType.DESKTOP));
         // As the application passes a synced wallet (BI-24); the service holds the trades without it
@@ -338,7 +340,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         awaitIdleExecutor();
         assertThat(trade.getPeersErrorMessage()).isEqualTo("The peer reported a trade failure");
         assertThat(service.getPendingTradeMessages().isEmpty()).isTrue();
-        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.INIT);
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
     }
 
     // Each pending message reaches the protocol once. Two messages which the peer sent before the protocol existed are
@@ -373,7 +375,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         service.onMessage(paymentInitiatedMessage("first-message"));
         awaitIdleExecutor();
 
-        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.INIT);
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
         assertThat(service.getPendingTradeMessages().isEmpty())
                 .as("the node took the pending message of the third party and dropped it")
                 .isTrue();
@@ -832,7 +834,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         }
         verify(serviceProvider.getNetworkService(), never())
                 .confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
-        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.INIT);
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
         assertThat(service.getTrades()).containsExactly(trade);
     }
 
@@ -925,7 +927,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         awaitIdleExecutor();
 
         verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
-        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.INIT);
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
     }
 
     // The trade of a rejected request gets no protocol, so the pending messages of the trade are dropped
@@ -1687,6 +1689,102 @@ class MuSigTradeServicePendingMessageHandoffTest {
         }
     }
 
+    // Rule 4 of docs/specifications/trade/mu-sig-pending-setups.md, the restart fallback: a stored setup has no
+    // admission date, so the bound counts from the start of the service and the expiry from the earlier of the take
+    // offer date and that start (rule 5). A setup whose take offer date the taker dated back still counts for the bound
+    // once its expiry start has passed and before the sweep ran. After the sweep ended it, the taker can take the
+    // offer again
+    @Test
+    void theBoundCountsOnTheAdmissionDateAndTheTakerCanTakeAgainOnceTheSweepEndedTheSetup() throws Exception {
+        AtomicLong clock = new AtomicLong(System.currentTimeMillis());
+        service.setClock(clock::get);
+        long start = clock.get();
+        long setupTtl = MuSigStepFailurePolicy.SETUP_TTL.toMillis();
+        TakeOfferRequestOfNewTrade datedBack = takeOfferRequestOfNewTrade(-(setupTtl - 60_000), peerNetworkId);
+        MuSigTrade waitingTrade = MuSigTrade.fromProto(datedBack.trade().toProto(false).toBuilder()
+                .setState(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES.name())
+                .build());
+        service.getPersistableStore().addTrade(waitingTrade);
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        assertThat(waitingTrade.getTradeState())
+                .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+        // Past the expiry start, 2 minutes after the admission (the start of the service for a stored trade)
+        clock.set(start + 120_000);
+
+        TakeOfferRequestOfNewTrade second = takeOfferRequestOfNewTrade(-Duration.ofHours(1).toMillis(), peerNetworkId);
+        try (HeldExecutor ignored = holdExecutor()) {
+            handleAcceptedTakeOfferRequests(second);
+
+            assertThat(service.findProtocol(second.tradeId())).isEmpty();
+            ArgumentCaptor<MuSigReportErrorMessage> report = ArgumentCaptor.forClass(MuSigReportErrorMessage.class);
+            verify(networkService).confidentialSend(report.capture(), any(), any());
+            assertThat(report.getValue().getTradeId()).isEqualTo(second.tradeId());
+            assertThat(report.getValue().getTradeProtocolFailure())
+                    .isEqualTo(TradeProtocolFailure.SETUP_ALREADY_PENDING);
+        }
+
+        assertThat(service.sweepExpiredSetups()).containsExactly(waitingTrade.getId());
+        awaitIdleExecutor();
+        assertThat(waitingTrade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+        assertThat(waitingTrade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.SETUP_EXPIRED);
+        clearInvocations(networkService);
+
+        TakeOfferRequestOfNewTrade third = takeOfferRequestOfNewTrade(-Duration.ofHours(1).toMillis() + 1000,
+                peerNetworkId);
+        try (HeldExecutor ignored = holdExecutor()) {
+            handleAcceptedTakeOfferRequests(third);
+
+            assertThat(service.findProtocol(third.tradeId())).isPresent();
+            verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+        }
+    }
+
+    // Rules 4 and 5 of docs/specifications/trade/mu-sig-pending-setups.md: a setup which the maker admitted in this run
+    // expires on its admission date, as the bound counts on it. A taker who dates its take back by almost SETUP_TTL
+    // does not get the setup ended by the next sweep, so it cannot open a new setup of the offer each sweep interval;
+    // it can take again only SETUP_TTL after the admission
+    @Test
+    void aTakeDatedBackDoesNotLetTheSweepEndTheAdmittedSetupBeforeTheSetupTtlOfItsAdmission() throws Exception {
+        AtomicLong clock = new AtomicLong(System.currentTimeMillis());
+        service.setClock(clock::get);
+        long admission = clock.get();
+        long setupTtl = MuSigStepFailurePolicy.SETUP_TTL.toMillis();
+        TakeOfferRequestOfNewTrade datedBack = takeOfferRequestOfNewTrade(-(setupTtl - 600_000), peerNetworkId);
+        MuSigTrade waitingTrade = MuSigTrade.fromProto(datedBack.trade().toProto(false).toBuilder()
+                .setState(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES.name())
+                .build());
+        service.getPersistableStore().addTrade(waitingTrade);
+        service.setSetupAdmissionDate(waitingTrade.getId(), admission);
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        // Twenty minutes after the admission, ten minutes past SETUP_TTL after the take offer date
+        clock.set(admission + 1_200_000);
+
+        assertThat(service.sweepExpiredSetups()).isEmpty();
+        assertThat(waitingTrade.getTradeState())
+                .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+        TakeOfferRequestOfNewTrade second = takeOfferRequestOfNewTrade(-Duration.ofHours(1).toMillis(), peerNetworkId);
+        try (HeldExecutor ignored = holdExecutor()) {
+            handleAcceptedTakeOfferRequests(second);
+
+            assertThat(service.findProtocol(second.tradeId())).isEmpty();
+            ArgumentCaptor<MuSigReportErrorMessage> report = ArgumentCaptor.forClass(MuSigReportErrorMessage.class);
+            verify(networkService).confidentialSend(report.capture(), any(), any());
+            assertThat(report.getValue().getTradeId()).isEqualTo(second.tradeId());
+            assertThat(report.getValue().getTradeProtocolFailure())
+                    .isEqualTo(TradeProtocolFailure.SETUP_ALREADY_PENDING);
+        }
+        clearInvocations(networkService);
+
+        // The stored trade of the fixture expires then as well
+        clock.set(admission + setupTtl);
+        assertThat(service.sweepExpiredSetups()).contains(waitingTrade.getId());
+        awaitIdleExecutor();
+        assertThat(waitingTrade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+        assertThat(waitingTrade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.SETUP_EXPIRED);
+    }
+
     // BT-56, the maker's side: an unfunded taker ends its setup after UNFUNDED_SETUP_GRACE and reports
     // INSUFFICIENT_FUNDS. The maker's trade, which waits for message C, fails at the peer, no longer counts as a
     // pending setup, and the same taker can take the offer again at once
@@ -1724,14 +1822,13 @@ class MuSigTradeServicePendingMessageHandoffTest {
         }
     }
 
-    // BT-56 residual (mu-sig-pending-setups.md, limitations), the bisq2 half: a taker which sends message A and then
-    // nothing (no message C, no report) leaves the maker's setup waiting without an end, also past SETUP_TTL. A take of
-    // another taker is admitted only while the spendable balance which the application reports covers it; the test sets
-    // that balance itself. That the maker's musigd keeps the coins of the waiting setup out of that balance until it
-    // restarts is read from bisq-musig (TODO(RP-04), protocol/src/psbt.rs), not tested here. A maker-side end of the
-    // wait for message C (BT-04 action 1) changes the first assertion
+    // BT-56 residual (mu-sig-pending-setups.md, rule 5 and limitations), the bisq2 half: a taker which sends message A
+    // and then nothing (no message C, no report) leaves the maker's setup waiting until SETUP_TTL, when the sweep ends
+    // it. A take of another taker is admitted only while the spendable balance which the application reports covers
+    // it; the test sets that balance itself. That the maker's musigd keeps the coins of the ended setup out of that
+    // balance until it restarts is read from bisq-musig (TODO(RP-04), protocol/src/psbt.rs), not tested here
     @Test
-    void aSilentTakerLeavesTheMakersSetupWaitingAndAnotherTakeNeedsFundsOfItsOwn() throws Exception {
+    void aSilentTakersSetupEndsAtTheSetupTtlAndAnotherTakeStillNeedsFundsOfItsOwn() throws Exception {
         long pastSetupTtl = -(MuSigStepFailurePolicy.SETUP_TTL.toMillis() + Duration.ofHours(1).toMillis());
         TakeOfferRequestOfNewTrade silent = takeOfferRequestOfNewTrade(pastSetupTtl, peerNetworkId);
         MuSigTrade waitingTrade = MuSigTrade.fromProto(silent.trade().toProto(false).toBuilder()
@@ -1741,8 +1838,9 @@ class MuSigTradeServicePendingMessageHandoffTest {
         service.initialize().get(5, SECONDS);
         awaitIdleExecutor();
 
-        assertThat(waitingTrade.getTradeState())
-                .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+        assertThat(waitingTrade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+        assertThat(waitingTrade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.SETUP_EXPIRED);
+        clearInvocations(networkService);
 
         TakeOfferRequestOfNewTrade other = takeOfferRequestOfNewTrade(2000,
                 createNetworkId("other-taker-key", 9993));
@@ -1762,8 +1860,6 @@ class MuSigTradeServicePendingMessageHandoffTest {
             assertThat(report.getValue().getTradeId()).isEqualTo(other.tradeId());
             assertThat(report.getValue().getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE);
         }
-        assertThat(waitingTrade.getTradeState())
-                .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
     }
 
     // BT-56 residual, the report-and-retake cycle (mu-sig-pending-setups.md, limitations): two setups of a taker which
@@ -1838,13 +1934,124 @@ class MuSigTradeServicePendingMessageHandoffTest {
             validator.when(() -> MuSigTakeOfferRequestValidator.validateTakerProfileKnown(any(), any()))
                     .thenAnswer(i -> null);
             validator.when(() -> MuSigTakeOfferRequestValidator.validateEconomics(any(), any(), any(), any(), any(),
-                    any())).thenAnswer(i -> null);
+                    any(), anyLong())).thenAnswer(i -> null);
             validator.when(() -> MuSigTakeOfferRequestValidator.validateFeeRateRanges(any())).thenAnswer(i -> null);
             validator.when(() -> MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(any(), any()))
                     .thenReturn(MuSigTestTrades.SNAPSHOT);
             validator.when(() -> MuSigTakeOfferRequestValidator.validateOffer(any(), any())).thenReturn(request.offer());
             service.onMessage(request.message());
         }
+    }
+
+    // As handleAcceptedTakeOfferRequests, but the economics check only the age of the take offer date, with the clock
+    // which the service passes (mu-sig-pending-setups.md rule 6)
+    private void handleTakeOfferRequestsWithTheRealAgeCheck(TakeOfferRequestOfNewTrade request) {
+        try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
+                     mockStatic(MuSigTakeOfferRequestValidator.class, CALLS_REAL_METHODS)) {
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(any())).thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateIdentity(any(), any())).thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateTakerProfileKnown(any(), any()))
+                    .thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateEconomics(any(), any(), any(), any(), any(),
+                    any(), anyLong())).thenAnswer(invocation -> {
+                SetupTradeMessage_A message = invocation.getArgument(4);
+                long now = invocation.getArgument(6);
+                MuSigTakeOfferRequestValidator.validateSetupNotExpired(message.getContract(), now);
+                return null;
+            });
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateFeeRateRanges(any())).thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(any(), any()))
+                    .thenReturn(MuSigTestTrades.SNAPSHOT);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateOffer(any(), any())).thenReturn(request.offer());
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateMakerFunds(any(), any(), any(), any()))
+                    .thenAnswer(i -> null);
+            service.onMessage(request.message());
+        }
+    }
+
+    // Rule 7 of docs/specifications/trade/mu-sig-pending-setups.md runs only at the start: a trade which the maker
+    // creates later waits in INIT for its step, also across a later resume of the trades
+    @Test
+    void aTradeInInitCreatedAfterTheStartIsNotEndedByALaterResume() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        TakeOfferRequestOfNewTrade request = takeOfferRequestOfNewTrade(1000, peerNetworkId);
+
+        try (HeldExecutor ignored = holdExecutor()) {
+            handleAcceptedTakeOfferRequests(request);
+            assertThat(service.findOpenTrade(request.tradeId()).orElseThrow().getTradeState())
+                    .isEqualTo(MuSigTradeState.INIT);
+            service.resumeTrades("test");
+        }
+        awaitIdleExecutor();
+
+        // The step of the request runs and fails on its own check, as the mocked request carries no fee rate range:
+        // one report with that failure, not an end as an expired setup
+        MuSigTrade created = service.findOpenTrade(request.tradeId()).orElseThrow();
+        assertThat(created.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+        assertThat(created.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.FEE_RATE_NOT_AGREED);
+        ArgumentCaptor<MuSigReportErrorMessage> report = ArgumentCaptor.forClass(MuSigReportErrorMessage.class);
+        verify(networkService, times(1)).confidentialSend(report.capture(), any(), any());
+        assertThat(report.getValue().getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.FEE_RATE_NOT_AGREED);
+    }
+
+    // Rule 6 of docs/specifications/trade/mu-sig-pending-setups.md: a request already SETUP_TTL old by the maker's clock
+    // creates no trade and no protocol, so no daemon call, and its taker gets one report. 1 ms younger it is admitted
+    @Test
+    void aTakeOfferRequestOfTheSetupTtlAgoIsRejectedAsExpiredBeforeAnyTrade() throws Exception {
+        AtomicLong clock = new AtomicLong(trade.getContract().getTakeOfferDate());
+        service.setClock(clock::get);
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        long setupTtl = MuSigStepFailurePolicy.SETUP_TTL.toMillis();
+        TakeOfferRequestOfNewTrade expired = takeOfferRequestOfNewTrade(-setupTtl, peerNetworkId);
+        TakeOfferRequestOfNewTrade justInTime = takeOfferRequestOfNewTrade(-setupTtl + 1, peerNetworkId,
+                "another-offer");
+
+        try (HeldExecutor ignored = holdExecutor()) {
+            handleTakeOfferRequestsWithTheRealAgeCheck(expired);
+
+            assertThat(service.findProtocol(expired.tradeId())).isEmpty();
+            assertThat(service.findOpenTrade(expired.tradeId())).isEmpty();
+            assertThat(service.wasTradeIdUsed(expired.tradeId())).isFalse();
+            ArgumentCaptor<MuSigReportErrorMessage> report = ArgumentCaptor.forClass(MuSigReportErrorMessage.class);
+            verify(networkService, times(1)).confidentialSend(report.capture(), any(), any());
+            assertThat(report.getValue().getTradeId()).isEqualTo(expired.tradeId());
+            assertThat(report.getValue().getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.SETUP_EXPIRED);
+            clearInvocations(networkService);
+
+            handleTakeOfferRequestsWithTheRealAgeCheck(justInTime);
+
+            assertThat(service.findProtocol(justInTime.tradeId())).isPresent();
+            verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+        }
+    }
+
+    // A copy of the request of an existing trade is dropped before the validation, also once its date is older than
+    // SETUP_TTL: a report would fail the taker's trade, which rule 5 ends on each side
+    @Test
+    void anOldCopyOfTheTakeOfferRequestOfAnExistingTradeIsDroppedWithoutAReport() throws Exception {
+        AtomicLong clock = new AtomicLong(trade.getContract().getTakeOfferDate());
+        service.setClock(clock::get);
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        clock.addAndGet(MuSigStepFailurePolicy.SETUP_TTL.toMillis() + 1000);
+        stubTheMakerOfTheOffer("my-account");
+        SetupTradeMessage_A copy = mock(SetupTradeMessage_A.class);
+        when(copy.getTradeId()).thenReturn(trade.getId());
+        when(copy.getSender()).thenReturn(peerNetworkId);
+        when(copy.getReceiver()).thenReturn(myNetworkId);
+        when(copy.getContract()).thenReturn(trade.getContract());
+
+        try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
+                     mockStatic(MuSigTakeOfferRequestValidator.class, CALLS_REAL_METHODS)) {
+            service.onMessage(copy);
+            validator.verify(() -> MuSigTakeOfferRequestValidator.validateEconomics(any(), any(), any(), any(),
+                    any(), any(), anyLong()), never());
+        }
+        awaitIdleExecutor();
+
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
     }
 
     // Rule 2 of docs/specifications/trade/mu-sig-pending-setups.md: the bound is per offer. Ported from bisq2 PR #4992.
@@ -2067,9 +2274,15 @@ class MuSigTradeServicePendingMessageHandoffTest {
         when(serviceProvider.getOfferService()).thenReturn(mock(OfferService.class, RETURNS_DEEP_STUBS));
     }
 
-    private MuSigTrade createSellerAsMakerTradeAtInit() {
+    // A stored maker trade which answered the take offer request and waits for message C. Not in INIT: the start ends a
+    // stored maker trade in INIT without a queued message or a kept step, as it lost its take offer request
+    // (mu-sig-pending-setups.md rule 7)
+    private MuSigTrade createStoredSellerAsMakerTrade() throws UnresolvableProtobufException {
         MuSigOffer offer = createOffer("pending-message-handoff-test-offer", List.of(new CollateralOption(0.25, 0.25)));
-        return createSellerAsMakerTrade(offer, System.currentTimeMillis());
+        MuSigTrade created = createSellerAsMakerTrade(offer, System.currentTimeMillis());
+        return MuSigTrade.fromProto(created.toProto(false).toBuilder()
+                .setState(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES.name())
+                .build());
     }
 
     private MuSigOffer createOffer(String offerId, List<OfferOption> offerOptions) {

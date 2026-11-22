@@ -134,6 +134,7 @@ import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -147,6 +148,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.stream.Stream;
 
@@ -644,6 +646,9 @@ class MuSigProtocolTest {
                 .contains(new PeerCustomPayoutPsbt(MuSigTestPsbts.TX_ID, MuSigTestPsbts.psbt()));
     }
 
+    // ADR-0006 D7: the stay() of the late peer PSBT. A transition which ran the PSBT handler would store the PSBT, so
+    // the empty peer data is the assertion which fails then; the PSBT handler only stores, so the two never() checks
+    // guard a later handler which would also close or send
     @ParameterizedTest(name = "{0}")
     @MethodSource("sellerPostFTransitionCases")
     void givenPeerCustomPayoutPsbtAfterSellerCommittedMessageF_whenHandled_thenConsumesWithoutProcessing(
@@ -661,6 +666,56 @@ class MuSigProtocolTest {
         assertThat(trade.getEventQueue()).isEmpty();
         assertThat(trade.getPeer().getCustomPayoutData()).isEmpty();
         verify(tradeService).persist();
+        // ADR-0006 D7: the dropped PSBT starts no custom close and sends nothing
+        verify(blockingStub, never()).customCloseTrade(any(CustomCloseTradeRequest.class));
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+    }
+
+    // ADR-0006 D7: a peer PSBT which the seller stored before it confirmed the receipt stays dead data. After message F
+    // the seller's daemon takes no custom payout signature (A2), so the seller never starts the custom close. It fails
+    // when the receipt step closes on the stored PSBT
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("sellerPostFTransitionCases")
+    void givenPeerPsbtStoredBeforeTheReceipt_whenTheSellerConfirmsTheReceipt_thenNoCustomCloseRuns(
+            CustomPayoutAcceptanceTransitionCase testCase) throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(testCase.isBuyer(), testCase.isTaker()),
+                SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
+        setCustomPayoutMediationResult(trade);
+        MuSigProtocol protocol = testCase.protocolFactory().apply(serviceProvider, trade);
+        protocol.handle(createCustomPayoutPsbtMessage(trade));
+        assertThat(trade.getPeer().getCustomPayoutData()).isPresent();
+        when(blockingStub.signSwapTx(any(SwapTxSignatureRequest.class)))
+                .thenReturn(bisq.trade.protobuf.SwapTxSignatureResponse.newBuilder()
+                        .setPeerOutputPrvKeyShare(ByteString.copyFrom(MuSigTestKeys.scalar(4)))
+                        .build());
+
+        protocol.handle(new PaymentReceiptConfirmedEvent());
+
+        assertThat(trade.getTradeState()).isEqualTo(SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        verify(blockingStub, never()).customCloseTrade(any(CustomCloseTradeRequest.class));
+        verify(blockingStub, never()).signCustomPayoutTx(any(CustomPayoutPsbtRequest.class));
+    }
+
+    // ADR-0006 D7: the seller's acceptance after the receipt has no transition, and its handler would refuse it, as
+    // the state is not a signing state (MuSigCustomPayoutEligibility.canSign), so it signs nothing. The test fails only
+    // when both allow it
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("sellerPostFTransitionCases")
+    void givenTheSellerConfirmedTheReceipt_whenItAcceptsTheMediationResult_thenNothingIsSigned(
+            CustomPayoutAcceptanceTransitionCase testCase) throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(testCase.isBuyer(), testCase.isTaker()),
+                testCase.sourceState());
+        stubCustomPayoutSigning(trade);
+        MuSigProtocol protocol = testCase.protocolFactory().apply(serviceProvider, trade);
+
+        // An event without a transition is ignored by the FSM; a handler which ran and failed would throw here
+        protocol.handle(new MediationResultAcceptedEvent());
+
+        assertThat(trade.getTradeState()).isEqualTo(SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        assertThat(trade.getMyself().getCustomPayoutData()).isEmpty();
+        verify(blockingStub, never()).previewCustomPayoutTx(any(CustomPayoutPsbtRequest.class));
+        verify(blockingStub, never()).signCustomPayoutTx(any(CustomPayoutPsbtRequest.class));
+        verify(networkService, never()).confidentialSend(any(), any(), any());
     }
 
     @ParameterizedTest(name = "{0}")
@@ -1528,6 +1583,137 @@ class MuSigProtocolTest {
         verify(blockingStub, never()).signDepositTx(any(DepositTxSignatureRequest.class));
         assertThat(trade.isCommitted()).isFalse();
         assertThat(trade.getTradeState()).isEqualTo(FAILED);
+    }
+
+    // step-failures.md rule 24, the step first: the end of an expired setup waits for the SignDepositTx step in flight.
+    // The step wrote the marker before its daemon call, so the end leaves the committed trade alone
+    @Test
+    void givenSignDepositTxInFlight_whenTheExpiredSetupIsEnded_thenTheEndWaitsAndLeavesTheCommittedTrade()
+            throws Exception {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD(STALE_TAKE_OFFER_DATE);
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        CountDownLatch signing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenAnswer(invocation -> {
+            signing.countDown();
+            assertThat(release.await(10, SECONDS)).isTrue();
+            return depositPsbtProto();
+        });
+        when(blockingStub.publishDepositTx(any(PublishDepositTxRequest.class)))
+                .thenReturn(List.of(TxConfirmationStatus.getDefaultInstance()).iterator());
+        SetupTradeMessage_D message = createSetupTradeMessageD(trade);
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> step = threads.submit(() -> protocol.handle(message));
+            assertThat(signing.await(10, SECONDS)).isTrue();
+
+            AtomicReference<Thread> endThread = new AtomicReference<>();
+            Future<Boolean> end = threads.submit(() -> {
+                endThread.set(Thread.currentThread());
+                return MuSigSetupExpiry.endIfExpired(protocol, STALE_TAKE_OFFER_DATE, System.currentTimeMillis());
+            });
+            awaitWaitingOrBlocked(endThread);
+            assertThat(end).isNotDone();
+
+            release.countDown();
+            assertThat(end.get(10, SECONDS)).isFalse();
+            step.get(10, SECONDS);
+        } finally {
+            release.countDown();
+            threads.shutdownNow();
+        }
+        assertThat(trade.isCommitted()).isTrue();
+        assertThat(trade.getTradeState()).isIn(TAKER_SIGNED_DEPOSIT_TX, TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+    }
+
+    // Returns once the thread waits for the monitor of the protocol or in its wait for the step in flight
+    private static void awaitWaitingOrBlocked(AtomicReference<Thread> thread) throws InterruptedException {
+        long deadline = System.nanoTime() + SECONDS.toNanos(10);
+        while (thread.get() == null || !EnumSet.of(Thread.State.BLOCKED, Thread.State.WAITING,
+                Thread.State.TIMED_WAITING).contains(thread.get().getState())) {
+            assertThat(System.nanoTime()).as("thread waits within 10 s").isLessThan(deadline);
+            Thread.sleep(5);
+        }
+    }
+
+    // step-failures.md rule 24, the end first: a setup which ended before message D arrived signs nothing for it
+    @Test
+    void givenAnExpiredSetupWhichEnded_whenMessageDArrives_thenNothingIsSigned() throws Exception {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD(STALE_TAKE_OFFER_DATE);
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubDepositSigningAndPublishing();
+
+        assertThat(MuSigSetupExpiry.endIfExpired(protocol, STALE_TAKE_OFFER_DATE, System.currentTimeMillis())).isTrue();
+
+        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.SETUP_EXPIRED);
+        ArgumentCaptor<MuSigReportErrorMessage> report = ArgumentCaptor.forClass(MuSigReportErrorMessage.class);
+        verify(networkService, times(1)).confidentialSend(report.capture(), any(), any());
+        assertThat(report.getValue().getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.SETUP_EXPIRED);
+
+        protocol.handle(createSetupTradeMessageD(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.isCommitted()).isFalse();
+        verify(tradeService, never()).persistDepositSigningMarker(eq(trade), any());
+        verify(blockingStub, never()).signDepositTx(any(DepositTxSignatureRequest.class));
+    }
+
+    // mu-sig-pending-setups.md rule 5: 1 ms before SETUP_TTL the setup goes on, at SETUP_TTL it ends
+    @Test
+    void givenASetupOneMillisecondBeforeTheSetupTtl_whenItIsChecked_thenItGoesOnAndAtTheSetupTtlItEnds()
+            throws Exception {
+        long takeOfferDate = System.currentTimeMillis();
+        MuSigTrade trade = createTakerTradeWaitingForMessageD(takeOfferDate);
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        long setupTtl = MuSigStepFailurePolicy.SETUP_TTL.toMillis();
+
+        assertThat(MuSigSetupExpiry.isCandidate(trade, takeOfferDate, takeOfferDate + setupTtl - 1)).isFalse();
+        assertThat(MuSigSetupExpiry.endIfExpired(protocol, takeOfferDate, takeOfferDate + setupTtl - 1)).isFalse();
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+
+        assertThat(MuSigSetupExpiry.isCandidate(trade, takeOfferDate, takeOfferDate + setupTtl)).isTrue();
+        assertThat(MuSigSetupExpiry.endIfExpired(protocol, takeOfferDate, takeOfferDate + setupTtl)).isTrue();
+        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+    }
+
+    // A trade which wrote the marker after the lock-free selection is left alone by the check under the monitor
+    @Test
+    void givenATradeWhichBecameCommittedAfterItsSelection_whenItIsChecked_thenItStays() throws Exception {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD(STALE_TAKE_OFFER_DATE);
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        long now = System.currentTimeMillis();
+        assertThat(MuSigSetupExpiry.isCandidate(trade, STALE_TAKE_OFFER_DATE, now)).isTrue();
+
+        trade.markDepositSigningStarted(now);
+
+        assertThat(MuSigSetupExpiry.endIfExpired(protocol, STALE_TAKE_OFFER_DATE, now)).isFalse();
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+    }
+
+    // The taker counts from its own take offer date. The maker counts from its own admission date, whichever date the
+    // taker chose, and a setup stored before the start of the service from the earlier of the take offer date and
+    // that start
+    @Test
+    void theExpiryStartIsTheTakeOfferDateForTheTakerAndTheAdmissionDateForTheMaker() {
+        long takeOfferDate = System.currentTimeMillis();
+        MuSigTrade takersTrade = createTrade(false, true, takeOfferDate);
+        MuSigTrade makersTrade = createTrade(true, false, takeOfferDate);
+
+        assertThat(MuSigSetupExpiry.expiryStart(takersTrade, Optional.of(takeOfferDate - 5), takeOfferDate - 7))
+                .isEqualTo(takeOfferDate);
+        assertThat(MuSigSetupExpiry.expiryStart(makersTrade, Optional.of(takeOfferDate - 5), takeOfferDate - 7))
+                .isEqualTo(takeOfferDate - 5);
+        assertThat(MuSigSetupExpiry.expiryStart(makersTrade, Optional.of(takeOfferDate + 5), takeOfferDate - 7))
+                .isEqualTo(takeOfferDate + 5);
+        assertThat(MuSigSetupExpiry.expiryStart(makersTrade, Optional.empty(), takeOfferDate - 7))
+                .isEqualTo(takeOfferDate - 7);
+        assertThat(MuSigSetupExpiry.expiryStart(makersTrade, Optional.empty(), takeOfferDate + 7))
+                .isEqualTo(takeOfferDate);
     }
 
     // INV-0009-31: in a fresh setup a failed write of the marker keeps the step, and the next attempt writes the

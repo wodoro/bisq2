@@ -19,6 +19,7 @@ package bisq.support.moderator;
 
 import bisq.bonded_roles.BondedRoleType;
 import bisq.bonded_roles.BondedRolesService;
+import bisq.bonded_roles.bonded_role.AuthorizedBondedRole;
 import bisq.bonded_roles.bonded_role.AuthorizedBondedRolesService;
 import bisq.chat.ChatChannelDomain;
 import bisq.common.application.Service;
@@ -30,6 +31,8 @@ import bisq.user.identity.UserIdentity;
 import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfile;
 import lombok.extern.slf4j.Slf4j;
+
+import java.util.List;
 
 import static com.google.common.base.Preconditions.checkArgument;
 
@@ -49,21 +52,29 @@ public class ModerationRequestService implements Service {
         bannedUserService = userService.getBannedUserService();
     }
 
-    public void reportUserProfile(UserProfile accusedUserProfile, String message) {
+    /**
+     * Sends the report to each moderator whose bonded role is known.
+     *
+     * @return the number of moderators to whom the report was sent; 0 when no moderator is known. The sends are
+     * asynchronous, so a count above 0 does not mean that a moderator received it
+     */
+    public int reportUserProfile(UserProfile accusedUserProfile, String message) {
         UserIdentity myUserIdentity = userIdentityService.getSelectedUserIdentity();
         checkArgument(!bannedUserService.isUserProfileBanned(myUserIdentity.getUserProfile()));
         String reportSenderUserProfileId = myUserIdentity.getUserProfile().getId();
         NetworkIdWithKeyPair senderNetworkIdWithKeyPair = myUserIdentity.getNetworkIdWithKeyPair();
         long date = System.currentTimeMillis();
-        authorizedBondedRolesService.getAuthorizedBondedRoleStream()
+        List<AuthorizedBondedRole> moderators = authorizedBondedRolesService.getAuthorizedBondedRoleStream()
                 .filter(e -> e.getBondedRoleType() == BondedRoleType.MODERATOR)
-                .forEach(bondedRole -> {
-                    ReportToModeratorMessage report = new ReportToModeratorMessage(date,
-                            reportSenderUserProfileId,
-                            accusedUserProfile,
-                            message,
-                            ChatChannelDomain.DISCUSSION);
-                    networkService.confidentialSend(report, bondedRole.getNetworkId(), senderNetworkIdWithKeyPair);
-                });
+                .toList();
+        moderators.forEach(bondedRole -> {
+            ReportToModeratorMessage report = new ReportToModeratorMessage(date,
+                    reportSenderUserProfileId,
+                    accusedUserProfile,
+                    message,
+                    ChatChannelDomain.DISCUSSION);
+            networkService.confidentialSend(report, bondedRole.getNetworkId(), senderNetworkIdWithKeyPair);
+        });
+        return moderators.size();
     }
 }

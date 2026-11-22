@@ -240,12 +240,40 @@ Release criteria to enter BETA (ADR-0008 D5). All must hold:
       RP-04), and bisq2 makes that call when a setup ends before the commit point, for example on the taker's
       report. The abort at `SETUP_TTL` alone (ADR-0004 D5) does not bound the cycle: each reported setup would keep
       its coins for 24 h, and a cycle takes seconds.
-    - The silent taker: the maker's setup which waits for message C ends (BT-04 action 1), and its coins are
-      released by that call, or musigd aborts the setup at `SETUP_TTL` (ADR-0004 D5).
+    - The silent taker: the maker's setup which waits for message C ends (the setup expiry sweep,
+      `mu-sig-pending-setups.md` rule 5), and its coins are released by that call, or musigd aborts the setup at
+      `SETUP_TTL` (ADR-0004 D5).
 
-    At bisq-musig 9678f94 neither exists: no RPC ends a setup or unlocks a coin (`TODO(RP-04)` in
-    `protocol/src/psbt.rs`), and no daemon side `SETUP_TTL` abort is built. The bisq2 call and BT-04 action 1 are not
-    built either.
+    At bisq-musig 9678f94, the pin of this build, neither daemon part exists: no RPC ends a setup or unlocks a coin
+    (`TODO(RP-04)` in `protocol/src/psbt.rs`), and no daemon side `SETUP_TTL` abort is built. The bisq-musig feature
+    branch at `c6b980a` has both: the call `AbortTradeSetup`, which aborts an uncommitted setup and unlocks its coins,
+    and an abort at `SETUP_TTL` and at a restart. bisq2 does not make that call yet, and its pin does not have it. The
+    sweep ends the maker's trade at `SETUP_TTL`, but without that call the coins of the ended setup stay reserved until
+    the daemon restarts.
+
+    The bound of pending setups (`mu-sig-pending-setups.md` rule 4) holds per offer and taker profile only. Several
+    offers of the maker, or several user profiles of the taker, which cost nothing, multiply the setups and so the
+    reserved coins. The criterion is met only when all of the following hold:
+    - bisq2 calls `AbortTradeSetup` for every setup of either role which ends `FAILED` before the commit point (no
+      deposit signing marker, `step-failures.md` rule 2), whatever its failure value. The call is keyed on that state,
+      not on a list of failure values. The ends include the setup expiry sweep and the expiry check of a kept step
+      (`SETUP_EXPIRED`, `FEE_RATE_NOT_AGREED`, `INSUFFICIENT_FUNDS`), the end of a stored setup which lost its first
+      step (`mu-sig-pending-setups.md` rule 7), a report of the peer, and every FAIL of the failure policy before the
+      commit point (`step-failures.md` rules 4 and 5). Examples of the last are a refused or obsolete step, a local
+      failure, and a daemon error with `NOT_APPLIED_PERMANENT`, which end with the failure of the error, often
+      `UNKNOWN`.
+    - The call also covers a setup which failed with the reason `SETUP_ABORTED` after its marker was written, as the
+      reason tells that musigd did not commit its `SignDepositTx`. The state key above leaves that setup out, because
+      the marker counts as committed.
+    - A setup which musigd reported as ended (the reason `SETUP_ABORTED`, or the status `aborted` at a resume,
+      `step-failures.md` rule 13) does not show that its coins are free. At `c6b980a` an abort whose write failed
+      answers `SETUP_ABORTED` to later steps and keeps the coins until a repeated abort or a restart, and a coin whose
+      unlock the wallet refused stays pending. The call is safe there: a repeated call completes an abort whose write
+      failed, and every answer names the released coins and the coins which stay pending (`alreadyAborted` when the
+      setup was aborted before). The change may skip the call for such a setup only where it shows that musigd released
+      its coins.
+    - The change which adds the call says how a setup which an earlier build ended gets its coins back.
+    - A test against a real musigd shows that a setup which the Java sweep ended releases its coins (record BT-04).
 13. A trader who posts the own Warning Tx (`warning-path.md` rules 20 to 26) is not left with a Redirect without a
     return path: either the arbitration path which returns the Redirect funds to the traders is built, or the
     maintainers decide to keep the own Warning Tx button out of BETA. In this build the popup says that the return is
@@ -254,6 +282,13 @@ Release criteria to enter BETA (ADR-0008 D5). All must hold:
     only is `MuSigActivation.ACTIVATION_DATE`, whose javadoc names the criterion. Hiding the button would remove the
     trader's only exit when the peer stops answering, so whether to accept that freeze instead of the loss path is the
     maintainers' decision.
+14. The buyer's payment step handles a ban of the seller's account data as a MuSig trade (record BT-35 action 3): its
+    popup does not say that the trade was canceled, and a ban which arrives while the payment question is shown leads
+    to that popup, not to the generic error handler. The ban match over the display string does not over-match short
+    ban entries in a language dependent way, and it does not miss account data which the seller wrote in another form
+    than the ban entry, for example with other spaces, punctuation or invisible characters (BT-35 action 4). In this
+    build the trade service refuses the payment on a match (`deposit-confirmation.md` rule 9), the desktop step shows
+    the Bisq Easy popup text, and no code checks this criterion.
 
 Criteria to move from BETA to GA: at least 8 weeks of BETA without unexplained loss or freeze of funds; every closure
 path observed on mainnet or in a mainnet-parameter signet run; seller-side enforcement of the buyer limit and the trade

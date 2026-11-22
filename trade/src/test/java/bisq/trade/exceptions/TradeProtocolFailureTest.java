@@ -43,6 +43,23 @@ class TradeProtocolFailureTest {
         assertThat(TradeProtocolFailure.FEE_RATE_NOT_AGREED.isUnexpected()).isFalse();
     }
 
+    // mu-sig-pending-setups.md rule 5: a setup which did not reach the commit point within SETUP_TTL, or a take request
+    // already older than SETUP_TTL, ends with this expected failure; nothing was signed
+    @Test
+    void setupExpiredRoundTripsThroughProtoAsAnExpectedFailureWithTheNextFreeNumber()
+            throws UnresolvableProtobufException {
+        bisq.trade.protobuf.TradeProtocolFailure proto = TradeProtocolFailure.SETUP_EXPIRED.toProtoEnum();
+
+        assertThat(proto).isEqualTo(bisq.trade.protobuf.TradeProtocolFailure.TRADEPROTOCOLFAILURE_SETUP_EXPIRED);
+        assertThat(proto.getNumber()).isEqualTo(14);
+        assertThat(TradeProtocolFailure.fromProto(proto)).isEqualTo(TradeProtocolFailure.SETUP_EXPIRED);
+        assertThat(TradeProtocolFailure.SETUP_EXPIRED.isUnexpected()).isFalse();
+        // Appended: the values before it keep their numbers
+        assertThat(TradeProtocolFailure.INSUFFICIENT_FUNDS.toProtoEnum().getNumber()).isEqualTo(13);
+        assertThat(TradeProtocolFailure.values()[TradeProtocolFailure.values().length - 1])
+                .isEqualTo(TradeProtocolFailure.SETUP_EXPIRED);
+    }
+
     @Test
     void valueUnknownToThisClientFallsBackToUnknown() throws UnresolvableProtobufException {
         // An older client receiving an appended value sees UNRECOGNIZED and must degrade to

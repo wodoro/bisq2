@@ -66,6 +66,34 @@ specification defines how bisq2 learns the confirmation and what it shows.
    refuses both events as well while the peer's account data is missing (`MuSigTradeService.paymentInitiated` and
    `paymentReceiptConfirmed` throw `MuSigPeerAccountDataMissingException`), so that a caller other than the desktop
    steps cannot confirm either.
+   The trade service also refuses the buyer's payment while a `BANNED_ACCOUNT_DATA` alert of the security manager
+   matches the display string of the seller's account data (`paymentInitiated` throws
+   `MuSigPeerAccountDataBannedException`, after the missing data check). It reads the alerts at each call
+   (`AuthorizedAlertDataUtils.isAccountDataBanned`), so a ban which arrives while the step is shown refuses the
+   payment, and the payment passes again once the ban is removed. The seller's receipt is not refused for a ban: a
+   payment which arrived can still be confirmed (record BT-35). The buyer's payment step reports a match to the
+   moderators (`MuSigService.reportBannedAccountData`) once per trade in a run of the app, with the text `Account
+   data of <name> is banned. Trade <short ID>. Account data: <display string>`. The report carries the displayed
+   account data only, not the stored payload, which can hold private data such as a Monero private view key. A
+   report counts once it was handed to at least one known moderator. A report which throws or finds no moderator is
+   logged and tried again at the next call; it does not fail the step. The send to the moderator is asynchronous,
+   and its failure is not seen, so such a report is not repeated in that run. Concurrent calls for one trade send
+   one report.
+   The match is the case-insensitive substring match of Bisq Easy over the display string, which the i18n bundles
+   build: without the bundles the display string throws and the payment is refused (fail closed), and a short ban
+   entry can match a label word in one language and not in another. The match also misses data which the seller wrote
+   in another form than the ban entry: the matcher only trims each entry and ignores case, so the same IBAN with
+   spaces, or a name with two spaces, a non-breaking space or a zero-width character, does not match. The seller
+   writes its own account data, so a banned seller can avoid the match this way. Where Bisq Easy only warns, a match
+   here refuses the payment.
+   The check uses the `BANNED_ACCOUNT_DATA` alerts which the node holds at the call. The alert service has no signal
+   that it has received all alerts of the network, so a node which does not hold a ban alert yet, for example a new
+   node before its first inventory of the network data, lets the payment pass. "Fail closed" above means only the
+   missing bundles, not missing alerts.
+   Until record BT-35 action 3 changes the desktop step, the step shows the ban popup of Bisq Easy, whose text says
+   that the trade was canceled and can be closed, which is not true for a MuSig trade, and a ban which arrives while
+   the payment question is shown reaches the generic error handler of the step. MuSig must not leave dev mode before
+   that action.
 10. The trade view shows the txid and the confirmations of the daemon's snapshot. A block explorer lookup of the txid
     only informs the user and never moves the trade; its text names the explorer as its source and says that the
     trade follows the wallet. The view asks the explorer only after the user started the lookup with "Ask block

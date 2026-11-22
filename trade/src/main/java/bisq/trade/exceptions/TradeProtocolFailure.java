@@ -44,7 +44,11 @@ public enum TradeProtocolFailure implements ProtoEnum {
     // musigd could not fund the deposit, its fee and the Redirect reserve (ADR-0003 D4 (e)) within an hour of its first
     // try (UNFUNDED_SETUP_GRACE, BT-56), or before the MuSig setup expired (SETUP_TTL). Nothing was signed; a new take
     // with more wallet funds can succeed.
-    INSUFFICIENT_FUNDS(false);
+    INSUFFICIENT_FUNDS(false),
+    // The MuSig setup did not reach the commit point within SETUP_TTL and was ended, the take request was already
+    // older than SETUP_TTL when the maker received it, or the maker's node restarted before it handled the request
+    // (mu-sig-pending-setups.md). Nothing was signed; a new take can succeed.
+    SETUP_EXPIRED(false);
 
     @Getter
     private final boolean isUnexpected;

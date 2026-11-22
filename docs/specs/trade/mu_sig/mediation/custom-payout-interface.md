@@ -277,7 +277,10 @@ message and its stable ID.
 
 Fields are write-once. Repeating the same stored value is a no-op, and conflicting peer data must not replace the first
 stored value. Peer rejection and a peer PSBT are mutually exclusive decision artifacts, and their check-and-store
-operations must be serialized per trade.
+operations must be serialized per trade. `MuSigTradeParty` enforces the exclusion for both parties in its setters: a
+party with custom payout data cannot be marked as rejected, and a party which rejected takes no custom payout PSBT. A
+refused set throws `IllegalStateException` and leaves the party unchanged, so no party is stored which the parser, which
+refuses a stored party with both, could not load again.
 
 Payout amounts, the signed mediation result, normal state, dispute state, DepositTx confirmation, network delivery status,
 and the provisional fee rate remain owned by their existing models and must not be duplicated in custom payout data. Both

@@ -104,6 +104,7 @@ import bisq.trade.mu_sig.protocol.MuSigBuyerAsTakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigSellerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigSellerAsTakerProtocol;
+import bisq.trade.mu_sig.protocol.MuSigSetupExpiry;
 import bisq.trade.mu_sig.protocol.MuSigStepFailurePolicy;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.trade.protobuf.GetTradeStatusRequest;
@@ -128,6 +129,7 @@ import javax.annotation.Nullable;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -143,6 +145,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 import static bisq.offer.options.OfferOptionUtil.createSaltedAccountPayloadHash;
 import static com.google.common.base.Preconditions.checkArgument;
@@ -278,6 +281,12 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     // chosen by the taker. Memory only; a stored setup counts from the start of the service
     private final Map<String, Long> setupAdmissionDateByTradeId = new ConcurrentHashMap<>();
     private volatile long startDate;
+    // The clock of the setup expiry, of the admission dates, of the start date and of the bound of pending setups
+    private volatile LongSupplier clock = System::currentTimeMillis;
+    // Not derived: a setup ends at most this long after SETUP_TTL, at the cost of one lock-free pass over the trades
+    static final Duration SETUP_EXPIRY_SWEEP_INTERVAL = Duration.ofMinutes(10);
+    private volatile Duration setupExpirySweepInterval = SETUP_EXPIRY_SWEEP_INTERVAL;
+    private Scheduler setupExpirySweepScheduler;
     // Coordinates early-message buffering with protocol registration: the decision "no protocol, so the
     // message is pending" and the registration of a protocol are one step, for trade, dispute and
     // settlement messages. Never acquire a protocol monitor or process messages while holding this lock;
@@ -353,7 +362,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
 
     public CompletableFuture<Boolean> initialize() {
         log.info("initialize");
-        startDate = System.currentTimeMillis();
+        startDate = clock.getAsLong();
 
         ExecutorService workers = ExecutorFactory.boundedCachedPool("MuSigTradeService",
                 TRADE_TASK_WORKERS,
@@ -374,6 +383,13 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                     // which the node processed earlier in this run, for example from the mailbox (see
                     // docs/specifications/network/startup-replay.md).
                     authorizedAlertDataSetPin = alertService.getAuthorizedAlertDataSet().addObserver(this::updateTradeRestrictions);
+
+                    // Before the resume, which the daemon listener can start at once, and before any message: a setup
+                    // which expired while the node was off, or a trade which lost the first step of its setup at the
+                    // restart, ends first in its lane, so the resume finds it final (mu-sig-pending-setups.md rules 5
+                    // and 7)
+                    sweepExpiredSetups();
+                    endStoredSetupsWhichLostTheirFirstStep();
 
                     // The listener runs at once with the current report, so a ready daemon resumes the stored trades
                     // now; otherwise they wait until musigd reports that it is ready for trades (BI-24)
@@ -413,6 +429,10 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                     numDaysAfterRedactingTradeDataScheduler = Scheduler.run(this::maybeRedactDataOfCompletedTrades)
                             .host(this)
                             .periodically(1, TimeUnit.HOURS);
+                    setupExpirySweepScheduler = Scheduler.run(this::sweepExpiredSetups)
+                            .host(this)
+                            .runnableName("sweepExpiredSetups")
+                            .periodically(setupExpirySweepInterval.toMillis());
                     numDaysAfterRedactingTradeDataPin = settingsService.getNumDaysAfterRedactingTradeData().addObserver(numDays -> maybeRedactDataOfCompletedTrades());
                     return true;
                 });
@@ -439,6 +459,10 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         if (numDaysAfterRedactingTradeDataScheduler != null) {
             numDaysAfterRedactingTradeDataScheduler.stop();
             numDaysAfterRedactingTradeDataScheduler = null;
+        }
+        if (setupExpirySweepScheduler != null) {
+            setupExpirySweepScheduler.stop();
+            setupExpirySweepScheduler = null;
         }
 
         if (daemonInfoPin != null) {
@@ -607,7 +631,8 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                     muSigTraderMediationService,
                     muSigTraderArbitrationService,
                     message,
-                    muSigDaemonInfoProvider.findDaemonInfo());
+                    muSigDaemonInfoProvider.findDaemonInfo(),
+                    clock.getAsLong());
             // After the economics, which check that the contract's deposits can start a trade
             MuSigTakeOfferRequestValidator.validateFeeRateRanges(message);
             // Before the offer is claimed, so that a retry with another snapshot can still take it.
@@ -958,12 +983,15 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
 
     /**
      * @throws MuSigPeerAccountDataMissingException without the seller's account data, as the buyer cannot know whom to pay
+     * @throws MuSigPeerAccountDataBannedException  while a BANNED_ACCOUNT_DATA alert matches the seller's account data,
+     *                                              as the buyer must not pay to it
      * @throws MuSigDepositTxNotConfirmedException  while the chain watch of this run does not show the DepositTx
      *                                              confirmed, for example after a reorg or before the first snapshot
      * @throws MuSigWarningPathException            while the daemon reports the trade on the Warning path
      */
     public void paymentInitiated(MuSigTrade trade) {
         checkPeersAccountData(trade);
+        checkPeersAccountDataNotBanned(trade);
         checkNotOnTheWarningPath(trade);
         Optional<MuSigDepositTxNotConfirmedException.Reason> blocker = trade.findDepositPaymentBlocker();
         if (blocker.isPresent()) {
@@ -1015,6 +1043,17 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         if (trade.getPeer().getAccountPayload().isEmpty()) {
             throw new MuSigPeerAccountDataMissingException("The peer's account data of trade " + trade.getId()
                     + " is missing. The payment step is refused.");
+        }
+    }
+
+    // Record BT-35: the alerts are read at call time, so a ban which arrives while the step is shown refuses the
+    // payment. Only the buyer's payment is gated: a seller whose payment arrived can still confirm the receipt
+    private void checkPeersAccountDataNotBanned(MuSigTrade trade) {
+        String peersAccountData = trade.getPeer().getAccountPayload().orElseThrow().getAccountDataDisplayString();
+        if (AuthorizedAlertDataUtils.isAccountDataBanned(alertService.getAuthorizedAlertDataSet().stream(),
+                peersAccountData)) {
+            throw new MuSigPeerAccountDataBannedException("The security manager banned the peer's account data of "
+                    + "trade " + trade.getId() + ". The payment step is refused.");
         }
     }
 
@@ -2262,6 +2301,10 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
 
     // The resume of a trade without a kept step compares it with the daemon's status first (step-failures.md rule 13)
     private void resumeTrade(MuSigProtocol protocol) {
+        // The sweep or the start can have ended the trade after this task was submitted
+        if (protocol.getTrade().getTradeState().isFinalState()) {
+            return;
+        }
         if (protocol.getTrade().findDaemonProblem().isEmpty() && isDaemonReady()
                 && !checkDaemonTradeStatus(protocol)) {
             return;
@@ -2350,7 +2393,11 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             log.info("We do not run the kept step of trade {} as musigd is not ready for trades", tradeId);
             return;
         }
-        if (endExpiredKeptSetup(protocol)) {
+        // ADR-0002 D2: retries before the commit point end at SETUP_TTL, and those of a step refused for wallet funds
+        // at UNFUNDED_SETUP_GRACE (BT-56). The failure policy checks it when a step fails; a step held for the sync
+        // does not fail again, so the retry checks it too and does not let the step sign for a peer which ended its
+        // side
+        if (endExpiredSetup(protocol)) {
             return;
         }
         // As in resumeTrades: the retry timer reaches this without the resume, and the end of the sync resumes the
@@ -2373,42 +2420,59 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         protocol.continueTrade(this::isTradeRestricted);
     }
 
-    // ADR-0002 D2: retries before the commit point end at SETUP_TTL, and those of a step refused for wallet funds at
-    // UNFUNDED_SETUP_GRACE (BT-56). The failure policy checks it when a step fails; a step held for the sync does not
-    // fail again, so the retry checks it too and does not let the step sign for a peer which ended its side. Under the
-    // monitor, so that a marker which a step in flight writes is seen
-    private boolean endExpiredKeptSetup(MuSigProtocol protocol) {
+    /**
+     * Ends each setup which has not reached the commit point within SETUP_TTL (mu-sig-pending-setups.md rule 5). The
+     * selection reads without a lock; the lane task of each selected trade checks again under the monitor of its
+     * protocol. The end signs nothing and selects no coin, so no wallet sync, daemon readiness or trade restriction
+     * holds it back. A rejected lane task is left to the next sweep, as the trade stays selected.
+     *
+     * @return the IDs of the trades whose lane task was submitted
+     */
+    @VisibleForTesting
+    Set<String> sweepExpiredSetups() {
+        long now = clock.getAsLong();
+        Set<String> submitted = new HashSet<>();
+        List.copyOf(tradeProtocolById.values()).forEach(protocol -> {
+            MuSigTrade trade = protocol.getTrade();
+            if (!MuSigSetupExpiry.isCandidate(trade, expiryStart(trade), now)) {
+                return;
+            }
+            try {
+                submitTradeTask(trade.getId(), () -> endExpiredSetup(protocol));
+                submitted.add(trade.getId());
+            } catch (RejectedExecutionException | IllegalStateException e) {
+                log.warn("The end of the expired setup of trade {} waits for the next sweep: {}", trade.getId(),
+                        e.getMessage());
+            }
+        });
+        return submitted;
+    }
+
+    // Only at the start: in a running service a new trade waits in INIT for its first step
+    private void endStoredSetupsWhichLostTheirFirstStep() {
+        tradeProtocolById.values().stream()
+                .filter(protocol -> MuSigSetupExpiry.hasLostItsFirstSetupStep(protocol.getTrade()))
+                .forEach(protocol -> submitTradeTaskOrResubmit(protocol.getTrade().getId(), () -> {
+                    if (MuSigSetupExpiry.endIfFirstSetupStepLost(protocol)) {
+                        pendingTradeMessages.removeMessagesOfTrade(protocol.getTrade().getId());
+                    }
+                }));
+    }
+
+    // Under the monitor of the protocol after the step in flight, so that a marker which that step writes is seen
+    private boolean endExpiredSetup(MuSigProtocol protocol) {
         MuSigTrade trade = protocol.getTrade();
-        synchronized (protocol) {
-            protocol.awaitNoStepInFlight();
-            Optional<MuSigDaemonProblem> problem = trade.findDaemonProblem();
-            long now = System.currentTimeMillis();
-            if (problem.isEmpty() || trade.isCommitted() || trade.getTradeState().isFinalState()) {
-                return false;
-            }
-            MusigdReason keptFor = problem.get().getReason();
-            Optional<Long> unfundedSince = MuSigStepFailurePolicy.findUnfundedSince(problem, problem.get().getStep(),
-                    Optional.of(keptFor), now);
-            if (!MuSigStepFailurePolicy.isSetupExpired(trade.getTakeOfferDate(), unfundedSince, now)) {
-                return false;
-            }
-            log.info("The setup of trade {} expired while its step {} was kept for {}. We end it.", trade.getId(),
-                    problem.get().getStep(), keptFor);
-            String reason = "The setup expired while its step " + problem.get().getStep() + " was kept";
-            if (keptFor == MusigdReason.FEE_ESTIMATE_STALE) {
-                // ADR-0003 D1: without a fresh fee estimate the traders could not agree the fee rates in time
-                protocol.failAfterReconciliation(reason, new TradeProtocolException(
-                        reason + " for a fresh fee estimate", TradeProtocolFailure.FEE_RATE_NOT_AGREED));
-            } else if (keptFor == MusigdReason.INSUFFICIENT_FUNDS) {
-                // The wallet could not fund the deposit, its fee and the Redirect reserve within UNFUNDED_SETUP_GRACE: a
-                // known user situation, not an unexpected error (step-failures.md rule 5)
-                protocol.failAfterReconciliation(reason, new TradeProtocolException(
-                        reason + " for wallet funds", TradeProtocolFailure.INSUFFICIENT_FUNDS));
-            } else {
-                protocol.failAfterReconciliation(reason);
-            }
-            return true;
+        if (!MuSigSetupExpiry.endIfExpired(protocol, expiryStart(trade), clock.getAsLong())) {
+            return false;
         }
+        // No protocol ever takes them: the trade is final
+        pendingTradeMessages.removeMessagesOfTrade(trade.getId());
+        return true;
+    }
+
+    private long expiryStart(MuSigTrade trade) {
+        return MuSigSetupExpiry.expiryStart(trade, Optional.ofNullable(setupAdmissionDateByTradeId.get(trade.getId())),
+                startDate);
     }
 
     // Returns whether the step is to run again
@@ -2511,12 +2575,14 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         );
     }
 
-    // Taker trades share the store but never count: the bound is a maker-side admission rule. A setup which waits for
-    // the taker without a failure has no end yet (TODO(BT-04): setup expiry, a maintainer decision; the expiry should
-    // then store the admission date in the maker trade and replace setupAdmissionDateByTradeId and its start date
-    // fallback), so it counts only for SETUP_TTL after its admission and cannot lock its taker out of the offer for good.
+    // Taker trades share the store but never count: the bound is a maker-side admission rule. It counts on the maker's
+    // admission date alone, never on the take offer date, which the taker chooses: a taker could otherwise date its
+    // first take back and so open a second setup while the first still waits (mu-sig-pending-setups.md rule 4). The
+    // maker's setup expires on the same admission date (MuSigSetupExpiry.expiryStart), so the sweep does not end it,
+    // and free the bound, before SETUP_TTL after the admission. The bound ends then, so a setup does not lock its
+    // taker out of the offer, also before the sweep has ended it
     private Optional<MuSigTrade> findPendingSetup(String offerId, String takerId) {
-        long now = System.currentTimeMillis();
+        long now = clock.getAsLong();
         return List.copyOf(getTrades()).stream()
                 .filter(trade -> !trade.isTaker())
                 .filter(trade -> trade.getOffer().getId().equals(offerId))
@@ -2530,6 +2596,22 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     @VisibleForTesting
     void setSetupAdmissionDate(String tradeId, long date) {
         setupAdmissionDateByTradeId.put(tradeId, date);
+    }
+
+    @VisibleForTesting
+    void setClock(LongSupplier clock) {
+        this.clock = clock;
+    }
+
+    // Before initialize(), which schedules the sweep
+    @VisibleForTesting
+    void setSetupExpirySweepInterval(Duration interval) {
+        this.setupExpirySweepInterval = interval;
+    }
+
+    @VisibleForTesting
+    Optional<Scheduler> findSetupExpirySweepScheduler() {
+        return Optional.ofNullable(setupExpirySweepScheduler);
     }
 
     public Collection<MuSigTrade> getTrades() {
@@ -2638,7 +2720,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             trade.getMyself().setAccountPayload(myAccount.get().getAccountPayload());
 
             persistableStore.addTrade(trade);
-            setupAdmissionDateByTradeId.put(tradeId, System.currentTimeMillis());
+            setupAdmissionDateByTradeId.put(tradeId, clock.getAsLong());
             persist();
             // The contact-list add is done by the handler after it verifies and processes the request.
             return Optional.of(createAndAddTradeProtocol(trade));

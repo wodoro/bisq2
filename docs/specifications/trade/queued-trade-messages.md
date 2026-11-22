@@ -193,21 +193,18 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
       (the chain status stream which the resume opens, [deposit confirmation](mu-sig/deposit-confirmation.md) rule 4),
       and `CustomPayoutClosedEvent` and the seven Warning path events (the closure of the daemon's trade status, rule
       13 of step failures).
+      A kept take offer step of the taker (`MuSigTakeOfferEvent`) is re-derived from the stored trade: the trade
+      stays in `INIT` with the problem of that step, and `MuSigProtocol.fireAutomaticStep` fires the step again. It
+      runs through the checks of a kept step (trade restrictions, a ready daemon, the synced wallet, and the end of an
+      expired setup, [step failures](mu-sig/step-failures.md) rules 5 and 16). The step creates the key shares
+      (`InitTrade`) and sends message A, as a retry in a running node does. A stored taker trade in `INIT` without
+      that problem fires no step, as only the user takes an offer; the start of the trade service ends it
+      ([pending setups](mu-sig-pending-setups.md) rule 7).
     - The trade service arms its timer again for a stored trade (timer restored): `BuyersCloseTradeTimeoutEvent` and
       `SellersCloseTradeTimeoutEvent`.
     - It does not wait in the queue (never queued): `FsmErrorEvent` and `MuSigPeerErrorReportAfterMarkerEvent`. Each
       has a transition from every state in which it arises. The second is built at handle time from the stored peer
       message `MuSigReportErrorMessage`.
-  - MuSig defect: a kept take offer step (`MuSigTakeOfferEvent`) has no way back. The restored trade of the taker stays
-    in `INIT` with its daemon problem, and `continueTrade` fires no step in `INIT`. Only a resume after `SETUP_TTL`
-    ends the setup ([step failures](mu-sig/step-failures.md) rule 5). Until then the user sees a trade which does not go
-    on. The step only creates the key shares (`InitTrade`) and sends message A, so no coins are reserved and no funds
-    are locked.
-    - Why it remains: this work package only takes the inventory; the record asks to report such a gap before code
-      changes.
-    - What would remove it: `MuSigProtocol.fireAutomaticStep` fires the take offer step for a taker trade in `INIT`
-      with a kept take offer problem, as it fires `PublishDepositTxEvent`, or the resume ends such a setup at once.
-    - Who decides: the developers (record BT-12).
   - Bisq Easy: the local events of the four Bisq Easy protocols are not inventoried yet. Refusing a user action whose
     state has no transition, instead of queuing it, is planned in a later work package (record BT-12, action 4). The
     other Bisq Easy local events (reject, cancel, Bitcoin confirmed) depend on the table changes of bisq2#5227.

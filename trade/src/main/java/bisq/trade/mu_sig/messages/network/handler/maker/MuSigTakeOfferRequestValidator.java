@@ -63,6 +63,7 @@ import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
+import bisq.trade.mu_sig.protocol.MuSigStepFailurePolicy;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
 import lombok.extern.slf4j.Slf4j;
@@ -268,14 +269,18 @@ public final class MuSigTakeOfferRequestValidator {
         return myOffer.get();
     }
 
+    /**
+     * @param now the maker's clock, for the age of the take offer date (mu-sig-pending-setups.md rule 6)
+     */
     public static void validateEconomics(MarketPriceService marketPriceService,
                                          SettingsService settingsService,
                                          MuSigTraderMediationService mediationService,
                                          MuSigTraderArbitrationService arbitrationService,
                                          SetupTradeMessage_A message,
-                                         Optional<MuSigDaemonInfo> daemonInfo) {
+                                         Optional<MuSigDaemonInfo> daemonInfo,
+                                         long now) {
         validateEconomics(marketPriceService, settingsService, mediationService, arbitrationService, message,
-                MuSigReleasePhase.current(), MuSigActivation.devShortcutsAllowed(daemonInfo));
+                MuSigReleasePhase.current(), MuSigActivation.devShortcutsAllowed(daemonInfo), now);
     }
 
     static void validateEconomics(MarketPriceService marketPriceService,
@@ -284,7 +289,8 @@ public final class MuSigTakeOfferRequestValidator {
                                   MuSigTraderArbitrationService arbitrationService,
                                   SetupTradeMessage_A message,
                                   MuSigReleasePhase phase,
-                                  boolean devShortcutsAllowed) {
+                                  boolean devShortcutsAllowed,
+                                  long now) {
         MuSigContract contract = message.getContract();
         MuSigOffer offer = contract.getOffer();
         Market market = offer.getMarket();
@@ -306,6 +312,7 @@ public final class MuSigTakeOfferRequestValidator {
             throw reject("The take offer date predates the offer beyond the clock-skew window. takeOfferDate=" + contract.getTakeOfferDate()
                     + ", offerDate=" + offer.getDate());
         }
+        validateSetupNotExpired(contract, now);
         long baseSideAmount = contract.getBaseSideAmount();
         long quoteSideAmount = contract.getQuoteSideAmount();
         if (baseSideAmount <= 0 || quoteSideAmount <= 0) {
@@ -328,6 +335,23 @@ public final class MuSigTakeOfferRequestValidator {
         validateUsdLimits(marketPriceService, contract, market, baseSideAmount, quoteSideAmount, phase);
         validateDepositParams(contract);
         validateDisputeAgents(mediationService, arbitrationService, contract, offer, devShortcutsAllowed);
+    }
+
+    /**
+     * Rule 6 of mu-sig-pending-setups.md: a take offer date which is SETUP_TTL or more before the maker's clock would
+     * start a setup which the taker's setup expiry, which counts from that date, ends at once (rule 5), and its report
+     * ends the maker's setup. The maker rejects it before any trade exists, with the failure of that end. With the
+     * other bounds of the date (two hours before the offer date, here, and two hours after the maker's clock,
+     * Contract.verify) the date lies in a window of at most SETUP_TTL plus two hours.
+     */
+    public static void validateSetupNotExpired(MuSigContract contract, long now) {
+        if (MuSigStepFailurePolicy.isSetupExpired(contract.getTakeOfferDate(), now)) {
+            log.warn("Rejecting the MuSig take offer request before trade creation: the take offer date is older than "
+                    + "the setup time limit. takeOfferDate={}, now={}", contract.getTakeOfferDate(), now);
+            throw new TradeProtocolException(
+                    "The maker has rejected the take offer request because it is older than the setup time limit.",
+                    TradeProtocolFailure.SETUP_EXPIRED);
+        }
     }
 
     // Returns whether the spec pins the base side, so the tolerance check knows which side is derived.

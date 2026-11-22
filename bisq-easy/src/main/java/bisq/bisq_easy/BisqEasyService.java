@@ -23,6 +23,7 @@ import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.bonded_roles.security_manager.alert.AlertService;
 import bisq.bonded_roles.security_manager.alert.AlertType;
 import bisq.bonded_roles.security_manager.alert.AuthorizedAlertData;
+import bisq.bonded_roles.security_manager.alert.BannedAccountDataMatcher;
 import bisq.chat.ChatService;
 import bisq.common.application.Service;
 import bisq.common.market.MarketRepository;
@@ -50,7 +51,6 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collection;
-import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -285,13 +285,6 @@ public class BisqEasyService implements Service {
 
     @VisibleForTesting
     static boolean isAccountDataBanned(Set<String> bannedAccountDataSet, String sellersAccountData) {
-        String sellersLowerCaseAccountData = sellersAccountData.toLowerCase(Locale.ROOT);
-        // Format is account data of a user separated with |, and then comma separated attributes like name and account number
-        return bannedAccountDataSet.stream()
-                .flatMap(data -> Stream.of(data.split("\\|")))
-                .flatMap(account -> Stream.of(account.split(",")))
-                .map(attribute -> attribute.trim().toLowerCase(Locale.ROOT))
-                .filter(attribute -> !attribute.isEmpty())
-                .anyMatch(sellersLowerCaseAccountData::contains);
+        return BannedAccountDataMatcher.matches(bannedAccountDataSet, sellersAccountData);
     }
 }

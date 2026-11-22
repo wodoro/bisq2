@@ -170,6 +170,8 @@ public final class MuSigSellerAsTakerProtocol extends MuSigProtocol {
                 .run(MuSigCustomPayoutPsbtMessageHandler.class)
                 .stay();
 
+        // ADR-0006 D7: the late peer PSBT is dropped on purpose. The seller's daemon released message F in SignSwapTx
+        // and takes no new custom payout signature from then on (A2), so the PSBT could never be completed
         from(SELLER_CONFIRMED_PAYMENT_RECEIPT)
                 .on(MuSigCustomPayoutPsbtMessage.class)
                 .stay();

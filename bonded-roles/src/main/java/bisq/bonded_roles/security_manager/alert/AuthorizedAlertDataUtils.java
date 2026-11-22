@@ -139,6 +139,17 @@ public final class AuthorizedAlertDataUtils {
         return findMostRecentAlert(candidates, AuthorizedAlertData::isRequireVersionForTrading);
     }
 
+    /**
+     * True when the account data matches the banned account data of any BANNED_ACCOUNT_DATA alert. The alerts are read
+     * at call time, so a ban which two alerts carry stays while one of them is left. A ban applies to every app type.
+     */
+    public static boolean isAccountDataBanned(Stream<AuthorizedAlertData> alerts, String accountData) {
+        return BannedAccountDataMatcher.matchesAnyOf(alerts
+                        .filter(alert -> alert.getAlertType() == AlertType.BANNED_ACCOUNT_DATA)
+                        .flatMap(alert -> alert.getBannedAccountData().stream()),
+                accountData);
+    }
+
     private static Optional<AuthorizedAlertData> findMostRecentAlert(
             List<AuthorizedAlertData> alerts, Predicate<AuthorizedAlertData> criterion) {
         return alerts.stream()

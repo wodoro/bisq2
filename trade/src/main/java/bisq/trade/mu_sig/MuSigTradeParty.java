@@ -45,6 +45,7 @@ import lombok.ToString;
 import java.util.Optional;
 
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
 
 // The text of a party lists no protocol field: they hold key shares, signatures, the DepositTx and account data, and
 // a trade appears in log lines. A field is printed only when it is included on purpose.
@@ -249,12 +250,21 @@ public final class MuSigTradeParty extends TradeParty {
         this.accountPayload = Optional.of(accountPayload);
     }
 
+    // The setters keep the invariant of verify(), which fromProto checks, so that no party is stored which its next
+    // load refuses
     public void setMyCustomPayoutPsbt(CustomPayoutPsbt myCustomPayoutPsbt) {
+        checkNotRejected();
         this.customPayoutData = Optional.of(MuSigCustomPayoutPartyData.forLocalParty(myCustomPayoutPsbt));
     }
 
     public void setPeersCustomPayoutPsbt(PeerCustomPayoutPsbt peersCustomPayoutPsbt) {
+        checkNotRejected();
         this.customPayoutData = Optional.of(MuSigCustomPayoutPartyData.forPeerParty(peersCustomPayoutPsbt));
+    }
+
+    private void checkNotRejected() {
+        checkState(!isMediationResultRejected(),
+                "A party which rejected the mediation result takes no custom payout data");
     }
 
     public void setMyCustomCloseTradeResponse(CustomCloseTradeResponse myCustomCloseTradeResponse) {
@@ -265,6 +275,7 @@ public final class MuSigTradeParty extends TradeParty {
     }
 
     public void setMediationResultRejected() {
+        checkState(customPayoutData.isEmpty(), "A party with custom payout data cannot reject the mediation result");
         mediationResultRejectedObservable.set(true);
     }
 

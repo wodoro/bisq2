@@ -43,6 +43,7 @@ import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEvent;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEventHandler;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
+import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
 import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
 import bisq.trade.mu_sig.events.warning_path.MuSigWarningPathEvent;
 import bisq.trade.mu_sig.events.warning_path.MuSigWarningPathEventHandler;
@@ -466,7 +467,8 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
      * taker publishes in a step of its own after signing (ADR-0009 R1), and a trader finalizes the custom payout once
      * both PSBTs of the same tx are stored (ADR-0006 D5), which happens on the commit of its own signature or on the
      * peer's PSBT. A kept step waits in the queue for the retry, so it is not fired a second time. The trade service
-     * calls it after a peer message which changed the trade without a transition.
+     * calls it after a peer message which changed the trade without a transition. A restart loses the kept take offer
+     * step of a taker, as the queue stores only trade messages, so its stored problem fires it again.
      */
     public synchronized void fireAutomaticStep() {
         MuSigTrade trade = getModel();
@@ -474,6 +476,11 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                 && trade.getTradeState() == MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX
                 && !isPending(PublishDepositTxEvent.class)) {
             handle(new PublishDepositTxEvent());
+        }
+        if (hasLostItsKeptTakeOfferStep(trade)
+                && !isPending(MuSigTakeOfferEvent.class)
+                && !isHeldByTradeRestriction(MuSigTakeOfferEvent.class)) {
+            handle(new MuSigTakeOfferEvent());
         }
         // musigd signed a custom payout which the trade has not stored, as a restart or a state change lost the
         // response: the step replays the stored PSBT (ADR-0006 D4). It does not sign anew, so it needs no user action
@@ -488,6 +495,16 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                 && !isHeldByTradeRestriction(CustomPayoutFinalizationEvent.class)) {
             handle(new CustomPayoutFinalizationEvent());
         }
+    }
+
+    // The take offer step only creates the key shares and sends message A, so running it again needs no new user action.
+    // Without a kept problem a taker in INIT is left alone: only the user takes an offer
+    private static boolean hasLostItsKeptTakeOfferStep(MuSigTrade trade) {
+        return trade.isTaker()
+                && trade.getTradeState() == MuSigTradeState.INIT
+                && trade.findDaemonProblem()
+                .filter(problem -> problem.getStep().equals(MuSigTakeOfferEvent.class.getSimpleName()))
+                .isPresent();
     }
 
     // musigd decided the own Warning Tx, and it is in no block yet: each resume and retry submits it again, which musigd

@@ -57,6 +57,8 @@ import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.MuSigWalletNotSyncedException;
 import bisq.trade.mu_sig.MusigdTestFailures;
+import bisq.trade.mu_sig.handler.MuSigStepGuard;
+import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_B;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_C;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_D;
@@ -77,15 +79,23 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.security.KeyPair;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.TAKER_INITIALIZED_TRADE;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -278,6 +288,141 @@ class MuSigSetupWalletSyncTest {
         assertThat(request.getValue().getRedirectionReceiversList())
                 .isNotEqualTo(DelayedPayoutTxReceiverService.computeReceivers(MuSigTestTrades.SNAPSHOT.getReceivers(),
                         redirectionAmountMsat, MuSigFeeRateProvider.getPreparedTxFeeRate()));
+    }
+
+    // step-failures.md rule 24 for the maker: a setup which ended at SETUP_TTL before message C arrived drops C and signs
+    // nothing for it
+    @Test
+    void givenAnExpiredSetupWhichEnded_whenTheMakerHandlesMessageC_thenNoDaemonCallRuns() throws Exception {
+        MuSigTrade trade = createTrade(false);
+        MuSigProtocol protocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubSigning();
+        long now = trade.getTakeOfferDate() + MuSigStepFailurePolicy.SETUP_TTL.toMillis();
+
+        assertThat(MuSigSetupExpiry.endIfExpired(protocol, trade.getTakeOfferDate(), now)).isTrue();
+        protocol.handle(createSetupTradeMessageC(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+        assertThat(trade.isCommitted()).isFalse();
+        verify(tradeService, never()).persistDepositSigningMarker(eq(trade), any());
+        verify(blockingStub, never()).getPartialSignatures(any(PartialSignaturesRequest.class));
+        verify(blockingStub, never()).signDepositTx(any(DepositTxSignatureRequest.class));
+    }
+
+    // step-failures.md rule 24 for the maker, the step first: the end of an expired setup waits for the SignDepositTx
+    // of message C in flight. The C handler wrote the marker before its daemon call, so the end leaves the committed
+    // maker alone
+    @Test
+    void givenSignDepositTxInFlight_whenTheExpiredSetupIsEnded_thenTheEndWaitsAndLeavesTheCommittedMaker()
+            throws Exception {
+        MuSigTrade trade = createTrade(false);
+        MuSigProtocol protocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        when(blockingStub.getPartialSignatures(any(PartialSignaturesRequest.class)))
+                .thenReturn(partialSignaturesMessage());
+        CountDownLatch signing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean committedAtTheSigning = new AtomicBoolean();
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenAnswer(invocation -> {
+            committedAtTheSigning.set(trade.isCommitted());
+            signing.countDown();
+            release.await(10, SECONDS);
+            return depositPsbt();
+        });
+        SetupTradeMessage_C message = createSetupTradeMessageC(trade);
+        long expiryStart = trade.getTakeOfferDate();
+        long now = expiryStart + MuSigStepFailurePolicy.SETUP_TTL.toMillis();
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> step = threads.submit(() -> protocol.handle(message));
+            assertThat(signing.await(10, SECONDS)).isTrue();
+
+            AtomicReference<Thread> endThread = new AtomicReference<>();
+            Future<Boolean> end = threads.submit(() -> {
+                endThread.set(Thread.currentThread());
+                return MuSigSetupExpiry.endIfExpired(protocol, expiryStart, now);
+            });
+            awaitWaitingOrBlocked(endThread);
+            assertThat(end).isNotDone();
+
+            release.countDown();
+            assertThat(end.get(10, SECONDS)).isFalse();
+            step.get(10, SECONDS);
+        } finally {
+            release.countDown();
+            threads.shutdownNow();
+        }
+        assertThat(committedAtTheSigning).isTrue();
+        assertThat(trade.isCommitted()).isTrue();
+        assertThat(trade.getTradeState()).isEqualTo(MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+        verify(networkService, times(1)).confidentialSend(any(SetupTradeMessage_D.class), any(), any());
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+    }
+
+    // step-failures.md rule 24 for the maker, before the marker: the step of message C is in flight from its first
+    // daemon call, so an end of the expired setup which comes during GetPartialSignatures waits for the whole step.
+    // The step then sets the marker through its guard and signs, and the end leaves the committed maker alone
+    @Test
+    void givenGetPartialSignaturesInFlight_whenTheExpiredSetupIsEnded_thenTheEndWaitsForTheWholeStep()
+            throws Exception {
+        MuSigTrade trade = createTrade(false);
+        MuSigProtocol protocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+        doAnswer(invocation -> {
+            // As MuSigTradeService.persistDepositSigningMarker, which sets the marker only for a current step
+            MuSigStepGuard guard = invocation.getArgument(1);
+            if (!guard.runIfCurrent(() -> trade.markDepositSigningStarted(1))) {
+                throw new IllegalStateException("The step is not current anymore");
+            }
+            return null;
+        }).when(tradeService).persistDepositSigningMarker(eq(trade), any());
+        CountDownLatch partialSigning = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(blockingStub.getPartialSignatures(any(PartialSignaturesRequest.class))).thenAnswer(invocation -> {
+            partialSigning.countDown();
+            release.await(10, SECONDS);
+            return partialSignaturesMessage();
+        });
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenReturn(depositPsbt());
+        SetupTradeMessage_C message = createSetupTradeMessageC(trade);
+        long expiryStart = trade.getTakeOfferDate();
+        long now = expiryStart + MuSigStepFailurePolicy.SETUP_TTL.toMillis();
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> step = threads.submit(() -> protocol.handle(message));
+            assertThat(partialSigning.await(10, SECONDS)).isTrue();
+
+            AtomicReference<Thread> endThread = new AtomicReference<>();
+            Future<Boolean> end = threads.submit(() -> {
+                endThread.set(Thread.currentThread());
+                return MuSigSetupExpiry.endIfExpired(protocol, expiryStart, now);
+            });
+            awaitWaitingOrBlocked(endThread);
+            assertThat(end).isNotDone();
+            assertThat(trade.isCommitted()).isFalse();
+
+            release.countDown();
+            assertThat(end.get(10, SECONDS)).isFalse();
+            step.get(10, SECONDS);
+        } finally {
+            release.countDown();
+            threads.shutdownNow();
+        }
+        assertThat(trade.isCommitted()).isTrue();
+        assertThat(trade.getTradeState()).isEqualTo(MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+        verify(blockingStub, times(1)).signDepositTx(any(DepositTxSignatureRequest.class));
+        verify(networkService, times(1)).confidentialSend(any(SetupTradeMessage_D.class), any(), any());
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+    }
+
+    // Returns once the thread waits for the monitor of the protocol or in its wait for the step in flight
+    private static void awaitWaitingOrBlocked(AtomicReference<Thread> thread) throws InterruptedException {
+        long deadline = System.nanoTime() + SECONDS.toNanos(10);
+        while (thread.get() == null || !EnumSet.of(Thread.State.BLOCKED, Thread.State.WAITING,
+                Thread.State.TIMED_WAITING).contains(thread.get().getState())) {
+            assertThat(System.nanoTime()).as("thread waits within 10 s").isLessThan(deadline);
+            Thread.sleep(5);
+        }
     }
 
     private static void recordIfUnderMonitor(Object monitor, String call, List<String> callsUnderTheMonitor) {

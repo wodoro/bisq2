@@ -255,6 +255,81 @@ class MuSigFeeRateAgreementPathTest {
         assertThat(messageA.getPreparedTxFeeRateRange()).contains(PREPARED_RANGE);
     }
 
+    // queued-trade-messages.md, "Local events" (BT-62): a restart loses the kept take, as the event queue stores only
+    // trade messages. The restored trade keeps the problem of its step, so continueTrade fires the take again and
+    // message A leaves
+    @Test
+    void aKeptTakeWhichARestartLostRunsAgainWhenTheTradeContinues() throws Exception {
+        MuSigTrade trade = createTakersTrade(MuSigTradeState.INIT);
+        MuSigProtocol protocol = new MuSigBuyerAsTakerProtocol(serviceProvider, trade);
+        when(blockingStub.initTrade(any(PubKeySharesRequest.class)))
+                .thenThrow(staleFeeEstimate())
+                .thenReturn(takersPubKeySharesResponse()
+                        .setDepositTxFeeRateRange(bounds(DEPOSIT_RANGE))
+                        .setPreparedTxFeeRateRange(bounds(PREPARED_RANGE))
+                        .build());
+        protocol.handle(new MuSigTakeOfferEvent());
+        MuSigTrade restored = MuSigTrade.fromProto(trade.toProto(false));
+        restored.setProtocolVersion(MuSigProtocol.VERSION);
+        MuSigProtocol restoredProtocol = new MuSigBuyerAsTakerProtocol(serviceProvider, restored);
+
+        assertThat(restored.getEventQueue()).isEmpty();
+        assertThat(restored.findDaemonProblem()).isPresent();
+        restoredProtocol.continueTrade();
+
+        assertThat(restored.getTradeState()).isEqualTo(MuSigTradeState.TAKER_INITIALIZED_TRADE);
+        assertThat(restored.findDaemonProblem()).isEmpty();
+        verify(blockingStub, times(2)).initTrade(any(PubKeySharesRequest.class));
+        assertThat(sentMessage(SetupTradeMessage_A.class).getDepositTxFeeRateRange()).contains(DEPOSIT_RANGE);
+    }
+
+    // The kept take of a running protocol waits in its event queue, so continueTrade runs it once and does not fire a
+    // second take next to it
+    @Test
+    void aKeptTakeInTheEventQueueRunsOnceWhenTheTradeContinues() throws Exception {
+        MuSigTrade trade = createTakersTrade(MuSigTradeState.INIT);
+        MuSigProtocol protocol = new MuSigBuyerAsTakerProtocol(serviceProvider, trade);
+        when(blockingStub.initTrade(any(PubKeySharesRequest.class))).thenThrow(staleFeeEstimate());
+        protocol.handle(new MuSigTakeOfferEvent());
+
+        protocol.continueTrade();
+
+        verify(blockingStub, times(2)).initTrade(any(PubKeySharesRequest.class));
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.INIT);
+        assertThat(trade.getEventQueue()).hasSize(1);
+    }
+
+    // The trade service also fires the automatic step after a peer message which changed the trade without a
+    // transition, outside of continueTrade, and runs the deferred steps at the end of its task: the kept take then
+    // waits in the event queue and no step is deferred or in flight, so only the pending check keeps a second take from
+    // running next to it
+    @Test
+    void aKeptTakeInTheEventQueueIsNotFiredAgainByTheAutomaticStep() throws Exception {
+        MuSigTrade trade = createTakersTrade(MuSigTradeState.INIT);
+        MuSigProtocol protocol = new MuSigBuyerAsTakerProtocol(serviceProvider, trade);
+        when(blockingStub.initTrade(any(PubKeySharesRequest.class))).thenThrow(staleFeeEstimate());
+        protocol.handle(new MuSigTakeOfferEvent());
+        assertThat(trade.getEventQueue()).hasSize(1);
+
+        protocol.fireAutomaticStep();
+        protocol.runDeferredSteps();
+
+        verify(blockingStub, times(1)).initTrade(any(PubKeySharesRequest.class));
+        assertThat(trade.getEventQueue()).hasSize(1);
+    }
+
+    // A taker trade in INIT without a kept take is not taken by continueTrade: only the user takes an offer
+    @Test
+    void aTakerTradeInInitWithoutAKeptTakeIsNotTakenWhenTheTradeContinues() throws Exception {
+        MuSigTrade trade = createTakersTrade(MuSigTradeState.INIT);
+        MuSigProtocol protocol = new MuSigBuyerAsTakerProtocol(serviceProvider, trade);
+
+        protocol.continueTrade();
+
+        verifyNoInteractions(blockingStub);
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.INIT);
+    }
+
     // The maker's daemon needs a fresh estimate as well to accept rates. Message A stays queued with the kept step,
     // nothing is stored and no message B leaves; the rerun sends the identical InitTrade request (rule 7) and then
     // message B once

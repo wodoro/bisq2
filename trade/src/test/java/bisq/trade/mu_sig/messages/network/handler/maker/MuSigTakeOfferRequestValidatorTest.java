@@ -54,6 +54,7 @@ import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.protocol.MuSigStepFailurePolicy;
 import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
 import bisq.trade.mu_sig.MuSigFeeRateNegotiation;
 import bisq.trade.mu_sig.MuSigRedirectReserve;
@@ -649,6 +650,56 @@ class MuSigTakeOfferRequestValidatorTest {
         assertEconomicsAccepted(contract);
     }
 
+    // mu-sig-pending-setups.md rule 6: a request whose take offer date is SETUP_TTL or more before the maker's clock
+    // would start a setup which rule 5 ends at once, so the maker rejects it as an expired setup before any trade
+    @Test
+    void takeDateOfTheSetupTtlAgoIsRejectedAsAnExpiredSetupAndOneMillisecondLaterIsAccepted() {
+        MuSigOffer offer = createOffer(new BaseSideFixedAmountSpec(2_000_000L));
+        MuSigContract contract = contractWithTakeOfferDate(offer, offer.getDate());
+        long setupTtl = MuSigStepFailurePolicy.SETUP_TTL.toMillis();
+
+        assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
+                settingsService, mediationService, arbitrationService, economicsMessage(contract),
+                MuSigReleasePhase.DEV, false, contract.getTakeOfferDate() + setupTtl))
+                .isInstanceOf(TradeProtocolException.class)
+                .satisfies(e -> org.assertj.core.api.Assertions.assertThat(
+                                ((TradeProtocolException) e).getTradeProtocolFailure())
+                        .isEqualTo(TradeProtocolFailure.SETUP_EXPIRED));
+        assertThatCode(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
+                settingsService, mediationService, arbitrationService, economicsMessage(contract),
+                MuSigReleasePhase.DEV, false, contract.getTakeOfferDate() + setupTtl - 1))
+                .doesNotThrowAnyException();
+    }
+
+    // The upper bound of the take offer date stays with Contract.verify: a date close to 2 h after the maker's clock
+    // passes the economics
+    @Test
+    void takeDateCloseToTwoHoursAheadOfTheMakersClockIsAccepted() {
+        MuSigOffer offer = createOffer(new BaseSideFixedAmountSpec(2_000_000L));
+        MuSigContract contract = contractWithTakeOfferDate(offer, offer.getDate() + TWO_HOURS - 1000);
+
+        assertThatCode(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
+                settingsService, mediationService, arbitrationService, economicsMessage(contract),
+                MuSigReleasePhase.DEV, false, offer.getDate()))
+                .doesNotThrowAnyException();
+    }
+
+    private MuSigContract contractWithTakeOfferDate(MuSigOffer offer, long takeOfferDate) {
+        return new MuSigContract(takeOfferDate,
+                offer,
+                TAKER_NETWORK_ID,
+                2_000_000L,
+                10_000_000L,
+                offer.getQuoteSidePaymentMethodSpecs().get(0),
+                new byte[20],
+                Optional.of(mediatorProfile),
+                Optional.of(arbitratorProfile),
+                offer.getPriceSpec(),
+                0,
+                1,
+                new byte[32]);
+    }
+
     @Test
     void staleBtcUsdPriceIsRejected() {
         // A fixed-price offer passes the tolerance check, but the absolute USD limits are valued
@@ -1144,19 +1195,19 @@ class MuSigTakeOfferRequestValidatorTest {
         try {
             assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
                     settingsService, mediationService, arbitrationService, economicsMessage(contract),
-                    daemon(BitcoinNetwork.MAINNET)))
+                    daemon(BitcoinNetwork.MAINNET), contract.getTakeOfferDate()))
                     .isInstanceOf(TradeProtocolException.class)
                     .satisfies(e -> assertThat(((TradeProtocolException) e).getTradeProtocolFailure())
                             .isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE));
             assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
                     settingsService, mediationService, arbitrationService, economicsMessage(contract),
-                    Optional.empty()))
+                    Optional.empty(), contract.getTakeOfferDate()))
                     .isInstanceOf(TradeProtocolException.class)
                     .satisfies(e -> assertThat(((TradeProtocolException) e).getTradeProtocolFailure())
                             .isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE));
             assertThatCode(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
                     settingsService, mediationService, arbitrationService, economicsMessage(contract),
-                    daemon(BitcoinNetwork.REGTEST)))
+                    daemon(BitcoinNetwork.REGTEST), contract.getTakeOfferDate()))
                     .doesNotThrowAnyException();
         } finally {
             DevMode.setDevMode(wasDevMode);
@@ -1248,7 +1299,7 @@ class MuSigTakeOfferRequestValidatorTest {
     private void assertEconomicsAccepted(MuSigContract contract, MuSigReleasePhase phase, boolean devShortcutsAllowed) {
         assertThatCode(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
                 settingsService, mediationService, arbitrationService, economicsMessage(contract), phase,
-                devShortcutsAllowed))
+                devShortcutsAllowed, contract.getTakeOfferDate()))
                 .doesNotThrowAnyException();
     }
 
@@ -1268,7 +1319,7 @@ class MuSigTakeOfferRequestValidatorTest {
                                          boolean devShortcutsAllowed) {
         assertThatThrownBy(() -> MuSigTakeOfferRequestValidator.validateEconomics(marketPriceService,
                 settingsService, mediationService, arbitrationService, economicsMessage(contract), phase,
-                devShortcutsAllowed))
+                devShortcutsAllowed, contract.getTakeOfferDate()))
                 .isInstanceOf(TradeProtocolException.class)
                 .satisfies(e -> org.assertj.core.api.Assertions.assertThat(
                                 ((TradeProtocolException) e).getTradeProtocolFailure())

@@ -66,4 +66,13 @@ class DtoMappingsTest {
         }
         assertThat(TradeProtocolFailureDto.values()).hasSameSizeAs(TradeProtocolFailure.values());
     }
+
+    // An API client sees an expired setup under its own name in both directions (mu-sig-pending-setups.md rule 5)
+    @Test
+    void setupExpiredMapsToItsDtoInBothDirections() {
+        assertThat(DtoMappings.TradeProtocolFailureMapping.fromBisq2Model(TradeProtocolFailure.SETUP_EXPIRED))
+                .isEqualTo(TradeProtocolFailureDto.SETUP_EXPIRED);
+        assertThat(DtoMappings.TradeProtocolFailureMapping.toBisq2Model(TradeProtocolFailureDto.SETUP_EXPIRED))
+                .isEqualTo(TradeProtocolFailure.SETUP_EXPIRED);
+    }
 }

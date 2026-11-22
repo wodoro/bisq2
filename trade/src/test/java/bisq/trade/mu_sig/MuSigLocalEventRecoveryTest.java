@@ -67,7 +67,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * are read from the transition tables, so a new local event fails this test until it is classified here. The code and
  * test of each way are checked by name, as line numbers move. This check keeps the pointers valid: it fails when a
  * named method is renamed or removed, not when the named test stops showing the way back. The rows without a test
- * ({@link Way#untested}) are ways which no test shows yet, and the UNRECOVERED row is a reported defect, not a way.
+ * ({@link Way#untested}) are ways which no test shows yet. An UNRECOVERED row would be a reported defect, not a way.
  */
 class MuSigLocalEventRecoveryTest {
     enum Recovery {
@@ -157,11 +157,12 @@ class MuSigLocalEventRecoveryTest {
             entry(MuSigPeerErrorReportAfterMarkerEvent.class, Way.of(Recovery.NEVER_QUEUED,
                     MuSigProtocol.class, "toEventOfCommitPosition",
                     "MuSigLocalEventRecoveryTest#neverQueuedTypesHaveATransitionFromEachStateInWhichTheyArise")),
-            // A kept take offer step is lost: the restored trade stays in INIT with its daemon problem, continueTrade
-            // fires no step there, and only a resume after SETUP_TTL ends the setup (runKeptStep,
-            // endExpiredKeptSetup). The step only creates the key shares and sends message A, so no funds are locked
-            entry(MuSigTakeOfferEvent.class, Way.untested(Recovery.UNRECOVERED,
-                    MuSigTradeService.class, "takeOffer")));
+            // The restored taker trade stays in INIT with the problem of its kept take offer step, from which
+            // continueTrade fires the step again (BT-62)
+            entry(MuSigTakeOfferEvent.class, Way.of(Recovery.DAEMON_REDERIVED,
+                    MuSigProtocol.class, "fireAutomaticStep",
+                    "protocol.MuSigFeeRateAgreementPathTest#"
+                            + "aKeptTakeWhichARestartLostRunsAgainWhenTheTradeContinues")));
 
     private static Way followsTheDaemonsWarningPath() {
         return Way.of(Recovery.DAEMON_REDERIVED, MuSigDaemonClosure.class, "findClosureEvent",
@@ -193,15 +194,15 @@ class MuSigLocalEventRecoveryTest {
         }
     }
 
-    // Pins the reported defect, so that a second unrecovered type or a fix shows up here
+    // A new type classified as UNRECOVERED is a defect which the specification has to report, so it shows up here
     @Test
-    void onlyAKeptTakeOfferStepHasNoWayBack() {
+    void noLocalEventTypeIsLeftWithoutAWayBack() {
         Set<Class<? extends Event>> unrecovered = INVENTORY.entrySet().stream()
                 .filter(entry -> entry.getValue().recovery() == Recovery.UNRECOVERED)
                 .map(Map.Entry::getKey)
                 .collect(Collectors.toSet());
 
-        assertThat(unrecovered).containsExactly(MuSigTakeOfferEvent.class);
+        assertThat(unrecovered).isEmpty();
     }
 
     @Test

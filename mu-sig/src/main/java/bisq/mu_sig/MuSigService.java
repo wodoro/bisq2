@@ -24,6 +24,7 @@ import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.bonded_roles.BondedRolesService;
 import bisq.bonded_roles.security_manager.alert.AlertService;
+import bisq.bonded_roles.security_manager.alert.AuthorizedAlertDataUtils;
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
@@ -82,6 +83,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 
 import static bisq.common.util.CompletableFutureUtils.logOnFailure;
@@ -108,6 +110,8 @@ public class MuSigService extends LifecycleService {
     private final AlertService alertService;
     private final MuSigOfferService muSigOfferService;
     private final BannedUserService bannedUserService;
+    // Written under its own monitor, so that two calls for one trade send one report
+    private final Set<String> bannedAccountDataReportedTradeIds = ConcurrentHashMap.newKeySet();
 
     // MuSig runs on this node: it is available, or it winds down while open trades finish. The UI shows MuSig while
     // this is true, so that open trades can be completed.
@@ -550,8 +554,41 @@ public class MuSigService extends LifecycleService {
         }
     }
 
+    /**
+     * Whether a BANNED_ACCOUNT_DATA alert of the security manager matches the displayed account data. The alerts are
+     * read at call time, as the trade service does when it refuses the payment (record BT-35).
+     */
     public boolean isAccountDataBanned(AccountPayload<?> accountPayload) {
-        // TODO: Implement account data validation logic to check against banned payment information
-        return false;
+        return AuthorizedAlertDataUtils.isAccountDataBanned(alertService.getAuthorizedAlertDataSet().stream(),
+                accountPayload.getAccountDataDisplayString());
+    }
+
+    /**
+     * Reports the peer's banned account data to the moderators, once per trade in this run of the app. The report
+     * carries the displayed account data, which the buyer would pay to, and not the stored payload, which can hold
+     * private data such as a Monero private view key. A report counts as made once it was handed to at least one known
+     * moderator; the send itself is asynchronous and its failure is not seen here. A report which throws or finds no
+     * moderator is logged and tried again at the next call, so it never fails the step which shows the ban. The trade
+     * ID is claimed before the send, so concurrent calls send one report and no lock is held during the send.
+     */
+    public void reportBannedAccountData(MuSigTrade trade, UserProfile peer) {
+        Optional<AccountPayload<?>> peersAccountPayload = trade.getPeer().getAccountPayload();
+        if (peersAccountPayload.isEmpty() || !bannedAccountDataReportedTradeIds.add(trade.getId())) {
+            return;
+        }
+        try {
+            String message = "Account data of " + peer.getUserName() + " is banned. Trade " + trade.getShortId()
+                    + ". Account data: " + peersAccountPayload.get().getAccountDataDisplayString();
+            int numModerators = supportService.getModerationRequestService().reportUserProfile(peer, message);
+            if (numModerators == 0) {
+                bannedAccountDataReportedTradeIds.remove(trade.getId());
+                log.info("The banned account data of trade {} is not reported yet: no moderator is known",
+                        trade.getShortId());
+            }
+        } catch (RuntimeException e) {
+            bannedAccountDataReportedTradeIds.remove(trade.getId());
+            log.warn("The report of the banned account data of trade {} failed: {}", trade.getShortId(),
+                    e.getClass().getSimpleName());
+        }
     }
 }

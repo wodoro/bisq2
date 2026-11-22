@@ -348,7 +348,21 @@ finalization.
 
 The peer message is handled and persisted in the signing-window states and in `CUSTOM_PAYOUT_SIGNED`. A seller already in
 `SELLER_CONFIRMED_PAYMENT_RECEIPT` consumes a late peer PSBT without storing it because normal closure has already been
-selected locally.
+selected locally (ADR-0006 D7). The drop is deliberate: the seller's daemon moved to `SellerReadyToRelease` in the
+`SignSwapTx` call which released message F, and from then on it takes no new custom payout signature (ADR-0006 A2, which
+allows one only in `Deposit` and `BuyerReadyToRelease`). A custom payout needs both signatures, so a late PSBT can never
+be completed, and storing it would keep dead data. The converse holds too: a seller whose daemon signed a custom payout
+releases no message F and sends no SwapTx. These are checks of the seller's own daemon, provided it keeps its state; a
+modified daemon can skip them. The bisq-musig tests at 9678f94 which pin the mutual exclusion are
+`a_custom_payout_is_signed_only_in_deposit_and_buyer_ready_to_release` (`rpc/src/protocol/trade_tests.rs`),
+`a_seller_that_signed_a_custom_payout_releases_no_f_and_sends_no_swap_tx` (`rpc/src/protocol/trade_tests.rs`) and
+`sign_swap_tx_releases_no_f_once_the_seller_signed_a_custom_payout` (`rpc/src/server.rs`). The forced closure when the
+SwapTx beats a custom payout is pinned by `a_swap_tx_that_beats_a_custom_payout_closes_the_buyer_forced_with_its_key`
+and, for a seller daemon restored from an older backup, by
+`a_restored_sellers_due_swap_tx_beats_a_custom_payout_and_closes_the_buyer_forced` (both
+`rpc/src/protocol/trade_tests.rs`). In bisq2, `MuSigProtocolTest` checks that the dropped PSBT starts no custom close and
+sends nothing, that a PSBT stored before the receipt confirmation never starts the custom close, and that an acceptance
+after the confirmation signs nothing.
 
 Matching Java metadata is necessary but not sufficient for finalization. The peer-message handler validates and
 persists the peer artifact but does not itself submit it to the MuSig service. The protocol fires the finalization step
