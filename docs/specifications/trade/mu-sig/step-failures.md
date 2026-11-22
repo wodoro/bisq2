@@ -11,8 +11,8 @@ errors in `musigd-client.md` (rules 18 to 20).
 
 1. Before the first `SignDepositTx` call of a trade, the maker in the handler of message C and the taker in the handler
    of message D write the write-ahead marker: the date in `MuSigTrade.depositSigningStartedDate` (field 5). They wait
-   until the trade store is on disk (a completed write, not the rate-limited `persist()`), and only then call the
-   daemon. The wait is at most 10 s. If the write fails or times out, the daemon is not called (INV-0009-31). A
+   until the trade store is on disk (a completed write, not `persist()`, which returns at once), and only then call
+   the daemon. The wait is at most 10 s. If the write fails or times out, the daemon is not called (INV-0009-31). A
    marker which this attempt set is taken back in memory after a failed write, so the trade stays before the commit
    point and `SETUP_TTL` (rule 5) can still end it. After a timeout or an interrupt of the wait the queued write may
    still reach the disk, so the marker stays in memory: memory and disk then agree that the trade may be committed,
@@ -310,18 +310,23 @@ errors in `musigd-client.md` (rules 18 to 20).
     what it did, and a repeated call gets its stored response (rule 12).
 24. The write-ahead marker of rule 1 is set in memory under the monitor, and only while the step is current. The write
     of the store and its wait run outside of the monitor; the copy of the store which is written is taken under the
-    monitor, so it does not mix fields of the trade from before and after a concurrent change. A marker which a failed write takes back is taken back under
-    the monitor. After the write the deposit observation starts under the monitor, again only while the step is
-    current. A step which is not current anymore after the write does not sign. Its marker stays on disk and in
-    memory, so the trade counts as committed, which is the safe side. As the marker is set before the write, a peer's
-    error report which arrives during the write or the signing finds it and does not end the trade
-    (`peer-error-reports.md`).
+    monitor, so it does not mix fields of the trade from before and after a concurrent change. The copy is submitted
+    to the persistence thread under the monitor as well, as an ordered write of the store client
+    (`store-write-results.md` rule 5), which takes the lock of the client inside the monitor. A marker which a failed
+    write takes back is taken back under the monitor. After the write the deposit observation starts under the
+    monitor, again only while the step is current. A step which is not current anymore after the write does not
+    sign. Its marker stays on disk and in memory, so the trade counts as committed, which is the safe side. As the
+    marker is set before the write, a peer's error report which arrives during the write or the signing finds it and
+    does not end the trade (`peer-error-reports.md`).
 25. One step of a trade has its daemon calls in flight at a time. A step which arrives meanwhile waits and runs after
     it, from the state then, in the order of arrival. So does a step which arrives while a caller holds the monitor,
     such as a queued message after a transition or the publish of rule 3. At most one step of an event type waits or
-    is in flight: a daemon step changes the state, so a further one of its type would run from the new state and be
-    dropped; it is dropped when it arrives. This bounds what copies of a peer message with other message IDs can
-    defer, as the one-event-per-type rule of the `Fsm` event queue does. A deferred step is kept in memory only: a
+    is in flight; a further one is dropped when it arrives. Most daemon steps change the state, so a further one of
+    their type would run from the new state and be dropped there. The late key share on the Warning path
+    (`PaymentReceivedMessage_F` of the buyer, `CooperativeClosureMessage_G` of the seller) is a daemon step which
+    keeps the state; the first one hands the key share of the peer to musigd, which is one value for each trade
+    (`queued-trade-messages.md` rule 6). This bounds what copies of a peer message with other message IDs can defer,
+    as the one-event-per-type rule of the `Fsm` event queue does. A deferred step is kept in memory only: a
     queued message among them stays in the event queue, and the publish is fired again when the trade continues after
     a start, as is the finalization of a custom payout (both PSBTs of the same tx stored). Other events, such as a
     peer's error report, a chain event or a timeout, run at once. Every handler which calls musigd is a step, the

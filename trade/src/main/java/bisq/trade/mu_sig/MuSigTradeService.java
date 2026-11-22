@@ -45,6 +45,7 @@ import bisq.common.observable.map.ObservableHashMap;
 import bisq.common.platform.Version;
 import bisq.common.threading.AbortPolicyWithLogging;
 import bisq.common.threading.ExecutorFactory;
+import bisq.common.util.ExceptionUtil;
 import bisq.common.util.StringUtils;
 import bisq.common.timer.Scheduler;
 import bisq.contract.mu_sig.MuSigContract;
@@ -63,7 +64,7 @@ import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.PriceSpec;
 import bisq.persistence.DbSubDirectory;
 import bisq.persistence.Persistence;
-import bisq.persistence.RateLimitedPersistenceClient;
+import bisq.persistence.WriteWithoutDropPersistenceClient;
 import bisq.persistence.backup.BackupFileInfo;
 import bisq.settings.SettingsService;
 import bisq.support.arbitration.mu_sig.MuSigArbitrationStateChangeMessage;
@@ -150,7 +151,7 @@ import static com.google.common.base.Preconditions.checkState;
 
 @Slf4j
 @Getter
-public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigTradeStore> implements Service, ConfidentialMessageService.Listener {
+public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<MuSigTradeStore> implements Service, ConfidentialMessageService.Listener {
     // musigd is found through the cookie in its data directory, always on 127.0.0.1 (MusigdChannel)
     @Getter
     public static class Config {
@@ -1069,19 +1070,21 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         }
     }
 
-    // persist() drops a call within 1 s of the last write of the store, and the state then waits for the next change or
-    // the shutdown, which a crash skips. With this write the store loses the key and signature material of closed
-    // trades (closed-trades.md rule 13), so it is not dropped. A failed write is handed to persist(), which keeps the
-    // state as unsaved (store-write-results.md). It does not wait, as the close runs on the UI thread.
+    // With this write the store loses the key and signature material of closed trades (closed-trades.md rule 13). It is
+    // a write of its own, so that the service knows the written copy: if that copy holds the history only, the backups
+    // with key material are deleted after it. It is ordered with the writes of the client and the write at shutdown,
+    // so no older copy of the client is written after it. A failed write is handed to persist(), which keeps the state
+    // as unsaved (store-write-results.md, "Trade stores"). It does not wait, as the close runs on the UI thread.
     private void persistWithoutRateLimit() {
-        MuSigTradeStore written = persistableStore.getClone();
-        persistence.persistAsync(written)
-                .whenComplete((nil, throwable) -> {
+        persistOrdered()
+                .whenComplete((written, throwable) -> {
                     if (throwable != null) {
                         // The backups stay: while the file is not written, they are its recovery copies
                         persist();
                     } else if (written.holdsHistoryOnly()) {
                         deleteBackupsWithKeyMaterial();
+                    } else {
+                        persist();
                     }
                 });
     }
@@ -1099,12 +1102,17 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
                         log.error("Backups of the MuSig trade store with key material of closed trades could not be "
                                 + "deleted, remove them manually: {}", remaining);
                     }
-                    return persistence.persistAsync(persistableStore.getClone());
+                    return persistOrdered();
                 })
                 .whenComplete((nil, throwable) -> {
                     if (throwable != null) {
-                        persist();
+                        // Persistence logs a failed write itself, but not a failed deletion. The message of the cause
+                        // can contain values of the store, so the log contains only its type and stack trace.
+                        log.error("Deleting the backups of the MuSig trade store with key material of closed trades "
+                                        + "or the write after it failed. Check the backups and remove them manually. "
+                                        + "Cause: {}", ExceptionUtil.getSafeStackTraceAsString(throwable));
                     }
+                    persist();
                 });
     }
 
@@ -2164,15 +2172,18 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         }
     }
 
-    // A completed write, unlike persist(), which drops a call within its rate limit (ADR-0009 D4 "bisq2 durability").
-    // The copy of the store is taken under the monitor of the trade, so it does not mix the trade's fields from before
-    // and after a concurrent change, such as a peer's report; the write runs outside of the monitor.
+    // A completed write, with its own bounded wait and failure (ADR-0009 D4 "bisq2 durability"). The copy of the store
+    // is shallow: taken under the monitor of the trade, it fixes which trades the store holds, and the write serializes
+    // the live trades later, outside of the monitor, so it can contain a later change of the trade. The write is
+    // correct for the marker because the marker is set before the copy and cleared only after a failed write. The write
+    // is ordered with the writes of the client and the write at shutdown (store-write-results.md, "Trade stores"). Its
+    // lock is taken under the monitor of the trade, in the same order as a persist() under that monitor; the reverse
+    // order could deadlock against such a call.
     private void persistNow(MuSigStepGuard guard) {
         try {
-            AtomicReference<MuSigTradeStore> clone = new AtomicReference<>();
-            guard.runUnderMonitor(() -> clone.set(persistableStore.getClone()));
-            persistence.persistAsync(clone.get())
-                    .get(COMPLETED_WRITE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            AtomicReference<CompletableFuture<MuSigTradeStore>> write = new AtomicReference<>();
+            guard.runUnderMonitor(() -> write.set(persistOrdered()));
+            write.get().get(COMPLETED_WRITE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new MuSigTradePersistenceException("Waiting for the write of the trade store was interrupted", e, true);
@@ -2181,6 +2192,7 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         } catch (ExecutionException | RuntimeException e) {
             throw new MuSigTradePersistenceException("Writing the trade store failed", e);
         }
+        persist();
     }
 
     /**

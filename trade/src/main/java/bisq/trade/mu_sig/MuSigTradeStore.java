@@ -70,6 +70,8 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
         closedTrades.forEach(closedTrade -> this.tradeIds.add(closedTrade.getTradeId()));
     }
 
+    // A thread-safe shallow copy, which WriteWithoutDropPersistenceClient relies on, as it can copy on the persistence
+    // thread: it fixes which trades the store holds, and the write serializes the live trades
     @Override
     public MuSigTradeStore getClone() {
         return new MuSigTradeStore(Map.copyOf(tradeById), copyOfTradeIds(), Set.copyOf(closedTrades));

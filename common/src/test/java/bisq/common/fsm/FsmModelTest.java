@@ -19,10 +19,13 @@ package bisq.common.fsm;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -57,5 +60,39 @@ class FsmModelTest {
         model.eventQueue.add(new FsmTest.MockEvent3(null, "third"));
 
         assertDoesNotThrow(iterator::next);
+    }
+
+    // The reader order mirrors the writer order of Fsm.handle (new state, then the removal of the applied event, then
+    // its type): queue first, then types, then state
+    @Test
+    void snapshotReadsTheQueueThenTheTypesThenTheState() {
+        List<String> reads = new ArrayList<>();
+        FsmModel model = new FsmModel(FsmTest.MockState.S1, Set.of(new FsmTest.MockEvent1(null, "queued")),
+                Set.of(FsmTest.MockEvent2.class.getName())) {
+            @Override
+            public Set<Event> getEventQueue() {
+                reads.add("queue");
+                return super.getEventQueue();
+            }
+
+            @Override
+            public Set<String> getProcessedEventTypes() {
+                reads.add("types");
+                return super.getProcessedEventTypes();
+            }
+
+            @Override
+            public State getState() {
+                reads.add("state");
+                return super.getState();
+            }
+        };
+
+        FsmModel.Snapshot snapshot = model.snapshot();
+
+        assertEquals(List.of("queue", "types", "state"), reads);
+        assertEquals(FsmTest.MockState.S1, snapshot.state());
+        assertEquals(1, snapshot.eventQueue().size());
+        assertEquals(List.of(FsmTest.MockEvent2.class.getName()), snapshot.processedEventTypes());
     }
 }

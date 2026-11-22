@@ -91,10 +91,19 @@ public final class BisqEasyTradeTestData {
                                       long quoteAmount,
                                       PriceSpec priceSpec,
                                       String appVersion) {
+        return offer(id, makerNetworkId, Direction.SELL, quoteAmount, priceSpec, appVersion);
+    }
+
+    public static BisqEasyOffer offer(String id,
+                                      NetworkId makerNetworkId,
+                                      Direction direction,
+                                      long quoteAmount,
+                                      PriceSpec priceSpec,
+                                      String appVersion) {
         return new BisqEasyOffer(id,
                 System.currentTimeMillis(),
                 makerNetworkId,
-                Direction.SELL,
+                direction,
                 MarketRepository.getUSDBitcoinMarket(),
                 new QuoteSideFixedAmountSpec(quoteAmount),
                 priceSpec,
@@ -116,7 +125,15 @@ public final class BisqEasyTradeTestData {
                                             NetworkId takerNetworkId,
                                             Optional<UserProfile> mediator,
                                             BitcoinPaymentRail bitcoinPaymentRail) {
-        return new BisqEasyContract(System.currentTimeMillis(),
+        return contract(offer, takerNetworkId, mediator, bitcoinPaymentRail, System.currentTimeMillis());
+    }
+
+    public static BisqEasyContract contract(BisqEasyOffer offer,
+                                            NetworkId takerNetworkId,
+                                            Optional<UserProfile> mediator,
+                                            BitcoinPaymentRail bitcoinPaymentRail,
+                                            long takeOfferDate) {
+        return new BisqEasyContract(takeOfferDate,
                 offer,
                 takerNetworkId,
                 BASE_AMOUNT,

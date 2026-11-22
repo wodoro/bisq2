@@ -239,6 +239,44 @@ class MuSigProtocolTest {
         verify(blockingStub).closeTrade(any(CloseTradeRequest.class));
     }
 
+    // Fsm.handle removes an applied event from the queue after it set the new state, so the acceptance is still queued
+    // during the state callbacks (no state observer asks whether it is pending). Once handle returned, neither a fresh
+    // acceptance nor one retried from the queue is pending, so the trade service accepts no second one
+    @Test
+    void givenAcceptanceAppliedFreshOrFromTheQueue_whenHandleReturned_thenNoAcceptanceIsPending()
+            throws UnresolvableProtobufException {
+        MuSigTrade freshTrade = copyTradeWithState(createTrade(true, false), BUYER_INITIATED_PAYMENT);
+        MuSigProtocol freshProtocol = new MuSigBuyerAsMakerProtocol(serviceProvider, freshTrade);
+        stubCustomPayoutSigning(freshTrade);
+
+        freshProtocol.handle(new MediationResultAcceptedEvent());
+
+        assertThat(freshTrade.getTradeState()).isEqualTo(CUSTOM_PAYOUT_SIGNED);
+        synchronized (freshProtocol) {
+            assertThat(freshProtocol.isMediationResultAcceptancePending()).isFalse();
+        }
+
+        MuSigTrade keptTrade = copyTradeWithState(createTrade(true, false), BUYER_INITIATED_PAYMENT);
+        MuSigProtocol keptProtocol = new MuSigBuyerAsMakerProtocol(serviceProvider, keptTrade);
+        CustomPayoutPsbt customPayoutPsbt = stubCustomPayoutSigning(keptTrade);
+        when(blockingStub.signCustomPayoutTx(any(CustomPayoutPsbtRequest.class)))
+                .thenThrow(MusigdTestFailures.retryable())
+                .thenReturn(customPayoutPsbt.toProto(false));
+        keptProtocol.handle(new MediationResultAcceptedEvent());
+        assertThat(keptTrade.getEventQueue()).singleElement().isInstanceOf(MediationResultAcceptedEvent.class);
+        synchronized (keptProtocol) {
+            assertThat(keptProtocol.isMediationResultAcceptancePending()).isTrue();
+        }
+
+        keptProtocol.continueTrade();
+
+        assertThat(keptTrade.getTradeState()).isEqualTo(CUSTOM_PAYOUT_SIGNED);
+        assertThat(keptTrade.getEventQueue()).isEmpty();
+        synchronized (keptProtocol) {
+            assertThat(keptProtocol.isMediationResultAcceptancePending()).isFalse();
+        }
+    }
+
     @Test
     void givenBuyerAcceptsMediationFirst_whenPaymentReceivedMessageArrives_thenKeepsCustomPayoutPath()
             throws UnresolvableProtobufException {

@@ -47,7 +47,7 @@ import bisq.network.p2p.services.confidential.ConfidentialMessageService;
 import bisq.offer.bisq_easy.BisqEasyOffer;
 import bisq.persistence.DbSubDirectory;
 import bisq.persistence.Persistence;
-import bisq.persistence.RateLimitedPersistenceClient;
+import bisq.persistence.WriteWithoutDropPersistenceClient;
 import bisq.settings.SettingsService;
 import bisq.trade.ServiceProvider;
 import bisq.trade.TradeActionNotAppliedException;
@@ -70,6 +70,7 @@ import bisq.trade.bisq_easy.protocol.events.BisqEasyRejectTradeEvent;
 import bisq.trade.bisq_easy.protocol.events.BisqEasySendBtcAddressEvent;
 import bisq.trade.bisq_easy.protocol.events.BisqEasyTakeOfferEvent;
 import bisq.trade.bisq_easy.protocol.events.BisqEasyTradeEvent;
+import bisq.trade.bisq_easy.protocol.messages.BisqEasyAccountDataMessage;
 import bisq.trade.bisq_easy.protocol.messages.BisqEasyReportErrorMessage;
 import bisq.trade.bisq_easy.protocol.messages.BisqEasyTakeOfferRequest;
 import bisq.trade.bisq_easy.protocol.messages.BisqEasyTakeOfferRequestValidator;
@@ -103,7 +104,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 //TODO Consider to use async calls at handle (CompletableFuture.runAsync(()...)
 
 @Slf4j
-public class BisqEasyTradeService extends RateLimitedPersistenceClient<BisqEasyTradeStore> implements Service, ConfidentialMessageService.Listener {
+public class BisqEasyTradeService extends WriteWithoutDropPersistenceClient<BisqEasyTradeStore> implements Service, ConfidentialMessageService.Listener {
     private final ServiceProvider serviceProvider;
     private final NetworkService networkService;
     private final IdentityService identityService;
@@ -785,23 +786,37 @@ public class BisqEasyTradeService extends RateLimitedPersistenceClient<BisqEasyT
         int numDaysForNotCompletedTrades = Math.max(45, Math.min(90, numDays));
         long redactDateForNotCompletedTrades = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(numDaysForNotCompletedTrades);
         String redactedMarker = Res.get("data.redacted");
-        long numChanges = getAllTrades().stream()
-                .filter(trade -> {
-                    if (trade.getPaymentAccountData().map(data -> StringUtils.isEmpty(data) || data.equals(redactedMarker)).orElse(true)) {
-                        return false;
-                    }
-                    boolean doRedaction = trade.getTradeCompletedDate().map(date -> date < redactDate)
-                            .orElseGet(() -> trade.getContract().getTakeOfferDate() < redactDateForNotCompletedTrades);
-                    if (doRedaction) {
-
-                        trade.setPaymentAccountData(Optional.of(redactedMarker));
-                    }
-                    return doRedaction;
-                })
-                .count();
-        if (numChanges > 0) {
+        boolean hasChanged = false;
+        for (BisqEasyTrade trade : getAllTrades()) {
+            boolean isPastRedactDate = trade.getTradeCompletedDate().map(date -> date < redactDate)
+                    .orElseGet(() -> trade.getContract().getTakeOfferDate() < redactDateForNotCompletedTrades);
+            if (!isPastRedactDate) {
+                continue;
+            }
+            boolean isDataRedacted = redactPaymentAccountData(trade, redactedMarker);
+            // A queued account data message of the peer holds the payment account data which the redaction removes
+            // from the trade. The other queued messages hold no such data, and a reject or a cancel can still end the
+            // trade (queued-trade-messages.md, "Redaction of trade data"). The removal takes the monitor of the
+            // protocol, so it waits while a handler of the trade runs.
+            boolean isMessageRemoved = findProtocol(trade.getId())
+                    .map(protocol -> protocol.removeQueuedEvents(BisqEasyAccountDataMessage.class))
+                    .orElse(false);
+            hasChanged |= isDataRedacted || isMessageRemoved;
+        }
+        if (hasChanged) {
             persist();
         }
+    }
+
+    // Only a change counts, so that the hourly pass does not write the store each time
+    private static boolean redactPaymentAccountData(BisqEasyTrade trade, String redactedMarker) {
+        boolean hasData = trade.getPaymentAccountData()
+                .map(data -> !StringUtils.isEmpty(data) && !data.equals(redactedMarker))
+                .orElse(false);
+        if (hasData) {
+            trade.setPaymentAccountData(Optional.of(redactedMarker));
+        }
+        return hasData;
     }
 
 

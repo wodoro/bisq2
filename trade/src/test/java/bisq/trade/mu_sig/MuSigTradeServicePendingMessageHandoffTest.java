@@ -42,6 +42,7 @@ import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
 import bisq.common.observable.Observable;
 import bisq.common.observable.collection.ObservableSet;
+import bisq.common.proto.UnresolvableProtobufException;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.identity.Identity;
 import bisq.identity.IdentityService;
@@ -89,6 +90,10 @@ import bisq.user.identity.UserIdentity;
 import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.grpc.Grpc;
 import io.grpc.InsecureServerCredentials;
 import io.grpc.Server;
@@ -101,6 +106,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.MockedStatic;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
@@ -114,11 +120,14 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static bisq.trade.StoreWriteWaits.awaitNoWritePending;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -138,6 +147,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -155,6 +166,8 @@ import static org.mockito.Mockito.when;
  */
 class MuSigTradeServicePendingMessageHandoffTest {
     private static final String MESSAGE_THREAD = "peer-message";
+    // A bound for a write of the client which waits for its write interval of one second
+    private static final long WRITE_WAIT_MS = 10_000;
     private static final String PROTOCOL_THREAD = "protocol-creation";
     private static final Market MARKET = new Market("BTC", "EUR", "Bitcoin", "Euro");
     private static final FiatPaymentMethod PAYMENT_METHOD =
@@ -1218,13 +1231,18 @@ class MuSigTradeServicePendingMessageHandoffTest {
         awaitIdleExecutor();
         endTrade();
         service.persist().get(5, SECONDS);
-        assertThat(service.isDropped()).isFalse();
+        assertThat(service.isUnsaved()).isFalse();
         when(persistence.persistAsync(any()))
                 .thenReturn(CompletableFuture.failedFuture(new IOException("disk full")));
 
         closeTrade();
 
-        assertThat(service.isDropped()).isTrue();
+        // The write which the close asks for starts one write interval of the client after the write above
+        long deadline = System.nanoTime() + SECONDS.toNanos(10);
+        while (!service.isUnsaved() && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertThat(service.isUnsaved()).isTrue();
         verify(persistence, never()).deleteBackups();
     }
 
@@ -1240,15 +1258,100 @@ class MuSigTradeServicePendingMessageHandoffTest {
 
         closeTrade();
 
+        // The write which follows the seed can wait for the write interval of the client
+        verify(persistence, timeout(WRITE_WAIT_MS).times(3)).persistAsync(any());
         InOrder inOrder = inOrder(persistence);
         ArgumentCaptor<MuSigTradeStore> closeWrite = ArgumentCaptor.forClass(MuSigTradeStore.class);
         inOrder.verify(persistence).persistAsync(closeWrite.capture());
         assertThat(closeWrite.getValue().findOpenTrade(trade.getId())).isEmpty();
         inOrder.verify(persistence).deleteBackups();
         ArgumentCaptor<MuSigTradeStore> seedWrite = ArgumentCaptor.forClass(MuSigTradeStore.class);
-        inOrder.verify(persistence).persistAsync(seedWrite.capture());
-        assertThat(seedWrite.getValue().getClosedTrades()).singleElement()
-                .satisfies(closedTrade -> assertThat(closedTrade.findDisputeEvidence()).isEmpty());
+        // The seed, and the write which follows it (store-write-results.md, "Trade stores")
+        inOrder.verify(persistence, times(2)).persistAsync(seedWrite.capture());
+        assertThat(seedWrite.getAllValues()).allSatisfy(written -> assertThat(written.getClosedTrades()).singleElement()
+                .satisfies(closedTrade -> assertThat(closedTrade.findDisputeEvidence()).isEmpty()));
+    }
+
+    // The user must learn that backups with key material may remain, and the log carries no value of the store
+    @Test
+    void aFailedDeletionOfTheBackupsIsLoggedWithoutTheMessageOfItsCause() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        endTrade();
+        when(persistence.deleteBackups())
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("secret-store-value")));
+        Logger serviceLogger = (Logger) LoggerFactory.getLogger(MuSigTradeService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        serviceLogger.addAppender(appender);
+        try {
+            closeTrade();
+
+            List<ILoggingEvent> errors = appender.list.stream()
+                    .filter(event -> event.getLevel() == Level.ERROR)
+                    .filter(event -> event.getFormattedMessage().startsWith("Deleting the backups"))
+                    .toList();
+            assertThat(errors).singleElement().satisfies(event -> {
+                assertThat(event.getFormattedMessage()).contains("IllegalStateException");
+                assertThat(event.getFormattedMessage()).doesNotContain("secret-store-value");
+            });
+        } finally {
+            serviceLogger.detachAppender(appender);
+        }
+    }
+
+    // A copy which the client took before the close and which is written after the write of the close holds the
+    // closed trade as an open trade with its key material. The write of the close is ordered with the copies of the
+    // client, and the persistence thread writes in the order of submission, so it does not write the writes in this
+    // order. The test runs them out of order to pin the write which follows the write of the close and replaces such
+    // a copy without a later change; the service keeps that write (store-write-results.md, "Trade stores").
+    @Test
+    void anOlderCopyWrittenAfterTheWriteOfTheCloseIsReplacedWithoutALaterChange() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        // Another open trade, so that the close keeps the backups and the store holds more than the history
+        service.getPersistableStore().addTrade(MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, false));
+        endTrade();
+        List<MuSigTradeStore> copies = new CopyOnWriteArrayList<>();
+        List<CompletableFuture<Void>> writes = new CopyOnWriteArrayList<>();
+        when(persistence.persistAsync(any())).thenAnswer(invocation -> {
+            copies.add(invocation.getArgument(0));
+            CompletableFuture<Void> write = new CompletableFuture<>();
+            writes.add(write);
+            return write;
+        });
+        service.persist();
+        awaitWrites(writes, 1);
+
+        closeTrade();
+        awaitWrites(writes, 2);
+        MuSigTradeStore ofClose = runWrite(copies, writes, 1);
+        MuSigTradeStore older = runWrite(copies, writes, 0);
+        assertThat(ofClose.findOpenTrade(trade.getId())).isEmpty();
+        assertThat(older.findOpenTrade(trade.getId())).as("the older copy holds the closed trade as open").isPresent();
+
+        awaitWrites(writes, 3);
+        MuSigTradeStore last = runWrite(copies, writes, 2);
+        assertThat(last.findOpenTrade(trade.getId())).isEmpty();
+        assertThat(last.getClosedTrades()).anySatisfy(closedTrade ->
+                assertThat(closedTrade.getTradeId()).isEqualTo(trade.getId()));
+    }
+
+    // Serializes the copy as the write would, then completes the write
+    private static MuSigTradeStore runWrite(List<MuSigTradeStore> copies,
+                                            List<CompletableFuture<Void>> writes,
+                                            int index) throws UnresolvableProtobufException {
+        MuSigTradeStore written = MuSigTradeStore.fromProto(copies.get(index).toProto(false));
+        writes.get(index).complete(null);
+        return written;
+    }
+
+    private static void awaitWrites(List<CompletableFuture<Void>> writes, int count) throws InterruptedException {
+        long deadline = System.nanoTime() + SECONDS.toNanos(10);
+        while (writes.size() < count && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertThat(writes).hasSizeGreaterThanOrEqualTo(count);
     }
 
     // The backups are the recovery copies of an open trade, so they stay while one is open
@@ -1262,7 +1365,9 @@ class MuSigTradeServicePendingMessageHandoffTest {
 
         closeTrade();
 
-        verify(persistence).persistAsync(any());
+        // The write of the close or the load, and the write which follows it (store-write-results.md, "Trade stores"),
+        // which can wait for the write interval of the client
+        verify(persistence, timeout(WRITE_WAIT_MS).times(2)).persistAsync(any());
         verify(persistence, never()).deleteBackups();
     }
 
@@ -1279,7 +1384,9 @@ class MuSigTradeServicePendingMessageHandoffTest {
 
         assertThat(service.getClosedTrades()).singleElement()
                 .satisfies(closedTrade -> assertThat(closedTrade.findDisputeEvidence()).isPresent());
-        verify(persistence).persistAsync(any());
+        // The write of the close or the load, and the write which follows it (store-write-results.md, "Trade stores"),
+        // which can wait for the write interval of the client
+        verify(persistence, timeout(WRITE_WAIT_MS).times(2)).persistAsync(any());
         verify(persistence, never()).deleteBackups();
     }
 
@@ -1307,12 +1414,14 @@ class MuSigTradeServicePendingMessageHandoffTest {
         service.readPersisted();
 
         // The reduced store is written, then the backups with the full record are deleted and a backup is seeded
-        // (closed-trades.md rule 13c)
+        // (closed-trades.md rule 13c). The write which follows the seed can wait for the write interval of the client.
+        verify(persistence, timeout(WRITE_WAIT_MS).times(3)).persistAsync(any());
         InOrder inOrder = inOrder(persistence);
         ArgumentCaptor<MuSigTradeStore> written = ArgumentCaptor.forClass(MuSigTradeStore.class);
         inOrder.verify(persistence).persistAsync(written.capture());
         inOrder.verify(persistence).deleteBackups();
-        inOrder.verify(persistence).persistAsync(any());
+        // The seed, and the write which follows it (store-write-results.md, "Trade stores")
+        inOrder.verify(persistence, times(2)).persistAsync(any());
         assertThat(containsBytes(written.getValue().toAny().toByteArray(), outputKeyShare)).isFalse();
         bisq.trade.protobuf.MuSigTradeStore writtenProto = written.getValue().toProto(false);
         assertThat(writtenProto.getClosedTradesList()).singleElement().satisfies(closedTrade -> {
@@ -1344,7 +1453,9 @@ class MuSigTradeServicePendingMessageHandoffTest {
 
         service.readPersisted();
 
-        verify(persistence).persistAsync(any());
+        // The write of the close or the load, and the write which follows it (store-write-results.md, "Trade stores"),
+        // which can wait for the write interval of the client
+        verify(persistence, timeout(WRITE_WAIT_MS).times(2)).persistAsync(any());
         verify(persistence, never()).deleteBackups();
         service.initialize().get(5, SECONDS);
     }
@@ -1357,10 +1468,12 @@ class MuSigTradeServicePendingMessageHandoffTest {
         persisted.addClosedTrade(MuSigClosedTrade.of(trade, userProfile(trade.getMyself().getNetworkId(), "me"),
                 userProfile(trade.getPeer().getNetworkId(), "peer")));
         when(persistence.read()).thenReturn(Optional.of(MuSigTradeStore.fromProto(persisted.toProto(false))));
+        awaitNoWritePending(service);
         clearInvocations(persistence);
 
         service.readPersisted();
 
+        assertThat(service.isWritePending()).isFalse();
         verify(persistence, never()).persistAsync(any());
         service.initialize().get(5, SECONDS);
     }

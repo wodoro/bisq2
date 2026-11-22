@@ -125,20 +125,24 @@ public abstract class Trade<T extends Offer<?, ?>, C extends Contract<T>, P exte
     }
 
     protected bisq.trade.protobuf.Trade.Builder getTradeBuilder(boolean serializeForHash) {
-        // TODO(BT-13): the store copy reads the live trade without a lock, so a change during the copy can write a
-        //  state, queue and processed types of two moments (the consistent snapshot of #4931, not merged).
-        // The state machine sets the new state before it records the type of the event as processed. So we read the
-        // processed event types before the state, and we never write a type without the state which its event produced
-        // (docs/specifications/trade/queued-trade-messages.md).
-        List<String> processedEventTypes = getProcessedEventTypes().stream().sorted().toList();
+        // The store writes the live trade in another thread than its protocol, without a lock. The snapshot reads the
+        // event queue, then the processed event types, then the state, and the parties and other fields follow. So a
+        // write stores no recorded type without the state which its event produced, and no queue without an applied
+        // queued event unless it also has the new state and the type. A directly applied message can be stored with
+        // the new state and without its type (docs/specifications/trade/queued-trade-messages.md).
+        // The parties can still be newer than the state.
+        Snapshot snapshot = snapshot();
+        bisq.trade.protobuf.TradeParty takerProto = taker.toProto(serializeForHash);
+        bisq.trade.protobuf.TradeParty makerProto = maker.toProto(serializeForHash);
+        List<String> processedEventTypes = snapshot.processedEventTypes().stream().sorted().toList();
         bisq.trade.protobuf.Trade.Builder builder = bisq.trade.protobuf.Trade.newBuilder()
                 .setContract(contract.toProto(serializeForHash))
                 .setId(id)
                 .setTradeRole(tradeRole.toProtoEnum())
                 .setMyIdentity(myIdentity.toProto(serializeForHash))
-                .setTaker(taker.toProto(serializeForHash))
-                .setMaker(maker.toProto(serializeForHash))
-                .setState(getState().name())
+                .setTaker(takerProto)
+                .setMaker(makerProto)
+                .setState(snapshot.state().name())
                 .setLifecycleState(getLifecycleState().toProtoEnum())
                 .addAllProcessedEventTypes(processedEventTypes);
         Optional.ofNullable(getErrorMessage()).ifPresent(builder::setErrorMessage);
@@ -149,7 +153,7 @@ public abstract class Trade<T extends Offer<?, ?>, C extends Contract<T>, P exte
         Optional.ofNullable(getPeersTradeProtocolFailure()).ifPresent(e -> builder.setPeersTradeProtocolFailure(e.toProtoEnum()));
         // The node does not receive a queued trade message again, so the trade keeps it. A local event, for example a
         // user action, has no persisted form (see docs/specifications/trade/queued-trade-messages.md).
-        getEventQueue().forEach(event -> {
+        snapshot.eventQueue().forEach(event -> {
             if (event instanceof TradeMessage tradeMessage) {
                 try {
                     builder.addQueuedTradeMessages(tradeMessage.toValueProto(serializeForHash));

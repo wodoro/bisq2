@@ -17,12 +17,14 @@
 
 package bisq.common.fsm;
 
+import lombok.AccessLevel;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
@@ -34,11 +36,21 @@ import java.util.Set;
 public class Transition {
     private final Set<State> sourceStates = new HashSet<>();
     private Optional<State> targetState = Optional.empty();
-    @Setter
+    // Only the Fsm configures a transition, as Fsm.getTransitions hands its transitions to any caller
+    @Setter(AccessLevel.PACKAGE)
     private Class<? extends Event> eventClass;
-    @Setter
+    @Setter(AccessLevel.PACKAGE)
     private Optional<Class<? extends EventHandler<? extends Event>>> eventHandlerClass = Optional.empty();
     private boolean internal;
+
+    public Set<State> getSourceStates() {
+        return Collections.unmodifiableSet(sourceStates);
+    }
+
+    void setSourceStates(Set<State> sourceStates) {
+        this.sourceStates.clear();
+        this.sourceStates.addAll(sourceStates);
+    }
 
     void markInternal() {
         internal = true;

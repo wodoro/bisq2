@@ -117,6 +117,8 @@ public final class BisqEasyTradeStore implements PersistableStore<BisqEasyTradeS
         };
     }
 
+    // A thread-safe shallow copy, which WriteWithoutDropPersistenceClient relies on, as it can copy on the persistence
+    // thread: it fixes which trades the store holds, and the write serializes the live trades
     @Override
     public BisqEasyTradeStore getClone() {
         return new BisqEasyTradeStore(Set.copyOf(trades), Set.copyOf(tradeIds), Set.copyOf(closedTrades));

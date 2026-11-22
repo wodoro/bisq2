@@ -33,7 +33,9 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
 1. The node persists the queued trade messages of a trade together with the trade. When the node loads the trade, the
    event queue of the trade contains these messages again. The node also persists the recorded types of the trade
    (rule 6), so the protocol does not queue an event of a recorded type after a restart either. A write which stores a
-   recorded type also stores the state which the event of that type produced, or a later state.
+   recorded type also stores the state which the event of that type produced, or a later state. A write which stores
+   the event queue without an event which the protocol applied also stores the state which the event produced, or a
+   later state.
 2. When the node loads a trade, it skips a queued trade message which it cannot parse. It keeps the trade and the
    other queued trade messages of the trade (rule 4 of [Validation at parsing](../network/validation-at-parsing.md)).
    When the node writes a trade, it skips a queued trade message which it cannot serialize. It logs the type of the
@@ -53,9 +55,12 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
    the failure and continues with the next trade. The start of the trade service does not fail, as for the items of
    [Startup replay](../network/startup-replay.md).
 6. The protocol records the type of each event which changes the state of the trade. It drops a later event of a
-   recorded type which it cannot process yet. The event queue of a trade holds at most one event of each type for
-   which the protocol has only state-changing transitions. When the queue holds an event of such a type, the protocol
-   drops a later event of the same type which it cannot process yet. The first event stays in the queue.
+   recorded type which it cannot process yet. The event queue of a trade holds at most one event of each type, also
+   of a type for which the protocol has an internal transition, a transition which processes the event without a
+   change of the state. When the queue holds an event of the type, the protocol drops a later event of the same type
+   which it cannot process yet. The first event stays in the queue. For the MuSig types with an internal transition
+   (`MuSigCustomPayoutPsbtMessage`, `MuSigMediationResultRejectionMessage`, `PaymentReceivedMessage_F` of the buyer
+   and `CooperativeClosureMessage_G` of the seller on the Warning path): Proposed (needs maintainer ratification).
 7. When an event changes the state of the trade, the protocol removes the other queued events of the same type.
 8. When a trade reaches a final state, the protocol removes the queued events of the trade. When the user closes a
    trade, the trade service removes them too, also when the trade did not reach a final state.
@@ -76,6 +81,19 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
   stored type always comes with the state which its event produced, or a later state. In the other order, a write could
   store a type without that state. After a restart, the protocol would then drop a copy of the message which it cannot
   process yet, although the trade still needs the message.
+- Rule 1, applied event: the protocol sets the new state before it removes the applied event from the event queue,
+  and a write reads the event queue first, then the recorded types, then the state, and the other data of the trade
+  after them. A write which no longer contains the event therefore contains the new state or a later one. In the other
+  order, a write could store the state before the event and a queue without the event. After a crash the trade then
+  waited for an event which it had received, and its peer does not send it again. Unless the new state is final, the
+  protocol also records the type before it removes the event, so a write which no longer holds a queued event
+  contains its type. In the other order, a write could miss both, and after a restart a copy of the message would be
+  queued again instead of ignored (rule 6). This relies on the happens-before of the concurrent sets of the queue and
+  the recorded types. A message which the protocol applies directly is never in the queue, so this rule does not
+  cover it; see "State and event queue of one write".
+  Decided on the MuSig feature branch (record BT-13) for both protocols, as step 1 of `trade-store-nonatomic-snapshots`
+  in bisq2#5126 proposes; pending upstream ratification. What it does not cover is in "State and event queue of one
+  write" in the known limitations.
 - Rule 2: a later version can add an integrity rule which a persisted message breaks (rule 3 of
   [Validation at parsing](../network/validation-at-parsing.md)). If such a message made the trade fail at parsing, the
   trade store would skip the whole trade, and the next write of the store would remove the trade from the disk. The
@@ -88,8 +106,8 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
   state of a trade and still the queued event which the protocol processes next. If the node stops before the next
   write, the store keeps this combination. Second, a later version can add a transition from the stored state. In both
   cases, the event would otherwise wait for a change of the state which only the event itself causes. A write can
-  also contain the old state without the event which the protocol processes. Rule 3 cannot help in that case, because
-  the event is lost (see "State and event queue of one write" in the known limitations).
+  also contain the old state with the event which the protocol processes and data which its handler already changed;
+  rule 3 then applies the event again (see "State and event queue of one write" in the known limitations).
 - Rule 4: the queued trade messages come from the trade peer. The security managers halt trading, or require a
   minimum version for trading, to stop the handlers of the protocol. The node ignores a new trade message during such
   a restriction (see "Same restrictions as a new message" in [Startup replay](../network/startup-replay.md)), so it
@@ -106,6 +124,21 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
   contain them, and every start would apply them again. The protocol keeps the first event. It has no reason to
   prefer a later one: a peer which sends two different messages for one step does not follow the protocol. A message
   which the network delivered twice has the same message ID, so it is one event.
+- Rule 6, types with an internal transition: an internal transition does not record its type, so before this rule
+  the peer could grow the queue with copies of such a message. The first event is enough for each such type of the
+  MuSig protocols. The handlers accept the first valid value: `MuSigCustomPayoutPsbtMessageHandler` ignores a PSBT
+  which conflicts with the first accepted one, `MuSigMediationResultRejectionMessageHandler` sets a flag once, and
+  the key share of a late `PaymentReceivedMessage_F` or `CooperativeClosureMessage_G` on the Warning path is one
+  value for each trade. The mediation result which they are checked against cannot change once it is set
+  (`MuSigTradeDisputeService`). All queued copies of a type are applied in the same state and with the same data of
+  the trade, so a later copy gives a peer which follows the protocol no other result. Only the trade peer can send
+  these messages, and it can withhold them anyway, so a dropped later copy gives it no new capability. The local
+  events with an internal transition (`MediationResultRejectedEvent`, `PaymentReceiptConfirmedEvent`,
+  `PublishOwnWarningTxEvent`) come from the node itself, and a second one while the first waits asks for nothing
+  new. Only a development build of MuSig before this rule can store several events of one type, as MuSig is not
+  released and Bisq Easy has no internal transition. Such a queue still loads, and the protocol applies and removes
+  each of the events once. The late `CooperativeClosureMessage_G` is a daemon step, of which the protocol defers one
+  at a time, so it applies one copy at each replay of the queue (`MuSigQueuedEventBoundTest`).
 - Rule 7: the protocol does not queue an event of a recorded type (rule 6). A queued event of a recorded type is still
   possible when a new event of its type changes the state before the protocol applies the queued events, for example
   at startup before rule 3. Without rule 7, the queue would keep that event until the trade reaches a final state or
@@ -135,41 +168,67 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
   then queue a copy of a processed message, as before. So a rename or move of an event class needs a migration of the
   stored names of field 34 to keep rule 1 for the stored trades.
 - The rules change no network message.
+- The one-event-per-type rule of rule 6 for the types with an internal transition changes no network message and no
+  stored field.
 
 ## Known limitations
 
-- **Local events.** The node does not persist the local events of the event queue. A restart loses them, as before.
-  - Why it remains: local events have no persisted form. The change is limited to the trade messages, because the node
-    cannot receive them again.
-  - What would remove it: a persisted form for the local events of the protocols.
+- **Local events.** The node does not persist the local events of the event queue. A restart loses a local event which
+  waits in the queue for a state with its transition, or which a failed step kept for its retry.
+  - Why it remains: a local event is the intent of the node at one moment: a click of the user, a timer or a status of
+    the chain. A stored click would run after the restart without a new confirmation, against a trade and a chain
+    which moved on. A trade message is different, as the peer does not send it again. So the safe failure of a local
+    event is that it is lost and comes back by its source, not that it runs again unseen. A persisted form is not
+    planned (decided on the MuSig feature branch, record BT-12, pending upstream ratification).
+  - MuSig: each local event type of the four MuSig protocols has a way back after a restart, which
+    `MuSigLocalEventRecoveryTest` checks against the transition tables. A new local event type fails the test until it
+    is classified:
+    - The user offers it again (user guarded): `PaymentInitiatedEvent`, `PaymentReceiptConfirmedEvent`,
+      `MediationResultAcceptedEvent`, `MediationResultRejectedEvent` and `PublishOwnWarningTxEvent`. Their state and
+      their data stay, so the UI offers the action again ([step failures](mu-sig/step-failures.md), "A user event that
+      failed is not stored"). The protocol itself replays a custom payout signature which musigd made and the trade did
+      not store, and submits a decided own Warning Tx again in `OWN_WARNING_TX_POSTED`.
+    - The protocol or the resume derives it again (re-derived): `PublishDepositTxEvent` and
+      `CustomPayoutFinalizationEvent` (the automatic step of `MuSigProtocol.continueTrade`), `DepositTxConfirmedEvent`
+      (the chain status stream which the resume opens, [deposit confirmation](mu-sig/deposit-confirmation.md) rule 4),
+      and `CustomPayoutClosedEvent` and the seven Warning path events (the closure of the daemon's trade status, rule
+      13 of step failures).
+    - The trade service arms its timer again for a stored trade (timer restored): `BuyersCloseTradeTimeoutEvent` and
+      `SellersCloseTradeTimeoutEvent`.
+    - It does not wait in the queue (never queued): `FsmErrorEvent` and `MuSigPeerErrorReportAfterMarkerEvent`. Each
+      has a transition from every state in which it arises. The second is built at handle time from the stored peer
+      message `MuSigReportErrorMessage`.
+  - MuSig defect: a kept take offer step (`MuSigTakeOfferEvent`) has no way back. The restored trade of the taker stays
+    in `INIT` with its daemon problem, and `continueTrade` fires no step in `INIT`. Only a resume after `SETUP_TTL`
+    ends the setup ([step failures](mu-sig/step-failures.md) rule 5). Until then the user sees a trade which does not go
+    on. The step only creates the key shares (`InitTrade`) and sends message A, so no coins are reserved and no funds
+    are locked.
+    - Why it remains: this work package only takes the inventory; the record asks to report such a gap before code
+      changes.
+    - What would remove it: `MuSigProtocol.fireAutomaticStep` fires the take offer step for a taker trade in `INIT`
+      with a kept take offer problem, as it fires `PublishDepositTxEvent`, or the resume ends such a setup at once.
+    - Who decides: the developers (record BT-12).
+  - Bisq Easy: the local events of the four Bisq Easy protocols are not inventoried yet. Refusing a user action whose
+    state has no transition, instead of queuing it, is planned in a later work package (record BT-12, action 4). The
+    other Bisq Easy local events (reject, cancel, Bitcoin confirmed) depend on the table changes of bisq2#5227.
   - Who decides: the developers.
-- **Types with an internal transition.** Rule 6 does not limit the events of a type for which the protocol has an
-  internal transition, a transition which processes the event without a change of the state. Several events of such
-  a type can be valid. The trade peer can grow the event queue with such events while the trade is in a state before
-  the internal transition. The protocol applies and removes them when the trade reaches a state with that transition.
-  Only MuSig has such types for trade messages: `MuSigCustomPayoutPsbtMessage`,
-  `MuSigMediationResultRejectionMessage`, and for the buyer `PaymentReceivedMessage_F`.
-  - Why it remains: the number of valid events of such a type is a rule of the protocol. The state machine cannot
-    know it.
-  - What would remove it: a rule of the MuSig protocol for these types, for example one queued event of each type,
-    a limit per type, or no queuing before the states of the mediation.
-  - Who decides: the developers, together with the MuSig protocol.
 - **Redaction of trade data.** The Bisq Easy trade service redacts the payment account data of a trade some days after
-  the trade, as the setting for the redaction of trade data defines. The redaction does not cover the queued trade
-  messages. A queued trade message can contain the payment account data of the trade peer. It stays on the disk while
-  the trade is open and not in a final state (rule 8), also after the date for the redaction. A write while the
-  protocol moves the trade to a final state can still contain it (see "State and event queue of one write"). The next
-  write leaves it out. If the node stops before that write, the stored trade keeps the message until the user closes
-  the trade.
-  - Why it remains: an open trade could still continue and need the message. Removing it from an open trade needs a
-    rule for that case. The write of the store and the state machine share no lock.
+  the trade, as the setting for the redaction of trade data defines; for a trade which never completed, 45 to 90 days
+  after the take offer. The same pass removes a queued `BisqEasyAccountDataMessage` of an open trade past that date,
+  because it holds the payment account data of the trade peer, and writes the store without drop. It keeps the other
+  queued messages: they hold no payment account data, and a queued reject or cancel message can still end the trade.
+  The pass counts only a real change, so it writes the store only when it redacted data or removed a message. Decided
+  on the MuSig feature branch (record BT-12), pending upstream ratification. The limitation is what stays on disk
+  before that date:
+  - Why it remains: until the date an open trade can still continue and need the message. A trade which continues
+    after the date cannot apply the removed message.
   - MuSig: the MuSig trade service does not redact trade data yet (its redaction pass selects trades and changes
     nothing). An open MuSig trade keeps its queued trade messages for as long as it is open, also after the date for
     the redaction: its funds stay in the 2-of-2 output of the DepositTx until a close, and a queued message of the peer
-    can be the step which closes the trade. Proposed (needs maintainer ratification).
-  - What would remove it: the redaction also removes the queued trade messages with payment account data of an open
-    trade whose date for the redaction has passed, with a rule for a trade which continues later. For the write, a
-    consistent copy of the state and the event queue (see "State and event queue of one write").
+    can be the step which closes the trade. Decided on the MuSig feature branch (record BT-13), pending upstream
+    ratification.
+  - What would remove it: encrypted payment account data in the store, or a rule which removes the message earlier
+    together with a way to send the account data again.
   - Who decides: the developers.
 - **Message during the close of a trade.** The trade service removes the protocol of a trade and then the queued
   events (rule 8). A thread which handles a message of the trade can have found the protocol before. If the trade is
@@ -183,17 +242,44 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
   - What would remove it: the trade service closes only a trade in a final state. Then the state machine ignores such
     a message already.
   - Who decides: the developers.
-- **State and event queue of one write.** The node writes a trade in another thread than the protocol, and the write
-  reads the state of the trade and its event queue one after the other. While the protocol applies a queued event, a
-  write can contain the state before the event and an event queue without the event. If the node stops before its
-  next write, it loses the event. [Store write results](../persistence/store-write-results.md) defines when the next
-  write happens.
-  - Why it remains: the state machine and the write of the store share no lock, and a lock which the write takes
-    while the protocol runs its handlers would delay the writes of all trades. A consistent write needs a change of
-    the state machine.
-  - What would remove it: the state machine sets the new state before it removes the processed event from the queue,
-    and the write reads the event queue before the state. Or the state machine provides one consistent copy of the
-    state, the event queue and the data of the trade for each write.
+- **State and event queue of one write.** The node writes a trade in another thread than the protocol, without a
+  lock. The write order of rule 1 keeps an applied event from being lost, and it leaves four combinations:
+  - The new state with the applied trade message still in the event queue, with or without its type recorded, when
+    the write read the queue before the removal and the state after the change. After a restart this message is
+    stale; it is not applied again from the stored state, and with its type recorded a copy of the message is not
+    queued again. It stays inert because no state which the trade can reach from the
+    target of a state-changing transition of a trade message, the target included, has a transition for the type of
+    the message, and the final state removes it. A table test over the four Bisq Easy and the four MuSig protocols
+    (`QueuedTradeMessageTableTest`) checks this rule; a new transition which breaks it fails the test.
+  - The new state without the type of a trade message which the protocol applied directly, without queueing it, when
+    the write ran while the observers of the new state ran: the protocol sets the state, which runs its observers on
+    the same thread, before it records the type. After a restart a copy of the message, for example a resend by the
+    peer, is queued instead of ignored, and every write stores it until the final state. It stays inert by the same
+    table rule as the first case, so nothing is applied again and nothing is lost. Recording the type before the
+    state is not an option: a write could then store the type with the old state, and after a restart the protocol
+    would drop a copy of the message which the trade still needs (rule 1, recorded types).
+  - The state before the event with the event still queued and with data which its handler already changed. After a
+    restart the protocol applies the event again from the stored state (rule 3), as before rule 1.
+  - The state with data of the trade parties from before or after the handler. The state and the party fields are
+    plain fields, so on weak memory models, such as arm64, the order of these reads is best effort.
+  - Why it remains: one consistent copy of the state, the event queue and the data of the trade for each write (step
+    2 of `trade-store-nonatomic-snapshots` in bisq2#5126) is not planned. It needs either the lock of the protocol on
+    the one persistence thread, which writes every store and would then wait for the longest handler of any trade, or
+    a second serializer for every trade. The combinations above lose no event and need no new state. One exception is
+    named: if a test shows a stored combination which the protocol cannot continue from, that trade is serialized
+    under the lock of its protocol for the write of the deposit signing marker of MuSig (`persistNow`), the one write
+    which waits for its result.
+  - What would remove it: one consistent copy for each write, together with `trade-ack-before-durable-apply` of
+    bisq2#5126.
+  - Who decides: the developers. Decided on the MuSig feature branch (records BT-13 and BT-12), pending upstream
+    ratification.
+- **Order of the queued events.** The event queue is a set. After a change of the state, the protocol applies the
+  queued events in the iteration order of the set, not in the order of their arrival. When two queued events have a
+  transition from the same state, the one which the protocol applies first decides the next state.
+  - Why it remains: the protocols lay out alternative paths for messages which can arrive in either order, and a peer
+    which follows the protocol sends one message for each step. The queue in arrival order of bisq2 PRs #4921 and
+    #4931 was not adopted (record BT-13).
+  - What would remove it: an event queue in the order of arrival, persisted in that order.
   - Who decides: the developers.
 - **Ban of the trade peer.** A new trade message of a banned sender is ignored. The node does not check whether the
   sender of a queued trade message is banned, neither at startup (rule 3) nor when the protocol applies the queued
@@ -204,15 +290,6 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
     which are in progress is a decision of its own.
   - What would remove it: one rule for the messages of a trade peer which arrived before a ban, which applies to new
     and to queued messages.
-  - Who decides: the developers.
-- **Queued messages after a close.** Rule 8 removes the queued messages of a closed or final trade in memory. The
-  trade services write the store with the rate-limited write of "Not covered", which can drop the write of the close.
-  Until the next accepted write the last written store keeps the queued messages, which can contain the payment
-  account data of the trade peer. If the node stops in that time, they stay on disk until the next write. This is a
-  matter of privacy, not of funds.
-  - Why it remains: the unthrottled write at a final state of bisq2 PRs #4921 and #4931 was not merged (BT-13); MuSig
-    writes unthrottled only for the deposit signing marker.
-  - What would remove it: a completed write of the store when a trade reaches a final state or is closed.
   - Who decides: the developers.
 - **Queued event without a transition.** A later version can remove all transitions of a message type. A store of an
   earlier version can then hold a queued trade message of this type. The state machine treats an event without a
@@ -227,6 +304,6 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
 
 ## Not covered
 
-How often the trade services write their store. They write it at most once per second and at a regular shutdown. If
-the node stops without a regular shutdown, it can lose a queued trade message which arrived shortly before, as it can
-lose every other recent change of a trade.
+How often the trade services write their store. They write each change without drop: a change while a write runs is
+in the next write (`store-write-results.md`, "Writes without drop"). If the node stops without a regular shutdown, it
+can lose a queued trade message whose write had not ended, as it can lose every other recent change of a trade.

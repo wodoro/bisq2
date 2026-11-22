@@ -166,6 +166,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
+import static bisq.trade.StoreWriteWaits.awaitNoWritePending;
 import static java.util.concurrent.TimeUnit.MINUTES;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
@@ -183,6 +184,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.same;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -2344,6 +2346,72 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // A write of the client follows the completed marker write (store-write-results.md, "Trade stores"). It does not
+    // wait, nor run under the monitor. The marker write is submitted under the monitor, with its copy, as the ordered
+    // write takes the lock of the client inside the monitor; the wait for it runs outside
+    @Test
+    void aWriteOfTheClientFollowsTheCompletedMarkerWrite() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true,
+                MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES)) {
+            ScriptedGuard guard = new ScriptedGuard();
+            List<Boolean> writesUnderMonitor = new CopyOnWriteArrayList<>();
+            CompletableFuture<Void> followUpWrite = new CompletableFuture<>();
+            when(fixture.persistence.persistAsync(any()))
+                    .thenAnswer(invocation -> {
+                        writesUnderMonitor.add(Thread.holdsLock(guard.monitor));
+                        return CompletableFuture.completedFuture(null);
+                    })
+                    .thenAnswer(invocation -> {
+                        writesUnderMonitor.add(Thread.holdsLock(guard.monitor));
+                        return followUpWrite;
+                    });
+            clearInvocations(fixture.persistence);
+
+            fixture.service.persistDepositSigningMarker(fixture.trade, guard);
+
+            assertThat(writesUnderMonitor).containsExactly(true, false);
+            assertThat(followUpWrite).isNotDone();
+            assertThat(fixture.trade.isCommitted()).isTrue();
+        }
+    }
+
+    // A failed or timed out marker write gets no write of the client after it: the marker stays in doubt or is taken
+    // back as before
+    @Test
+    void noWriteOfTheClientFollowsAFailedOrTimedOutMarkerWrite() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true,
+                MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES)) {
+            awaitNoWritePending(fixture.service);
+            when(fixture.persistence.persistAsync(any()))
+                    .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("disk full")));
+            clearInvocations(fixture.persistence);
+
+            assertThatThrownBy(() -> fixture.service.persistDepositSigningMarker(fixture.trade, MuSigStepGuard.UNGUARDED))
+                    .isInstanceOf(MuSigTradePersistenceException.class);
+
+            assertThat(fixture.service.isWritePending()).isFalse();
+            verify(fixture.persistence, times(1)).persistAsync(any());
+        }
+        try (MediationFixture fixture = new MediationFixture(true,
+                MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES)) {
+            CompletableFuture<Object> pendingWrite = new CompletableFuture<>() {
+                @Override
+                public Object get(long timeout, TimeUnit unit) throws TimeoutException {
+                    throw new TimeoutException("test write still pending");
+                }
+            };
+            awaitNoWritePending(fixture.service);
+            doReturn(pendingWrite).when(fixture.persistence).persistAsync(any());
+            clearInvocations(fixture.persistence);
+
+            assertThatThrownBy(() -> fixture.service.persistDepositSigningMarker(fixture.trade, MuSigStepGuard.UNGUARDED))
+                    .isInstanceOf(MuSigTradePersistenceException.class);
+
+            assertThat(fixture.service.isWritePending()).isFalse();
+            verify(fixture.persistence, times(1)).persistAsync(any());
+        }
+    }
+
     // BI-24: a deposit signing step which a peer message started passes no other gate, so the marker step holds it
     // back while the wallet syncs; a committed trade signs what it committed to
     @Test
@@ -2351,6 +2419,7 @@ class MuSigTradeServiceTest {
         try (MediationFixture fixture = new MediationFixture(true,
                 MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES)) {
             fixture.service.onWalletSyncedChanged(false, true);
+            awaitNoWritePending(fixture.service);
             clearInvocations(fixture.persistence);
 
             assertThatThrownBy(() -> fixture.service.persistDepositSigningMarker(fixture.trade, MuSigStepGuard.UNGUARDED))
@@ -2358,6 +2427,7 @@ class MuSigTradeServiceTest {
 
             assertThat(fixture.trade.getDepositSigningStartedDate()).isEmpty();
             assertThat(fixture.trade.isCommitted()).isFalse();
+            assertThat(fixture.service.isWritePending()).isFalse();
             verify(fixture.persistence, never()).persistAsync(any());
 
             fixture.service.onWalletSyncedChanged(true, true);
@@ -2370,23 +2440,33 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // The copy of the store is taken under the monitor of the trade, the write runs outside of it (step-failures.md
-    // rule 24)
+    // The copy of the store is taken and submitted under the monitor of the trade, the wait for the write runs outside
+    // of it (step-failures.md rule 24)
     @Test
-    void theMarkerWriteCopiesTheStoreUnderTheMonitorAndWritesOutsideOfIt() throws Exception {
+    void theMarkerWriteCopiesTheStoreUnderTheMonitorAndWaitsOutsideOfIt() throws Exception {
         try (MediationFixture fixture = new MediationFixture(true,
                 MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES)) {
             ScriptedGuard guard = new ScriptedGuard();
-            AtomicBoolean writtenUnderMonitor = new AtomicBoolean();
-            when(fixture.persistence.persistAsync(any())).thenAnswer(invocation -> {
-                writtenUnderMonitor.set(Thread.holdsLock(guard.monitor));
-                return CompletableFuture.completedFuture(null);
-            });
+            AtomicBoolean submittedUnderMonitor = new AtomicBoolean();
+            CompletableFuture<Void> markerWrite = new CompletableFuture<>();
+            when(fixture.persistence.persistAsync(any()))
+                    .thenAnswer(invocation -> {
+                        submittedUnderMonitor.set(Thread.holdsLock(guard.monitor));
+                        // The write completes only when it gets the monitor, so a wait under the monitor times out
+                        CompletableFuture.runAsync(() -> {
+                            synchronized (guard.monitor) {
+                                markerWrite.complete(null);
+                            }
+                        });
+                        return markerWrite;
+                    })
+                    .thenReturn(new CompletableFuture<>());
 
             fixture.service.persistDepositSigningMarker(fixture.trade, guard);
 
             assertThat(guard.monitorRuns.get()).isEqualTo(1);
-            assertThat(writtenUnderMonitor.get()).isFalse();
+            assertThat(submittedUnderMonitor.get()).isTrue();
+            assertThat(markerWrite).isCompleted();
             assertThat(fixture.trade.isCommitted()).isTrue();
         }
     }
@@ -2397,12 +2477,14 @@ class MuSigTradeServiceTest {
     void persistDepositSigningMarker_givenStepNotCurrentAtTheStart_thenNoMarkerAndNoWrite() throws Exception {
         try (MediationFixture fixture = new MediationFixture(true,
                 MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES)) {
+            awaitNoWritePending(fixture.service);
             clearInvocations(fixture.persistence);
 
             assertThatThrownBy(() -> fixture.service.persistDepositSigningMarker(fixture.trade, new ScriptedGuard(false)))
                     .isInstanceOf(IllegalStateException.class);
 
             assertThat(fixture.trade.isCommitted()).isFalse();
+            assertThat(fixture.service.isWritePending()).isFalse();
             verify(fixture.persistence, never()).persistAsync(any());
         }
     }

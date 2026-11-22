@@ -65,9 +65,9 @@ It applies to the maker of a MuSig trade.
   - The trade stays in `INIT` when the trade service shuts down, or the node stops, after the maker stored the trade
     and before its protocol handled the request. After the restart nothing passes the request to the protocol again,
     and the maker drops a new delivery of the request, as its trade ID is used (rule 3). The stored trade is also in `INIT` when the node stops after the
-    protocol handled the request and before the store was written again: the rate limit of the trade store can drop
-    the write after the request (see [Store write results](../persistence/store-write-results.md)). In this case the
-    maker has already answered the taker.
+    protocol handled the request and before the write after the request completed. The trade store no longer drops
+    that write ([Store write results](../persistence/store-write-results.md), "Trade stores"), so only a kill or a
+    crash before the write completed leaves this case. In this case the maker has already answered the taker.
   - The trade stays in `MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES` when the taker does not send its next setup
     message.
   - The user of the maker cannot end such a setup. A trade in `INIT` without a trade chat channel is not in the list

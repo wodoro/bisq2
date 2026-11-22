@@ -21,11 +21,21 @@ import lombok.Getter;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class FsmTest {
 
@@ -141,6 +151,127 @@ public class FsmTest {
 
         assertEquals(MockState.COMPLETED, model.getState());
         assertEquals(Optional.empty(), fsm.findEventHandlerClass(new MockEvent2(model, "test")));
+    }
+
+    // The Bisq Easy redaction removes the queued messages with account data and keeps the others (record BT-12)
+    @Test
+    void removeQueuedEventsRemovesTheEventsOfTheTypeOnly() {
+        MockModel model = new MockModel(MockState.INIT);
+        SimpleFsm<MockModel> fsm = new SimpleFsm<>(model);
+        fsm.addTransition()
+                .from(MockState.S1)
+                .on(MockEvent2.class)
+                .to(MockState.S2);
+        fsm.addTransition()
+                .from(MockState.S1)
+                .on(MockEvent3.class)
+                .to(MockState.S3);
+        MockEvent3 kept = new MockEvent3(model, "kept");
+        fsm.handle(new MockEvent2(model, "removed"));
+        fsm.handle(kept);
+        assertEquals(2, model.getEventQueue().size());
+
+        assertTrue(fsm.removeQueuedEvents(MockEvent2.class));
+
+        assertEquals(Set.of(kept), model.getEventQueue());
+        assertFalse(fsm.removeQueuedEvents(MockEvent2.class));
+        assertFalse(fsm.removeQueuedEvents(MockEvent1.class));
+        assertEquals(Set.of(kept), model.getEventQueue());
+    }
+
+    // The queue is changed under the monitor of the Fsm, so a handle in progress never sees a half-changed queue
+    @Test
+    void removeQueuedEventsWaitsForTheMonitorOfTheFsm() throws Exception {
+        MockModel model = new MockModel(MockState.INIT);
+        SimpleFsm<MockModel> fsm = new SimpleFsm<>(model);
+        fsm.addTransition()
+                .from(MockState.S1)
+                .on(MockEvent2.class)
+                .to(MockState.S2);
+        fsm.handle(new MockEvent2(model, "queued"));
+        CompletableFuture<Boolean> removal = new CompletableFuture<>();
+        Thread remover = new Thread(() -> removal.complete(fsm.removeQueuedEvents(MockEvent2.class)));
+        synchronized (fsm) {
+            remover.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (remover.getState() != Thread.State.BLOCKED && !removal.isDone() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertFalse(removal.isDone());
+            assertEquals(Thread.State.BLOCKED, remover.getState());
+            assertEquals(1, model.getEventQueue().size());
+        }
+
+        assertTrue(removal.get(5, TimeUnit.SECONDS));
+        assertTrue(model.getEventQueue().isEmpty());
+    }
+
+    // A handler runs under the monitor of the Fsm, so a reader of the transitions, which are fixed once configured,
+    // must not wait for it
+    @Test
+    void getTransitionsDoesNotWaitForTheMonitorOfTheFsm() throws Exception {
+        MockModel model = new MockModel(MockState.INIT);
+        SimpleFsm<MockModel> fsm = new SimpleFsm<>(model);
+        fsm.addTransition()
+                .from(MockState.INIT)
+                .on(MockEvent1.class)
+                .to(MockState.S1);
+        CompletableFuture<Set<Transition>> transitions = new CompletableFuture<>();
+        Thread reader = new Thread(() -> transitions.complete(fsm.getTransitions()));
+        synchronized (fsm) {
+            reader.start();
+
+            // The error transition of SimpleFsm and the one above
+            assertEquals(2, transitions.get(5, TimeUnit.SECONDS).size());
+        }
+        reader.join(TimeUnit.SECONDS.toMillis(5));
+        assertFalse(reader.isAlive());
+    }
+
+    // The accessor is read only: the tests which pin the transition tables of the protocols must not be able to
+    // change them
+    @Test
+    void getTransitionsListsEachConfiguredTransitionOnce() {
+        MockModel model = new MockModel(MockState.INIT);
+        SimpleFsm<MockModel> fsm = new SimpleFsm<>(model);
+        fsm.addTransition()
+                .fromStates(MockState.INIT, MockState.S1)
+                .on(MockEvent1.class)
+                .run(MockEventHandler.class)
+                .to(MockState.S2);
+        fsm.addTransition()
+                .from(MockState.S2)
+                .on(MockEvent2.class)
+                .stay();
+        fsm.fromAny()
+                .on(MockEvent3.class)
+                .to(MockState.COMPLETED);
+
+        Set<Transition> transitions = fsm.getTransitions();
+
+        // The three above and the error transition of SimpleFsm
+        assertEquals(4, transitions.size());
+        Transition stateChanging = transitions.stream()
+                .filter(transition -> transition.getEventClass() == MockEvent1.class)
+                .findFirst()
+                .orElseThrow();
+        assertEquals(Set.of(MockState.INIT, MockState.S1), stateChanging.getSourceStates());
+        assertEquals(Optional.of(MockState.S2), stateChanging.getTargetState());
+        assertEquals(Optional.of(MockEventHandler.class), stateChanging.getEventHandlerClass());
+        Transition internal = transitions.stream()
+                .filter(transition -> transition.getEventClass() == MockEvent2.class)
+                .findFirst()
+                .orElseThrow();
+        assertTrue(internal.isInternal());
+        assertEquals(Optional.empty(), internal.getTargetState());
+        Transition fromAny = transitions.stream()
+                .filter(transition -> transition.getEventClass() == MockEvent3.class)
+                .findFirst()
+                .orElseThrow();
+        assertEquals(Set.of(State.FsmState.ANY), fromAny.getSourceStates());
+        Assertions.assertThrows(UnsupportedOperationException.class, transitions::clear);
+        Assertions.assertThrows(UnsupportedOperationException.class,
+                () -> stateChanging.getSourceStates().add(MockState.S3));
     }
 
     @Test
@@ -349,8 +480,10 @@ public class FsmTest {
         assertEquals(0, model.eventQueue.size());
     }
 
+    // An internal transition does not record its type, so without the one-event-per-type rule the peer could grow the
+    // queue with copies of such a message which carry other message IDs
     @Test
-    void testEventQueueKeepsEachEventOfTypeWithInternalTransition() {
+    void testEventQueueKeepsOnlyFirstEventOfTypeWithInternalTransition() {
         MockModel model = new MockModel(MockState.INIT);
         SimpleFsm<MockModel> fsm = new SimpleFsm<>(model);
 
@@ -360,15 +493,21 @@ public class FsmTest {
                 .to(MockState.S1);
         fsm.addTransition()
                 .from(MockState.S1)
-                .on(MockEvent2.class)
+                .on(CountingEvent.class)
+                .run(CountingEventHandler.class)
                 .stay();
 
-        fsm.handle(new MockEvent2(model, "first"));
-        fsm.handle(new MockEvent2(model, "second"));
-        assertEquals(2, model.eventQueue.size());
+        AtomicInteger firstApplied = new AtomicInteger();
+        AtomicInteger secondApplied = new AtomicInteger();
+        CountingEvent first = new CountingEvent(firstApplied);
+        fsm.handle(first);
+        fsm.handle(new CountingEvent(secondApplied));
+        assertEquals(Set.of(first), model.getEventQueue());
 
         fsm.handle(new MockEvent1(model, "forward"));
         assertEquals(MockState.S1, model.getState());
+        assertEquals(1, firstApplied.get());
+        assertEquals(0, secondApplied.get());
         assertEquals(0, model.eventQueue.size());
     }
 
@@ -396,10 +535,12 @@ public class FsmTest {
 
     @Test
     void testHandleQueuedEventsSkipsEventRemovedByNestedCall() {
+        // The queue keeps one event of each type, but a model stored by an earlier version can hold several
         MockModel model = new MockModel(MockState.INIT);
-        SimpleFsm<MockModel> fsm = new SimpleFsm<>(model);
+        MockModel restoredModel = new MockModel(MockState.INIT,
+                Set.of(new MockEvent2(model, "first"), new MockEvent2(model, "second")));
+        SimpleFsm<MockModel> fsm = new SimpleFsm<>(restoredModel);
 
-        // MockEvent2 has an internal transition, so the queue keeps each of its events
         fsm.addTransition()
                 .from(MockState.INIT)
                 .on(MockEvent1.class)
@@ -414,16 +555,204 @@ public class FsmTest {
                 .run(MockEventHandler.class)
                 .stay();
 
-        fsm.handle(new MockEvent2(model, "first"));
-        fsm.handle(new MockEvent2(model, "second"));
-        assertEquals(2, model.eventQueue.size());
+        assertEquals(2, restoredModel.eventQueue.size());
 
         // One queued MockEvent2 changes the state to S2, and the Fsm removes the other one. The replay must not apply
-        // the removed event with the internal transition from S2.
+        // the removed event with the internal transition from S2, whose handler would set the data of the model.
         fsm.handle(new MockEvent1(model, "forward"));
-        assertEquals(MockState.S2, model.getState());
+        assertEquals(MockState.S2, restoredModel.getState());
         assertNull(model.data);
-        assertEquals(0, model.eventQueue.size());
+        assertEquals(0, restoredModel.eventQueue.size());
+    }
+
+    // A write of the model copies the queue, then the types, then the state (FsmModel.snapshot). A copy taken between
+    // two steps of Fsm.handle must not hold the state before the applied event without the event: after a crash the
+    // stored trade would wait for an event which it had received
+    @Test
+    void noSnapshotHoldsTheStateBeforeTheAppliedEventWithoutTheEvent() {
+        MockModel model = new MockModel(MockState.INIT);
+        List<FsmModel.Snapshot> snapshots = new ArrayList<>();
+        SnapshottingFsm fsm = new SnapshottingFsm(model, snapshots);
+        model.stateObservable().addObserver(state -> snapshots.add(model.snapshot()));
+        fsm.addTransition()
+                .from(MockState.INIT)
+                .on(MockEvent1.class)
+                .to(MockState.S1);
+        fsm.addTransition()
+                .from(MockState.S1)
+                .on(MockEvent2.class)
+                .run(MockEventHandler.class)
+                .to(MockState.S2);
+        MockEvent2 queued = new MockEvent2(model, "queued");
+        fsm.handle(queued);
+        assertEquals(Set.of(queued), model.getEventQueue());
+
+        fsm.handle(new MockEvent1(model, "forward"));
+
+        assertEquals(MockState.S2, model.getState());
+        assertTrue(snapshots.size() >= 4, "snapshots in onEventApplied and in the state observer");
+        String type = MockEvent2.class.getName();
+        for (FsmModel.Snapshot snapshot : snapshots) {
+            boolean lost = snapshot.state() == MockState.S1
+                    && !snapshot.eventQueue().contains(queued)
+                    && !snapshot.processedEventTypes().contains(type);
+            assertFalse(lost, "the queued event is lost in " + snapshot);
+        }
+        assertEquals(List.of(), model.snapshot().eventQueue());
+        assertTrue(model.snapshot().processedEventTypes().contains(type));
+    }
+
+    // A write which reads the queue after the removal of the applied event must find its type, or after a restart a
+    // copy of the message is queued again instead of ignored. The event takes a snapshot when the queue hashes it,
+    // which it does in the removal, between the change of the state and the change of the queue.
+    @Test
+    void theTypeOfTheAppliedEventIsRecordedBeforeTheEventLeavesTheQueue() {
+        MockModel model = new MockModel(MockState.INIT);
+        List<FsmModel.Snapshot> snapshots = new ArrayList<>();
+        SimpleFsm<MockModel> fsm = new SimpleFsm<>(model);
+        fsm.addTransition()
+                .from(MockState.INIT)
+                .on(MockEvent1.class)
+                .to(MockState.S1);
+        fsm.addTransition()
+                .from(MockState.S1)
+                .on(SnapshotOnHashEvent.class)
+                .to(MockState.S2);
+        SnapshotOnHashEvent queued = new SnapshotOnHashEvent(model, snapshots);
+        fsm.handle(queued);
+        assertEquals(Set.of(queued), model.getEventQueue());
+
+        fsm.handle(new MockEvent1(model, "forward"));
+
+        assertEquals(MockState.S2, model.getState());
+        assertEquals(Set.of(), model.getEventQueue());
+        String type = SnapshotOnHashEvent.class.getName();
+        List<FsmModel.Snapshot> inTheNewState = snapshots.stream()
+                .filter(snapshot -> snapshot.state() == MockState.S2)
+                .toList();
+        assertFalse(inTheNewState.isEmpty(), "the removal from the queue hashes the event");
+        for (FsmModel.Snapshot snapshot : inTheNewState) {
+            assertTrue(snapshot.processedEventTypes().contains(type), "type not recorded in " + snapshot);
+        }
+    }
+
+    // At a final state the observer sees the final state first; the queue and the types are cleared right after
+    @Test
+    void theSnapshotAfterAFinalStateHoldsNoQueueAndNoTypes() {
+        MockModel model = new MockModel(MockState.INIT);
+        List<FsmModel.Snapshot> observed = new ArrayList<>();
+        SimpleFsm<MockModel> fsm = new SimpleFsm<>(model);
+        fsm.addTransition()
+                .from(MockState.INIT)
+                .on(MockEvent1.class)
+                .to(MockState.S1);
+        fsm.addTransition()
+                .from(MockState.S1)
+                .on(MockEvent2.class)
+                .to(MockState.COMPLETED);
+        fsm.addTransition()
+                .from(MockState.S2)
+                .on(MockEvent3.class)
+                .to(MockState.S3);
+        fsm.handle(new MockEvent2(model, "queued"));
+        fsm.handle(new MockEvent3(model, "never applied"));
+        model.stateObservable().addObserver(state -> {
+            if (state == MockState.COMPLETED) {
+                observed.add(model.snapshot());
+            }
+        });
+
+        fsm.handle(new MockEvent1(model, "forward"));
+
+        assertEquals(1, observed.size());
+        assertEquals(MockState.COMPLETED, observed.get(0).state());
+        FsmModel.Snapshot after = model.snapshot();
+        assertEquals(MockState.COMPLETED, after.state());
+        assertEquals(List.of(), after.eventQueue());
+        assertEquals(List.of(), after.processedEventTypes());
+    }
+
+    // A write which read the queue before the removal and the state after the transition stores the new state with
+    // the applied event still queued and its type not recorded. The event is stale, not a replay: no state reachable
+    // from the new state has a transition for its type (guarded for the trade protocols by a table test), so it is
+    // never applied again, and the final state clears it
+    @Test
+    void aRestoredStaleEventOfTheNewStateIsNeverAppliedAndClearedAtTheFinalState() {
+        AtomicInteger appliedCount = new AtomicInteger();
+        MockModel model = new MockModel(MockState.S2,
+                Set.of(new CountingEvent(appliedCount)),
+                Set.of());
+        SimpleFsm<MockModel> fsm = new SimpleFsm<>(model);
+        fsm.addTransition()
+                .from(MockState.S1)
+                .on(CountingEvent.class)
+                .run(CountingEventHandler.class)
+                .to(MockState.S2);
+        fsm.addTransition()
+                .from(MockState.S2)
+                .on(MockEvent3.class)
+                .to(MockState.S3);
+        fsm.addTransition()
+                .from(MockState.S3)
+                .on(MockEvent4.class)
+                .to(MockState.COMPLETED);
+
+        fsm.handleQueuedEvents();
+        assertEquals(MockState.S2, model.getState());
+        fsm.handle(new MockEvent3(model, "next"));
+        assertEquals(MockState.S3, model.getState());
+        assertEquals(1, model.getEventQueue().size());
+        fsm.handle(new MockEvent4(model, "final"));
+
+        assertEquals(MockState.COMPLETED, model.getState());
+        assertEquals(0, appliedCount.get());
+        assertEquals(0, model.getEventQueue().size());
+    }
+
+    // A reader thread copies the model while the Fsm applies a chain of queued events. Not deterministic by design, but
+    // the 200 rounds give it a high rate: on the old order (remove before the new state) it failed in 50 of 50 runs,
+    // on the new order it never fails. The deterministic guard of the order is
+    // noSnapshotHoldsTheStateBeforeTheAppliedEventWithoutTheEvent.
+    @Test
+    void concurrentSnapshotsNeverLoseTheAppliedEvent() throws Exception {
+        String type2 = MockEvent2.class.getName();
+        String type3 = MockEvent3.class.getName();
+        for (int round = 0; round < 200; round++) {
+            MockModel model = new MockModel(MockState.INIT);
+            SimpleFsm<MockModel> fsm = new SimpleFsm<>(model);
+            fsm.addTransition().from(MockState.INIT).on(MockEvent1.class).to(MockState.S1);
+            fsm.addTransition().from(MockState.S1).on(MockEvent2.class).to(MockState.S2);
+            fsm.addTransition().from(MockState.S2).on(MockEvent3.class).to(MockState.S3);
+            MockEvent2 event2 = new MockEvent2(model, "2");
+            MockEvent3 event3 = new MockEvent3(model, "3");
+            fsm.handle(event3);
+            fsm.handle(event2);
+            AtomicBoolean done = new AtomicBoolean();
+            List<FsmModel.Snapshot> lost = new CopyOnWriteArrayList<>();
+            CountDownLatch readerStarted = new CountDownLatch(1);
+            Thread reader = new Thread(() -> {
+                readerStarted.countDown();
+                while (!done.get()) {
+                    FsmModel.Snapshot snapshot = model.snapshot();
+                    boolean lost2 = snapshot.state() == MockState.S1 && !snapshot.eventQueue().contains(event2)
+                            && !snapshot.processedEventTypes().contains(type2);
+                    boolean lost3 = snapshot.state() == MockState.S2 && !snapshot.eventQueue().contains(event3)
+                            && !snapshot.processedEventTypes().contains(type3);
+                    if (lost2 || lost3) {
+                        lost.add(snapshot);
+                    }
+                }
+            });
+            reader.start();
+            assertTrue(readerStarted.await(5, TimeUnit.SECONDS));
+
+            fsm.handle(new MockEvent1(model, "1"));
+            done.set(true);
+            reader.join(5000);
+
+            assertEquals(MockState.S3, model.getState());
+            assertEquals(List.of(), lost);
+        }
     }
 
     @Test
@@ -821,6 +1150,28 @@ public class FsmTest {
         }
     }
 
+    // Takes a snapshot of its model each time a set hashes it
+    public static class SnapshotOnHashEvent implements Event {
+        private final FsmModel model;
+        private final List<FsmModel.Snapshot> snapshots;
+
+        public SnapshotOnHashEvent(FsmModel model, List<FsmModel.Snapshot> snapshots) {
+            this.model = model;
+            this.snapshots = snapshots;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return this == other;
+        }
+
+        @Override
+        public int hashCode() {
+            snapshots.add(model.snapshot());
+            return System.identityHashCode(this);
+        }
+    }
+
     public static class MockEvent2 extends MockEvent1 {
         public MockEvent2(MockModel model, String data) {
             super(model, data);
@@ -865,6 +1216,36 @@ public class FsmTest {
         @Override
         public void handle(Event event) {
             throw new RuntimeException("event is FsmException");
+        }
+    }
+
+    // Takes a snapshot in onEventApplied, where the protocols of the trade run their own code after the handler
+    private static class SnapshottingFsm extends SimpleFsm<MockModel> {
+        private final List<FsmModel.Snapshot> snapshots;
+
+        SnapshottingFsm(MockModel model, List<FsmModel.Snapshot> snapshots) {
+            super(model);
+            this.snapshots = snapshots;
+        }
+
+        @Override
+        protected void onEventApplied(Event event) {
+            snapshots.add(getModel().snapshot());
+        }
+    }
+
+    public static class CountingEvent implements Event {
+        private final AtomicInteger appliedCount;
+
+        public CountingEvent(AtomicInteger appliedCount) {
+            this.appliedCount = appliedCount;
+        }
+    }
+
+    public static class CountingEventHandler implements EventHandler<CountingEvent> {
+        @Override
+        public void handle(CountingEvent event) {
+            event.appliedCount.incrementAndGet();
         }
     }
 
