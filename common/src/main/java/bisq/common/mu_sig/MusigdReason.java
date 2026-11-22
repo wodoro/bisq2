@@ -96,6 +96,9 @@ public enum MusigdReason {
     // RECLAIMING. The DepositTx may still confirm, and then the same request signs; once the reclaim is final the
     // answer is DEPOSIT_TIMED_OUT
     DEPOSIT_RECLAIMING(47),
+    // FAILED_PRECONDITION, permanent: AbortTradeSetup of a trade whose own SignDepositTx committed. Nothing was aborted
+    // or released; the trade goes on, and its coins stay reserved until its DepositTx or a conflicting spend is final
+    TRADE_COMMITTED(48),
     // No daemon.proto reason: the reason number is unknown to this client, which then decides by the outcome
     UNKNOWN(-1),
     // No daemon.proto reason: the client did not send the call, for example because it found no cookie

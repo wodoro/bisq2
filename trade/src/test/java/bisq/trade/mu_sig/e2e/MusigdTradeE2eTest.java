@@ -63,11 +63,13 @@ import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
+import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
 import bisq.trade.mu_sig.MuSigDaemonClosure;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
+import bisq.trade.mu_sig.MuSigSetupRelease;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.MuSigTrade;
@@ -89,6 +91,8 @@ import bisq.trade.mu_sig.messages.network.handler.NonceSharesRequestUtil;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsTakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigSellerAsMakerProtocol;
+import bisq.trade.mu_sig.protocol.MuSigSetupExpiry;
+import bisq.trade.mu_sig.protocol.MuSigStepFailurePolicy;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.trade.protobuf.CloseTradeRequest;
 import bisq.trade.protobuf.CustomCloseTradeRequest;
@@ -142,6 +146,7 @@ import java.security.KeyPair;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -943,10 +948,10 @@ class MusigdTradeE2eTest {
     // post the seller's Warning Tx either: it refuses without applying, and its trade never moves to the Warning path.
     // Message F is not delivered, so the buyer does not close and the seller's daemon starts in SellerReadyToRelease.
     // The stage does not show that musigd excludes the state itself: musigd checks the timelock, then the inputs, then
-    // the state (rpc/src/server.rs publish_warning_tx, the same at 14f58e0 and 9678f94), and once its chain engine saw
-    // the seller's own sweep of its payout output (chain_watch.rs PayoutSweep(Seller)), due before the Warning Tx is
-    // valid, an input is spent and the refusal is INPUTS_SPENT. The ILLEGAL_STATE refusal from SellerReadyToRelease
-    // with unspent inputs needs a daemon test in bisq-musig
+    // the state (rpc/src/server.rs publish_warning_tx, the same at 14f58e0, 9678f94 and c6b980a), and once its chain
+    // engine saw the seller's own sweep of its payout output (chain_watch.rs PayoutSweep(Seller)), due before the
+    // Warning Tx is valid, an input is spent and the refusal is INPUTS_SPENT. The ILLEGAL_STATE refusal from
+    // SellerReadyToRelease with unspent inputs needs a daemon test in bisq-musig
     @Test
     @Order(16)
     void aSellerWhoReleasedItsKeyShareHasNoOwnWarningTx() throws Exception {
@@ -997,6 +1002,205 @@ class MusigdTradeE2eTest {
             // moves to the Warning path
             assertThat(MuSigDaemonTradeStatus.WARNING_PATH_STATES).doesNotContain(maker.tradeStatus().state());
         });
+    }
+
+    // mu-sig-pending-setups.md rule 8 against two real musigd (record BT-04): a maker's setup which ends before the
+    // commit point, here a taker which goes silent after message A until the setup expiry, gets its coins back through
+    // AbortTradeSetup. The call is the production one (MuSigSetupRelease.release, as the trade service makes it); the
+    // trade service which decides when to make it is covered by MuSigTradeServiceTest against a gRPC test daemon
+    @Test
+    @Order(17)
+    void aSetupWhichEndsBeforeTheCommitPointReleasesTheMakersCoins() throws Exception {
+        stage("release of a setup ended before the commit point", () -> {
+            fundBothWallets();
+            for (Trader trader : List.of(maker, taker)) {
+                trader.stopChainStatusSubscription();
+                trader.exchanges.clear();
+                trader.received.clear();
+                trader.inbox.clear();
+            }
+            long lockedBefore = join(maker.wallet.requestBalance()).getLocked();
+            createTrades();
+
+            // The maker answers message A, so its musigd locks the inputs of its half deposit at GetNonceShares;
+            // message B never reaches the taker
+            taker.protocol.handle(new MuSigTakeOfferEvent());
+            TradeMessage messageA = maker.inbox.poll();
+            assertThat(messageA).as("message A").isNotNull();
+            maker.protocol.handle(messageA);
+            taker.inbox.clear();
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+            assertThat(maker.tradeStatus().status()).isEqualTo(MuSigDaemonTradeStatus.Status.SETUP);
+            long lockedBySetup = MusigdE2eEnvironment.await("the maker's setup locks coins", WAIT,
+                    () -> Optional.of(join(maker.wallet.requestBalance()).getLocked())
+                            .filter(locked -> locked > lockedBefore));
+            log.info("TC02 maker locked {} sat before the setup and {} sat with it", lockedBefore, lockedBySetup);
+
+            // The setup expiry sweep's end (mu-sig-pending-setups.md rule 5), and the taker's end on its report
+            long expiryStart = maker.trade.getTakeOfferDate();
+            assertThat(MuSigSetupExpiry.endIfExpired(maker.protocol, expiryStart,
+                    expiryStart + MuSigStepFailurePolicy.SETUP_TTL.toMillis())).isTrue();
+            pumpMessages();
+            assertThat(maker.trade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+            assertThat(maker.trade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.SETUP_EXPIRED);
+            assertThat(taker.trade.getTradeState()).as(describe(taker)).isEqualTo(MuSigTradeState.FAILED_AT_PEER);
+
+            Map<String, MuSigSetupRelease.Answer> answers = new HashMap<>();
+            for (Trader trader : List.of(maker, taker)) {
+                assertThat(MuSigSetupRelease.isEndedSetup(trader.trade)).as(describe(trader)).isTrue();
+                MuSigSetupRelease.Answer answer = release(trader);
+                log.info("TC02 {} AbortTradeSetup: {}", trader.role, answer);
+                answers.put(trader.role, answer);
+            }
+            MuSigSetupRelease.Answer makersAnswer = answers.get("maker");
+            assertThat(makersAnswer.outcome()).isEqualTo(MuSigSetupRelease.Outcome.RELEASED);
+            assertThat(makersAnswer.alreadyAborted()).isFalse();
+            assertThat(makersAnswer.releasedCoins()).isPositive();
+            assertThat(makersAnswer.pendingCoins()).isZero();
+            // The taker's musigd knows the setup from its InitTrade; message B never came, so it locked nothing
+            assertThat(answers.get("taker").outcome()).isEqualTo(MuSigSetupRelease.Outcome.RELEASED);
+            assertThat(answers.get("taker").releasedCoins()).isZero();
+
+            MusigdE2eEnvironment.await("the maker's coins are spendable again", WAIT,
+                    () -> Optional.of(join(maker.wallet.requestBalance()).getLocked())
+                            .filter(locked -> locked == lockedBefore));
+            assertThat(maker.tradeStatus().status()).isEqualTo(MuSigDaemonTradeStatus.Status.ABORTED);
+
+            // The call is idempotent: a repeat, as at the next start, unlocks nothing more
+            MuSigSetupRelease.Answer repeat = release(maker);
+            assertThat(repeat.outcome()).isEqualTo(MuSigSetupRelease.Outcome.RELEASED);
+            assertThat(repeat.alreadyAborted()).isTrue();
+            assertThat(repeat.releasedCoins()).isZero();
+        });
+    }
+
+    // mu-sig-pending-setups.md rule 8 item 3 and musigd-client.md rule 34 against two real musigd: musigd refuses the
+    // abort of a trade whose own SignDepositTx committed (TRADE_COMMITTED, reason 48) and keeps its coins locked, and
+    // the release of a trade with the commit asks the status first and makes no call. The maker signs the deposit at
+    // message C and the taker never gets message D, so the maker's coins are locked and not spent
+    @Test
+    @Order(18)
+    void musigdKeepsTheCoinsOfACommittedSetupWhenItsAbortIsAsked() throws Exception {
+        stage("no release of a committed setup", () -> {
+            fundBothWallets();
+            for (Trader trader : List.of(maker, taker)) {
+                trader.stopChainStatusSubscription();
+                trader.exchanges.clear();
+                trader.received.clear();
+                trader.inbox.clear();
+            }
+            long lockedBefore = join(maker.wallet.requestBalance()).getLocked();
+            createTrades();
+
+            taker.protocol.handle(new MuSigTakeOfferEvent());
+            for (Trader receiver : List.of(maker, taker, maker)) {
+                TradeMessage message = receiver.inbox.poll();
+                assertThat(message).as("message to the %s", receiver.role).isNotNull();
+                receiver.protocol.handle(message);
+            }
+            taker.inbox.clear();
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            assertThat(maker.tradeStatus().status()).isEqualTo(MuSigDaemonTradeStatus.Status.LIVE);
+            long lockedByTrade = MusigdE2eEnvironment.await("the maker's trade locks coins", WAIT,
+                    () -> Optional.of(join(maker.wallet.requestBalance()).getLocked())
+                            .filter(locked -> locked > lockedBefore));
+
+            MuSigSetupRelease.Answer refusal = MuSigSetupRelease.abortTradeSetup(maker.musig.getBlockingStub(),
+                    maker.trade.getId());
+            log.info("TC02 maker AbortTradeSetup of a committed setup: {}", refusal);
+            assertThat(refusal.outcome()).isEqualTo(MuSigSetupRelease.Outcome.COMMITTED);
+            assertThat(refusal.error()).hasValueSatisfying(error -> {
+                assertThat(error.getReason()).isEqualTo(MusigdReason.TRADE_COMMITTED);
+                assertThat(error.getOutcome()).isEqualTo(MusigdOutcome.NOT_APPLIED_PERMANENT);
+            });
+            assertThat(refusal.releasedCoins()).isZero();
+
+            // The trade's commit makes the release ask the status, which is live, so it makes no call
+            assertThat(maker.trade.isCommitted()).isTrue();
+            MuSigSetupRelease.Answer byStatus = release(maker);
+            assertThat(byStatus.outcome()).isEqualTo(MuSigSetupRelease.Outcome.COMMITTED);
+            assertThat(byStatus.error()).isEmpty();
+
+            assertThat(join(maker.wallet.requestBalance()).getLocked()).isEqualTo(lockedByTrade);
+            assertThat(maker.tradeStatus().status()).isEqualTo(MuSigDaemonTradeStatus.Status.LIVE);
+        });
+    }
+
+    // mu-sig-pending-setups.md rule 8 against two real musigd: the report-and-retake cycle leaves no locked coins
+    // behind. The same maker takes part in two setups in a row which each end before the commit point; each one locks
+    // coins at GetNonceShares, and each release returns the maker's locked balance to its value before both. The checks
+    // compare balances only, so they hold whichever coins musigd selects; that the second setup reserves the coins
+    // which the first released is not checked, as the wallet holds other funds too. lockedBefore includes the lock of
+    // stage 18's committed trade, which musigd's chain driver reclaims once its chain view reaches that trade's deposit
+    // deadline (regtest DEPOSIT_TIMEOUT_BLOCKS 3 from the tip at SignDepositTx). The view never runs ahead of the node,
+    // so a tip below the deadline before the setups, and no block mined during them, keep that lock where it was
+    @Test
+    @Order(19)
+    void eachOfTwoSetupsInARowGivesTheMakersCoinsBack() throws Exception {
+        stage("two released setups in a row", () -> {
+            fundBothWallets();
+            String committedTradeId = maker.trade.getId();
+            MuSigDaemonTradeStatus committed = maker.tradeStatus();
+            assertThat(committed.status()).as("stage 18's trade %s", committedTradeId)
+                    .isEqualTo(MuSigDaemonTradeStatus.Status.LIVE);
+            assertThat(committed.depositDeadline()).as("deposit deadline of stage 18's trade").isPositive();
+            assertThat(committed.depositTimeout()).isEqualTo(MuSigDaemonTradeStatus.DepositTimeout.NONE);
+            long tip = env.blockCount();
+            assertThat(tip).as("tip before the setups; at stage 18's deposit deadline %s musigd reclaims that trade's "
+                    + "coins, which would move lockedBefore", committed.depositDeadline())
+                    .isLessThan(committed.depositDeadline());
+            long lockedBefore = join(maker.wallet.requestBalance()).getLocked();
+            for (int cycle = 1; cycle <= 2; cycle++) {
+                for (Trader trader : List.of(maker, taker)) {
+                    trader.stopChainStatusSubscription();
+                    trader.exchanges.clear();
+                    trader.received.clear();
+                    trader.inbox.clear();
+                }
+                createTrades();
+                taker.protocol.handle(new MuSigTakeOfferEvent());
+                TradeMessage messageA = maker.inbox.poll();
+                assertThat(messageA).as("message A of setup %s", cycle).isNotNull();
+                maker.protocol.handle(messageA);
+                taker.inbox.clear();
+                assertThat(maker.trade.getTradeState()).as(describe(maker))
+                        .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+                long lockedBySetup = MusigdE2eEnvironment.await("setup " + cycle + " locks coins", WAIT,
+                        () -> Optional.of(join(maker.wallet.requestBalance()).getLocked())
+                                .filter(locked -> locked > lockedBefore));
+                log.info("TC02 maker locked {} sat before the setups and {} sat with setup {}", lockedBefore,
+                        lockedBySetup, cycle);
+
+                long expiryStart = maker.trade.getTakeOfferDate();
+                assertThat(MuSigSetupExpiry.endIfExpired(maker.protocol, expiryStart,
+                        expiryStart + MuSigStepFailurePolicy.SETUP_TTL.toMillis())).isTrue();
+                pumpMessages();
+                assertThat(taker.trade.getTradeState()).as(describe(taker)).isEqualTo(MuSigTradeState.FAILED_AT_PEER);
+                Map<String, MuSigSetupRelease.Answer> answers = new HashMap<>();
+                for (Trader trader : List.of(maker, taker)) {
+                    MuSigSetupRelease.Answer answer = release(trader);
+                    assertThat(answer.outcome()).as(describe(trader)).isEqualTo(MuSigSetupRelease.Outcome.RELEASED);
+                    answers.put(trader.role, answer);
+                }
+                assertThat(answers.get("maker").releasedCoins()).as("coins of setup %s", cycle).isPositive();
+                assertThat(answers.get("maker").pendingCoins()).isZero();
+
+                MusigdE2eEnvironment.await("the coins of setup " + cycle + " are unlocked", WAIT,
+                        () -> Optional.of(join(maker.wallet.requestBalance()).getLocked())
+                                .filter(locked -> locked == lockedBefore));
+                assertThat(maker.tradeStatus().status()).isEqualTo(MuSigDaemonTradeStatus.Status.ABORTED);
+            }
+            assertThat(env.blockCount()).as("no block mined during the setups").isEqualTo(tip);
+            assertThat(maker.tradeStatus(committedTradeId).depositTimeout()).as("stage 18's trade %s", committedTradeId)
+                    .isEqualTo(MuSigDaemonTradeStatus.DepositTimeout.NONE);
+        });
+    }
+
+    private static MuSigSetupRelease.Answer release(Trader trader) {
+        return MuSigSetupRelease.release(trader.trade.getId(), trader.trade.isCommitted(),
+                tradeId -> Optional.of(trader.tradeStatus()), trader.musig::getBlockingStub);
     }
 
     // New confirmed funds in both wallets, as a stage after a closure which paid one trader only
@@ -1469,8 +1673,12 @@ class MusigdTradeE2eTest {
         }
 
         private MuSigDaemonTradeStatus tradeStatus() {
+            return tradeStatus(trade.getId());
+        }
+
+        private MuSigDaemonTradeStatus tradeStatus(String tradeId) {
             return MuSigDaemonTradeStatus.fromProto(musig.getBlockingStub()
-                    .getTradeStatus(GetTradeStatusRequest.newBuilder().setTradeId(trade.getId()).build()));
+                    .getTradeStatus(GetTradeStatusRequest.newBuilder().setTradeId(tradeId).build()));
         }
 
         // The stream which MuSigTradeService opens for each trade before the deposit confirmation

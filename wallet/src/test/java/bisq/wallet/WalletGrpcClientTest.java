@@ -660,7 +660,8 @@ class WalletGrpcClientTest {
             Map.entry(MusigdReason.RECORD_FAILED, WalletException.Reason.DAEMON_ERROR),
             Map.entry(MusigdReason.FEES_TOO_HIGH, WalletException.Reason.DAEMON_ERROR),
             Map.entry(MusigdReason.DEPOSIT_TIMED_OUT, WalletException.Reason.DAEMON_ERROR),
-            Map.entry(MusigdReason.DEPOSIT_RECLAIMING, WalletException.Reason.DAEMON_ERROR));
+            Map.entry(MusigdReason.DEPOSIT_RECLAIMING, WalletException.Reason.DAEMON_ERROR),
+            Map.entry(MusigdReason.TRADE_COMMITTED, WalletException.Reason.DAEMON_ERROR));
 
     @Test
     void everyDaemonReasonHasItsWalletReason() {

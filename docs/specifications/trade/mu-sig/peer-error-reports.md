@@ -54,6 +54,7 @@ A trader whose trade fails sends its peer a `MuSigReportErrorMessage` with an er
   or stack trace. A FAIL still sends the reason and the outcome in the text (rule 7) and a stack trace of class names
   and lines. Since a refused step from the marker on is dropped (`step-failures.md` rule 6), only a trade whose
   DepositTx the daemon never signed sends a report: before the commit point, or with the marker when the daemon
-  ended the setup. Why it is not removed now: the message format is the one of earlier releases, and a
+  ended the setup. The first holds as far as the trade store shows: a store older than the write of the marker can
+  hold a trade before the commit point which the daemon signed (`mu-sig-pending-setups.md`, limitations). Why it is not removed now: the message format is the one of earlier releases, and a
   change belongs to the next protocol version. What removes it: the two categories of D3 in the next change of
   `MuSigReportErrorMessage`. Who decides: the bisq2 developers.

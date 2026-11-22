@@ -353,7 +353,7 @@ selected locally (ADR-0006 D7). The drop is deliberate: the seller's daemon move
 allows one only in `Deposit` and `BuyerReadyToRelease`). A custom payout needs both signatures, so a late PSBT can never
 be completed, and storing it would keep dead data. The converse holds too: a seller whose daemon signed a custom payout
 releases no message F and sends no SwapTx. These are checks of the seller's own daemon, provided it keeps its state; a
-modified daemon can skip them. The bisq-musig tests at 9678f94 which pin the mutual exclusion are
+modified daemon can skip them. The bisq-musig tests at 9678f94 and c6b980a which pin the mutual exclusion are
 `a_custom_payout_is_signed_only_in_deposit_and_buyer_ready_to_release` (`rpc/src/protocol/trade_tests.rs`),
 `a_seller_that_signed_a_custom_payout_releases_no_f_and_sends_no_swap_tx` (`rpc/src/protocol/trade_tests.rs`) and
 `sign_swap_tx_releases_no_f_once_the_seller_signed_a_custom_payout` (`rpc/src/server.rs`). The forced closure when the

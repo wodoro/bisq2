@@ -41,10 +41,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * docs/specifications/trade/mu-sig/musigd-client.md.
  */
 class MusigdProtoSyncTest {
-    // bisq-network/bisq-musig feat/musig-completion, merge of H2 (compact block filter reconnect) on top of the MAINT
-    // commits (TradeStatus.warningObligationsEnded, the refused CloseTradeRequest.swapTx, the SendToAddress outcomes)
-    // and MM04 (wallet seeds)
-    static final String MUSIG_COMMIT = "9678f94a4011a814d689b1b49f6201ea6a5bbdb1";
+    // bisq-network/bisq-musig feat/musig-completion, merge of H2a (AbortTradeSetup, the reason TRADE_COMMITTED and the
+    // daemon's SETUP_TTL abort) on top of 9678f94
+    static final String MUSIG_COMMIT = "c6b980ab817107f6937b8a9a1b3fdb0d2e81b897";
 
     private static final String LICENSE_HEADER = """
             /*
@@ -89,7 +88,7 @@ class MusigdProtoSyncTest {
     @Test
     void rpcProtoIsTheUpstreamFileOfThePinnedCommit() throws IOException {
         assertThat(upstreamHash(Path.of("src/main/proto/rpc.proto"), RPC_PROTO_EDITS))
-                .isEqualTo("2f031c57bf5d11440c4a7e7df6f9007bee0754854e8ab6049743adb1fa122521");
+                .isEqualTo("140fa14e9c82ae07bc0735bbe13466d2f3c25068c1667166ac2c5de5cc5eab05");
     }
 
     @Test
@@ -101,7 +100,7 @@ class MusigdProtoSyncTest {
     @Test
     void daemonProtoIsByteIdenticalToTheUpstreamFileOfThePinnedCommit() throws IOException {
         assertThat(upstreamHash(Path.of("../wallet/src/main/proto/daemon.proto"), List.of()))
-                .isEqualTo("9bda4a580377b914ebed7963148e4844fd2831c4485b6fbd7b8eaa095d313bc0");
+                .isEqualTo("b0901aeca7d0f15f484ae2fe319e50d534e29b347b0cff587fb6fbfbe75c54b4");
     }
 
     // The hashes are the pins; the commit id names them for a reader. A resync which updates one and not the other, or

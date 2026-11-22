@@ -77,7 +77,7 @@ errors in `musigd-client.md` (rules 18 to 20).
     the setup, is a refusal of rule 6 although the handler called the daemon: DROP, with no daemon problem, so it never
     replaces the record of another kept step. A failure which may have applied, which includes that answer with
     another tx, asks for the daemon's status, and the trade follows the daemon's state.
-7. FAIL moves the trade to `FAILED` and reports the error to the peer (`peer-error-reports.md` rules 7 and 8).
+7. FAIL moves the trade to `FAILED` and reports the error to the peer (`peer-error-reports.md` rules 7 and 8). Before the commit point the trade service then asks musigd to abort the setup and to unlock its coins (`mu-sig-pending-setups.md` rule 8).
 8. RETRY, RECONCILE and ALERT keep the state, put the event back into the event queue and fire no error event, so the
    peer gets no report (`Fsm.decideFailedEvent` returns KEEP). DROP keeps the state too, but discards the event. The trade records the daemon problem
    (`MuSigTrade.daemonProblem`, field 6): the step, the reason, the outcome, the decision, the number of attempts of
@@ -167,7 +167,8 @@ errors in `musigd-client.md` (rules 18 to 20).
     closely, for example at start and when the wallet opens; a repeated step gets the stored response of musigd
     (rule 12).
 15. While musigd is not ready, the trade service calls no trade RPC on its own: it does not resume, a kept step does
-    not run, and no chain status stream is opened. The kept problem stays recorded. A step that the user or a peer
+    not run, no chain status stream is opened, and the release of an ended setup waits (`mu-sig-pending-setups.md`
+    rule 8). The kept problem stays recorded. A step that the user or a peer
     message starts still runs, and a daemon error keeps it by rule 8.
 16. A step which needs the open wallet fails with `WALLET_NOT_OPEN`, a retryable error. It is kept by rule 8 and runs
     again when the wallet opens. The trade service does not ask for the wallet state itself; the application passes

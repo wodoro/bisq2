@@ -8,28 +8,16 @@ it keeps them in step with musigd, and which fields it must carry between the tr
 
 ## Interface definitions
 
-1. bisq2 uses the musigd protos of one pinned bisq-musig commit. The pinned commit is
-   `9678f94a4011a814d689b1b49f6201ea6a5bbdb1` (feat/musig-completion, with the forced closures, the Redirect reserve,
-   the Swap Tx sent when due and the deposit timeout of bisq-musig WP-06, WP-06b and WP-06c, the disputes and
-   custom payouts of WP-09: `PreviewCustomPayoutTx`, `TradeStatus.customPayout`, the reserve shortfall of
-   `INSUFFICIENT_FUNDS` and the reason `DEPOSIT_RECLAIMING`, and the stored send outcome of a custom payout, so that
-   `CustomPayoutStatus.sendState` reads after a daemon restart as before it). Its daemon reports API 1.0 (`apiMajor`
-   1, `apiMinor` 0) and has every call this client uses. The check of rule 11 accepts any API 1.x and checks no
-   minimum minor version. Unreleased bisq-musig branch builds from before the pinned commit can also report API 1.0
-   without `RestoreWallet`, `SubscribeWalletEvents`, `SubscribeTradeChainStatus` or `GetTradeStatus`; such a daemon
-   answers those calls with `UNIMPLEMENTED`, and the wallet uses the fallbacks of
-   `docs/specifications/wallet/wallet-state.md`. No musigd is released, so the API 1.0 of the pinned commit is the
-   baseline.
+1. bisq2 uses the musigd protos of one pinned bisq-musig commit. The pinned commit is `c6b980ab817107f6937b8a9a1b3fdb0d2e81b897` (feat/musig-completion, with the forced closures, the Redirect reserve, the Swap Tx sent when due and the deposit timeout of bisq-musig WP-06, WP-06b and WP-06c, the disputes and custom payouts of WP-09: `PreviewCustomPayoutTx`, `TradeStatus.customPayout`, the reserve shortfall of `INSUFFICIENT_FUNDS` and the reason `DEPOSIT_RECLAIMING`, the stored send outcome of a custom payout, so that `CustomPayoutStatus.sendState` reads after a daemon restart as before it, and the setup abort of H2a). Its daemon reports API 1.0 (`apiMajor` 1, `apiMinor` 0) and has every call this client uses. The check of rule 11 accepts any API 1.x and checks no minimum minor version. Unreleased bisq-musig branch builds from before the pinned commit can also report API 1.0 without `RestoreWallet`, `SubscribeWalletEvents`, `SubscribeTradeChainStatus`, `GetTradeStatus` or `AbortTradeSetup`; such a daemon answers those calls with `UNIMPLEMENTED`, and the wallet uses the fallbacks of `docs/specifications/wallet/wallet-state.md`. No musigd is released, so the API 1.0 of the pinned commit is the baseline.
 
-   Since the earlier pin 14f58e0, the pinned commit changes:
-   - in the protos: the new field `TradeStatus.warningObligationsEnded` (rule 33), and comments which state two
-     refusals: a `CloseTradeRequest` that sets `swapTx` (bisq2 never sets it), and a `SendToAddress` payment that the
-     node refused, which the daemon no longer records.
-   - without a proto change, so that the sync test cannot notice them: a wallet whose stored seed words do not give
-     its descriptors refuses every signing with a permanent `ILLEGAL_STATE`, where 14f58e0 answered `INTERNAL_ERROR`
-     (Known limitations); `AbandonTransaction` of a tx that spends a coin which a trade holds is refused with
-     `ILLEGAL_STATE` (bisq2 does not call `AbandonTransaction`); and with `--chain-watch` the daemon refuses a
-     pruning Bitcoin Core node at start with exit code 78 (`MusigdLauncher` does not pass `--chain-watch`).
+   Since the earlier pin 9678f94, the pinned commit changes:
+   - in the protos: the new call `AbortTradeSetup` with its messages `AbortTradeSetupRequest` (`tradeId`) and `AbortTradeSetupResponse` (`alreadyAborted`, `releasedCoins`, `pendingCoins`), and the new reason `TRADE_COMMITTED` (48, FAILED_PRECONDITION, permanent: the abort of a trade whose own `SignDepositTx` committed, which changes nothing). bisq2 calls `AbortTradeSetup` for a setup which ends before the commit point (rule 34). `MusigdReason` carries the new reason, and the wallet client reads it as a daemon error, as any other reason which it does not handle itself.
+   - without a proto change, so that the sync test cannot notice them:
+     - musigd aborts each setup which its own `SignDepositTx` has not committed 24 h after its `InitTrade` (`SETUP_TTL` on the daemon's wall clock, checked every 60 s), and at a restart, and unlocks the coins which the setup reserved at `GetNonceShares`. A setup row now lists those coins, so a restart releases them also while another stored record does not load. Start times are kept in memory only, so a restart aborts every setup at once; a daemon before `c6b980a` released the coins of a setup only at a restart.
+     - Every later step of an aborted setup is refused with `SETUP_ABORTED`, and so is `InitTrade` with its id. A `SignDepositTx` which waited for the abort is refused before it signs. The daemon marks the setup aborted before it writes the abort, so after an abort whose write failed (`STORE_FAILURE`) the steps are refused too, while `GetTradeStatus` still reads `setup` and the coins stay reserved until a repeated abort, the next sweep after `SETUP_TTL` or a restart completes it. The store refuses to turn an aborted row live.
+     - A coin which another trade's deposit, another setup or a queued tx spends is never unlocked by an abort, and while such a record cannot be read nothing is (the coins stay in `pendingCoins`, which the daemon retries at every sweep and at its next start).
+
+   Since the pin before it, 14f58e0, the pin 9678f94 changed: in the protos the field `TradeStatus.warningObligationsEnded` (rule 33) and comments which state two refusals, a `CloseTradeRequest` that sets `swapTx` (bisq2 never sets it) and a `SendToAddress` payment that the node refused, which the daemon no longer records; without a proto change, a wallet whose stored seed words do not give its descriptors refuses every signing with a permanent `ILLEGAL_STATE`, where 14f58e0 answered `INTERNAL_ERROR` (Known limitations); `AbandonTransaction` of a tx that spends a coin which a trade holds is refused with `ILLEGAL_STATE` (bisq2 does not call `AbandonTransaction`); and with `--chain-watch` the daemon refuses a pruning Bitcoin Core node at start with exit code 78 (`MusigdLauncher` does not pass `--chain-watch`).
 
    The copies are:
    - `rpc.proto` (service `musigrpc.Musig`) is in the trade module.
@@ -231,6 +219,15 @@ it keeps them in step with musigd, and which fields it must carry between the tr
    the redaction of completed trades (BT-40) will. State names that bisq2 compares with are those of the pinned
    `rpc.proto` (`MuSigDaemonTradeStatusTest`): `TradeClosed:Forced`, the closed prefix `TradeClosed`, and the states
    of the Warning path (`step-failures.md` rule 13).
+34. `AbortTradeSetup` asks musigd to end a setup which bisq2 gave up and to unlock the coins which the setup reserved (bisq-musig ADR-0004 D5 and D7). musigd decides from its own record under the lock of the trade, and refuses a trade whose own `SignDepositTx` committed with `TRADE_COMMITTED`, which changes nothing; so a call never unlocks a coin of a committed trade, whatever bisq2 believes. bisq2 reads the answer:
+    - OK without `pendingCoins`: the setup is aborted, now or before (`alreadyAborted`), and no coin of it stays locked. The release is done.
+    - OK with `pendingCoins`: the setup is aborted, but the wallet refused an unlock, or a stored record which does not load holds coins back. musigd retries them itself; bisq2 calls again as below.
+    - `TRADE_NOT_FOUND`: musigd never had the trade, so it reserved nothing for it. Final only once no call of bisq2 which can create the setup (`InitTrade` in the take offer step or the step of message A) is in flight, as such a call can create the setup after the abort.
+    - `TRADE_COMMITTED`: musigd committed the trade's `SignDepositTx`. Nothing was aborted; the coins stay reserved for the trade until its DepositTx or a conflicting spend is final, and musigd's deposit timeout reclaims them (bisq-musig ADR-0005 D7). bisq2 logs it as an error and changes nothing of the trade (`mu-sig-pending-setups.md`, limitations, names when this can happen).
+    - Any other error is decided by its outcome (rules 18 to 20, decoded as a call which changes state): `NOT_APPLIED_PERMANENT`, for example `TRADE_QUARANTINED`, `INVALID_REQUEST` or `UNIMPLEMENTED` of a daemon before the pinned commit, ends the release with a warning; `NOT_APPLIED_RETRYABLE` (for example `STORE_LOCKED`, `DAEMON_NOT_READY`, no readable cookie) and `MAYBE_APPLIED` (for example `STORE_FAILURE`, after which a repeat completes the abort, or a deadline) are called again.
+    - bisq2 calls again after 1 s, doubling to 60 s, at most 10 calls in a row. After them, and while musigd is not ready for trades (rule 15 of `step-failures.md`), the release waits for the next resume of the trades (rule 14 of `step-failures.md`), which calls again with a new count. The setup expiry sweep, every 10 minutes (`mu-sig-pending-setups.md` rule 5), resumes a waiting release too while musigd is ready, so a daemon which stays up and refuses for a while is asked again within one interval of the sweep. A setup which musigd never releases on a call is still aborted by musigd itself at its `SETUP_TTL` or at its restart (rule 1).
+    - bisq2 makes one call per trade at a time, on an executor of its own, so a daemon which does not answer holds no worker of the trade tasks (`step-failures.md` rule 21). A failed or refused call does not change the trade, its state or its failure. The answer's coins are counted in the log, not named; bisq2 decides nothing by them.
+    - The trade service calls it for every setup which ends before the commit point; `mu-sig-pending-setups.md` rule 8 says when, and how a trade with the write-ahead marker asks `GetTradeStatus` first.
 
 ## Known limitations
 

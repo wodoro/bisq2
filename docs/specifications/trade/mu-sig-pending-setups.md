@@ -6,7 +6,7 @@ Status: Proposed (needs maintainer ratification). Source: bisq2 PR #4992, adapte
 
 This specification defines how many setups of a MuSig trade a maker runs at the same time for one offer and one taker,
 and when a setup which has not reached the commit point ends. Rules 1 to 4 and 6 apply to the maker of a MuSig
-trade, rules 5 and 7 to both traders.
+trade, rules 5, 7 and 8 to both traders.
 
 ## Terms
 
@@ -72,6 +72,13 @@ trade, rules 5 and 7 to both traders.
    fired again ([queued trade messages](queued-trade-messages.md), "Local events"). The rule applies only at the
    start: a trade which a trader creates while the service runs waits in `INIT` for its first step, and a later resume
    of the trades does not check it.
+8. A trader asks its musigd to abort the setup of each trade of its own which ends before the commit point, so that the daemon unlocks the coins which the setup reserved at `GetNonceShares` (`AbortTradeSetup`, `musigd-client.md` rule 34). A setup ends before the commit point when its trade moves to `FAILED` or `FAILED_AT_PEER`, whatever its failure. A trade with the marker fails only on musigd's word that its `SignDepositTx` did not commit (item 2), and a report of the peer does not fail it ([peer error reports](mu-sig/peer-error-reports.md)); the one failure of a committed trade, `DEPOSIT_TIMED_OUT`, gets no call (item 2). A peer cannot use that exclusion: a report of the peer records only the peer's failure (`peersTradeProtocolFailure`), and only the trader's own error handler (`MuSigFsmErrorEventHandler`) sets the own failure (`tradeProtocolFailure`) which the exclusion reads. A change which lets a peer's data set the own failure must keep the exclusion out of the peer's reach. The ends include rules 5 and 7, a report of the peer, every FAIL of the failure policy ([step failures](mu-sig/step-failures.md) rules 4, 5 and 7) and the end of a setup which musigd reports as aborted (rule 13 there).
+   1. The trade service asks at the change of the trade's state. One task in the lane of the trade waits for the step in flight and checks the trade again under the monitor of its protocol (rule 24 of [step failures](mu-sig/step-failures.md)). So a marker which that step writes is seen, and an `InitTrade` of that step, which can create the setup in musigd, has returned before the call; a `TRADE_NOT_FOUND` is then final. The call runs after the task, on an executor of its own, so a daemon which does not answer holds no worker of the lanes.
+   2. A trade without the marker did not ask musigd for its `SignDepositTx` as far as the trade store which bisq2 loaded shows, so the call is made at once; if musigd's own record shows the signing, musigd refuses the call with `TRADE_COMMITTED` (limitations: a failed trade without the marker which musigd holds as committed). A trade with the marker may have reached musigd with it, so the trader asks musigd's status first (`GetTradeStatus`) and calls only for the status `setup` or `aborted`. This covers a setup which failed with `SETUP_ABORTED` after its marker, also after an abort whose write failed in musigd, and a setup which musigd reported as aborted or refused in the status `setup`. For `live` or `degraded` the trader makes no call and logs a warning: musigd holds the trade as committed and keeps its coins for it. This is not expected, as the failure policy fails a trade with the marker only on musigd's word that its `SignDepositTx` did not commit; the stored trade gets the same answer at each start, so it is a warning and not an error. For `unloadable`, a status unknown to bisq2 or `TRADE_NOT_FOUND` it makes no call either. Only musigd's own refusal `TRADE_COMMITTED` is logged as an error, whether the trade has the marker or not (`musigd-client.md` rule 34). It is normally the refusal of a trade without the marker: a trade with the marker gets it only if musigd commits a `SignDepositTx` which still runs in musigd after the status read `setup`. A trade which failed with `DEPOSIT_TIMED_OUT` is a committed trade whose deposit inputs musigd reclaimed and gets no call.
+   3. musigd decides the abort from its own record and refuses a committed trade with `TRADE_COMMITTED`, which changes nothing, so the call never unlocks a coin of a committed trade. No answer and no failed call changes the trade, its state or its failure.
+   4. While musigd is not ready for trades the call waits for the resume of the trades (rule 15 of [step failures](mu-sig/step-failures.md)). Neither the sync of the wallet nor a trade restriction holds it back: the abort signs nothing and selects no coin. The retries are those of `musigd-client.md` rule 34.
+   5. Across a restart the stored failed trade is the record of the release; nothing else is stored. When the trade service starts, the state observer of each stored trade sees its state, so the trader asks again once per start for each stored trade which ended before the commit point. musigd answers a repeat with `alreadyAborted` or `TRADE_NOT_FOUND`. A failed trade which the user closed or removed is no longer stored, so a later start does not ask for it; a release which runs at the removal goes on until its end in that run. The cost of a start grows with the number of stored failed trades and has no bound of its own: one `AbortTradeSetup` for each, and one `GetTradeStatus` before it for a trade with the marker, one call at a time on the executor of the release, each with the default call deadline. Within a run a trade is asked once, apart from its retries: its state becomes final once, a second request while its release runs is ignored, and a resume calls only for a release which waits. No flag records a final answer across a restart: musigd answers a repeat at once and changes nothing, and a stored flag would need a new persisted field. bisq2 does not launch musigd itself at this build (`MusigdLauncher` has no caller), so musigd can keep running across a restart of bisq2, and the repeat is the only call which releases a setup whose call did not end in the run before.
+   6. A setup which an earlier build ended is asked for at the first start of this build while its failed trade is stored. One which the user closed before relies on musigd's own abort at its `SETUP_TTL` or at its restart (`musigd-client.md` rule 1).
 
 ## Reasons
 
@@ -146,12 +153,7 @@ trade, rules 5 and 7 to both traders.
 
 ## Limitations
 
-- **An ended setup keeps its coins reserved in the daemon.** Rule 5 ends the trade of a setup, but the coins which
-  the daemon of the maker reserved for the half deposit at `GetNonceShares` stay reserved until musigd starts again,
-  or until the daemon releases them in its run (bisq-musig RP-04). So rule 1 limits a rate, not a total: one taker can
-  leave one stalled setup per offer in each `SETUP_TTL` (the reason of rule 4 names the ways which free the bound
-  sooner), and each one keeps its coins reserved after its end. Several offers or several user profiles of the taker
-  multiply it.
+- **A stalled setup keeps its coins reserved until it ends.** The coins which the daemon of the maker reserved for the half deposit at `GetNonceShares` stay reserved while the setup is pending. Rule 5 ends a stalled setup only at `SETUP_TTL`, and rule 8 then releases its coins. So rule 1 limits a rate, not a total: one taker can leave one stalled setup per offer in each `SETUP_TTL` (the reason of rule 4 names the ways which free the bound sooner), and each one keeps its coins reserved until its end. Several offers or several user profiles of the taker multiply it. After the end the coins can stay reserved for a while: until a later call of rule 8 succeeds (a daemon which is not ready, until the next resume; a daemon which is busy past the retries of `musigd-client.md` rule 34, until the next resume or the next setup expiry sweep, at most 10 minutes later), until musigd unlocks a coin whose unlock the wallet refused (`pendingCoins`), or, where rule 8 cannot release them (a daemon before bisq-musig `c6b980a`, a record which does not load, a failed trade which the user closed before a call succeeded), until musigd's own abort at its `SETUP_TTL`, 24 h after the setup's `InitTrade`, or a restart of musigd (bisq-musig RP-04, `musigd-client.md` rule 1).
   - A setup of the maker waits for the taker in `MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES` when the taker
     does not send its next setup message. A stored setup is in `INIT` when the trade service shut down, or the node
     stopped, after the maker stored the trade and before its protocol handled the request. After the restart nothing
@@ -164,35 +166,29 @@ trade, rules 5 and 7 to both traders.
     is not in the list of the open trades, because the list shows a trade only together with its channel. For a
     trade in the list, the desktop offers the closing only after the trade failed or was completed.
   - The maker can publish the offer again. The new offer has another ID, so the taker can take it.
-  - What would remove it: the release of the reserved coins of an ended setup in the daemon, which bisq2 calls when a
-    setup ends before the commit point, whatever its failure value. The daemon call is `AbortTradeSetup`: bisq-musig
-    `c6b980a` has it, the pin 9678f94 does not, and bisq2 does not call it yet. Criterion 12 of
-    [activation](mu-sig/activation.md) lists the ends which the call covers. The change which adds that call also adds
-    a test against a real musigd for a setup which the sweep ended (record BT-04). Until then every test of rule 5
-    runs against a mocked daemon, so no test shows what musigd does with a setup which bisq2 ended.
+  - What would remove it: an end of a stalled setup before `SETUP_TTL`, which needs a proof of the taker's funds before the maker's daemon reserves coins (a protocol change, BT-56 below). The release of the coins at the end is rule 8. Its tests in `MuSigTradeServiceTest` and `MuSigSetupReleaseTest` run against a gRPC test daemon, and `MusigdTradeE2eTest` stage 17 shows against two real musigd that a maker's setup which ends as the sweep ends it gets its coins back (record BT-04).
   - Who decides: the developers (with ADR-0005 D7 and the coin release of the daemon).
+- **A failed trade without the marker which musigd holds as committed keeps its failure.** For such a trade musigd refuses the abort with `TRADE_COMMITTED`. bisq2 logs it as an error and changes nothing: the trade stays `FAILED`, its deposit observation stays stopped, and the user sees no alert. If the trader's message with its signature of the DepositTx left the node before (message D of the maker), the peer can publish the DepositTx while the node shows a failed trade.
+  - When it happens: for a trade which reached `SignDepositTx` in musigd while the trade store which bisq2 loads holds no write-ahead marker of rule 8 item 2. bisq2 then holds the trade as a setup before the commit point, although musigd reports it as `live`, and rule 5 ends it at `SETUP_TTL`, as the setup expiry sweep reads only the marker of bisq2, unless a report of the peer ends it sooner. Three ways lead there; this build writes the marker before every `SignDepositTx`, so the last two need a trade store which misses a completed write:
+    - a build before the marker (developer mode builds only; MuSig has no release);
+    - a trade store which is older than the write of the marker and which the persistence layer reads when the main file does not read (the backup fallback of `PersistableStoreReaderWriter` and `RestoreService`);
+    - a data directory which the user restored from a copy older than the write of the marker, while musigd keeps its own, newer store (bisq2 does not launch musigd itself at this build).
+  - Why the funds stay safe: musigd decides the abort from its own record under the lock of the trade and refuses a trade whose own `SignDepositTx` committed with `TRADE_COMMITTED` before it changes anything (rule 8 item 3), so the call never unlocks a coin of the trade, whatever the store of bisq2 holds. musigd keeps the trade and its coins: the coins stay reserved for the DepositTx until it or a conflicting spend is final, and musigd reclaims them at its deposit timeout if the DepositTx is in no block by then. What is lost is the trader's view of the trade, not its funds.
+  - Divergence: bisq-musig ADR-0004 D7 (a proposal at `c6b980a`, to be ratified) says that bisq2 must then treat the trade as committed, resume it or wait for the deposit timeout. bisq2 does not: it keeps the failure.
+  - Why it is not removed now: the end of such a trade by the setup expiry sweep predates the release, with the same stopped observation; the release only adds musigd's refusal, the one sign that the trade committed, and logs it. Following D7 would need a way back from the final state `FAILED` and a screen of its own for such a trade. A store older than the marker makes this a case of every build with the marker too, not only of a build before it, so it is an input to the decision on D7.
+  - Who decides: the developers, with the ratification of ADR-0004 D7.
 - **An unfunded taker and a taker which never answers (BT-56).** The maker's daemon reserves the coins of the half
   deposit at `GetNonceShares` on message A, before the taker has shown any funds: message A carries only the taker's
   key shares, and the taker's own `GetNonceShares` follows message B. A taker whose wallet cannot fund its deposit ends
   its setup one hour after its first refused `GetNonceShares` (`UNFUNDED_SETUP_GRACE`, rule 5 of
   [step failures](mu-sig/step-failures.md)) and reports `INSUFFICIENT_FUNDS`, so the maker's trade fails at the peer
   then, not after 24 h, and the taker can take the offer again. A taker which never sends message C, for example a
-  modified client, sends no report: the maker's trade waits until rule 5 ends it, and its coins stay reserved until the
-  daemon restarts (first limitation). A taker does not need to stay silent either: a taker which sends message A and
-  then a failure report ends the maker's trade, which then no longer counts as a pending setup (next limitation), and
-  it can take the offer again at once. Each such cycle lets the maker's daemon reserve fresh coins, and the coins of
-  the ended setup stay reserved too. So one taker profile, without funds and without a time bound, can reserve all
-  coins of the maker's wallet in as many cycles as the wallet holds half deposits; the maker's other setups then fail
-  with `INSUFFICIENT_FUNDS` at its own `GetNonceShares`, and the maker funds check refuses every further take, honest
-  ones included. `MuSigTradeServicePendingMessageHandoffTest.aTakerWhoseEarlierSetupsOfTheOfferEndedWithItsReport-
-  CanTakeItAgain` pins the cycle.
-  - Status: an open release blocker, not an accepted limitation. It is BETA criterion 12 of
-    [activation](mu-sig/activation.md). The one hour end above covers only a taker which follows the rules.
-  - Why it is not removed now: an end of the maker's setup releases no coin, only a daemon restart does (bisq-musig
-    `TODO(RP-04)`). A bound of the pending setups of an offer across taker profiles would let a few profiles hold the
-    offer for every taker. A bound of all pending setups of the maker does not help either while an ended setup keeps
-    its coins: the silent setups fill the bound for `SETUP_TTL` each, and their coins stay reserved after rule 5 ended
-    them, so honest takes are refused as they are now by the maker funds check of
+  modified client, sends no report: the maker's trade waits until rule 5 ends it, and its coins stay reserved until rule 8 releases them at that end (first limitation). A taker does not need to stay silent either: a taker which sends message A and then a failure report ends the maker's trade, which then no longer counts as a pending setup (next limitation), and it can take the offer again at once. Each such cycle lets the maker's daemon reserve fresh coins; rule 8 releases the coins of each ended setup at its end, so the cycle holds only the coins of the setup which runs, as long as musigd answers the call (first limitation). Silent setups still add up: one per offer and taker profile for `SETUP_TTL` each, and profiles cost nothing, so a taker with enough profiles can hold all coins of the maker's wallet for up to `SETUP_TTL`, in as many setups as the wallet holds half deposits; the maker's other setups then fail with `INSUFFICIENT_FUNDS` at its own `GetNonceShares`, and the maker funds check refuses every further take, honest ones included. `MuSigTradeServicePendingMessageHandoffTest.aTakerWhoseEarlierSetupsOfTheOfferEndedWithItsReport-
+  CanTakeItAgain` pins that an ended setup does not count as pending.
+  - Status: BETA criterion 12 of [activation](mu-sig/activation.md), whose listed conditions hold at this build (rule 8 and its test against a real musigd), apart from the skip of a setup in the status `unloadable` or unknown to bisq2 (rule 8 item 2), which musigd's own `SETUP_TTL` abort covers; the maintainers ratify it. The silent setups across taker profiles stay as a limitation: they hold coins with an end, at `SETUP_TTL`. The one hour end above covers only a taker which follows the rules.
+  - Why it is not removed now: an end of a silent setup before `SETUP_TTL` would need a proof of the taker's funds first. A bound of the pending setups of an offer across taker profiles would let a few profiles hold the
+    offer for every taker. A bound of all pending setups of the maker does not help either: the silent setups fill the
+    bound for `SETUP_TTL` each, so honest takes are refused as they are now by the maker funds check of
     [take offer](../offer/mu-sig/take-offer.md). A bound of the number of setups which one taker profile starts in a
     time window does not change the outcome: the attack needs only as many setups as the maker's wallet holds half
     deposits, usually a few, so a bound only multiplies the needed profiles, and profiles cost nothing. Such a bound
@@ -201,13 +197,7 @@ trade, rules 5 and 7 to both traders.
     when the coins are used up, and
     `MuSigTradeServicePendingMessageHandoffTest.aSilentTakersSetupEndsAtTheSetupTtlAndAnotherTakeStill-
     NeedsFundsOfItsOwn` pins the residual.
-  - What would remove it: for the report-and-retake cycle, a musigd call which aborts a setup and releases its coins at
-    once (bisq-musig RP-04, `AbortTradeSetup` at `c6b980a`), which bisq2 makes when a setup ends before the commit
-    point; the abort at `SETUP_TTL` alone (ADR-0004 D5) keeps each reported setup's coins for 24 h. For the silent
-    taker, the same call when rule 5 ends the maker's setup, or the daemon side abort at `SETUP_TTL` (ADR-0004 D5,
-    bisq-musig RP-03 and RP-04). For both, a proof of the taker's funds before the maker's daemon reserves coins (a
-    protocol change). At bisq-musig 9678f94 none of the daemon parts exists, and bisq2 makes no such call (criterion 12
-    of [activation](mu-sig/activation.md)).
+  - What removed the report-and-retake part: the musigd call which aborts a setup and releases its coins at once (bisq-musig RP-04, `AbortTradeSetup` at `c6b980a`), which bisq2 makes when a setup ends before the commit point (rule 8). For the silent taker the same call releases the coins when rule 5 ends the maker's setup, and musigd aborts the setup at its `SETUP_TTL` itself (ADR-0004 D5, bisq-musig RP-03 and RP-04). What would remove the rest: a proof of the taker's funds before the maker's daemon reserves coins (a protocol change).
   - Who decides: the developers and the maintainers.
 - **The rule limits the setups at the same time, not their number.** A taker can end its pending setup with a failure
   report, which fails the trade of the maker in any state, and then take the offer again. Each of these trades stays

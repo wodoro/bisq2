@@ -145,6 +145,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.LongSupplier;
 
 import static bisq.offer.options.OfferOptionUtil.createSaltedAccountPayloadHash;
@@ -287,6 +288,18 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     static final Duration SETUP_EXPIRY_SWEEP_INTERVAL = Duration.ofMinutes(10);
     private volatile Duration setupExpirySweepInterval = SETUP_EXPIRY_SWEEP_INTERVAL;
     private Scheduler setupExpirySweepScheduler;
+    // Asks musigd to unlock the coins of each setup which ended before the commit point (mu-sig-pending-setups.md rule
+    // 8). Its calls run on an executor of their own, so a daemon which does not answer holds no worker of the lanes.
+    // Null before the start and after the shutdown
+    @Nullable
+    private volatile MuSigSetupRelease setupRelease;
+    @Nullable
+    private volatile ExecutorService setupReleaseExecutor;
+    // Runs a retry of a release after its delay and returns what cancels it
+    private volatile BiFunction<Duration, Runnable, Runnable> setupReleaseRetryScheduler = (delay, task) -> {
+        Scheduler scheduler = Scheduler.run(task).host(this).runnableName("setupRelease").after(delay.toMillis());
+        return scheduler::stop;
+    };
     // Coordinates early-message buffering with protocol registration: the decision "no protocol, so the
     // message is pending" and the registration of a protocol are one step, for trade, dispute and
     // settlement messages. Never acquire a protocol monitor or process messages while holding this lock;
@@ -374,6 +387,10 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         // The lanes first: a caller on another thread which sees the executor (resumeTrades) also sees its lanes
         tradeTaskLanes = new MuSigTradeTaskLanes(workers, TRADE_TASK_CAPACITY);
         executor = workers;
+        // Before the stored trades: the observer of a stored failed trade asks for its release at its registration
+        ExecutorService releaseExecutor = ExecutorFactory.newSingleThreadExecutor("MuSigSetupRelease");
+        setupReleaseExecutor = releaseExecutor;
+        setupRelease = new MuSigSetupRelease(this::isDaemonReady, releaseExecutor, setupReleaseRetryScheduler);
 
         return musigGrpcClient.initialize()
                 .thenApply(result -> {
@@ -429,7 +446,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                     numDaysAfterRedactingTradeDataScheduler = Scheduler.run(this::maybeRedactDataOfCompletedTrades)
                             .host(this)
                             .periodically(1, TimeUnit.HOURS);
-                    setupExpirySweepScheduler = Scheduler.run(this::sweepExpiredSetups)
+                    setupExpirySweepScheduler = Scheduler.run(this::sweepSetups)
                             .host(this)
                             .runnableName("sweepExpiredSetups")
                             .periodically(setupExpirySweepInterval.toMillis());
@@ -481,6 +498,11 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         closeTradeTimeoutSchedulerByTradeId.clear();
         stepRetryByTradeId.values().forEach(retry -> retry.scheduler().stop());
         stepRetryByTradeId.clear();
+        // A release which did not end is asked again at the next start, as its trade is stored as failed
+        Optional.ofNullable(setupRelease).ifPresent(MuSigSetupRelease::shutdown);
+        setupRelease = null;
+        Optional.ofNullable(setupReleaseExecutor).ifPresent(e -> ExecutorFactory.shutdownAndAwaitTermination(e, 100));
+        setupReleaseExecutor = null;
 
         tradeProtocolById.clear();
         pendingTradeMessages.clear();
@@ -792,6 +814,9 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             log.info("We resume the open trades ({}) once musigd reports that it is ready for trades", reason);
             return;
         }
+        // The release signs nothing and selects no coin, so neither the sync of the wallet nor a trade restriction
+        // holds it back
+        Optional.ofNullable(setupRelease).ifPresent(MuSigSetupRelease::resume);
         // The peer can publish the DepositTx of a committed trade also while trading is restricted
         tradeProtocolById.values().stream()
                 .map(MuSigProtocol::getTrade)
@@ -1565,9 +1590,58 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             cancelStepRetry(trade.getId());
             stopDepositObservation(trade.getId());
             stopCloseTradeTimeout(trade);
+            if (MuSigSetupRelease.isEndedSetup(trade)) {
+                requestSetupRelease(trade);
+            }
         } else if (trade.isCommitted()) {
             startDepositObservation(trade);
             armCloseTradeTimeoutOfStoredTrade(trade);
+        }
+    }
+
+    /**
+     * Asks musigd to abort the setup of a trade which ended before the commit point and to unlock the coins which the
+     * setup reserved (mu-sig-pending-setups.md rule 8). The lane task waits for the step in flight under the monitor of
+     * the protocol: a SignDepositTx in flight then has written its marker, and an InitTrade in flight has created the
+     * setup, before the release decides, so TRADE_NOT_FOUND is final. The wait matters for an end which does not wait
+     * itself, such as a peer's report during the step. The check of the state and the read of the marker after it are
+     * defence in depth: the trade's end is final, and no step writes the marker after it (the step guard). The call
+     * itself runs outside of the lane. A failed or refused release changes nothing of the trade. The stored failed
+     * trade is the record across a restart: its observer asks again at the next start, and musigd's call is idempotent.
+     */
+    private void requestSetupRelease(MuSigTrade trade) {
+        MuSigSetupRelease release = setupRelease;
+        String tradeId = trade.getId();
+        if (release == null || release.isRequested(tradeId)) {
+            return;
+        }
+        submitTradeTaskOrResubmit(tradeId, () -> findProtocol(tradeId).ifPresent(protocol -> {
+            boolean isMarkerWritten;
+            synchronized (protocol) {
+                protocol.awaitNoStepInFlight();
+                if (!MuSigSetupRelease.isEndedSetup(trade)) {
+                    return;
+                }
+                isMarkerWritten = trade.isCommitted();
+            }
+            release.request(tradeId, () -> MuSigSetupRelease.release(tradeId, isMarkerWritten,
+                    this::requestDaemonTradeStatus, this::getMusigBlockingStub));
+        }));
+    }
+
+    @VisibleForTesting
+    boolean isSetupReleaseRequested(String tradeId) {
+        MuSigSetupRelease release = setupRelease;
+        return release != null && release.isRequested(tradeId);
+    }
+
+    // For tests: waits until the release calls which were requested so far have run once
+    @VisibleForTesting
+    void awaitSetupReleaseCalls(Duration timeout) throws Exception {
+        ExecutorService releaseExecutor = setupReleaseExecutor;
+        if (releaseExecutor != null) {
+            releaseExecutor.submit(() -> {
+            }).get(timeout.toMillis(), TimeUnit.MILLISECONDS);
         }
     }
 
@@ -2420,6 +2494,21 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         protocol.continueTrade(this::isTradeRestricted);
     }
 
+    // The periodic sweep. A release whose retries ran out waits for a resume (musigd-client.md rule 34); the sweep
+    // also resumes it, so that its wait is bounded by the interval of the sweep while musigd stays up
+    @VisibleForTesting
+    void sweepSetups() {
+        sweepExpiredSetups();
+        resumeSetupReleases();
+    }
+
+    private void resumeSetupReleases() {
+        MuSigSetupRelease release = setupRelease;
+        if (release != null && isDaemonReady()) {
+            release.resume();
+        }
+    }
+
     /**
      * Ends each setup which has not reached the commit point within SETUP_TTL (mu-sig-pending-setups.md rule 5). The
      * selection reads without a lock; the lane task of each selected trade checks again under the monitor of its
@@ -2601,6 +2690,12 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     @VisibleForTesting
     void setClock(LongSupplier clock) {
         this.clock = clock;
+    }
+
+    // Before initialize(), which creates the release of ended setups
+    @VisibleForTesting
+    void setSetupReleaseRetryScheduler(BiFunction<Duration, Runnable, Runnable> scheduler) {
+        this.setupReleaseRetryScheduler = scheduler;
     }
 
     // Before initialize(), which schedules the sweep
