@@ -116,6 +116,28 @@ class MuSigDaemonTradeStatusTest {
         assertThat(status("live").isConflictingCustomPayout()).isFalse();
     }
 
+    // TradeStatus.warningObligationsEnded (BT-40): a daemon without the field (bisq-musig before 5eefcec) does not send
+    // it, and the absent field reads false, the fail-closed value
+    @Test
+    void warningObligationsEndedIsMappedAndFalseWhenAbsent() {
+        assertThat(MuSigDaemonTradeStatus.fromProto(statusBuilder().setWarningObligationsEnded(true).build())
+                .warningObligationsEnded()).isTrue();
+        assertThat(MuSigDaemonTradeStatus.fromProto(statusBuilder().setWarningObligationsEnded(false).build())
+                .warningObligationsEnded()).isFalse();
+        assertThat(status("live").warningObligationsEnded()).isFalse();
+        assertThat(MuSigDaemonTradeStatus.unknown().warningObligationsEnded()).isFalse();
+    }
+
+    @Test
+    void theShorterConstructorsGiveNoEndOfTheWarningObligations() {
+        assertThat(new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "TradeClosed:Forced",
+                Optional.empty(), 1, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0).warningObligationsEnded())
+                .isFalse();
+        assertThat(new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "TradeClosed:Forced",
+                Optional.empty(), 1, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0, Optional.empty())
+                .warningObligationsEnded()).isFalse();
+    }
+
     private static TradeStatus.Builder statusBuilder() {
         return TradeStatus.newBuilder().setStatus("live");
     }

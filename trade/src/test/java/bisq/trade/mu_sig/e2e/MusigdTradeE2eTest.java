@@ -943,10 +943,10 @@ class MusigdTradeE2eTest {
     // post the seller's Warning Tx either: it refuses without applying, and its trade never moves to the Warning path.
     // Message F is not delivered, so the buyer does not close and the seller's daemon starts in SellerReadyToRelease.
     // The stage does not show that musigd excludes the state itself: musigd checks the timelock, then the inputs, then
-    // the state (rpc/src/server.rs publish_warning_tx at 14f58e0), and once its chain engine saw the seller's own sweep
-    // of its payout output (chain_watch.rs PayoutSweep(Seller)), due before the Warning Tx is valid, an input is spent
-    // and the refusal is INPUTS_SPENT. The ILLEGAL_STATE refusal from SellerReadyToRelease with unspent inputs needs a
-    // daemon test in bisq-musig
+    // the state (rpc/src/server.rs publish_warning_tx, the same at 14f58e0 and 9678f94), and once its chain engine saw
+    // the seller's own sweep of its payout output (chain_watch.rs PayoutSweep(Seller)), due before the Warning Tx is
+    // valid, an input is spent and the refusal is INPUTS_SPENT. The ILLEGAL_STATE refusal from SellerReadyToRelease
+    // with unspent inputs needs a daemon test in bisq-musig
     @Test
     @Order(16)
     void aSellerWhoReleasedItsKeyShareHasNoOwnWarningTx() throws Exception {

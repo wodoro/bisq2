@@ -41,10 +41,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * docs/specifications/trade/mu-sig/musigd-client.md.
  */
 class MusigdProtoSyncTest {
-    // bisq-network/bisq-musig feat/musig-completion, merge of E2E-musig (closure path e2e matrix, the custom payout send
-    // state stored with the trade) on top of WP-09 (disputes and custom payouts) and WP-06c (forced closures, Redirect
-    // reserve, swap_due, deposit timeout)
-    static final String MUSIG_COMMIT = "14f58e08be8b10b0a61a83ee4ab0867b1cd4a85c";
+    // bisq-network/bisq-musig feat/musig-completion, merge of H2 (compact block filter reconnect) on top of the MAINT
+    // commits (TradeStatus.warningObligationsEnded, the refused CloseTradeRequest.swapTx, the SendToAddress outcomes)
+    // and MM04 (wallet seeds)
+    static final String MUSIG_COMMIT = "9678f94a4011a814d689b1b49f6201ea6a5bbdb1";
 
     private static final String LICENSE_HEADER = """
             /*
@@ -89,13 +89,13 @@ class MusigdProtoSyncTest {
     @Test
     void rpcProtoIsTheUpstreamFileOfThePinnedCommit() throws IOException {
         assertThat(upstreamHash(Path.of("src/main/proto/rpc.proto"), RPC_PROTO_EDITS))
-                .isEqualTo("717d187a63f1121853a84b8a737d51b37de17c4a613c726f02c220476404e4d0");
+                .isEqualTo("2f031c57bf5d11440c4a7e7df6f9007bee0754854e8ab6049743adb1fa122521");
     }
 
     @Test
     void walletProtoIsTheUpstreamBmpWalletProtoOfThePinnedCommit() throws IOException {
         assertThat(upstreamHash(Path.of("../wallet/src/main/proto/wallet.proto"), WALLET_PROTO_EDITS))
-                .isEqualTo("a5df75588f8e604ff7f66e18675a53ea18d20850566fe6caf33631b6c0790360");
+                .isEqualTo("4b9bba13335bd5ec3787bb2600121d03c85c53a31249fc28531bd5b20aa8796c");
     }
 
     @Test

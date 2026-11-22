@@ -9,16 +9,29 @@ it keeps them in step with musigd, and which fields it must carry between the tr
 ## Interface definitions
 
 1. bisq2 uses the musigd protos of one pinned bisq-musig commit. The pinned commit is
-   `14f58e08be8b10b0a61a83ee4ab0867b1cd4a85c` (feat/musig-completion, with the forced closures, the Redirect reserve,
+   `9678f94a4011a814d689b1b49f6201ea6a5bbdb1` (feat/musig-completion, with the forced closures, the Redirect reserve,
    the Swap Tx sent when due and the deposit timeout of bisq-musig WP-06, WP-06b and WP-06c, the disputes and
    custom payouts of WP-09: `PreviewCustomPayoutTx`, `TradeStatus.customPayout`, the reserve shortfall of
    `INSUFFICIENT_FUNDS` and the reason `DEPOSIT_RECLAIMING`, and the stored send outcome of a custom payout, so that
-   `CustomPayoutStatus.sendState` reads after a daemon restart as before it). Its daemon reports API 1.0 (`apiMajor` 1, `apiMinor` 0) and has every call this client uses. The check of
-   rule 11 accepts any API 1.x and checks no minimum minor version. Unreleased bisq-musig branch builds from before the
-   pinned commit can also report API 1.0 without `RestoreWallet`, `SubscribeWalletEvents`, `SubscribeTradeChainStatus`
-   or `GetTradeStatus`; such a daemon answers those calls with `UNIMPLEMENTED`, and the wallet uses the fallbacks of
-   `docs/specifications/wallet/wallet-state.md`. No musigd is
-   released, so the API 1.0 of the pinned commit is the baseline.
+   `CustomPayoutStatus.sendState` reads after a daemon restart as before it). Its daemon reports API 1.0 (`apiMajor`
+   1, `apiMinor` 0) and has every call this client uses. The check of rule 11 accepts any API 1.x and checks no
+   minimum minor version. Unreleased bisq-musig branch builds from before the pinned commit can also report API 1.0
+   without `RestoreWallet`, `SubscribeWalletEvents`, `SubscribeTradeChainStatus` or `GetTradeStatus`; such a daemon
+   answers those calls with `UNIMPLEMENTED`, and the wallet uses the fallbacks of
+   `docs/specifications/wallet/wallet-state.md`. No musigd is released, so the API 1.0 of the pinned commit is the
+   baseline.
+
+   Since the earlier pin 14f58e0, the pinned commit changes:
+   - in the protos: the new field `TradeStatus.warningObligationsEnded` (rule 33), and comments which state two
+     refusals: a `CloseTradeRequest` that sets `swapTx` (bisq2 never sets it), and a `SendToAddress` payment that the
+     node refused, which the daemon no longer records.
+   - without a proto change, so that the sync test cannot notice them: a wallet whose stored seed words do not give
+     its descriptors refuses every signing with a permanent `ILLEGAL_STATE`, where 14f58e0 answered `INTERNAL_ERROR`
+     (Known limitations); `AbandonTransaction` of a tx that spends a coin which a trade holds is refused with
+     `ILLEGAL_STATE` (bisq2 does not call `AbandonTransaction`); and with `--chain-watch` the daemon refuses a
+     pruning Bitcoin Core node at start with exit code 78 (`MusigdLauncher` does not pass `--chain-watch`).
+
+   The copies are:
    - `rpc.proto` (service `musigrpc.Musig`) is in the trade module.
    - `bmp_wallet.proto` (service `wallet.Wallet`) is `wallet.proto` of the wallet module.
    - `daemon.proto` (service `musigd.Daemon`, `ErrorDetail`) is in the wallet module.
@@ -212,7 +225,10 @@ it keeps them in step with musigd, and which fields it must carry between the tr
    a status name that bisq2 does not know is `UNKNOWN`. `depositDeadline` and `swapDueTip` are uint32 heights, which
    protobuf hands to Java as a signed int, so bisq2 reads them as unsigned; 0 means none. `depositTimeout` is
    `RECLAIMED` only for that exact value; every other value, an unknown one included, is pending
-   (`DepositTimeout.UNKNOWN`), as the proto asks. State names that bisq2 compares with are those of the pinned
+   (`DepositTimeout.UNKNOWN`), as the proto asks. `warningObligationsEnded` is read as the daemon sends it; a daemon
+   without the field (bisq-musig before 5eefcec, such as 14f58e0) does not send it, and the absent field, like the
+   status of a daemon without `GetTradeStatus`, reads false, the fail-closed value. No decision of bisq2 reads it yet;
+   the redaction of completed trades (BT-40) will. State names that bisq2 compares with are those of the pinned
    `rpc.proto` (`MuSigDaemonTradeStatusTest`): `TradeClosed:Forced`, the closed prefix `TradeClosed`, and the states
    of the Warning path (`step-failures.md` rule 13).
 
@@ -227,3 +243,12 @@ it keeps them in step with musigd, and which fields it must carry between the tr
 - bisq2 has no mock daemon. The former `MockMusigServer` answered with random bytes, which the checks of SR-24 now
   refuse, and it had no cookie, token or `GetInfo`. Running the app needs a musigd built from bisq-musig. A test
   daemon that writes a cookie and checks the token is part of TC-02.
+- A wallet that a bisq-musig build before 13c2921 (the standard BIP39 seed) created still loads and shows its
+  balance, but musigd refuses each of its signings with a permanent `ILLEGAL_STATE` whose text names the cause and
+  the remedy: create a new wallet and move the coins by hand (bisq-musig `concept/wallet-notes/pre-fix-seeds.md`,
+  RW-30, awaiting maintainer ratification). `IsWalletReady` reports such a wallet ready, so bisq2 learns of it only
+  from the first refused signing, often in a trade step, which then takes the decision of `step-failures.md` rule 4
+  for `NOT_APPLIED_PERMANENT`. bisq2 shows no hint of its own. What removes
+  the gap: a daemon field that reports the mismatch in `IsWalletReadyResponse` or `GetSeedWordsResponse`, a proto
+  change which the bisq-musig maintainers decide. At 14f58e0 the same wallet was refused as well, as
+  `INTERNAL_ERROR` of unknown outcome.

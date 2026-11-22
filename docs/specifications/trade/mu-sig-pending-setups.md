@@ -114,7 +114,7 @@ It applies to the maker of a MuSig trade.
     `SETUP_TTL` alone (ADR-0004 D5) keeps each reported setup's coins for 24 h. For the silent taker, the maker side
     end of a setup which waits for the taker (BT-04 action 1) or the daemon side abort at `SETUP_TTL` (ADR-0004 D5,
     bisq-musig RP-03 and RP-04). For both, a proof of the taker's funds before the maker's daemon reserves coins (a
-    protocol change). At bisq-musig 14f58e0 none of the daemon parts exists, and bisq2 makes no such call (criterion
+    protocol change). At bisq-musig 9678f94 none of the daemon parts exists, and bisq2 makes no such call (criterion
     12 of [activation](mu-sig/activation.md)).
   - Who decides: the developers and the maintainers.
 - **The rule limits the setups at the same time, not their number.** A taker can end its pending setup with a failure

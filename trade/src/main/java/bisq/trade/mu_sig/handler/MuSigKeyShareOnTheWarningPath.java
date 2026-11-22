@@ -66,6 +66,10 @@ public final class MuSigKeyShareOnTheWarningPath {
     private static boolean isRefusalOnTheWarningPath(MusigGrpc.MusigBlockingStub blockingStub,
                                                      String tradeId,
                                                      StatusRuntimeException refusal) {
+        // ILLEGAL_STATE also refuses a CloseTrade in other states (MuSigDaemonForcedClose), so GetTradeStatus confirms
+        // the Warning path. musigd commits the share before it tries the close and keeps it when the close fails.
+        // CloseTrade signs nothing with the wallet, so the ILLEGAL_STATE of a wallet whose seed words do not give its
+        // descriptors cannot be the cause here
         MusigdException error = MusigdErrors.toMusigdException("CloseTrade", refusal, true);
         if (error.getReason() != MusigdReason.ILLEGAL_STATE) {
             return false;

@@ -42,6 +42,15 @@ import static com.google.common.base.Preconditions.checkArgument;
  * @param swapDueTip      The seller's tip from which the daemon sends the Swap Tx and closes the trade Forced by
  *                        itself (ADR-0002 D4), 0 without such an obligation
  * @param customPayout    This trader's signed Custom Payout Tx, once SignCustomPayoutTx signed it (ADR-0006)
+ * @param warningObligationsEnded Whether no Warning Tx of the trade can confirm any more, so its closure can no longer
+ *                                be replaced by a Warning path closure (ADR-0004 D6). False from a daemon without the
+ *                                field (bisq-musig before 5eefcec, such as 14f58e0) and for {@link #unknown()}. Kept
+ *                                as the daemon sends it, not combined with status or errorState: which of them a
+ *                                decision needs as well is the rule of that decision. The daemon sends true only for a
+ *                                live trade whose chain snapshot has no alert. Alerts that it keeps in memory only end
+ *                                at its restart, and true can show for a moment before the resubmission drops a beaten
+ *                                tx with an alert (rpc.proto). Not read yet: kept for the redaction of completed trades
+ *                                (BT-40)
  */
 public record MuSigDaemonTradeStatus(Status status,
                                      String state,
@@ -50,7 +59,8 @@ public record MuSigDaemonTradeStatus(Status status,
                                      long depositDeadline,
                                      DepositTimeout depositTimeout,
                                      long swapDueTip,
-                                     Optional<CustomPayout> customPayout) {
+                                     Optional<CustomPayout> customPayout,
+                                     boolean warningObligationsEnded) {
     // The daemon's names are short; a longer text is not one of them and is cut for the log
     private static final int MAX_NAME_LENGTH = 64;
     static final String FORCED_CLOSE_STATE = "TradeClosed:Forced";
@@ -69,6 +79,18 @@ public record MuSigDaemonTradeStatus(Status status,
         checkArgument(depositDeadline >= 0 && swapDueTip >= 0, "A height must not be negative");
     }
 
+    // A status in which the Warning obligations have not ended: warningObligationsEnded is false, the fail-closed value
+    public MuSigDaemonTradeStatus(Status status,
+                                  String state,
+                                  Optional<String> errorState,
+                                  long stateSeq,
+                                  long depositDeadline,
+                                  DepositTimeout depositTimeout,
+                                  long swapDueTip,
+                                  Optional<CustomPayout> customPayout) {
+        this(status, state, errorState, stateSeq, depositDeadline, depositTimeout, swapDueTip, customPayout, false);
+    }
+
     // A status without a custom payout
     public MuSigDaemonTradeStatus(Status status,
                                   String state,
@@ -83,7 +105,7 @@ public record MuSigDaemonTradeStatus(Status status,
     /**
      * TradeStatus.customPayout. The status is the daemon's memory of its own signature. It survives a restart of
      * bisq2 and of the daemon: the daemon stores the last known send outcome with the trade, so sendState reads after
-     * a restart as before it (bisq-musig 14f58e0).
+     * a restart as before it (since bisq-musig 14f58e0).
      *
      * @param finalized Whether CustomCloseTrade verified the peer's signatures and stored the signed tx
      */
@@ -196,7 +218,8 @@ public record MuSigDaemonTradeStatus(Status status,
                 Integer.toUnsignedLong(proto.getSwapDueTip()),
                 proto.hasCustomPayout()
                         ? Optional.of(CustomPayout.fromProto(proto.getCustomPayout()))
-                        : Optional.empty());
+                        : Optional.empty(),
+                proto.getWarningObligationsEnded());
     }
 
     /**

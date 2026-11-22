@@ -243,7 +243,7 @@ Release criteria to enter BETA (ADR-0008 D5). All must hold:
     - The silent taker: the maker's setup which waits for message C ends (BT-04 action 1), and its coins are
       released by that call, or musigd aborts the setup at `SETUP_TTL` (ADR-0004 D5).
 
-    At bisq-musig 14f58e0 neither exists: no RPC ends a setup or unlocks a coin (`TODO(RP-04)` in
+    At bisq-musig 9678f94 neither exists: no RPC ends a setup or unlocks a coin (`TODO(RP-04)` in
     `protocol/src/psbt.rs`), and no daemon side `SETUP_TTL` abort is built. The bisq2 call and BT-04 action 1 are not
     built either.
 13. A trader who posts the own Warning Tx (`warning-path.md` rules 20 to 26) is not left with a Redirect without a
