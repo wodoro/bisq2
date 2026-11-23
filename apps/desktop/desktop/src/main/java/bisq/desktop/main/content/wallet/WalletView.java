@@ -21,12 +21,15 @@ import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.Model;
 import bisq.desktop.common.view.Navigation;
 import bisq.desktop.common.view.View;
+import bisq.desktop.components.controls.BusyAnimation;
 import bisq.desktop.components.controls.MaterialPasswordField;
 import bisq.desktop.main.content.ContentTabView;
+import bisq.desktop.main.content.wallet.coin_management.WalletCoinManagementView;
 import bisq.desktop.main.content.wallet.dashboard.WalletDashboardView;
 import bisq.desktop.main.content.wallet.txs.WalletTxsView;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.i18n.Res;
+import bisq.wallet.WalletService;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -41,6 +44,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
+import javax.annotation.Nullable;
+
 import java.util.Optional;
 
 @Slf4j
@@ -49,6 +54,9 @@ public class WalletView extends ContentTabView<WalletModel, WalletController> {
     private Hyperlink restoreWalletLink;
     private Button restoreMissingWalletButton;
     private MaterialPasswordField unlockPasswordField;
+    private Label checkingHeadline;
+    @Nullable
+    private BusyAnimation checkingAnimation;
     private Subscription walletStatePin;
 
     public WalletView(WalletModel model, WalletController controller) {
@@ -64,19 +72,26 @@ public class WalletView extends ContentTabView<WalletModel, WalletController> {
     protected void onViewAttached() {
         super.onViewAttached();
 
-        walletStatePin = EasyBind.subscribe(model.getWalletState(), state -> {
-            log.info("Wallet state changed: {}", state);
-            switch (state) {
-                case NOT_SET_UP -> {
-                    setContentToNotInitialized();
-                    Navigation.navigateTo(NavigationTarget.SETUP_WALLET);
-                }
-                case LOCKED -> setContentToLocked();
-                case UNAVAILABLE -> setContentToUnavailable();
-                case MISSING -> setContentToMissing();
-                case OPEN -> setContentToTabs();
+        walletStatePin = EasyBind.subscribe(model.getKnownWalletState(), this::showWalletState);
+    }
+
+    private void showWalletState(Optional<WalletService.State> knownState) {
+        log.info("Wallet state changed: {}", knownState.map(Enum::name).orElse("unknown"));
+        stopCheckingAnimation();
+        if (knownState.isEmpty()) {
+            setContentToChecking();
+            return;
+        }
+        switch (knownState.get()) {
+            case NOT_SET_UP -> {
+                setContentToNotInitialized();
+                Navigation.navigateTo(NavigationTarget.SETUP_WALLET);
             }
-        });
+            case LOCKED -> setContentToLocked();
+            case UNAVAILABLE -> setContentToUnavailable();
+            case MISSING -> setContentToMissing();
+            case OPEN -> setContentToTabs();
+        }
     }
 
     @Override
@@ -84,6 +99,7 @@ public class WalletView extends ContentTabView<WalletModel, WalletController> {
         super.onViewDetached();
 
         walletStatePin.unsubscribe();
+        stopCheckingAnimation();
 
         if (setupWalletButton != null) {
             setupWalletButton.setOnAction(null);
@@ -105,6 +121,7 @@ public class WalletView extends ContentTabView<WalletModel, WalletController> {
     @Override
     protected boolean useFitToHeight(View<? extends Parent, ? extends Model, ? extends Controller> childView) {
         return childView instanceof WalletTxsView
+                || childView instanceof WalletCoinManagementView
                 || childView instanceof WalletDashboardView;
     }
 
@@ -131,6 +148,14 @@ public class WalletView extends ContentTabView<WalletModel, WalletController> {
 
     Optional<Node> restoreMissingWalletAction() {
         return Optional.ofNullable(restoreMissingWalletButton);
+    }
+
+    Optional<BusyAnimation> checkingAnimation() {
+        return Optional.ofNullable(checkingAnimation);
+    }
+
+    Optional<Node> checkingHeadline() {
+        return Optional.ofNullable(checkingHeadline);
     }
 
     private void setContentToTabs() {
@@ -161,6 +186,22 @@ public class WalletView extends ContentTabView<WalletModel, WalletController> {
         VBox.setMargin(label, new Insets(0, 0, 20, 0));
         root.setPadding(new Insets(40, 40, 20, 40));
         root.getChildren().setAll(contentBox);
+    }
+
+    // Until the first answer the app cannot tell a new install from an existing wallet, so nothing here leads to
+    // the setup wizard (wallet-state.md rule 10)
+    // The first answer of the daemon can take long, for example while it loads the chain, so the page shows that it
+    // still waits
+    private void setContentToChecking() {
+        checkingAnimation = new BusyAnimation();
+        checkingHeadline = setContentToMessage(Res.get("wallet.checking.headline"), checkingAnimation);
+    }
+
+    private void stopCheckingAnimation() {
+        if (checkingAnimation != null) {
+            checkingAnimation.stop();
+            checkingAnimation = null;
+        }
     }
 
     // Placeholders until the wallet UI gets its own unlock and connection screens.
@@ -203,7 +244,7 @@ public class WalletView extends ContentTabView<WalletModel, WalletController> {
         setContentToMessage(Res.get("wallet.missing.headline"), description, retryButton, restoreMissingWalletButton);
     }
 
-    private void setContentToMessage(String headline, Node... controls) {
+    private Label setContentToMessage(String headline, Node... controls) {
         Label label = new Label(headline);
         label.getStyleClass().addAll("thin-text", "very-large-text");
 
@@ -217,5 +258,6 @@ public class WalletView extends ContentTabView<WalletModel, WalletController> {
         VBox.setMargin(label, new Insets(0, 0, 20, 0));
         root.setPadding(new Insets(40, 40, 20, 40));
         root.getChildren().setAll(contentBox);
+        return label;
     }
 }

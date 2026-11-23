@@ -18,8 +18,18 @@
 package bisq.desktop.main.content.wallet.coin_management;
 
 import bisq.desktop.common.view.Model;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.SimpleBooleanProperty;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableList;
+import javafx.collections.transformation.SortedList;
+import lombok.Getter;
 
+@Getter
 public class WalletCoinManagementModel implements Model {
-    public WalletCoinManagementModel() {
-    }
+    private final ObservableList<WalletUtxoListItem> listItems = FXCollections.observableArrayList();
+    // The table sorts this list by the selected column; without one it keeps this order
+    private final SortedList<WalletUtxoListItem> orderedListItems = new SortedList<>(listItems, WalletUtxoListItem.ORDER);
+    private final SortedList<WalletUtxoListItem> sortedList = new SortedList<>(orderedListItems);
+    private final BooleanProperty walletSyncing = new SimpleBooleanProperty();
 }

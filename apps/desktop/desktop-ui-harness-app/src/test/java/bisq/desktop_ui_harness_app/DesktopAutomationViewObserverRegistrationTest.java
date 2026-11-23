@@ -65,6 +65,11 @@ import bisq.desktop.main.content.wallet.WalletAutomationBinder;
 import bisq.desktop.main.content.wallet.WalletController;
 import bisq.desktop.main.content.wallet.WalletModel;
 import bisq.desktop.main.content.wallet.WalletView;
+import bisq.desktop.main.content.wallet.coin_management.WalletCoinManagementAutomationBinder;
+import bisq.desktop.main.content.wallet.dashboard.WalletDashboardAutomationBinder;
+import bisq.desktop.main.content.wallet.receive.address.WalletReceiveAddressAutomationBinder;
+import bisq.desktop.main.content.wallet.send.WalletSendAutomationBinder;
+import bisq.desktop.main.content.wallet.settings.WalletSettingsAutomationBinder;
 import bisq.desktop.main.content.wallet.setup_wallet_wizard.SetupWalletWizardAutomationBinder;
 import bisq.desktop.main.content.wallet.setup_wallet_wizard.protect.SetupWalletWizardProtectAutomationBinder;
 import bisq.desktop.main.content.wallet.setup_wallet_wizard.verify.SetupWalletWizardVerifyAutomationBinder;
@@ -161,6 +166,11 @@ class DesktopAutomationViewObserverRegistrationTest extends DesktopAutomationBin
                         TacRiskAckAutomationBinder.class,
                         TradeOverviewAutomationBinder.class,
                         WalletAutomationBinder.class,
+                        WalletCoinManagementAutomationBinder.class,
+                        WalletSettingsAutomationBinder.class,
+                        WalletDashboardAutomationBinder.class,
+                        WalletReceiveAddressAutomationBinder.class,
+                        WalletSendAutomationBinder.class,
                         WelcomeAutomationBinder.class,
                         ZelleFormAutomationBinder.class);
         assertThat(registered.get(registered.size() - 1)).isEqualTo(TabViewAutomationBinder.class);

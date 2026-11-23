@@ -17,26 +17,53 @@
 
 package bisq.desktop.main.content.wallet.coin_management;
 
+import bisq.common.observable.Pin;
 import bisq.desktop.ServiceProvider;
+import bisq.desktop.common.observable.FxBindings;
+import bisq.desktop.common.utils.ClipboardUtil;
 import bisq.desktop.common.view.Controller;
 import bisq.wallet.WalletService;
+import bisq.wallet.vo.Utxo;
 import lombok.Getter;
 
 public class WalletCoinManagementController implements Controller {
     @Getter
     private final WalletCoinManagementView view;
+    private final WalletCoinManagementModel model;
+    private final WalletService walletService;
+    private Pin utxosPin, walletSyncingPin;
 
     public WalletCoinManagementController(ServiceProvider serviceProvider) {
-        WalletService walletService = serviceProvider.getWalletService().orElseThrow();
-        WalletCoinManagementModel model = new WalletCoinManagementModel();
+        walletService = serviceProvider.getWalletService().orElseThrow();
+        model = new WalletCoinManagementModel();
         view = new WalletCoinManagementView(model, this);
     }
 
     @Override
     public void onActivate() {
+        utxosPin = FxBindings.<Utxo, WalletUtxoListItem>bind(model.getListItems())
+                .map(WalletUtxoListItem::new)
+                .to(walletService.getUtxos());
+        // A wallet which syncs may not know all its coins yet. An unknown sync report hides the hint, as
+        // getWalletSyncing is false then; the hint is never derived from getWalletSynced.
+        walletSyncingPin = FxBindings.bind(model.getWalletSyncing()).to(walletService.getWalletSyncing());
+
+        walletService.requestUtxos();
     }
 
     @Override
     public void onDeactivate() {
+        utxosPin.unbind();
+        walletSyncingPin.unbind();
+    }
+
+    void onCopyAddress(WalletUtxoListItem item) {
+        if (item.isAddressKnown()) {
+            ClipboardUtil.copyToClipboard(item.getUtxo().getAddress());
+        }
+    }
+
+    void onCopyOutput(WalletUtxoListItem item) {
+        ClipboardUtil.copyToClipboard(item.getOutput());
     }
 }

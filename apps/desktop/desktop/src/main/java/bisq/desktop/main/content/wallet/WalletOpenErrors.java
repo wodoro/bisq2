@@ -17,6 +17,7 @@
 
 package bisq.desktop.main.content.wallet;
 
+import bisq.common.mu_sig.MusigdReason;
 import bisq.i18n.Res;
 import bisq.wallet.WalletException;
 
@@ -36,8 +37,14 @@ public class WalletOpenErrors {
                 case WALLET_DIRECTORY_UNCHECKED -> Res.get("wallet.protectWallet.error.walletDirectoryUnchecked");
                 case DAEMON_UNAVAILABLE, CLIENT_NOT_READY -> Res.get("wallet.protectWallet.error.daemonUnavailable");
                 case CALL_TIMED_OUT -> Res.get("wallet.protectWallet.error.timedOut");
-                case INVALID_REQUEST -> Res.get("wallet.protectWallet.error.openRefused",
-                        walletException.get().getDetail().orElse(walletException.get().getMessage()));
+                // The client keeps no description of this call, as it could quote the password. musigd refuses a
+                // password by its rules only when it creates a wallet (WEAK_PASSWORD); a daemon without the error
+                // detail states no reason. Another invalid request is no matter of the password.
+                case INVALID_REQUEST -> walletException.get().getDaemonReason()
+                        .filter(reason -> reason != MusigdReason.WEAK_PASSWORD)
+                        .map(reason -> Res.get("wallet.protectWallet.error.daemonError"))
+                        .orElseGet(() -> Res.get("wallet.protectWallet.error.openRefused",
+                                Res.get("wallet.protectWallet.password.rules")));
                 default -> Res.get("wallet.protectWallet.error.daemonError");
             };
         }

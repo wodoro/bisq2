@@ -67,6 +67,8 @@ class WalletAutomationBinderTest extends DesktopAutomationBinderTestSupport {
     @Test
     void bindsTheControlsOfTheNotSetUpPage() {
         WalletModel model = new WalletModel();
+        // The page shows NOT_SET_UP once the daemon answered
+        setWalletState(model, "NOT_SET_UP");
         WalletView view = new WalletView(model, ViewTestSupport.mockTabController(WalletController.class, model));
         ViewTestSupport.attach(view);
 
@@ -76,17 +78,31 @@ class WalletAutomationBinderTest extends DesktopAutomationBinderTestSupport {
         assertId(view.restoreWalletAction().orElseThrow(), "restore");
     }
 
+    // Until the daemon answered, the page shows the checking headline and nothing to act on
+    @Test
+    void bindsTheHeadlineOfTheCheckingPage() {
+        WalletModel model = new WalletModel();
+        WalletView view = new WalletView(model, ViewTestSupport.mockTabController(WalletController.class, model));
+        ViewTestSupport.attach(view);
+
+        new WalletAutomationBinder().bind(view);
+
+        assertId(view.checkingHeadline().orElseThrow(), "checking");
+        assertThat(view.setupWalletAction()).isEmpty();
+        assertThat(view.restoreWalletAction()).isEmpty();
+    }
+
     // The wallet module is not on the test compile classpath of the harness app, so the state is set by name
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static void setWalletState(WalletModel model, String stateName) {
         try {
             Class<? extends Enum> stateClass = (Class<? extends Enum>) Class.forName("bisq.wallet.WalletService$State");
-            Property property = (Property) WalletModel.class.getMethod("getWalletState").invoke(model);
-            property.setValue(Enum.valueOf(stateClass, stateName));
+            Property property = (Property) WalletModel.class.getMethod("getKnownWalletState").invoke(model);
+            property.setValue(Optional.of(Enum.valueOf(stateClass, stateName)));
         } catch (ReflectiveOperationException e) {
             // A rename of the enum or the getter must read as a rename, not as a binder defect
-            throw new IllegalStateException("Cannot set WalletModel.walletState to bisq.wallet.WalletService.State."
-                    + stateName + "; was the enum or WalletModel.getWalletState renamed?", e);
+            throw new IllegalStateException("Cannot set WalletModel.knownWalletState to bisq.wallet.WalletService.State."
+                    + stateName + "; was the enum or WalletModel.getKnownWalletState renamed?", e);
         }
     }
 }

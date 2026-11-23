@@ -19,7 +19,6 @@ package bisq.desktop.main.content.wallet;
 
 import bisq.common.observable.Pin;
 import bisq.desktop.ServiceProvider;
-import bisq.desktop.common.observable.FxBindings;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.Navigation;
@@ -41,7 +40,7 @@ public class WalletController extends ContentTabController<WalletModel> {
     @Getter
     private final WalletView view;
     private final Optional<WalletService> walletService;
-    private Pin walletStatePin;
+    private Pin walletStateKnownPin, walletStatePin;
 
     public WalletController(ServiceProvider serviceProvider) {
         super(new WalletModel(), NavigationTarget.WALLET, serviceProvider);
@@ -66,15 +65,28 @@ public class WalletController extends ContentTabController<WalletModel> {
         super.onActivate();
 
         walletService.ifPresent(service -> {
-            walletStatePin = FxBindings.bind(model.getWalletState()).to(service.getState());
+            bindWalletState(service);
             service.refreshState();
         });
+    }
+
+    // Every change of either service value writes the one model value from one snapshot of both
+    // (WalletService.getKnownState), so the model never holds the initial NOT_SET_UP as the known state of a wallet
+    // which exists, whatever the order of the service's writes, of these subscriptions and of the view's.
+    void bindWalletState(WalletService service) {
+        Runnable apply = () -> UIThread.run(() -> model.getKnownWalletState().set(service.getKnownState()));
+        walletStateKnownPin = service.getStateKnown().addObserver(known -> apply.run());
+        walletStatePin = service.getState().addObserver(state -> apply.run());
     }
 
     @Override
     public void onDeactivate() {
         super.onDeactivate();
 
+        if (walletStateKnownPin != null) {
+            walletStateKnownPin.unbind();
+            walletStateKnownPin = null;
+        }
         if (walletStatePin != null) {
             walletStatePin.unbind();
             walletStatePin = null;

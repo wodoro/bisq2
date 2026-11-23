@@ -70,8 +70,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The wallet of bisq2's {@link WalletService} against a real musigd on regtest: setup, seed words, the BIP86
- * address of the words, a send, restart, a lost wallet directory, restore, the event stream and the cookie path of
- * the public constructor, and the refusals of a wrong password (open, send) and of seed words with a bad checksum.
+ * address of the words, a send, restart, a change of the password, a lost wallet directory, restore, the event stream
+ * and the cookie path of the public constructor, and the refusals of a wrong password (open, send, password change),
+ * of a weak new password and of seed words with a bad checksum.
  * It runs only inside the toolchain script {@code e2e-java-musigd.sh}, which starts the node and sets
  * {@value #DIR_VARIABLE}; the script runs Gradle with {@code --rerun} and fails a run in which this class was
  * skipped. The test starts its own musigd in {@code wallet/} of the run directory; the maker and taker daemons of the
@@ -79,10 +80,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * stage asserts the owner-only modes of the wallet files, so the class needs a musigd with {@code restrict_to_owner}
  * (SR-65, in bisq-musig f423201); it was observed at 7b3022b, not at f423201.
  * <p>
- * The wallet password and the seed words are secrets of the run: no assertion message, log line or exception text
+ * The wallet passwords and the seed words are secrets of the run: no assertion message, log line or exception text
  * of this class carries them, nor the seed and the master key derived from the words. The script scans the Gradle
- * output, the result XML and HTML report and the daemon logs for all four, raw and in hex and base64, from the needles
- * file of {@value #NEEDLES_VARIABLE}.
+ * output, the result XML and HTML report and the daemon logs for all of them, raw and in hex and base64, from the
+ * needles file of {@value #NEEDLES_VARIABLE}.
  * <p>
  * Each daemon process lives briefly, because musigd leaks one compact block filter connection per wallet sync, and
  * after about 114 of them the node refuses the daemon. So the daemon restarts before the event stream stage.
@@ -92,8 +93,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 // Per stage, above the bounded waits of the longest stage, so that a slow stage fails with the message of its own
-// wait: stage 4 waits up to 510 s (30 s, four waits of 90 s, a refused send of 60 s and the send of 60 s), plus nine
-// btc-cli calls of up to 70 s each, which a normal run answers at once. The script's E2E_TIMEOUT (900 s) bounds the
+// wait: stage 6 waits up to 680 s (six calls of 60 s, a call of 30 s, the shutdown, restart and connect of 140 s and
+// two waits of 90 s); stage 4 waits up to 510 s (30 s, four waits of 90 s, a refused send of 60 s and the send of
+// 60 s), plus nine btc-cli calls of up to 70 s each, which a normal run answers at once. The script's E2E_TIMEOUT (900 s) bounds the
 // whole run; either bound fails the run, neither can pass it.
 @Timeout(value = 12, unit = TimeUnit.MINUTES)
 class MusigdWalletE2eTest {
@@ -118,7 +120,9 @@ class MusigdWalletE2eTest {
     private WalletE2eDaemon daemon;
     private WalletGrpcClient client;
     private WalletService walletService;
+    // The password in force; passwords holds it and every earlier one of the run, for the scans
     private String password;
+    private final List<String> passwords = new ArrayList<>();
     private List<String> seedWords = List.of();
     private String firstReceiveAddress;
     private long balanceAfterSend;
@@ -142,6 +146,7 @@ class MusigdWalletE2eTest {
                 walletRunDir.resolve("musigd.log"), walletRunDir.resolve("musigd.stdout"),
                 Path.of(requiredVariable("BISQ_BTC_RPC_COOKIE")));
         password = randomPassword();
+        passwords.add(password);
     }
 
     @AfterAll
@@ -270,8 +275,49 @@ class MusigdWalletE2eTest {
         });
     }
 
+    // password-protection.md, Change of the wallet password: the daemon checks the current password and the rules of
+    // the new one before it changes anything, and after a change only the new password opens the wallet, also in a new
+    // daemon process
     @Test
     @Order(6)
+    void aPasswordChangeLeavesOnlyTheNewPasswordInForceAlsoAfterARestart() throws Exception {
+        stage("password change", () -> {
+            String oldPassword = password;
+            String newPassword = randomPassword();
+            // Before the daemon sees it, so that the scan covers every run which sent it
+            passwords.add(newPassword);
+            writeNeedles();
+
+            assertEquals(Optional.of(WalletException.Reason.WRONG_PASSWORD),
+                    failureReason(walletService.changePassword(oldPassword + "x", newPassword)));
+            // No uppercase letter, no digit and no special character (musigd's Password::PATTERN)
+            assertEquals(Optional.of(WalletException.Reason.INVALID_REQUEST),
+                    failureReason(walletService.changePassword(oldPassword, "weakpassword")));
+            // Neither refusal changed the password: the change with the old password succeeds
+            walletService.changePassword(oldPassword, newPassword).get(60, TimeUnit.SECONDS);
+            password = newPassword;
+            assertEquals(Optional.of(WalletException.Reason.WRONG_PASSWORD),
+                    failureReason(walletService.getSeedWords(oldPassword)), "the old password after the change");
+            // assertEquals would print both word lists on a failure
+            assertTrue(seedWords.equals(walletService.getSeedWords(newPassword).get(30, TimeUnit.SECONDS)),
+                    "the seed words with the new password");
+
+            shutDownWalletService();
+            daemon.restart();
+            replaceWalletService(Duration.ofSeconds(30));
+            awaitState(WalletService.State.LOCKED);
+
+            assertEquals(Optional.of(WalletException.Reason.WRONG_PASSWORD),
+                    failureReason(walletService.openOrCreateWallet(oldPassword)), "the old password after a restart");
+            assertEquals(WalletService.State.LOCKED, walletService.getState().get(), "state after the old password");
+            walletService.openOrCreateWallet(newPassword).get(60, TimeUnit.SECONDS);
+            assertEquals(WalletService.State.OPEN, walletService.getState().get());
+            awaitConfirmedBalance(balanceAfterSend);
+        });
+    }
+
+    @Test
+    @Order(7)
     void aMovedWalletDirectoryGivesMissingAndNoNewWallet() throws Exception {
         stage("moved wallet directory", () -> {
             shutDownWalletService();
@@ -294,7 +340,7 @@ class MusigdWalletE2eTest {
     }
 
     @Test
-    @Order(7)
+    @Order(8)
     void aRestoreFromTheSeedWordsBringsBackTheAddressAndTheBalance() throws Exception {
         stage("restore", () -> {
             walletService.restoreWallet(seedWords, password).get(120, TimeUnit.SECONDS);
@@ -313,7 +359,7 @@ class MusigdWalletE2eTest {
     }
 
     @Test
-    @Order(8)
+    @Order(9)
     void theEventStreamDeliversAConfirmedTransactionWithoutAPoll() throws Exception {
         stage("event stream", () -> {
             shutDownWalletService();
@@ -336,7 +382,7 @@ class MusigdWalletE2eTest {
     }
 
     @Test
-    @Order(9)
+    @Order(10)
     void thePublicConstructorFindsTheDaemonThroughTheCookie() throws Exception {
         stage("public constructor", () -> {
             shutDownWalletService();
@@ -356,14 +402,16 @@ class MusigdWalletE2eTest {
     }
 
     @Test
-    @Order(10)
+    @Order(11)
     void theDaemonLogsHoldNoPasswordAndNoSeedWords() throws Exception {
         stage("daemon log scan", () -> {
             daemon.stop();
             for (Path log : List.of(walletRunDir.resolve("musigd.log"), walletRunDir.resolve("musigd.stdout"))) {
                 assertTrue(Files.exists(log), log.getFileName() + " exists");
                 String text = Files.readString(log, StandardCharsets.UTF_8);
-                assertFalse(text.contains(password), log.getFileName() + " holds the wallet password");
+                for (int i = 0; i < passwords.size(); i++) {
+                    assertFalse(text.contains(passwords.get(i)), log.getFileName() + " holds wallet password " + i);
+                }
                 assertFalse(text.contains(String.join(" ", seedWords)), log.getFileName() + " holds the seed phrase");
                 assertFalse(holdsThreeSeedWordsInARow(text), log.getFileName() + " holds 3 seed words in a row");
             }
@@ -578,9 +626,9 @@ class MusigdWalletE2eTest {
 
     // --- Secrets of the run ---
 
-    // Line 1 the password, then the words in phrase order, then "raw " lines with the BIP32 master key of the words
-    // (testnet version bytes, as in the daemon's private descriptor) and the BIP39 seed in hex, which the scan matches
-    // as fixed strings (the format of the toolchain's e2e-leakscan.sh). The file is created owner-only, never with
+    // Line 1 the first password, then the words in phrase order, then "raw " lines with the BIP32 master key of the
+    // words (testnet version bytes, as in the daemon's private descriptor), the BIP39 seed in hex and each later
+    // password, which the scan matches as fixed strings (the format of the toolchain's e2e-leakscan.sh). The file is created owner-only, never with
     // wider permissions first. It is written as soon as the words are known: the scan
     // refuses a needles file with fewer than 12 words and then scans nothing, so writing the password alone earlier
     // would not get a run scanned which fails before the words exist (such a run fails all the same).
@@ -590,9 +638,10 @@ class MusigdWalletE2eTest {
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
         byte[] seed = Bip39Bip86Derivation.seed(seedWords, "");
         String masterKey = Bip39Bip86Derivation.masterKey(seed, Bip39Bip86Derivation.TESTNET_PRIVATE);
-        Files.writeString(needlesFile, password + "\n" + String.join(" ", seedWords) + "\n"
-                        + "raw " + masterKey + "\n" + "raw " + HexFormat.of().formatHex(seed) + "\n",
-                StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING);
+        StringBuilder needles = new StringBuilder(passwords.get(0) + "\n" + String.join(" ", seedWords) + "\n"
+                + "raw " + masterKey + "\n" + "raw " + HexFormat.of().formatHex(seed) + "\n");
+        passwords.stream().skip(1).forEach(laterPassword -> needles.append("raw ").append(laterPassword).append("\n"));
+        Files.writeString(needlesFile, needles, StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING);
     }
 
     private boolean holdsThreeSeedWordsInARow(String text) {

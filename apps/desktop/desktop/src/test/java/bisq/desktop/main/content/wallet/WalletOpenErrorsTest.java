@@ -17,6 +17,8 @@
 
 package bisq.desktop.main.content.wallet;
 
+import bisq.common.mu_sig.MusigdOutcome;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.i18n.Res;
 import bisq.wallet.WalletException;
 import org.junit.jupiter.api.BeforeAll;
@@ -26,6 +28,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class WalletOpenErrorsTest {
     @BeforeAll
@@ -57,5 +60,35 @@ class WalletOpenErrorsTest {
                 Optional.empty(), null);
 
         assertEquals(Res.get("wallet.protectWallet.error.wrongPassword"), WalletOpenErrors.toMessage(exception));
+    }
+
+    // The client keeps no description of a failed open, so the text is fixed and gives the rules of a new password
+    @Test
+    void aRefusedPasswordGivesTheRulesAndNeverTheErrorMessage() {
+        WalletException exception = new WalletException(WalletException.Reason.INVALID_REQUEST,
+                "OpenOrCreateWallet failed with INVALID_ARGUMENT (WEAK_PASSWORD, NOT_APPLIED_PERMANENT)",
+                Optional.empty(), null);
+
+        String message = WalletOpenErrors.toMessage(new CompletionException(exception));
+
+        assertEquals(Res.get("wallet.protectWallet.error.openRefused", Res.get("wallet.protectWallet.password.rules")),
+                message);
+        assertFalse(message.contains("OpenOrCreateWallet"));
+    }
+
+    // musigd states WEAK_PASSWORD for a password which breaks its rules; another stated reason of an invalid request
+    // says nothing about the rules, so the text does not point the user at them
+    @Test
+    void onlyAPasswordWhichBreaksTheRulesGivesTheRules() {
+        String rulesText = Res.get("wallet.protectWallet.error.openRefused", Res.get("wallet.protectWallet.password.rules"));
+
+        assertEquals(rulesText, WalletOpenErrors.toMessage(invalidRequest(Optional.of(MusigdReason.WEAK_PASSWORD))));
+        assertEquals(Res.get("wallet.protectWallet.error.daemonError"),
+                WalletOpenErrors.toMessage(invalidRequest(Optional.of(MusigdReason.INVALID_REQUEST))));
+    }
+
+    private static WalletException invalidRequest(Optional<MusigdReason> daemonReason) {
+        return new WalletException(WalletException.Reason.INVALID_REQUEST, "OpenOrCreateWallet failed",
+                Optional.empty(), null, Optional.empty(), Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT), daemonReason);
     }
 }

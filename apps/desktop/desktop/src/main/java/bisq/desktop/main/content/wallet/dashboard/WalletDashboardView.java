@@ -669,4 +669,12 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
             displayLabel.getStyleClass().remove(LABEL_ACTIVE_STYLE);
         }
     }
+
+    Node sendAction() {
+        return send;
+    }
+
+    Node receiveAction() {
+        return receive;
+    }
 }

@@ -29,8 +29,6 @@ import java.util.Optional;
  * The checks of the restore form and the texts of its errors (BU-05). No text names a seed word.
  */
 public final class WalletRestoreForm {
-    static final int PASSWORD_MAX_LENGTH = 100;
-
     private WalletRestoreForm() {
     }
 
@@ -52,7 +50,7 @@ public final class WalletRestoreForm {
         } catch (IllegalArgumentException e) {
             return Result.error(Res.get("wallet.restore.error.seedWords"));
         }
-        if (password.length() > PASSWORD_MAX_LENGTH
+        if (password.length() > WalletPasswordValidation.MAX_LENGTH
                 || !new WalletPasswordValidation().getPattern().matcher(password).matches()) {
             return Result.error(Res.get("wallet.protectWallet.password.rules"));
         }

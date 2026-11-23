@@ -18,6 +18,8 @@
 package bisq.wallet;
 
 import bisq.common.application.DevMode;
+import bisq.common.mu_sig.MusigdOutcome;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.persistence.PersistenceService;
 import bisq.wallet.vo.AddressBalance;
 import bisq.wallet.vo.Utxo;
@@ -27,8 +29,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -64,6 +71,70 @@ class WalletServiceTest {
         assertEquals(WalletService.State.OPEN, walletService.getState().get());
     }
 
+    // The hints which ask for a backup of the seed words can be shown with a wallet of devModeWalletSetup
+    @Test
+    void aMockWalletOfTheDevModeSetupRecordsTheBackupUnlessTheFixtureSaysNot() {
+        DevMode.setDevMode(true);
+        DevMode.setDevModeWalletSetup(true);
+        MockWalletService unverified = new MockWalletService(WalletService.Config.builder().enabled(true).mock(true)
+                .mockSeedBackupUnverified(true).build(), persistenceService);
+
+        walletService.initialize().join();
+        unverified.initialize().join();
+
+        assertTrue(walletService.getSeedBackupVerified().get());
+        assertEquals(WalletService.State.OPEN, unverified.getState().get());
+        assertFalse(unverified.getSeedBackupVerified().get());
+    }
+
+    // BI-12: the mock decides its state in initialize, so the wallet page never stays on the checking page
+    @Test
+    void theStateOfTheMockIsKnownAfterInitialize() throws ExecutionException, InterruptedException {
+        assertFalse(walletService.getStateKnown().get());
+
+        walletService.initialize().get();
+
+        assertTrue(walletService.getStateKnown().get());
+    }
+
+    // The snapshot of the wallet screen: empty while unknown, never the initial NOT_SET_UP as a known state
+    @Test
+    void theKnownStateIsEmptyUntilTheStateIsDetermined() throws ExecutionException, InterruptedException {
+        assertEquals(Optional.empty(), walletService.getKnownState());
+
+        walletService.initialize().get();
+
+        assertEquals(Optional.of(walletService.getState().get()), walletService.getKnownState());
+    }
+
+    // With mockFirstProbeDelay the mock answers no probe before the delay, also one which the wallet screen asks for.
+    // The delay is far longer than any pause of a loaded test host, so the check before it cannot fail by timing.
+    @Test
+    void aDelayedMockAnswersNoProbeBeforeTheDelay() {
+        MockWalletService delayed = new MockWalletService(
+                WalletService.Config.builder().enabled(true).mock(true)
+                        .mockFirstProbeDelay(Duration.ofMinutes(10)).build(), persistenceService);
+
+        assertTrue(delayed.initialize().join());
+        CompletableFuture<Void> askedByTheScreen = delayed.refreshState();
+
+        assertFalse(askedByTheScreen.isDone());
+        assertFalse(delayed.getStateKnown().get());
+    }
+
+    @Test
+    void aDelayedMockAnswersAfterTheDelay() throws Exception {
+        MockWalletService delayed = new MockWalletService(
+                WalletService.Config.builder().enabled(true).mock(true)
+                        .mockFirstProbeDelay(Duration.ofMillis(200)).build(), persistenceService);
+        assertTrue(delayed.initialize().get());
+
+        delayed.refreshState().get(30, TimeUnit.SECONDS);
+
+        assertTrue(delayed.getStateKnown().get());
+        assertEquals(WalletService.State.NOT_SET_UP, delayed.getState().get());
+    }
+
     @Test
     void theMockOpensWithoutADaemonAndNeverPersistsTheWalletRecord() throws ExecutionException, InterruptedException {
         walletService.initialize().get();
@@ -93,6 +164,121 @@ class WalletServiceTest {
 
         assertEquals(WalletService.State.OPEN, syncing.getState().get());
         assertEquals(Boolean.FALSE, syncing.getWalletSynced().get());
+    }
+
+    // BU-06: the syncing hints read getWalletSyncing, so a syncing mock must raise it
+    @Test
+    void aSyncingMockReportsThatItSyncsWhileOpen() throws ExecutionException, InterruptedException {
+        MockWalletService syncing = new MockWalletService(new WalletService.Config(true, true, true),
+                persistenceService);
+        syncing.initialize().get();
+        syncing.openOrCreateWallet("anything").get();
+        assertEquals(Boolean.TRUE, syncing.getWalletSyncing().get());
+
+        syncing.applyState(WalletService.State.LOCKED);
+
+        assertEquals(Boolean.FALSE, syncing.getWalletSyncing().get());
+    }
+
+    @Test
+    void anOpenMockWithoutMockSyncingDoesNotSync() throws ExecutionException, InterruptedException {
+        walletService.initialize().get();
+        walletService.openOrCreateWallet("anything").get();
+
+        assertEquals(Boolean.FALSE, walletService.getWalletSyncing().get());
+    }
+
+    @Test
+    void mockSyncingWithoutTheMockDoesNotSync() throws ExecutionException, InterruptedException {
+        MockWalletService notAMock = new MockWalletService(new WalletService.Config(true, false, true),
+                persistenceService);
+        notAMock.initialize().get();
+        notAMock.openOrCreateWallet("anything").get();
+
+        assertEquals(Boolean.FALSE, notAMock.getWalletSyncing().get());
+    }
+
+    @Test
+    void theDefaultMockCoinsAreTheElevenFixedCoins() throws ExecutionException, InterruptedException {
+        assertEquals(11, walletService.listUtxos().get().size());
+    }
+
+    @Test
+    void theMockCanListNoCoins() throws ExecutionException, InterruptedException {
+        assertTrue(mockWithCoins(WalletService.Config.MockCoins.NONE).listUtxos().get().isEmpty());
+    }
+
+    @Test
+    void aMockWithoutCoinsHasNoBalance() throws ExecutionException, InterruptedException {
+        MockWalletService empty = mockWithCoins(WalletService.Config.MockCoins.NONE);
+
+        assertEquals(0, empty.requestBalance().get().getValue());
+        assertEquals(0, empty.getBalanceBreakdown().get().getSpendable());
+        assertEquals(0, empty.getBalanceBreakdown().get().getLocked());
+        assertEquals(2501234, walletService.requestBalance().get().getValue());
+    }
+
+    // The coin list must show long addresses, a reserved and an unconfirmed coin, an output without address and two
+    // coins on one address
+    @Test
+    void theTaprootMockCoinsCoverTheCasesOfTheCoinList() throws ExecutionException, InterruptedException {
+        List<Utxo> coins = mockWithCoins(WalletService.Config.MockCoins.TAPROOT).listUtxos().get();
+
+        List<String> addresses = coins.stream().map(Utxo::getAddress).filter(address -> !address.isEmpty()).toList();
+        assertTrue(addresses.stream().allMatch(address -> address.startsWith("bcrt1p") && address.length() == 64));
+        assertEquals(1, coins.stream().filter(utxo -> utxo.isLocked() && utxo.getAmount() == 750_000L).count());
+        assertEquals(1, coins.stream().filter(Utxo::isLocked).count());
+        assertTrue(coins.stream().anyMatch(utxo -> utxo.getNumConfirmations() == 0));
+        assertTrue(coins.stream().anyMatch(utxo -> utxo.getAddress().isEmpty()));
+        assertTrue(addresses.size() > addresses.stream().distinct().count());
+        assertTrue(coins.stream().allMatch(utxo -> utxo.getTxId().matches("[0-9a-f]{64}")));
+    }
+
+    @Test
+    void aMockWithoutARefusalSends() throws ExecutionException, InterruptedException {
+        assertEquals(MockWalletService.MOCK_SENT_TX_ID, mockWithSendRefusal(WalletService.Config.MockSendRefusal.NONE)
+                .sendToAddress(Optional.empty(), "bcrt1qaddress", 10_000L, OptionalLong.empty()).get());
+    }
+
+    // As WalletGrpcClient reports musigd c6b980a's BROADCAST_REJECTED: no recorded transaction to rebroadcast
+    @Test
+    void aRejectingMockReportsThePaymentTheNodeRefused() {
+        WalletException refusal = sendRefusal(WalletService.Config.MockSendRefusal.REJECTED);
+
+        assertEquals(WalletException.Reason.DAEMON_ERROR, refusal.getReason());
+        assertEquals(Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT), refusal.getDaemonOutcome());
+        assertEquals(Optional.of(MusigdReason.BROADCAST_REJECTED), refusal.getDaemonReason());
+        assertEquals(Optional.of("transaction " + MockWalletService.MOCK_REFUSED_TX_ID
+                + " was refused by the node and not recorded: min relay fee not met, 110 < 141"), refusal.getDetail());
+        assertTrue(refusal.getUnbroadcastTxId().isEmpty());
+    }
+
+    // musigd reports a node which answers -28 as CHAIN_BACKEND_UNAVAILABLE, which the client maps to an unavailable daemon
+    @Test
+    void aWarmingUpMockReportsANodeWhichIsStillStartingUp() {
+        WalletException refusal = sendRefusal(WalletService.Config.MockSendRefusal.WARMUP);
+
+        assertEquals(WalletException.Reason.DAEMON_UNAVAILABLE, refusal.getReason());
+        assertEquals(Optional.of(MusigdOutcome.NOT_APPLIED_RETRYABLE), refusal.getDaemonOutcome());
+        assertEquals(Optional.of(MusigdReason.CHAIN_BACKEND_UNAVAILABLE), refusal.getDaemonReason());
+        assertTrue(refusal.getDetail().orElseThrow().endsWith("was refused by the node and not recorded: Loading block index..."));
+        assertTrue(refusal.getUnbroadcastTxId().isEmpty());
+    }
+
+    private WalletException sendRefusal(WalletService.Config.MockSendRefusal refusal) {
+        ExecutionException failure = assertThrows(ExecutionException.class, () -> mockWithSendRefusal(refusal)
+                .sendToAddress(Optional.empty(), "bcrt1qaddress", 10_000L, OptionalLong.empty()).get());
+        return assertInstanceOf(WalletException.class, failure.getCause());
+    }
+
+    private MockWalletService mockWithSendRefusal(WalletService.Config.MockSendRefusal refusal) {
+        return new MockWalletService(WalletService.Config.builder().enabled(true).mock(true)
+                .mockSendRefusal(refusal).build(), persistenceService);
+    }
+
+    private MockWalletService mockWithCoins(WalletService.Config.MockCoins coins) {
+        return new MockWalletService(WalletService.Config.builder().enabled(true).mock(true).mockCoins(coins).build(),
+                persistenceService);
     }
 
     /**

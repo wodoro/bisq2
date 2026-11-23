@@ -23,6 +23,10 @@ import java.util.regex.Pattern;
 
 // The rule the daemon applies to the password of a new wallet; a letter of a script without case counts as both cases
 public class WalletPasswordValidation implements RegexValidation {
+    // The minimum is part of the pattern below; the maximum is the app's own cap. The setup wizard, the restore and the
+    // password change use both, so the app accepts no password in one place which it refuses in another.
+    public static final int MIN_LENGTH = 8;
+    public static final int MAX_LENGTH = 100;
     private static final Pattern PATTERN = Pattern.compile(
             "^(?=.*[\\p{Ll}\\p{Lo}])(?=.*[\\p{Lu}\\p{Lo}])(?=.*\\p{Nd})(?=.*[^\\p{L}\\p{Nd}]).{8,}$");
 

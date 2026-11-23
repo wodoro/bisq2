@@ -18,6 +18,7 @@
 package bisq.wallet;
 
 import bisq.common.mu_sig.MusigdOutcome;
+import bisq.common.mu_sig.MusigdReason;
 import lombok.Getter;
 
 import java.util.Optional;
@@ -50,6 +51,9 @@ public class WalletException extends RuntimeException {
     // The outcome musigd stated in its error detail (ADR-0009 D3), or NOT_APPLIED_RETRYABLE for a call the client never
     // sent; empty if the outcome is not known (no detail) or no call was attempted
     private final Optional<MusigdOutcome> daemonOutcome;
+    // The reason musigd stated in its error detail, finer than `reason`: for example CHAIN_BACKEND_UNAVAILABLE (the
+    // Bitcoin node of the daemon still starts up) and SHUTTING_DOWN are both DAEMON_UNAVAILABLE. Empty without a detail.
+    private final Optional<MusigdReason> daemonReason;
 
     public WalletException(Reason reason, String message, Optional<String> detail, Throwable cause) {
         this(reason, message, detail, cause, Optional.empty());
@@ -69,10 +73,21 @@ public class WalletException extends RuntimeException {
                            Throwable cause,
                            Optional<String> unbroadcastTxId,
                            Optional<MusigdOutcome> daemonOutcome) {
+        this(reason, message, detail, cause, unbroadcastTxId, daemonOutcome, Optional.empty());
+    }
+
+    public WalletException(Reason reason,
+                           String message,
+                           Optional<String> detail,
+                           Throwable cause,
+                           Optional<String> unbroadcastTxId,
+                           Optional<MusigdOutcome> daemonOutcome,
+                           Optional<MusigdReason> daemonReason) {
         super(message, cause);
         this.reason = reason;
         this.detail = detail;
         this.unbroadcastTxId = unbroadcastTxId;
         this.daemonOutcome = daemonOutcome;
+        this.daemonReason = daemonReason;
     }
 }

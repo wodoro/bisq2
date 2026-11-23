@@ -29,6 +29,7 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.TextInputControl;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import lombok.extern.slf4j.Slf4j;
@@ -148,5 +149,25 @@ public class WalletSendView extends View<VBox, WalletSendModel, WalletSendContro
 
         address.resetValidation();
         amount.resetValidation();
+    }
+
+    TextInputControl addressInput() {
+        return address.getTextInputControl();
+    }
+
+    TextInputControl amountInput() {
+        return amount.getTextInputControl();
+    }
+
+    TextInputControl passwordInput() {
+        return password.getTextInputControl();
+    }
+
+    Button sendAction() {
+        return sendButton;
+    }
+
+    Button closeAction() {
+        return closeButton;
     }
 }

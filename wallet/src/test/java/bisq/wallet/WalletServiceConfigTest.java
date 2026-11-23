@@ -20,6 +20,11 @@ package bisq.wallet;
 import com.typesafe.config.ConfigFactory;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -90,5 +95,142 @@ class WalletServiceConfigTest {
                 ConfigFactory.parseString("enabled=true, mockSyncing=true"), true).isMockSyncing());
         assertFalse(WalletService.Config.from(
                 ConfigFactory.parseString("enabled=true, mock=true, mockSyncing=true"), false).isMockSyncing());
+    }
+
+    @Test
+    void theMockAnswersAtOnceByDefault() {
+        WalletService.Config config = WalletService.Config.from(ConfigFactory.parseString("enabled=true, mock=true"),
+                true);
+
+        assertEquals(Duration.ZERO, config.getMockFirstProbeDelay());
+    }
+
+    // UI work on the page of an unknown wallet state needs a first answer which comes late
+    @Test
+    void theMockCanDelayItsFirstAnswerInDevMode() {
+        WalletService.Config config = WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockFirstProbeDelay=90s"), true);
+
+        assertEquals(Duration.ofSeconds(90), config.getMockFirstProbeDelay());
+    }
+
+    // The probe of the real service is never delayed by the config
+    @Test
+    void theFirstProbeDelayIsIgnoredWithoutTheMock() {
+        assertEquals(Duration.ZERO, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mockFirstProbeDelay=90s"), true).getMockFirstProbeDelay());
+        assertEquals(Duration.ZERO, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockFirstProbeDelay=90s"), false)
+                .getMockFirstProbeDelay());
+    }
+
+    // A typo in a dev-mode fixture must not stop the app, as an unknown value of the other fixtures does not
+    @Test
+    void aMalformedFirstProbeDelayGivesAnAnswerAtOnce() {
+        assertEquals(Duration.ZERO, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockFirstProbeDelay=abc"), true)
+                .getMockFirstProbeDelay());
+    }
+
+    // Outside dev mode and without the mock the fixtures are not read at all
+    @Test
+    void aMalformedFixtureIsNotReadWithoutTheMock() {
+        String fixtures = "enabled=true, mockSyncing=maybe, mockFirstProbeDelay=abc";
+
+        assertTrue(WalletService.Config.from(ConfigFactory.parseString(fixtures), true).isEnabled());
+        assertTrue(WalletService.Config.from(ConfigFactory.parseString("mock=true, " + fixtures), false).isEnabled());
+    }
+
+    // A value of another type, such as an object, is a typo too and must not stop the app
+    @Test
+    void aFixtureOfTheWrongTypeGivesItsDefault() {
+        WalletService.Config config = WalletService.Config.from(ConfigFactory.parseString(
+                "enabled=true, mock=true, mockCoins={}, mockSendRefusal=[1], mockPasswordChange={a=b}"), true);
+
+        assertEquals(WalletService.Config.MockCoins.DEFAULT, config.getMockCoins());
+        assertEquals(WalletService.Config.MockSendRefusal.NONE, config.getMockSendRefusal());
+        assertEquals(WalletService.Config.MockPasswordChange.CHECK, config.getMockPasswordChange());
+    }
+
+    @Test
+    void theMockListsItsDefaultCoinsWhenTheKeyIsAbsent() {
+        assertEquals(WalletService.Config.MockCoins.DEFAULT, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true"), true).getMockCoins());
+    }
+
+    @Test
+    void theMockCoinsCanBeChosenInDevMode() {
+        assertEquals(WalletService.Config.MockCoins.TAPROOT, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockCoins=taproot"), true).getMockCoins());
+        assertEquals(WalletService.Config.MockCoins.NONE, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockCoins=none"), true).getMockCoins());
+    }
+
+    @Test
+    void anUnknownMockCoinsValueGivesTheDefaultCoins() {
+        assertEquals(WalletService.Config.MockCoins.DEFAULT, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockCoins=plenty"), true).getMockCoins());
+    }
+
+    @Test
+    void mockCoinsIsIgnoredWithoutTheMockAndOutsideDevMode() {
+        assertEquals(WalletService.Config.MockCoins.DEFAULT, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mockCoins=none"), true).getMockCoins());
+        assertEquals(WalletService.Config.MockCoins.DEFAULT, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockCoins=none"), false).getMockCoins());
+    }
+
+    @Test
+    void theMockSendsUnlessARefusalIsChosen() {
+        assertEquals(WalletService.Config.MockSendRefusal.NONE, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true"), true).getMockSendRefusal());
+        assertEquals(WalletService.Config.MockSendRefusal.REJECTED, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendRefusal=rejected"), true).getMockSendRefusal());
+        assertEquals(WalletService.Config.MockSendRefusal.WARMUP, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendRefusal=WARMUP"), true).getMockSendRefusal());
+        assertEquals(WalletService.Config.MockSendRefusal.NONE, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendRefusal=sometimes"), true).getMockSendRefusal());
+    }
+
+    @Test
+    void mockSendRefusalIsIgnoredWithoutTheMockAndOutsideDevMode() {
+        assertEquals(WalletService.Config.MockSendRefusal.NONE, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mockSendRefusal=rejected"), true).getMockSendRefusal());
+        assertEquals(WalletService.Config.MockSendRefusal.NONE, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendRefusal=rejected"), false).getMockSendRefusal());
+    }
+
+    @Test
+    void theMockChangesThePasswordUnlessAnotherAnswerIsChosen() {
+        assertEquals(WalletService.Config.MockPasswordChange.CHECK, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true"), true).getMockPasswordChange());
+        assertEquals(WalletService.Config.MockPasswordChange.SLOW, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockPasswordChange=slow"), true).getMockPasswordChange());
+        assertEquals(WalletService.Config.MockPasswordChange.UNKNOWN, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockPasswordChange=UNKNOWN"), true).getMockPasswordChange());
+        assertEquals(WalletService.Config.MockPasswordChange.CHECK, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockPasswordChange=never"), true).getMockPasswordChange());
+    }
+
+    @Test
+    void thePasswordChangeAndBackupFixturesAreIgnoredWithoutTheMockAndOutsideDevMode() {
+        String fixtures = "mockPasswordChange=refused, mockSeedBackupUnverified=true";
+        for (WalletService.Config config : List.of(
+                WalletService.Config.from(ConfigFactory.parseString("enabled=true, " + fixtures), true),
+                WalletService.Config.from(ConfigFactory.parseString("enabled=true, mock=true, " + fixtures), false))) {
+            assertEquals(WalletService.Config.MockPasswordChange.CHECK, config.getMockPasswordChange());
+            assertFalse(config.isMockSeedBackupUnverified());
+        }
+        assertTrue(WalletService.Config.from(ConfigFactory.parseString("enabled=true, mock=true, " + fixtures), true)
+                .isMockSeedBackupUnverified());
+    }
+
+    @Test
+    void aMalformedMockFlagIsIgnored() {
+        WalletService.Config config = assertDoesNotThrow(() -> WalletService.Config.from(ConfigFactory.parseString(
+                "enabled=true, mock=true, mockSyncing=sometimes, mockSeedBackupUnverified=[1]"), true));
+
+        assertFalse(config.isMockSyncing());
+        assertFalse(config.isMockSeedBackupUnverified());
     }
 }

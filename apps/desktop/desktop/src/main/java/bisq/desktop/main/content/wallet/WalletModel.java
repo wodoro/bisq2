@@ -24,9 +24,14 @@ import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import lombok.Getter;
 
+import java.util.Optional;
+
 public class WalletModel extends ContentTabModel {
+    // The state once the wallet service determined it, empty before (WalletService.getStateKnown). One value of both
+    // service values, so no reader can pair the initial NOT_SET_UP with a known state.
     @Getter
-    private final ObjectProperty<WalletService.State> walletState = new SimpleObjectProperty<>(WalletService.State.NOT_SET_UP);
+    private final ObjectProperty<Optional<WalletService.State>> knownWalletState =
+            new SimpleObjectProperty<>(Optional.empty());
 
     @Override
     public NavigationTarget getDefaultNavigationTarget() {

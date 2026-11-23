@@ -20,6 +20,7 @@ package bisq.desktop.main.content.wallet;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.i18n.Res;
 import bisq.wallet.WalletException;
+import bisq.wallet.WalletPasswordValidation;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -69,7 +70,7 @@ class WalletRestoreFormTest {
     void aPasswordBreakingTheRulesIsRefused() {
         assertEquals(Optional.of(Res.get("wallet.protectWallet.password.rules")),
                 WalletRestoreForm.validate(WORDS, "password", "password").error());
-        String tooLong = "Aa1!" + "a".repeat(WalletRestoreForm.PASSWORD_MAX_LENGTH);
+        String tooLong = "Aa1!" + "a".repeat(WalletPasswordValidation.MAX_LENGTH);
         assertEquals(Optional.of(Res.get("wallet.protectWallet.password.rules")),
                 WalletRestoreForm.validate(WORDS, tooLong, tooLong).error());
     }

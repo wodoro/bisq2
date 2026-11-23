@@ -26,6 +26,7 @@ import bisq.desktop.main.content.bisq_easy.trade_wizard.TradeWizardView;
 import bisq.i18n.Res;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.ContentDisplay;
 import javafx.scene.control.Label;
@@ -41,7 +42,7 @@ import org.fxmisc.easybind.Subscription;
 @Slf4j
 public class WalletReceiveAddressView extends View<StackPane, WalletReceiveAddressModel, WalletReceiveAddressController> {
     private final AddressNoteInputBox addressNoteInputBox;
-    private final Label addressDescriptionLabel, addressLabel;
+    private final Label addressDescriptionLabel, addressLabel, confirmationInfoLabel;
     private final BisqMenuItem createAddressButton, saveNoteButton, clearNoteButton, generateQrCodeButton,
             copyAddressButton, addAddressNoteButton;
     private final ImageView chevronDownWhite, chevronDownGrey, chevronUpWhite, chevronUpGrey;
@@ -77,7 +78,14 @@ public class WalletReceiveAddressView extends View<StackPane, WalletReceiveAddre
         addressDescriptionLabel = new Label();
         addressDescriptionLabel.getStyleClass().add("address-description");
         VBox.setMargin(addressDescriptionLabel, new Insets(0, 0, 0, 15));
-        VBox addressVBox = new VBox(2, addressDescriptionLabel, addressBarAndCreateButtonHBox);
+        // Compact block filters do not show unconfirmed incoming payments (wallet.proto, SubscribeWalletEvents)
+        confirmationInfoLabel = new Label(Res.get("wallet.receive.confirmationInfo"));
+        confirmationInfoLabel.getStyleClass().add("address-description");
+        confirmationInfoLabel.setWrapText(true);
+        confirmationInfoLabel.setMaxWidth(440);
+        confirmationInfoLabel.setMinHeight(Region.USE_PREF_SIZE);
+        VBox.setMargin(confirmationInfoLabel, new Insets(8, 0, 0, 15));
+        VBox addressVBox = new VBox(2, addressDescriptionLabel, addressBarAndCreateButtonHBox, confirmationInfoLabel);
 
         // More options
         chevronDownWhite = ImageUtil.getImageViewById("chevron-drop-menu-white");
@@ -219,5 +227,13 @@ public class WalletReceiveAddressView extends View<StackPane, WalletReceiveAddre
         } else {
             addAddressNoteButton.setGraphic(isHovered ? chevronDownWhite : chevronDownGrey);
         }
+    }
+
+    Label confirmationInfoLabel() {
+        return confirmationInfoLabel;
+    }
+
+    Node addNoteAction() {
+        return addAddressNoteButton;
     }
 }

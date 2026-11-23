@@ -46,6 +46,8 @@ import bisq.wallet.vo.BalanceBreakdown;
 import bisq.wallet.receive_address.ReceiveAddressEntry;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.typesafe.config.ConfigException;
+import lombok.Builder;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
@@ -60,6 +62,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
@@ -79,12 +82,13 @@ public class WalletService implements Service {
     protected final Config config;
     private final WalletStoreService walletStoreService;
     private final Observable<State> state = new Observable<>(State.NOT_SET_UP);
+    private final Observable<Boolean> stateKnown = new Observable<>(false);
     protected final Observable<Boolean> seedBackupVerified = new Observable<>(false);
     private final Observable<Boolean> walletDatabaseRemoved = new Observable<>(false);
-    // TODO(BI-24): the hint and the gate are one fact with three values (synced, syncing, unknown) held in two flags.
+    // TODO: the hint and the gate are one fact with three values (synced, syncing, unknown) held in two flags.
     //  After a failed report the view hides its hint while the gate holds the trades (wallet-state.md rules 8, 9);
-    //  one three-valued state needs a view change with a screenshot (ChrisSon15-r1-3)
-    private final Observable<Boolean> walletSyncing = new Observable<>(false);
+    //  one three-valued state needs a view change with a screenshot.
+    protected final Observable<Boolean> walletSyncing = new Observable<>(false);
     protected final Observable<Boolean> walletSynced = new Observable<>(false);
     private final Duration refreshInterval;
     private final LongSupplier nanoClock;
@@ -127,15 +131,118 @@ public class WalletService implements Service {
         private final boolean mock;
         // The mock opens without a completed sync, so the syncing popups and hints can be shown without musigd
         private final boolean mockSyncing;
+        // The mock answers the first probe only after this time, so the page of an unknown wallet state can be shown
+        private final Duration mockFirstProbeDelay;
+        // The coins which the mock lists
+        private final MockCoins mockCoins;
+        // How the mock answers a send
+        private final MockSendRefusal mockSendRefusal;
+        // How the mock answers a password change with the right current password
+        private final MockPasswordChange mockPasswordChange;
+        // A mock wallet of devModeWalletSetup records no verified backup of its seed words
+        private final boolean mockSeedBackupUnverified;
 
         public Config(boolean enabled, boolean mock) {
             this(enabled, mock, false);
         }
 
         public Config(boolean enabled, boolean mock, boolean mockSyncing) {
+            this(enabled, mock, mockSyncing, Duration.ZERO, MockCoins.DEFAULT, MockSendRefusal.NONE,
+                    MockPasswordChange.CHECK, false);
+        }
+
+        // Every fixture is ignored without the mock
+        @Builder
+        private Config(boolean enabled,
+                       boolean mock,
+                       boolean mockSyncing,
+                       Duration mockFirstProbeDelay,
+                       MockCoins mockCoins,
+                       MockSendRefusal mockSendRefusal,
+                       MockPasswordChange mockPasswordChange,
+                       boolean mockSeedBackupUnverified) {
+            Objects.requireNonNull(mockFirstProbeDelay, "mockFirstProbeDelay");
+            Objects.requireNonNull(mockCoins, "mockCoins");
+            Objects.requireNonNull(mockSendRefusal, "mockSendRefusal");
+            Objects.requireNonNull(mockPasswordChange, "mockPasswordChange");
             this.enabled = enabled;
             this.mock = mock;
             this.mockSyncing = mock && mockSyncing;
+            this.mockFirstProbeDelay = mock && !mockFirstProbeDelay.isNegative() ? mockFirstProbeDelay : Duration.ZERO;
+            this.mockCoins = mock ? mockCoins : MockCoins.DEFAULT;
+            this.mockSendRefusal = mock ? mockSendRefusal : MockSendRefusal.NONE;
+            this.mockPasswordChange = mock ? mockPasswordChange : MockPasswordChange.CHECK;
+            this.mockSeedBackupUnverified = mock && mockSeedBackupUnverified;
+        }
+
+        // Lombok completes this builder. A fixture left out of it keeps its default.
+        public static class ConfigBuilder {
+            private Duration mockFirstProbeDelay = Duration.ZERO;
+            private MockCoins mockCoins = MockCoins.DEFAULT;
+            private MockSendRefusal mockSendRefusal = MockSendRefusal.NONE;
+            private MockPasswordChange mockPasswordChange = MockPasswordChange.CHECK;
+        }
+
+        public enum MockCoins {
+            // A mixed list of mainnet-style addresses with short transaction IDs
+            DEFAULT,
+            NONE,
+            // Regtest taproot addresses with full transaction IDs, including a reserved and an unconfirmed coin, an
+            // output without address and two coins on one address
+            TAPROOT;
+
+            static MockCoins from(String name) {
+                for (MockCoins value : values()) {
+                    if (value.name().equalsIgnoreCase(name)) {
+                        return value;
+                    }
+                }
+                log.warn("Unknown value of the config key wallet.mockCoins; the mock lists its default coins");
+                return DEFAULT;
+            }
+        }
+
+        // The refusals of a payment by the node, as musigd reports them (RW-07): the node refused the transaction
+        // and musigd took its record back, or the node is still starting up
+        public enum MockSendRefusal {
+            NONE,
+            // BROADCAST_REJECTED, not applied, with the node's reject reason
+            REJECTED,
+            // CHAIN_BACKEND_UNAVAILABLE, not applied, for a node which answers -28 (RPC_IN_WARMUP)
+            WARMUP;
+
+            static MockSendRefusal from(String name) {
+                for (MockSendRefusal value : values()) {
+                    if (value.name().equalsIgnoreCase(name)) {
+                        return value;
+                    }
+                }
+                log.warn("Unknown value of the config key wallet.mockSendRefusal; the mock sends");
+                return NONE;
+            }
+        }
+
+        // A wrong current password is always refused at once. The slow answers come after MockWalletService's
+        // password change delay, so the running change can be shown.
+        public enum MockPasswordChange {
+            // The mock replaces the password at once
+            CHECK,
+            // The mock replaces the password after the delay
+            SLOW,
+            // WEAK_PASSWORD, not applied, as musigd refuses a weak new password
+            REFUSED,
+            // CALL_TIMED_OUT after the delay, without an outcome: the app cannot tell which password is in force
+            UNKNOWN;
+
+            static MockPasswordChange from(String name) {
+                for (MockPasswordChange value : values()) {
+                    if (value.name().equalsIgnoreCase(name)) {
+                        return value;
+                    }
+                }
+                log.warn("Unknown value of the config key wallet.mockPasswordChange; the mock changes the password");
+                return CHECK;
+            }
         }
 
         public static Config from(com.typesafe.config.Config config) {
@@ -154,11 +261,62 @@ public class WalletService implements Service {
             if (mockRequested && !devMode) {
                 log.warn("The config key wallet.mock is ignored outside dev mode");
             }
-            return new Config(
-                    config.getBoolean("enabled"),
-                    mockRequested && devMode,
-                    config.hasPath("mockSyncing") && config.getBoolean("mockSyncing")
-            );
+            boolean mock = mockRequested && devMode;
+            ConfigBuilder builder = Config.builder()
+                    .enabled(config.getBoolean("enabled"))
+                    .mock(mock);
+            // Without the mock the fixtures are not read, so no value of theirs can stop the start
+            if (mock) {
+                builder.mockSyncing(mockFlag(config, "mockSyncing"))
+                        .mockFirstProbeDelay(mockFirstProbeDelay(config))
+                        .mockCoins(mockFixture(config, "mockCoins", MockCoins::from, MockCoins.DEFAULT))
+                        .mockSendRefusal(mockFixture(config, "mockSendRefusal", MockSendRefusal::from,
+                                MockSendRefusal.NONE))
+                        .mockPasswordChange(mockFixture(config, "mockPasswordChange", MockPasswordChange::from,
+                                MockPasswordChange.CHECK))
+                        .mockSeedBackupUnverified(mockFlag(config, "mockSeedBackupUnverified"));
+            }
+            return builder.build();
+        }
+
+        private static boolean mockFlag(com.typesafe.config.Config config, String key) {
+            if (!config.hasPath(key)) {
+                return false;
+            }
+            try {
+                return config.getBoolean(key);
+            } catch (ConfigException e) {
+                log.warn("Malformed value of the config key wallet.{}; the mock ignores it", key);
+                return false;
+            }
+        }
+
+        // A value which is not a string, for example an object, is ignored like an unknown name
+        private static <T> T mockFixture(com.typesafe.config.Config config,
+                                         String key,
+                                         Function<String, T> parse,
+                                         T fallback) {
+            if (!config.hasPath(key)) {
+                return fallback;
+            }
+            try {
+                return parse.apply(config.getString(key));
+            } catch (ConfigException e) {
+                log.warn("Malformed value of the config key wallet.{}; the mock ignores it", key);
+                return fallback;
+            }
+        }
+
+        private static Duration mockFirstProbeDelay(com.typesafe.config.Config config) {
+            if (!config.hasPath("mockFirstProbeDelay")) {
+                return Duration.ZERO;
+            }
+            try {
+                return config.getDuration("mockFirstProbeDelay");
+            } catch (ConfigException e) {
+                log.warn("Malformed value of the config key wallet.mockFirstProbeDelay; the mock answers at once");
+                return Duration.ZERO;
+            }
         }
     }
 
@@ -269,6 +427,20 @@ public class WalletService implements Service {
 
     public ReadOnlyObservable<State> getState() {
         return state;
+    }
+
+    // False until the state was determined for the first time (wallet-state.md rule 10); until then NOT_SET_UP is only
+    // the initial value. In memory only, and never false again. It turns true after the state, so an observer of this
+    // flag reads the final state.
+    public ReadOnlyObservable<Boolean> getStateKnown() {
+        return stateKnown;
+    }
+
+    // The state and the flag of getStateKnown in one snapshot, read under the lock of their writes (setState): empty
+    // until the state was determined for the first time. A reader of the two observables one after the other could
+    // pair the initial NOT_SET_UP with a true flag.
+    public synchronized Optional<State> getKnownState() {
+        return stateKnown.get() ? Optional.of(state.get()) : Optional.empty();
     }
 
     // Until the user verified a backup of the seed words, the wallet reminds them to do it
@@ -587,6 +759,20 @@ public class WalletService implements Service {
                 .thenApply(GetSeedWordsResponse::getSeedWordsList));
     }
 
+    // Replaces the wallet password (password-protection.md, Change of the wallet password). The state, the wallet record
+    // and the seed backup flag stay as they are: the wallet stays open, and its seed does not change.
+    public CompletableFuture<Void> changePassword(String oldPassword, String newPassword) {
+        return tracked(client.changePassword(oldPassword, newPassword).thenApply(response -> {
+            // musigd answers a refusal with an error. A success flag of false says nothing about which password is in
+            // force, so it is an unknown outcome, never a success.
+            if (!response.getSuccess()) {
+                throw new WalletException(WalletException.Reason.DAEMON_ERROR,
+                        "ChangePassword answered without success", Optional.empty(), null);
+            }
+            return null;
+        }));
+    }
+
     public CompletableFuture<ReceiveAddressEntry> getUnusedAddress() {
         return tracked(client.getUnusedAddress()
                 .thenApply(response -> response.getAddress().getAddress())
@@ -738,7 +924,9 @@ public class WalletService implements Service {
     }
 
     // An event states what changed since the previous event of its stream; the first event of a stream sets every flag.
-    // An event without a flag means that only the tip moved, which changes the confirmations of the transactions.
+    // An event without a flag means that only the tip moved, which changes the confirmations of the transactions and of
+    // the UTXOs. musigd sets utxosChanged only for an added, spent, locked or unlocked UTXO, so a confirmation of a
+    // listed UTXO comes with transactionsChanged or with the tip alone. ListUtxos is a local call of the daemon.
     private void applyWalletEvent(WalletEvent event) {
         if (event.hasBalance()) {
             applyBalance(balanceSequence.incrementAndGet(), event.getBalance());
@@ -747,7 +935,7 @@ public class WalletService implements Service {
         if (event.getTransactionsChanged() || tipOnly) {
             requestTransactions();
         }
-        if (event.getUtxosChanged()) {
+        if (event.getUtxosChanged() || event.getTransactionsChanged() || tipOnly) {
             requestUtxos();
         }
     }
@@ -878,5 +1066,6 @@ public class WalletService implements Service {
             walletSynced.set(false);
         }
         state.set(newState);
+        stateKnown.set(true);
     }
 }

@@ -58,6 +58,11 @@ import bisq.desktop.main.content.user.accounts.fiat_accounts.create.data.form.Ze
 import bisq.desktop.main.content.user.accounts.fiat_accounts.create.payment_method.PaymentMethodSelectionAutomationBinder;
 import bisq.desktop.main.content.user.accounts.fiat_accounts.create.summary.PaymentSummaryAutomationBinder;
 import bisq.desktop.main.content.wallet.WalletAutomationBinder;
+import bisq.desktop.main.content.wallet.coin_management.WalletCoinManagementAutomationBinder;
+import bisq.desktop.main.content.wallet.dashboard.WalletDashboardAutomationBinder;
+import bisq.desktop.main.content.wallet.receive.address.WalletReceiveAddressAutomationBinder;
+import bisq.desktop.main.content.wallet.send.WalletSendAutomationBinder;
+import bisq.desktop.main.content.wallet.settings.WalletSettingsAutomationBinder;
 import bisq.desktop.main.content.wallet.setup_wallet_wizard.SetupWalletWizardAutomationBinder;
 import bisq.desktop.main.content.wallet.setup_wallet_wizard.protect.SetupWalletWizardProtectAutomationBinder;
 import bisq.desktop.main.content.wallet.setup_wallet_wizard.verify.SetupWalletWizardVerifyAutomationBinder;
@@ -105,6 +110,11 @@ final class DesktopAutomationViewObserver implements ViewLifecycleObserver {
                 new WelcomeAutomationBinder(),
                 new CreateProfileAutomationBinder(),
                 new WalletAutomationBinder(),
+                new WalletCoinManagementAutomationBinder(),
+                new WalletSettingsAutomationBinder(),
+                new WalletDashboardAutomationBinder(),
+                new WalletReceiveAddressAutomationBinder(),
+                new WalletSendAutomationBinder(),
                 new SetupWalletWizardAutomationBinder(),
                 new SetupWalletWizardProtectAutomationBinder(),
                 new SetupWalletWizardVerifyAutomationBinder(),

@@ -19,8 +19,13 @@ package bisq.wallet;
 
 import bisq.common.monetary.Coin;
 import bisq.common.observable.Pin;
+import bisq.musigd.protobuf.Outcome;
+import bisq.musigd.protobuf.Reason;
 import bisq.persistence.PersistableStoreFileManager;
 import bisq.persistence.PersistenceService;
+import bisq.wallet.musigd.MusigdTestErrors;
+import bisq.wallet.protobuf.ChangePasswordRequest;
+import bisq.wallet.protobuf.ChangePasswordResponse;
 import bisq.wallet.protobuf.GetBalanceRequest;
 import bisq.wallet.protobuf.GetBalanceResponse;
 import bisq.wallet.protobuf.GetSeedWordsRequest;
@@ -59,6 +64,7 @@ import ch.qos.logback.core.read.ListAppender;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.ServerCallStreamObserver;
@@ -78,6 +84,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
@@ -275,6 +282,139 @@ class WalletServiceGrpcTest {
             assertFalse(text.toString().contains(password), text.toString());
             for (String word : words) {
                 assertFalse(text.toString().matches("(?s).*\\b" + word + "\\b.*"), word + " in: " + text);
+            }
+        }
+    }
+
+    // BU-29: both passwords reach the daemon; the wallet stays open with its record and seed backup flag
+    @Test
+    void aPasswordChangeSendsBothPasswordsAndKeepsTheWalletAsItIs() throws Exception {
+        openWallet();
+        boolean seedBackupVerified = walletService.getSeedBackupVerified().get();
+
+        walletService.changePassword("Wallet-Pa55!", "Wallet-Pa55!new").get();
+
+        ChangePasswordRequest request = requests.stream()
+                .filter(ChangePasswordRequest.class::isInstance)
+                .map(ChangePasswordRequest.class::cast)
+                .findFirst()
+                .orElseThrow();
+        assertEquals("Wallet-Pa55!", request.getOldPassword());
+        assertEquals("Wallet-Pa55!new", request.getNewPassword());
+        assertEquals(WalletService.State.OPEN, walletService.getState().get());
+        assertEquals(seedBackupVerified, walletService.getSeedBackupVerified().get());
+        awaitStoredWalletRecord();
+        assertTrue(isWalletRecordStored());
+    }
+
+    // The desktop decides by the reason and the daemon's outcome, so the service passes both on unchanged
+    @Test
+    void aFailedPasswordChangePassesTheReasonOnAndKeepsTheWalletOpen() throws Exception {
+        openWallet();
+        Map<StatusRuntimeException, WalletException.Reason> failures = Map.of(
+                MusigdTestErrors.failure(Status.Code.PERMISSION_DENIED, "wrong password",
+                        Reason.REASON_WRONG_PASSWORD, Outcome.OUTCOME_NOT_APPLIED_PERMANENT),
+                WalletException.Reason.WRONG_PASSWORD,
+                MusigdTestErrors.failure(Status.Code.INVALID_ARGUMENT, "weak password",
+                        Reason.REASON_WEAK_PASSWORD, Outcome.OUTCOME_NOT_APPLIED_PERMANENT),
+                WalletException.Reason.INVALID_REQUEST,
+                MusigdTestErrors.failure(Status.Code.UNAVAILABLE, "store locked",
+                        Reason.REASON_STORE_LOCKED, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE),
+                WalletException.Reason.DAEMON_UNAVAILABLE,
+                Status.DEADLINE_EXCEEDED.asRuntimeException(), WalletException.Reason.CALL_TIMED_OUT,
+                Status.UNAVAILABLE.asRuntimeException(), WalletException.Reason.DAEMON_UNAVAILABLE,
+                Status.INTERNAL.asRuntimeException(), WalletException.Reason.DAEMON_ERROR);
+
+        for (Map.Entry<StatusRuntimeException, WalletException.Reason> failure : failures.entrySet()) {
+            daemon.changePasswordFailure = failure.getKey();
+
+            ExecutionException thrown = assertThrows(ExecutionException.class,
+                    () -> walletService.changePassword("Wallet-Pa55!", "Wallet-Pa55!new").get());
+
+            WalletException walletException = assertInstanceOf(WalletException.class, thrown.getCause());
+            assertEquals(failure.getValue(), walletException.getReason(), failure.getKey().getStatus().toString());
+            // A failure which means that the daemon state changed is answered with a probe; the wallet is still open
+            awaitState(WalletService.State.OPEN);
+        }
+    }
+
+    // musigd answers a refusal with an error; a success flag of false must not read as a changed password
+    @Test
+    void aPasswordChangeAnsweredWithoutSuccessHasAnUnknownOutcome() throws Exception {
+        openWallet();
+        daemon.changePasswordUnsuccessful = true;
+
+        ExecutionException thrown = assertThrows(ExecutionException.class,
+                () -> walletService.changePassword("Wallet-Pa55!", "Wallet-Pa55!new").get());
+
+        WalletException walletException = assertInstanceOf(WalletException.class, thrown.getCause());
+        assertEquals(WalletException.Reason.DAEMON_ERROR, walletException.getReason());
+        assertEquals(Optional.empty(), walletException.getDaemonOutcome());
+    }
+
+    // No log line and no error of a password change names a password, whatever the result, also when the daemon
+    // quotes the request in its description
+    @Test
+    void noPasswordChangeLogsOrReportsAPassword() throws Exception {
+        String oldPassword = "Old-Pa55word!";
+        String newPassword = "New-Pa55word!";
+        Logger logger = (Logger) LoggerFactory.getLogger("bisq.wallet");
+        Level formerLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        // secrets-in-logs.md rule 1 holds at any level
+        logger.setLevel(Level.TRACE);
+        List<Throwable> errors = new ArrayList<>();
+        try {
+            openWallet();
+            String echo = "old " + oldPassword + ", new " + newPassword;
+            List<StatusRuntimeException> failures = List.of(
+                    MusigdTestErrors.failure(Status.Code.PERMISSION_DENIED, "wrong password " + oldPassword,
+                            Reason.REASON_WRONG_PASSWORD, Outcome.OUTCOME_NOT_APPLIED_PERMANENT),
+                    MusigdTestErrors.failure(Status.Code.INVALID_ARGUMENT, "weak password " + newPassword,
+                            Reason.REASON_WEAK_PASSWORD, Outcome.OUTCOME_NOT_APPLIED_PERMANENT),
+                    MusigdTestErrors.failure(Status.Code.INTERNAL, echo,
+                            Reason.REASON_INTERNAL_ERROR, Outcome.OUTCOME_MAYBE_APPLIED),
+                    Status.UNAVAILABLE.withDescription(echo).asRuntimeException(),
+                    Status.DEADLINE_EXCEEDED.withDescription(echo).asRuntimeException(),
+                    Status.INTERNAL.withDescription(echo).asRuntimeException(),
+                    Status.UNKNOWN.withDescription(echo).asRuntimeException());
+            for (StatusRuntimeException failure : failures) {
+                daemon.changePasswordFailure = failure;
+                ExecutionException thrown = assertThrows(ExecutionException.class,
+                        () -> walletService.changePassword(oldPassword, newPassword).get());
+                errors.add(thrown.getCause());
+                awaitState(WalletService.State.OPEN);
+            }
+            daemon.changePasswordFailure = null;
+            daemon.changePasswordUnsuccessful = true;
+            errors.add(assertThrows(ExecutionException.class,
+                    () -> walletService.changePassword(oldPassword, newPassword).get()).getCause());
+            daemon.changePasswordUnsuccessful = false;
+            walletService.changePassword(oldPassword, newPassword).get();
+            persistenceService.persistAllClients().join();
+        } finally {
+            logger.setLevel(formerLevel);
+            logger.detachAppender(appender);
+        }
+
+        assertFalse(appender.list.isEmpty());
+        for (ILoggingEvent event : appender.list) {
+            StringBuilder text = new StringBuilder(event.getFormattedMessage());
+            for (IThrowableProxy cause = event.getThrowableProxy(); cause != null; cause = cause.getCause()) {
+                text.append(' ').append(cause.getMessage());
+            }
+            assertFalse(text.toString().contains(oldPassword), text.toString());
+            assertFalse(text.toString().contains(newPassword), text.toString());
+        }
+        for (Throwable error : errors) {
+            WalletException walletException = assertInstanceOf(WalletException.class, error);
+            assertFalse(walletException.getDetail().orElse("").contains(oldPassword));
+            assertFalse(walletException.getDetail().orElse("").contains(newPassword));
+            for (Throwable t = walletException; t != null; t = t.getCause()) {
+                assertFalse(String.valueOf(t.getMessage()).contains(oldPassword), t.getClass().getName());
+                assertFalse(String.valueOf(t.getMessage()).contains(newPassword), t.getClass().getName());
             }
         }
     }
@@ -1214,6 +1354,93 @@ class WalletServiceGrpcTest {
         assertEquals(WalletService.State.UNAVAILABLE, restarted.getState().get());
     }
 
+    // BI-12: until the first probe NOT_SET_UP is only the initial value, so the state is not known yet
+    @Test
+    void theStateIsNotKnownBeforeTheFirstProbe() throws ExecutionException, InterruptedException {
+        walletService.initialize().get();
+
+        assertFalse(walletService.getStateKnown().get());
+    }
+
+    // A fresh install answers NOT_SET_UP, equal to the initial state: only the flag tells that the answer came
+    @Test
+    void aFreshInstallAnswerMakesTheStateKnownAndNotifiesTheFlag() throws ExecutionException, InterruptedException {
+        daemon.reportsWalletDirectory = true;
+        daemon.walletOpen = false;
+        daemon.walletOnDisk = false;
+        walletService.initialize().get();
+        List<WalletService.State> states = new CopyOnWriteArrayList<>();
+        List<Boolean> flags = new CopyOnWriteArrayList<>();
+        walletService.getState().addObserver(states::add);
+        walletService.getStateKnown().addObserver(flags::add);
+
+        walletService.refreshState().get();
+
+        assertEquals(WalletService.State.NOT_SET_UP, walletService.getState().get());
+        assertTrue(walletService.getStateKnown().get());
+        assertEquals(List.of(WalletService.State.NOT_SET_UP), states);
+        assertEquals(List.of(false, true), flags);
+    }
+
+    @Test
+    void aFailedProbeWithoutARecordMakesTheStateKnown() throws ExecutionException, InterruptedException {
+        daemon.failure = Status.UNAVAILABLE;
+        walletService.initialize().get();
+
+        walletService.refreshState().get();
+
+        assertEquals(WalletService.State.NOT_SET_UP, walletService.getState().get());
+        assertTrue(walletService.getStateKnown().get());
+    }
+
+    @Test
+    void aFailedProbeWithARecordMakesTheStateKnownAsUnavailable() throws Exception {
+        WalletService restarted = restartWithTheWalletRecord();
+        daemon.failure = Status.UNAVAILABLE;
+
+        restarted.refreshState().get();
+
+        assertEquals(WalletService.State.UNAVAILABLE, restarted.getState().get());
+        assertTrue(restarted.getStateKnown().get());
+    }
+
+    // The flag is written after the state: an observer of the flag never reads the initial NOT_SET_UP of a recorded
+    // wallet, which the wallet page would take for a new install
+    @Test
+    void anObserverOfTheFlagReadsTheFinalState() throws Exception {
+        WalletService restarted = restartWithTheWalletRecord();
+        daemon.walletOpen = false;
+        List<WalletService.State> statesSeenByTheFlag = new CopyOnWriteArrayList<>();
+        restarted.getStateKnown().addObserver(known -> {
+            if (known) {
+                statesSeenByTheFlag.add(restarted.getState().get());
+            }
+        });
+
+        restarted.refreshState().get();
+
+        assertEquals(List.of(WalletService.State.LOCKED), statesSeenByTheFlag);
+    }
+
+    @Test
+    void theStateNeverBecomesUnknownAgain() throws ExecutionException, InterruptedException {
+        openWallet();
+        List<Boolean> flags = new CopyOnWriteArrayList<>();
+        walletService.getStateKnown().addObserver(flags::add);
+
+        daemon.failure = Status.UNAVAILABLE;
+        walletService.refreshState().get();
+        assertEquals(WalletService.State.UNAVAILABLE, walletService.getState().get());
+        daemon.failure = null;
+        daemon.walletOpen = false;
+        walletService.refreshState().get();
+        assertEquals(WalletService.State.LOCKED, walletService.getState().get());
+        walletService.onDaemonInstanceChanged().get();
+
+        assertEquals(List.of(true), flags);
+        assertTrue(walletService.getStateKnown().get());
+    }
+
     @Test
     void aWrongPasswordOnALockedWalletKeepsItLocked() throws ExecutionException, InterruptedException {
         openWallet();
@@ -1357,8 +1584,10 @@ class WalletServiceGrpcTest {
         assertTrue(requests.stream().noneMatch(ListTransactionsRequest.class::isInstance));
     }
 
+    // The UTXOs carry their confirmations as well (the coin list shows them), and musigd sets no utxosChanged for a
+    // confirmation
     @Test
-    void anEventWithoutAFlagRefreshesTheConfirmationsOfTheTransactions() throws Exception {
+    void anEventWithoutAFlagRefreshesTheConfirmationsOfTheTransactionsAndTheUtxos() throws Exception {
         openStreamingService(Duration.ofHours(1));
         StreamObserver<WalletEvent> events = awaitEventSubscriber(1);
         requests.clear();
@@ -1366,7 +1595,20 @@ class WalletServiceGrpcTest {
         events.onNext(WalletEvent.newBuilder().setSequence(2).setTipHeight(101).build());
 
         awaitRequest(ListTransactionsRequest.class);
-        assertTrue(requests.stream().noneMatch(ListUtxosRequest.class::isInstance));
+        awaitRequest(ListUtxosRequest.class);
+        assertTrue(requests.stream().noneMatch(GetBalanceRequest.class::isInstance));
+    }
+
+    @Test
+    void aTransactionsEventRefreshesTheUtxosAsWell() throws Exception {
+        openStreamingService(Duration.ofHours(1));
+        StreamObserver<WalletEvent> events = awaitEventSubscriber(1);
+        requests.clear();
+
+        events.onNext(WalletEvent.newBuilder().setSequence(2).setTransactionsChanged(true).build());
+
+        awaitRequest(ListTransactionsRequest.class);
+        awaitRequest(ListUtxosRequest.class);
     }
 
     @Test
@@ -1805,6 +2047,19 @@ class WalletServiceGrpcTest {
         walletService.openOrCreateWallet("Wallet-Pa55!").get();
     }
 
+    // A restart of an install which set up its wallet: a new service which read the wallet record, before its first probe
+    private WalletService restartWithTheWalletRecord() throws Exception {
+        openWallet();
+        awaitStoredWalletRecord();
+        PersistenceService restartedPersistenceService = new PersistenceService(tempDirPath);
+        WalletService restarted = new WalletService(new WalletService.Config(true, false),
+                restartedPersistenceService, client);
+        restartedPersistenceService.readAllPersisted().join();
+        restarted.initialize().get();
+        assertFalse(restarted.getStateKnown().get());
+        return restarted;
+    }
+
     // The record is written asynchronously by the persistence service; a restart reads it from disk.
     private void awaitStoredWalletRecord() throws InterruptedException {
         long deadline = System.currentTimeMillis() + 5_000;
@@ -2008,6 +2263,8 @@ class WalletServiceGrpcTest {
         private volatile boolean holdRestoreReply;
         private volatile StreamObserver<RestoreWalletResponse> heldRestoreReply;
         private volatile StreamObserver<IsWalletReadyResponse> heldWalletReadyReply;
+        private volatile StatusRuntimeException changePasswordFailure;
+        private volatile boolean changePasswordUnsuccessful;
 
         @Override
         public void openOrCreateWallet(OpenOrCreateWalletRequest request, StreamObserver<OpenOrCreateWalletResponse> responseObserver) {
@@ -2040,6 +2297,19 @@ class WalletServiceGrpcTest {
             if (!walletOpen) {
                 responseObserver.onError(Status.FAILED_PRECONDITION.withDescription("wallet not open").asRuntimeException());
             }
+        }
+
+        @Override
+        public void changePassword(ChangePasswordRequest request, StreamObserver<ChangePasswordResponse> responseObserver) {
+            requests.add(request);
+            if (changePasswordFailure != null) {
+                responseObserver.onError(changePasswordFailure);
+                return;
+            }
+            if (!canServe(responseObserver)) {
+                return;
+            }
+            reply(responseObserver, ChangePasswordResponse.newBuilder().setSuccess(!changePasswordUnsuccessful).build());
         }
 
         @Override

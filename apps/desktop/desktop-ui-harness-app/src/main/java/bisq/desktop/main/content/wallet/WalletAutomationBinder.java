@@ -21,7 +21,7 @@ import bisq.desktop.common.view.TabViewAutomationBinder;
 import bisq.desktop_ui_harness_app.AbstractDesktopAutomationViewBinder;
 
 /**
- * The state pages (not set up, locked, unavailable, missing) build their controls when the state is shown. A state
+ * The state pages (checking, not set up, locked, unavailable, missing) build their controls when the state is shown. A state
  * change while the wallet screen stays attached is not bound: scenarios leave the screen and come back.
  */
 public final class WalletAutomationBinder extends AbstractDesktopAutomationViewBinder<WalletView> {
@@ -36,6 +36,7 @@ public final class WalletAutomationBinder extends AbstractDesktopAutomationViewB
     public void bind(WalletView view) {
         tabViewAutomationBinder.bind(view);
         scope(view.getRoot(), "wallet");
+        view.checkingHeadline().ifPresent(node -> id(node, "checking"));
         view.setupWalletAction().ifPresent(node -> id(node, "setup"));
         view.restoreWalletAction().ifPresent(node -> id(node, "restore"));
         view.unlockPasswordInput().ifPresent(node -> id(node, "unlock-password"));

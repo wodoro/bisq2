@@ -72,6 +72,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import static bisq.common.util.CompletableFutureUtils.toCompletableFuture;
@@ -205,8 +206,11 @@ public class WalletGrpcClient implements Service {
 
     // No deadline: once the daemon holds the lock it builds and broadcasts the transaction without a cancellation point,
     // so a send which timed out on the client may still have paid, and a retry would pay twice.
+    // Its description is kept, as the app shows it as the reason of a refused payment, unless it quotes the passphrase
     public CompletableFuture<SendToAddressResponse> sendToAddress(SendToAddressRequest request) {
-        return call("SendToAddress", stub -> stub.sendToAddress(request), false, true);
+        String passphrase = request.getPassphrase();
+        return call("SendToAddress", stub -> stub.sendToAddress(request), false, true,
+                description -> !passphrase.isEmpty() && description.contains(passphrase));
     }
 
     // Rebroadcasting the same transaction again is harmless, so this call keeps the deadline
@@ -257,7 +261,7 @@ public class WalletGrpcClient implements Service {
             @Override
             public void onError(Throwable throwable) {
                 if (!cancelled.get()) {
-                    listener.onError(toWalletException("SubscribeWalletEvents", throwable, false));
+                    listener.onError(toWalletException("SubscribeWalletEvents", throwable, false, description -> false));
                 }
             }
 
@@ -271,7 +275,7 @@ public class WalletGrpcClient implements Service {
         try {
             stub.subscribeWalletEvents(SubscribeWalletEventsRequest.newBuilder().build(), observer);
         } catch (RuntimeException e) {
-            listener.onError(toWalletException("SubscribeWalletEvents", e, false));
+            listener.onError(toWalletException("SubscribeWalletEvents", e, false, description -> false));
         }
         return () -> {
             if (cancelled.compareAndSet(false, true)) {
@@ -292,6 +296,14 @@ public class WalletGrpcClient implements Service {
                                           Function<WalletGrpc.WalletFutureStub, ListenableFuture<T>> invocation,
                                           boolean withDeadline,
                                           boolean changesState) {
+        return call(rpcName, invocation, withDeadline, changesState, description -> false);
+    }
+
+    private <T> CompletableFuture<T> call(String rpcName,
+                                          Function<WalletGrpc.WalletFutureStub, ListenableFuture<T>> invocation,
+                                          boolean withDeadline,
+                                          boolean changesState,
+                                          Predicate<String> quotesSecret) {
         WalletGrpc.WalletFutureStub stub = futureStub;
         if (stub == null) {
             return CompletableFuture.failedFuture(clientNotReady(rpcName));
@@ -303,7 +315,7 @@ public class WalletGrpcClient implements Service {
         try {
             source = toCompletableFuture(invocation.apply(stub));
         } catch (RuntimeException e) {
-            return CompletableFuture.failedFuture(toWalletException(rpcName, e, changesState));
+            return CompletableFuture.failedFuture(toWalletException(rpcName, e, changesState, quotesSecret));
         }
         CompletableFuture<T> result = new CompletableFuture<>();
         source.whenComplete((response, throwable) -> {
@@ -312,7 +324,7 @@ public class WalletGrpcClient implements Service {
             } else if (source.isCancelled()) {
                 result.cancel(false);
             } else {
-                result.completeExceptionally(toWalletException(rpcName, throwable, changesState));
+                result.completeExceptionally(toWalletException(rpcName, throwable, changesState, quotesSecret));
             }
         });
         result.whenComplete((response, throwable) -> {
@@ -330,14 +342,23 @@ public class WalletGrpcClient implements Service {
     }
 
     // The daemon's description of these calls is neither logged nor shown: bisq2 cannot rule out that a daemon quotes a
-    // word of the request in it. The user gets a fixed text for the reason instead.
-    private static final Set<String> SEED_WORDS_IN_REQUEST = Set.of("RestoreWallet");
+    // seed word or a password of the request in it. The user gets a fixed text for the reason instead.
+    // SendToAddress carries the password too, but the app shows its description, the node's reason of a refused payment,
+    // to the user, so it is dropped only if it quotes the passphrase (password-protection.md rule 6).
+    private static final Set<String> SECRETS_IN_REQUEST = Set.of("RestoreWallet", "ChangePassword", "GetSeedWords",
+            "OpenOrCreateWallet");
 
     // musigd's error detail decides where it sent one (ADR-0009 D3). The status code alone decides only for statuses
     // without a detail: those of the gRPC library, of the transport, and of daemons before ADR-0009.
-    private static WalletException toWalletException(String rpcName, Throwable throwable, boolean changesState) {
+    private static WalletException toWalletException(String rpcName,
+                                                     Throwable throwable,
+                                                     boolean changesState,
+                                                     Predicate<String> quotesSecret) {
         Status status = Status.fromThrowable(throwable);
-        if (SEED_WORDS_IN_REQUEST.contains(rpcName) && status.getDescription() != null) {
+        boolean quotedSecret = status.getDescription() != null && quotesSecret.test(status.getDescription());
+        boolean dropDescription = quotedSecret
+                || (SECRETS_IN_REQUEST.contains(rpcName) && status.getDescription() != null);
+        if (dropDescription) {
             status = status.withDescription(null);
         }
         MusigdException daemonError = MusigdErrors.toMusigdException(rpcName, throwable, changesState);
@@ -359,16 +380,20 @@ public class WalletGrpcClient implements Service {
                 ? " (" + daemonError.getReason() + ", " + daemonError.getOutcome() + ")"
                 : "")
                 + Optional.ofNullable(status.getDescription()).map(d -> ": " + d).orElse("")
-                + unbroadcastTxId.map(txId -> "; the daemon recorded the transaction " + txId).orElse("");
+                + unbroadcastTxId.map(txId -> "; the daemon recorded the transaction " + txId).orElse("")
+                + (quotedSecret ? "; its description quoted the password of the request and was dropped" : "");
         log.warn(message);
         // Known if the daemon stated it, or if the client never sent the call (no usable cookie or daemon)
         Optional<MusigdOutcome> daemonOutcome = daemonError.isHasDaemonDetail()
                 || daemonError.getReason() == MusigdReason.NOT_SENT
                 ? Optional.of(daemonError.getOutcome())
                 : Optional.empty();
+        Optional<MusigdReason> daemonReason = daemonError.isHasDaemonDetail()
+                ? Optional.of(daemonError.getReason())
+                : Optional.empty();
         // The cause would carry the description again
-        Throwable cause = SEED_WORDS_IN_REQUEST.contains(rpcName) ? status.asRuntimeException() : throwable;
-        return new WalletException(reason, message, detail, cause, unbroadcastTxId, daemonOutcome);
+        Throwable cause = dropDescription || SECRETS_IN_REQUEST.contains(rpcName) ? status.asRuntimeException() : throwable;
+        return new WalletException(reason, message, detail, cause, unbroadcastTxId, daemonOutcome, daemonReason);
     }
 
     // INV-0009-12: only WALLET_NOT_OPEN means that the wallet is not open; another FAILED_PRECONDITION reason such as

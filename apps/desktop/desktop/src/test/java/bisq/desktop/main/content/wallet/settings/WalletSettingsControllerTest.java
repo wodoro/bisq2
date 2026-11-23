@@ -74,6 +74,7 @@ class WalletSettingsControllerTest {
         walletService = mock(WalletService.class);
         seedBackupVerified = new Observable<>(false);
         when(walletService.getSeedBackupVerified()).thenReturn(seedBackupVerified);
+        when(walletService.getWalletSynced()).thenReturn(new Observable<>(true));
         when(walletService.getSeedWords(any())).thenReturn(new CompletableFuture<>());
         ServiceProvider serviceProvider = mock(ServiceProvider.class);
         when(serviceProvider.getWalletService()).thenReturn(Optional.of(walletService));

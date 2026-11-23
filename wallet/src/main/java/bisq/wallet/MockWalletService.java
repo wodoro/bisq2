@@ -18,6 +18,8 @@
 package bisq.wallet;
 
 import bisq.common.application.DevMode;
+import bisq.common.mu_sig.MusigdOutcome;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.common.monetary.Coin;
 import bisq.common.observable.collection.ReadOnlyObservableSet;
 import bisq.persistence.PersistenceService;
@@ -27,16 +29,32 @@ import bisq.wallet.vo.Transaction;
 import bisq.wallet.vo.TransactionInput;
 import bisq.wallet.vo.TransactionOutput;
 import bisq.wallet.vo.Utxo;
+import com.google.common.annotations.VisibleForTesting;
 
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 
 public class MockWalletService extends WalletService {
-    // The mock keeps its wallet in memory and never touches the persisted flag of the real service.
-    private boolean walletExists;
+    // The wallet password of a mock which opened without a password, for example with devModeWalletSetup
+    public static final String MOCK_DEFAULT_PASSWORD = "Mock-Pa55word!";
+    static final String MOCK_SENT_TX_ID = "69111c8de670d7a12b8c4db85c67485889b30335cdd3fd7f18924104e88e9fc3";
+    static final String MOCK_REFUSED_TX_ID = "4f1c2a9d8b7e6f5a4c3b2a1908f7e6d5c4b3a29180f7e6d5c4b3a2918f7e6d5c";
+
+    // The mock keeps its wallet in memory and never touches the persisted flag of the real service. A delayed first
+    // answer (Config.mockFirstProbeDelay) reads it on another thread.
+    private volatile boolean walletExists;
+    // Until then the mock gives no answer, as a daemon which still starts (Config.mockFirstProbeDelay)
+    private volatile long firstAnswerAtMillis;
+    // The password of the last successful open or restore, which a password change checks and replaces
+    private String password = MOCK_DEFAULT_PASSWORD;
+    // The time of a slow password change (Config.mockPasswordChange), long enough to capture the running change
+    @VisibleForTesting
+    long passwordChangeDelayMillis = 8000;
 
     public MockWalletService(Config config, PersistenceService persistenceService) {
         super(config, persistenceService);
@@ -45,8 +63,11 @@ public class MockWalletService extends WalletService {
     @Override
     public CompletableFuture<Boolean> initialize() {
         walletExists = DevMode.isDevMode() && DevMode.isDevModeWalletSetup();
-        seedBackupVerified.set(walletExists);
-        return refreshState().thenApply(nothing -> true);
+        seedBackupVerified.set(walletExists && !config.isMockSeedBackupUnverified());
+        firstAnswerAtMillis = System.currentTimeMillis() + config.getMockFirstProbeDelay().toMillis();
+        // The application does not wait for a delayed first answer
+        refreshState();
+        return CompletableFuture.completedFuture(true);
     }
 
     @Override
@@ -64,12 +85,24 @@ public class MockWalletService extends WalletService {
 
     @Override
     public CompletableFuture<Void> refreshState() {
-        applyState(walletExists ? State.OPEN : State.NOT_SET_UP);
+        long waitMillis = firstAnswerAtMillis - System.currentTimeMillis();
+        if (waitMillis > 0) {
+            return CompletableFuture.runAsync(this::applyMockState,
+                    CompletableFuture.delayedExecutor(waitMillis, TimeUnit.MILLISECONDS));
+        }
+        applyMockState();
         return CompletableFuture.completedFuture(null);
+    }
+
+    private void applyMockState() {
+        applyState(walletExists ? State.OPEN : State.NOT_SET_UP);
     }
 
     @Override
     public CompletableFuture<Void> openOrCreateWallet(String password) {
+        synchronized (this) {
+            this.password = password;
+        }
         walletExists = true;
         applyState(State.OPEN);
         return CompletableFuture.completedFuture(null);
@@ -83,17 +116,53 @@ public class MockWalletService extends WalletService {
             return CompletableFuture.failedFuture(new WalletException(WalletException.Reason.INVALID_REQUEST,
                     e.getMessage(), Optional.of(e.getMessage()), null));
         }
+        synchronized (this) {
+            this.password = password;
+        }
         walletExists = true;
         seedBackupVerified.set(true);
         applyState(State.OPEN);
         return CompletableFuture.completedFuture(new RestoreResult(false));
     }
 
-    // The mock has no chain to scan. With mockSyncing it never completes its sync.
+    // The mock has no chain to scan. With mockSyncing it never completes its sync and reports that it syncs.
     @Override
     protected synchronized void applyState(State newState) {
         super.applyState(newState);
         walletSynced.set(newState == State.OPEN && !config.isMockSyncing());
+        walletSyncing.set(newState == State.OPEN && config.isMockSyncing());
+    }
+
+    @Override
+    public synchronized CompletableFuture<Void> changePassword(String oldPassword, String newPassword) {
+        if (!password.equals(oldPassword)) {
+            return CompletableFuture.failedFuture(new WalletException(WalletException.Reason.WRONG_PASSWORD,
+                    "ChangePassword refused by the mock: wrong password", Optional.empty(), null));
+        }
+        Executor afterTheDelay = CompletableFuture.delayedExecutor(passwordChangeDelayMillis, TimeUnit.MILLISECONDS);
+        return switch (config.getMockPasswordChange()) {
+            case CHECK -> {
+                password = newPassword;
+                yield CompletableFuture.completedFuture(null);
+            }
+            case SLOW -> CompletableFuture.runAsync(() -> replacePassword(oldPassword, newPassword), afterTheDelay);
+            // As WalletGrpcClient reports it: the client drops the daemon's description of this call
+            case REFUSED -> CompletableFuture.failedFuture(new WalletException(WalletException.Reason.INVALID_REQUEST,
+                    "ChangePassword failed with INVALID_ARGUMENT (WEAK_PASSWORD, NOT_APPLIED_PERMANENT)",
+                    Optional.empty(), null, Optional.empty(), Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT),
+                    Optional.of(MusigdReason.WEAK_PASSWORD)));
+            // The mock keeps the current password; a daemon may have replaced it
+            case UNKNOWN -> CompletableFuture.supplyAsync(() -> {
+                throw new WalletException(WalletException.Reason.CALL_TIMED_OUT,
+                        "ChangePassword refused by the mock: the call timed out", Optional.empty(), null);
+            }, afterTheDelay);
+        };
+    }
+
+    private synchronized void replacePassword(String oldPassword, String newPassword) {
+        if (password.equals(oldPassword)) {
+            password = newPassword;
+        }
     }
 
     @Override
@@ -128,6 +197,14 @@ public class MockWalletService extends WalletService {
 
     @Override
     public CompletableFuture<List<Utxo>> listUtxos() {
+        return CompletableFuture.completedFuture(switch (config.getMockCoins()) {
+            case DEFAULT -> defaultCoins();
+            case NONE -> List.of();
+            case TAPROOT -> taprootCoins();
+        });
+    }
+
+    private static List<Utxo> defaultCoins() {
         Utxo u1 = new Utxo("tx1", 0, 100000L, "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh", 6, false);
         Utxo u2 = new Utxo("tx2", 1, 200000L, "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", 3, false);
         Utxo u3 = new Utxo("tx3", 0, 50000L, "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy", 0, false);
@@ -139,7 +216,20 @@ public class MockWalletService extends WalletService {
         Utxo u9 = new Utxo("tx9", 0, 100000L, "bc1q5fe4gQGefi2DMPTfTL5SLmv7Diyrf2493pvfNa", 5, false);
         Utxo u10 = new Utxo("tx10", 0, 300000L, "bc1qx8hEysxRefi2DMPTfTL5SLyrf2493pmv7DvfNa", 6, false);
         Utxo u11 = new Utxo("tx11", 0, 250000L, "bc1cs3dkgqGefi2DMPTfTL5SLmv7Dyrf2493pivfNa", 1, false);
-        return CompletableFuture.completedFuture(List.of(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11));
+        return List.of(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11);
+    }
+
+    // Valid regtest taproot addresses (the BIP86 test vectors with the regtest prefix) and made-up transaction IDs
+    private static List<Utxo> taprootCoins() {
+        String first = "bcrt1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqvg32hk";
+        String second = "bcrt1p4qhjn9zdvkux4e44uhx8tc55attvtyu358kutcqkudyccelu0waslcutpz";
+        String third = "bcrt1p3qkhfews2uk44qtvauqyr2ttdsw7svhkl9nkm9s9c3x4ax5h60wq5jq7et";
+        return List.of(
+                new Utxo("a20a6c8b56700ddede93fc13a304befcd70b519ff773df9750331b9cccc8138a", 0, 1_250_000L, first, 6, false),
+                new Utxo("961af9fc84f5cc49df833a58f794c20fd94f26cfbb8695780201a61bf072fb5d", 1, 750_000L, second, 3, true),
+                new Utxo("d3df2e48645d78a4f26ccc8572694524604f09e9bbfd7ec3108a6347087991e8", 0, 42_000L, third, 0, false),
+                new Utxo("a4f579d1630eb3228cdca3bf5ad779aa141971594d172b7a94e08ad45d08f347", 2, 10_000L, "", 12, false),
+                new Utxo("308a8b4b211e4485d207bbca4127dc84f5b0f1abe5df3d3e28947bc02cfda9dd", 0, 300_000L, first, 2, false));
     }
 
     @Override
@@ -162,7 +252,29 @@ public class MockWalletService extends WalletService {
                                                    String address,
                                                    long amount,
                                                    OptionalLong feeRatePerKwu) {
-        return CompletableFuture.completedFuture("69111c8de670d7a12b8c4db85c67485889b30335cdd3fd7f18924104e88e9fc3");
+        return switch (config.getMockSendRefusal()) {
+            case NONE -> CompletableFuture.completedFuture(MOCK_SENT_TX_ID);
+            case REJECTED -> CompletableFuture.failedFuture(nodeRefusal(WalletException.Reason.DAEMON_ERROR,
+                    "FAILED_PRECONDITION", MusigdReason.BROADCAST_REJECTED, MusigdOutcome.NOT_APPLIED_PERMANENT,
+                    "min relay fee not met, 110 < 141"));
+            case WARMUP -> CompletableFuture.failedFuture(nodeRefusal(WalletException.Reason.DAEMON_UNAVAILABLE,
+                    "UNAVAILABLE", MusigdReason.CHAIN_BACKEND_UNAVAILABLE, MusigdOutcome.NOT_APPLIED_RETRYABLE,
+                    "Loading block index..."));
+        };
+    }
+
+    // The WalletException which WalletGrpcClient makes of musigd's error for a payment the node refused
+    // (WalletGrpcClientTest compares the two)
+    private static WalletException nodeRefusal(WalletException.Reason reason,
+                                               String statusCode,
+                                               MusigdReason daemonReason,
+                                               MusigdOutcome outcome,
+                                               String nodeReason) {
+        String description = "transaction " + MOCK_REFUSED_TX_ID + " was refused by the node and not recorded: "
+                + nodeReason;
+        return new WalletException(reason,
+                "SendToAddress failed with " + statusCode + " (" + daemonReason + ", " + outcome + "): " + description,
+                Optional.of(description), null, Optional.empty(), Optional.of(outcome), Optional.of(daemonReason));
     }
 
     @Override
@@ -177,9 +289,13 @@ public class MockWalletService extends WalletService {
 
     @Override
     public CompletableFuture<Coin> requestBalance() {
-        Coin total = Coin.asBtcFromValue(2501234);
+        // A wallet without coins has no balance, so a capture of the empty coin list shows a consistent header
+        boolean noCoins = config.getMockCoins() == WalletService.Config.MockCoins.NONE;
+        Coin total = Coin.asBtcFromValue(noCoins ? 0 : 2501234);
         balance.set(total);
-        balanceBreakdown.set(new BalanceBreakdown(2501234, 2000000, 501234, 0, 0, 750000));
+        balanceBreakdown.set(noCoins
+                ? new BalanceBreakdown(0, 0, 0, 0, 0, 0)
+                : new BalanceBreakdown(2501234, 2000000, 501234, 0, 0, 750000));
         return CompletableFuture.completedFuture(total);
     }
 

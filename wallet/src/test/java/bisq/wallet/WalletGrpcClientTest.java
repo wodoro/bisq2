@@ -22,6 +22,7 @@ import bisq.common.mu_sig.MusigdReason;
 import bisq.musigd.protobuf.ErrorDetail;
 import bisq.musigd.protobuf.Outcome;
 import bisq.musigd.protobuf.Reason;
+import bisq.persistence.PersistenceService;
 import bisq.wallet.musigd.MusigdTestErrors;
 import bisq.wallet.protobuf.ChangePasswordRequest;
 import bisq.wallet.protobuf.ChangePasswordResponse;
@@ -80,12 +81,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -357,20 +360,22 @@ class WalletGrpcClientTest {
         assertEquals(WalletException.Reason.WRONG_PASSWORD, exception.getReason());
     }
 
+    // A call without a password keeps the daemon's reason; OpenOrCreateWallet, which used to be the example here, keeps
+    // none (theDescriptionOfAFailedOpenIsNeitherLoggedNorKept)
     @Test
     void refusedRequestFailsWithInvalidRequestAndTheDaemonsReason() {
         doAnswer(invocation -> {
-            StreamObserver<OpenOrCreateWalletResponse> responseObserver = invocation.getArgument(1);
+            StreamObserver<ListTransactionsResponse> responseObserver = invocation.getArgument(1);
             responseObserver.onError(Status.INVALID_ARGUMENT
-                    .withDescription("password must be at least 8 characters")
+                    .withDescription("page size out of range")
                     .asRuntimeException());
             return null;
-        }).when(serviceImpl).openOrCreateWallet(any(OpenOrCreateWalletRequest.class), any());
+        }).when(serviceImpl).listTransactions(any(ListTransactionsRequest.class), any());
 
-        WalletException exception = getWalletException(client.openOrCreateWallet("weak"));
+        WalletException exception = getWalletException(client.listTransactions());
 
         assertEquals(WalletException.Reason.INVALID_REQUEST, exception.getReason());
-        assertEquals(Optional.of("password must be at least 8 characters"), exception.getDetail());
+        assertEquals(Optional.of("page size out of range"), exception.getDetail());
     }
 
     @Test
@@ -587,16 +592,10 @@ class WalletGrpcClientTest {
             return null;
         }).when(serviceImpl).restoreWallet(any(RestoreWalletRequest.class), any());
 
-        Logger logger = (Logger) LoggerFactory.getLogger(WalletGrpcClient.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        logger.addAppender(appender);
-        WalletException exception;
-        try {
-            exception = getWalletException(client.restoreWallet(List.of("abandonx", "zoo"), "Wallet-Pa55!"));
-        } finally {
-            logger.detachAppender(appender);
-        }
+        Logged<WalletException> logged = walletLogsOf(() ->
+                getWalletException(client.restoreWallet(List.of("abandonx", "zoo"), "Wallet-Pa55!")));
+        WalletException exception = logged.result();
+        List<ILoggingEvent> logs = logged.logs();
 
         assertEquals(WalletException.Reason.INVALID_REQUEST, exception.getReason());
         assertEquals(Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT), exception.getDaemonOutcome());
@@ -604,11 +603,127 @@ class WalletGrpcClientTest {
         for (Throwable t = exception; t != null; t = t.getCause()) {
             assertFalse(String.valueOf(t.getMessage()).contains("abandonx"), t.getClass().getName());
         }
-        assertFalse(appender.list.isEmpty());
-        appender.list.forEach(event -> {
+        assertFalse(logs.isEmpty());
+        logs.forEach(event -> {
             assertFalse(event.getFormattedMessage().contains("abandonx"));
             assertFalse(event.getFormattedMessage().contains("Wallet-Pa55!"));
         });
+    }
+
+    // The same for a refused password change, whose request carries the current and the new wallet password
+    @Test
+    void theDescriptionOfAFailedPasswordChangeIsNeitherLoggedNorKept() {
+        String oldPassword = "Old-Pa55word!";
+        String newPassword = "New-Pa55word!";
+        doAnswer(invocation -> {
+            StreamObserver<ChangePasswordResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onError(MusigdTestErrors.failure(Status.Code.INVALID_ARGUMENT,
+                    "new password " + newPassword + " breaks the rules; old password " + oldPassword,
+                    Reason.REASON_WEAK_PASSWORD, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+            return null;
+        }).when(serviceImpl).changePassword(any(ChangePasswordRequest.class), any());
+
+        Logged<WalletException> logged = walletLogsOf(() -> getWalletException(client.changePassword(oldPassword, newPassword)));
+        WalletException exception = logged.result();
+        List<ILoggingEvent> logs = logged.logs();
+
+        assertEquals(WalletException.Reason.INVALID_REQUEST, exception.getReason());
+        assertEquals(Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT), exception.getDaemonOutcome());
+        assertEquals(Optional.empty(), exception.getDetail());
+        for (Throwable t = exception; t != null; t = t.getCause()) {
+            assertFalse(String.valueOf(t.getMessage()).contains(oldPassword), t.getClass().getName());
+            assertFalse(String.valueOf(t.getMessage()).contains(newPassword), t.getClass().getName());
+        }
+        assertFalse(logs.isEmpty());
+        logs.forEach(event -> {
+            assertFalse(event.getFormattedMessage().contains(oldPassword));
+            assertFalse(event.getFormattedMessage().contains(newPassword));
+        });
+    }
+
+    // The same for GetSeedWords, whose request carries the wallet password; its texts in the app are fixed
+    // (WalletSeedWordsErrors)
+    @Test
+    void theDescriptionOfAFailedSeedWordsCallIsNeitherLoggedNorKept() {
+        String password = "Seed-Pa55word!";
+        doAnswer(invocation -> {
+            StreamObserver<GetSeedWordsResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onError(MusigdTestErrors.failure(Status.Code.PERMISSION_DENIED,
+                    "password " + password + " does not open the wallet",
+                    Reason.REASON_WRONG_PASSWORD, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+            return null;
+        }).when(serviceImpl).getSeedWords(any(GetSeedWordsRequest.class), any());
+
+        Logged<WalletException> logged = walletLogsOf(() -> getWalletException(client.getSeedWords(password)));
+        WalletException exception = logged.result();
+        List<ILoggingEvent> logs = logged.logs();
+
+        assertEquals(WalletException.Reason.WRONG_PASSWORD, exception.getReason());
+        assertEquals(Optional.empty(), exception.getDetail());
+        for (Throwable t = exception; t != null; t = t.getCause()) {
+            assertFalse(String.valueOf(t.getMessage()).contains(password), t.getClass().getName());
+        }
+        assertFalse(logs.isEmpty());
+        logs.forEach(event -> assertFalse(event.getFormattedMessage().contains(password)));
+    }
+
+    // The same for OpenOrCreateWallet, whose request carries the wallet password; its texts in the app are fixed
+    // (WalletOpenErrors)
+    @Test
+    void theDescriptionOfAFailedOpenIsNeitherLoggedNorKept() {
+        String password = "Open-Pa55word!";
+        doAnswer(invocation -> {
+            StreamObserver<OpenOrCreateWalletResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onError(MusigdTestErrors.failure(Status.Code.INVALID_ARGUMENT,
+                    "password " + password + " breaks the rules",
+                    Reason.REASON_WEAK_PASSWORD, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+            return null;
+        }).when(serviceImpl).openOrCreateWallet(any(OpenOrCreateWalletRequest.class), any());
+
+        Logged<WalletException> logged = walletLogsOf(() -> getWalletException(client.openOrCreateWallet(password)));
+        WalletException exception = logged.result();
+        List<ILoggingEvent> logs = logged.logs();
+
+        assertEquals(WalletException.Reason.INVALID_REQUEST, exception.getReason());
+        assertEquals(Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT), exception.getDaemonOutcome());
+        assertEquals(Optional.empty(), exception.getDetail());
+        for (Throwable t = exception; t != null; t = t.getCause()) {
+            assertFalse(String.valueOf(t.getMessage()).contains(password), t.getClass().getName());
+        }
+        assertFalse(logs.isEmpty());
+        logs.forEach(event -> assertFalse(event.getFormattedMessage().contains(password)));
+    }
+
+    // SendToAddress keeps the daemon's description, the node's reason of a refused payment, unless it quotes the
+    // passphrase of the request; the reason and the outcome still decide (password-protection.md rule 6)
+    @Test
+    void aSendFailureWhichQuotesThePassphraseIsNeitherLoggedNorKept() {
+        String passphrase = "Send-Pa55word!";
+        AtomicReference<String> description = new AtomicReference<>("bad passphrase " + passphrase + " in request");
+        doAnswer(invocation -> {
+            StreamObserver<SendToAddressResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onError(MusigdTestErrors.failure(Status.Code.FAILED_PRECONDITION, description.get(),
+                    Reason.REASON_INSUFFICIENT_FUNDS, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE));
+            return null;
+        }).when(serviceImpl).sendToAddress(any(SendToAddressRequest.class), any());
+        var request = SendToAddressRequest.newBuilder().setPassphrase(passphrase).build();
+
+        Logged<WalletException> logged = walletLogsOf(() -> getWalletException(client.sendToAddress(request)));
+        WalletException exception = logged.result();
+
+        assertEquals(WalletException.Reason.DAEMON_ERROR, exception.getReason());
+        assertEquals(Optional.of(MusigdOutcome.NOT_APPLIED_RETRYABLE), exception.getDaemonOutcome());
+        assertEquals(Optional.of(MusigdReason.INSUFFICIENT_FUNDS), exception.getDaemonReason());
+        assertEquals(Optional.empty(), exception.getDetail());
+        for (Throwable t = exception; t != null; t = t.getCause()) {
+            assertFalse(String.valueOf(t.getMessage()).contains(passphrase), t.getClass().getName());
+        }
+        assertFalse(logged.logs().isEmpty());
+        logged.logs().forEach(event -> assertFalse(event.getFormattedMessage().contains(passphrase)));
+
+        description.set("insufficient funds");
+        WalletException withoutQuote = getWalletException(client.sendToAddress(request));
+        assertEquals(Optional.of("insufficient funds"), withoutQuote.getDetail());
     }
 
     // Every reason of daemon.proto has a row, so a new reason forces a decision. The detail decides over the status code,
@@ -738,6 +853,56 @@ class WalletGrpcClientTest {
         assertEquals(Optional.of(MusigdOutcome.MAYBE_APPLIED), exception.getDaemonOutcome());
     }
 
+    // RW-07: musigd c6b980a's refusal of a payment by the node, as status_from sends it: the description of
+    // BroadcastRejected, the txid in the detail and in the x-broadcast-failed-txid trailer. The client must read it as
+    // taken back (no recorded transaction, the stated outcome), and the dev-mode mock must give the same exception.
+    @ParameterizedTest
+    @EnumSource(value = WalletService.Config.MockSendRefusal.class, names = {"REJECTED", "WARMUP"})
+    void aPaymentTheNodeRefusedIsReadAsTakenBackAndMatchesTheMock(WalletService.Config.MockSendRefusal refusal,
+                                                                  @TempDir Path appDataDir) {
+        boolean warmup = refusal == WalletService.Config.MockSendRefusal.WARMUP;
+        String txId = MockWalletService.MOCK_REFUSED_TX_ID;
+        String description = "transaction " + txId + " was refused by the node and not recorded: "
+                + (warmup ? "Loading block index..." : "min relay fee not met, 110 < 141");
+        doAnswer(invocation -> {
+            StreamObserver<SendToAddressResponse> responseObserver = invocation.getArgument(1);
+            StatusRuntimeException error = MusigdTestErrors.failure(
+                    warmup ? Status.Code.UNAVAILABLE : Status.Code.FAILED_PRECONDITION, description,
+                    ErrorDetail.newBuilder()
+                            .setReason(warmup ? Reason.REASON_CHAIN_BACKEND_UNAVAILABLE : Reason.REASON_BROADCAST_REJECTED)
+                            .setOutcome(warmup ? Outcome.OUTCOME_NOT_APPLIED_RETRYABLE : Outcome.OUTCOME_NOT_APPLIED_PERMANENT)
+                            .setTxid(txId)
+                            .build());
+            error.getTrailers().put(io.grpc.Metadata.Key.of("x-broadcast-failed-txid",
+                    io.grpc.Metadata.ASCII_STRING_MARSHALLER), txId);
+            responseObserver.onError(error);
+            return null;
+        }).when(serviceImpl).sendToAddress(any(SendToAddressRequest.class), any());
+
+        WalletException exception = getWalletException(client.sendToAddress(SendToAddressRequest.newBuilder().build()));
+
+        assertEquals(warmup ? WalletException.Reason.DAEMON_UNAVAILABLE : WalletException.Reason.DAEMON_ERROR,
+                exception.getReason());
+        assertEquals(Optional.empty(), exception.getUnbroadcastTxId());
+        assertEquals(Optional.of(warmup ? MusigdOutcome.NOT_APPLIED_RETRYABLE : MusigdOutcome.NOT_APPLIED_PERMANENT),
+                exception.getDaemonOutcome());
+        assertEquals(Optional.of(warmup ? MusigdReason.CHAIN_BACKEND_UNAVAILABLE : MusigdReason.BROADCAST_REJECTED),
+                exception.getDaemonReason());
+        assertEquals(Optional.of(description), exception.getDetail());
+
+        WalletException mock = assertInstanceOf(WalletException.class, assertThrows(ExecutionException.class,
+                () -> new MockWalletService(WalletService.Config.builder().enabled(true).mock(true)
+                        .mockSendRefusal(refusal).build(), new PersistenceService(appDataDir))
+                        .sendToAddress(Optional.empty(), "bcrt1qaddress", 10_000L, OptionalLong.empty()).get())
+                .getCause());
+        assertEquals(exception.getReason(), mock.getReason());
+        assertEquals(exception.getMessage(), mock.getMessage());
+        assertEquals(exception.getDetail(), mock.getDetail());
+        assertEquals(exception.getUnbroadcastTxId(), mock.getUnbroadcastTxId());
+        assertEquals(exception.getDaemonOutcome(), mock.getDaemonOutcome());
+        assertEquals(exception.getDaemonReason(), mock.getDaemonReason());
+    }
+
     @Test
     void theDaemonsWrongPasswordAndUnavailableReasonsKeepTheirMeaning() {
         doAnswer(invocation -> {
@@ -761,6 +926,26 @@ class WalletGrpcClientTest {
         ManagedChannel channel = InProcessChannelBuilder.forName(name).directExecutor().build();
         channels.add(channel);
         return channel;
+    }
+
+    // On the wallet package at TRACE, so a line of any level and of any wallet class which quotes a secret is caught
+    // (secrets-in-logs.md rule 1 holds at any level)
+    private static <T> Logged<T> walletLogsOf(Supplier<T> call) {
+        Logger logger = (Logger) LoggerFactory.getLogger("bisq.wallet");
+        Level formerLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.TRACE);
+        try {
+            return new Logged<>(call.get(), appender.list);
+        } finally {
+            logger.setLevel(formerLevel);
+            logger.detachAppender(appender);
+        }
+    }
+
+    private record Logged<T>(T result, List<ILoggingEvent> logs) {
     }
 
     private static WalletException getWalletException(CompletableFuture<?> future) {

@@ -18,6 +18,8 @@
 package bisq.desktop.main.content.wallet.send;
 
 import bisq.common.application.DevMode;
+import bisq.common.mu_sig.MusigdOutcome;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.common.observable.Observable;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.Transitions;
@@ -291,6 +293,56 @@ class WalletSendControllerTest {
         assertThat(Window.getWindows()).hasSize(windowsBefore + 1);
         assertThat(popupMessages()).contains(Res.get("wallet.send.rebroadcast.success", TX_ID));
         assertThat(findRebroadcastButton()).isEmpty();
+    }
+
+    // RW-07: musigd took back the record of a payment the node refused (BROADCAST_REJECTED, outcome stated as not
+    // applied). Nothing was sent and nothing is recorded, so the popup says so, the form stays for a later send and no
+    // rebroadcast is offered.
+    @Test
+    void aPaymentTheNodeRefusedSaysNothingWasSentShowsTheNodesReasonAndKeepsTheForm() throws Exception {
+        String detail = "transaction " + "c".repeat(64)
+                + " was refused by the node and not recorded: min relay fee not met, 110 < 141";
+        fillForm(ADDRESS, "0.5", "Wallet-Pa55!");
+        onFx(() -> controller.onSend());
+        int windowsBefore = Window.getWindows().size();
+
+        onFx(() -> sendResult.completeExceptionally(new WalletException(WalletException.Reason.DAEMON_ERROR,
+                "SendToAddress failed", Optional.of(detail), null, Optional.empty(),
+                Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT), Optional.of(MusigdReason.BROADCAST_REJECTED))));
+
+        assertThat(Window.getWindows()).hasSize(windowsBefore + 1);
+        assertThat(popupMessages()).containsExactly(Res.get("wallet.send.error.notSent.nodeRefused", detail));
+        assertKeptFormWithoutRebroadcast();
+    }
+
+    // A node which is still starting up (-28): musigd reports CHAIN_BACKEND_UNAVAILABLE, stated as not applied
+    @Test
+    void aPaymentRefusedByANodeWhichStartsUpSaysNothingWasSentAndKeepsTheForm() throws Exception {
+        String detail = "transaction " + "c".repeat(64) + " was refused by the node and not recorded: Loading block index...";
+        fillForm(ADDRESS, "0.5", "Wallet-Pa55!");
+        onFx(() -> controller.onSend());
+        int windowsBefore = Window.getWindows().size();
+
+        onFx(() -> sendResult.completeExceptionally(new WalletException(WalletException.Reason.DAEMON_UNAVAILABLE,
+                "SendToAddress failed", Optional.of(detail), null, Optional.empty(),
+                Optional.of(MusigdOutcome.NOT_APPLIED_RETRYABLE), Optional.of(MusigdReason.CHAIN_BACKEND_UNAVAILABLE))));
+
+        assertThat(Window.getWindows()).hasSize(windowsBefore + 1);
+        assertThat(popupMessages()).containsExactly(Res.get("wallet.send.error.notSent.nodeStartingUp"));
+        assertKeptFormWithoutRebroadcast();
+    }
+
+    private void assertKeptFormWithoutRebroadcast() throws Exception {
+        // The text of an unknown outcome without the failure in front of it: "The payment may still have been sent..."
+        String mayStillHaveBeenSent = Res.get("wallet.send.error.outcomeUnknown", "").trim();
+        assertThat(popupMessages()).noneMatch(message -> message.contains(mayStillHaveBeenSent));
+        assertThat(findRebroadcastButton()).isEmpty();
+        WalletSendModel model = controller.getModel();
+        assertThat(model.getSendInProgress().get()).isFalse();
+        assertThat(model.getSentTxId().get()).isNull();
+        assertThat(model.getAddress().get()).isEqualTo(ADDRESS);
+        assertThat(model.getAmount().get()).isEqualTo("0.5");
+        assertThat(model.getPassword().get()).isEqualTo("Wallet-Pa55!");
     }
 
     // The popups are windows of their own; the action button carries the rebroadcast text

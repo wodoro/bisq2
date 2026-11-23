@@ -19,7 +19,6 @@ package bisq.desktop.main.content.wallet;
 
 import bisq.common.observable.Observable;
 import bisq.desktop.common.Transitions;
-import bisq.desktop.common.view.TabController;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.desktop.testutil.ViewSnapshots;
 import bisq.settings.SettingsService;
@@ -30,23 +29,25 @@ import javafx.scene.control.TextInputControl;
 import javafx.stage.Stage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
+import static bisq.desktop.main.content.wallet.WalletViewTestSupport.mockController;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * The locked, unavailable and missing wallet pages need a wallet record or a daemon answer, so the UI harness cannot
- * show them with the mock wallet. This test lays them out at the content size of a 1440x900 and of a 1024x640
- * window and checks that every control is shown in full.
+ * The locked, unavailable and missing wallet pages need a wallet record or a daemon answer, and the checking page
+ * shows only until the first answer, so the UI harness cannot show them with the mock wallet. This test lays them out
+ * at the content size of a 1440x900 and of a 1024x640 window and checks that every control is shown in full.
  */
 @ExtendWith(JavaFxToolkitExtension.class)
 class WalletStatePagesLayoutTest {
@@ -71,7 +72,7 @@ class WalletStatePagesLayoutTest {
         for (double[] size : CONTENT_SIZES) {
             JavaFxToolkitExtension.runOnFxThread(() -> {
                 WalletModel model = new WalletModel();
-                model.getWalletState().set(state);
+                model.getKnownWalletState().set(Optional.of(state));
                 WalletView view = new WalletView(model, mockController(model));
                 Stage stage = ViewSnapshots.show(view.getRoot(), "bisq-content-bg", size[0], size[1]);
                 try {
@@ -96,23 +97,39 @@ class WalletStatePagesLayoutTest {
         }
     }
 
+    // BI-12: the page shown until the first answer of the daemon
+    @Test
+    void theCheckingPageIsShownInFull() {
+        for (double[] size : CONTENT_SIZES) {
+            JavaFxToolkitExtension.runOnFxThread(() -> {
+                WalletModel model = new WalletModel();
+                WalletView view = new WalletView(model, mockController(model));
+                Stage stage = ViewSnapshots.show(view.getRoot(), "bisq-content-bg", size[0], size[1]);
+                try {
+                    Labeled headline = (Labeled) view.checkingHeadline().orElseThrow();
+                    assertThat(headline.getScene()).isSameAs(stage.getScene());
+                    List<Node> labels = view.getRoot().lookupAll(".label").stream().filter(Node::isVisible).toList();
+                    assertThat(labels).contains(headline);
+                    for (Node label : labels) {
+                        assertThat(ViewSnapshots.isInside(label, stage.getScene()))
+                                .as("%s inside the window at %s", label, (int) size[0])
+                                .isTrue();
+                        assertThat(ViewSnapshots.isShownInFull((Labeled) label))
+                                .as("%s not cut at %s", ((Labeled) label).getText(), (int) size[0])
+                                .isTrue();
+                    }
+                    ViewSnapshots.writeIfRequested(stage.getScene(), "wallet-checking-" + (int) size[0]);
+                } finally {
+                    stage.hide();
+                }
+            });
+        }
+    }
+
     private static List<Node> controls(WalletView view) {
         List<Node> controls = new ArrayList<>(view.getRoot().lookupAll(".label"));
         controls.addAll(view.getRoot().lookupAll(".button"));
         view.unlockPasswordInput().map(TextInputControl.class::cast).ifPresent(controls::add);
         return controls.stream().filter(Node::isVisible).toList();
-    }
-
-    // TabView.addTab registers each button with the controller's model, which a plain mock lacks
-    private static WalletController mockController(WalletModel model) {
-        WalletController controller = mock(WalletController.class);
-        try {
-            Field field = TabController.class.getDeclaredField("model");
-            field.setAccessible(true);
-            field.set(controller, model);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
-        return controller;
     }
 }

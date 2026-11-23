@@ -587,6 +587,13 @@
     -fx-text-fill: -fx-light-text-color;
 }
 
+/* A coin list cell which describes the coin instead of giving a value, such as "Non-standard output". The text node of a
+   table cell takes its fill from ".table-view .table-cell .text", so a style class of the cell alone does not dim it. */
+.table-view .table-cell.wallet-coin-description .text {
+    -fx-fill: -fx-mid-text-color;
+    -fx-text-fill: -fx-mid-text-color;
+}
+
 .wallet-dashboard .dashboard-bg {
     -fx-background-color: -bisq-dark-grey-20;
     -fx-background-radius: 8 8 8 8;
