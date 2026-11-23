@@ -54,8 +54,31 @@ class TabViewAutomationBinderTest extends DesktopAutomationBinderTestSupport {
         assertThat(view.tabActions())
                 .extracting(TabButton::getNavigationTarget)
                 .containsExactlyInAnyOrderElementsOf(EXPECTED_IDS.keySet());
-        view.tabActions().forEach(tabButton ->
-                assertId(tabButton, EXPECTED_IDS.get(tabButton.getNavigationTarget())));
+        view.tabActions().forEach(tabButton -> {
+            String automationId = EXPECTED_IDS.get(tabButton.getNavigationTarget());
+            assertId(tabButton, automationId);
+            assertId(tabButton.numNotificationsIndicator(), automationId + "-badge");
+            assertId(tabButton.getNumMessagesBadge().getLabel(), automationId + "-badge-count");
+        });
+    }
+
+    // The scenarios wait for the badge to show, so its visibility must follow the count
+    @Test
+    void theBadgeOfATabIsVisibleOnlyWhileItHasNotifications() {
+        MuSigModel model = new MuSigModel();
+        TabView<?, ?> view = new MuSigView(model, ViewTestSupport.mockTabController(MuSigController.class, model));
+        TabButton openTrades = view.tabActions().stream()
+                .filter(tabButton -> tabButton.getNavigationTarget() == NavigationTarget.MU_SIG_OPEN_TRADES)
+                .findAny()
+                .orElseThrow();
+        assertThat(openTrades.numNotificationsIndicator().isVisible()).isFalse();
+
+        openTrades.setNumNotifications(1);
+        assertThat(openTrades.numNotificationsIndicator().isVisible()).isTrue();
+        assertThat(openTrades.getNumMessagesBadge().getLabel().getText()).isEqualTo("1");
+
+        openTrades.setNumNotifications(0);
+        assertThat(openTrades.numNotificationsIndicator().isVisible()).isFalse();
     }
 
     @Test

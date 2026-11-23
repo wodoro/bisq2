@@ -19,6 +19,11 @@ package bisq.desktop_ui_harness_app;
 
 import bisq.account.accounts.crypto.MoneroAccountPayload;
 import bisq.account.accounts.fiat.ZelleAccountPayload;
+import bisq.chat.ChatMessageType;
+import bisq.chat.mu_sig.open_trades.MuSigDisputeAgentType;
+import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
+import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
+import bisq.chat.mu_sig.open_trades.MuSigOpenTradeMessage;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.common.mu_sig.MusigdReserveShortfall;
@@ -59,10 +64,12 @@ import com.google.protobuf.Descriptors;
 import com.google.protobuf.Message;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
@@ -77,7 +84,9 @@ import java.util.function.Function;
  * harness scenarios. A ready musigd would be asked for the status of a trade without an alert at the start and could
  * fail it or raise an alert (MuSigTradeService.resumeTrade). The trade's own identity is made up as well and is not the
  * identity of the user's profile, which opens the trade chat; a scenario must not send a trade message or a chat
- * message of this trade.
+ * message of this trade. A text line of the peer (PEER_CHAT_MESSAGE_DELAY_PROPERTY) or of the mediator
+ * (MEDIATOR_CHAT_MESSAGE_DELAY_PROPERTY) is added to the channel in this process only, as if it had arrived; nothing is
+ * sent or received.
  */
 @Slf4j
 final class MuSigOpenTradeFixture {
@@ -91,6 +100,12 @@ final class MuSigOpenTradeFixture {
     // before the status changes (a status which changes while the question is shown)
     static final String DAEMON_STATUS_DELAY_PROPERTY = DAEMON_STATUS_PROPERTY + ".delayMs";
     static final long MAX_DAEMON_STATUS_DELAY_MS = 300_000;
+    // Milliseconds after the trade chat opens until a text line of the peer arrives in it, so that a scenario can show
+    // the unread badges of the trade chat. Without the property no line is added.
+    static final String PEER_CHAT_MESSAGE_DELAY_PROPERTY = STAGE_PROPERTY + ".peerChatMessageDelayMs";
+    // The same for a text line of the mediator. With the property the trade chat is in mediation from its opening.
+    static final String MEDIATOR_CHAT_MESSAGE_DELAY_PROPERTY = STAGE_PROPERTY + ".mediatorChatMessageDelayMs";
+    static final String CHAT_MESSAGE_TEXT = "Hello, I am online. Let me know if you have a question about the trade.";
     static final String CUSTOM_PAYOUT_ACCEPTANCE_PROPERTY = STAGE_PROPERTY + ".customPayoutAcceptance";
     // The outcome of a request of the own Warning Tx in this run (MuSigTrade.setOwnWarningTxOutcome): a status, for a
     // refusal optionally with the reason of musigd and the tip of the refusal, for example REFUSED:INSUFFICIENT_FUNDS
@@ -573,21 +588,54 @@ final class MuSigOpenTradeFixture {
     }
 
     static long daemonStatusDelayMs(Function<String, String> propertyReader) {
-        String delay = propertyReader.apply(DAEMON_STATUS_DELAY_PROPERTY);
+        return delayMs(propertyReader, DAEMON_STATUS_DELAY_PROPERTY).orElse(0);
+    }
+
+    static OptionalLong peerChatMessageDelayMs(Function<String, String> propertyReader) {
+        return delayMs(propertyReader, PEER_CHAT_MESSAGE_DELAY_PROPERTY);
+    }
+
+    static OptionalLong mediatorChatMessageDelayMs(Function<String, String> propertyReader) {
+        return delayMs(propertyReader, MEDIATOR_CHAT_MESSAGE_DELAY_PROPERTY);
+    }
+
+    private static OptionalLong delayMs(Function<String, String> propertyReader, String property) {
+        String delay = propertyReader.apply(property);
         if (delay == null || delay.isBlank()) {
-            return 0;
+            return OptionalLong.empty();
         }
         long value;
         try {
             value = Long.parseLong(delay.trim());
         } catch (NumberFormatException e) {
-            throw new IllegalStateException("Invalid system property: " + DAEMON_STATUS_DELAY_PROPERTY, e);
+            throw new IllegalStateException("Invalid system property: " + property, e);
         }
         if (value < 0 || value > MAX_DAEMON_STATUS_DELAY_MS) {
-            throw new IllegalStateException("Invalid system property: " + DAEMON_STATUS_DELAY_PROPERTY + " (0 to "
+            throw new IllegalStateException("Invalid system property: " + property + " (0 to "
                     + MAX_DAEMON_STATUS_DELAY_MS + ")");
         }
-        return value;
+        return OptionalLong.of(value);
+    }
+
+    // A text line of the peer or the mediator to the user, without a sender signature. It is added to the channel in
+    // this process only, so the receive path, which drops a received line without a valid signature, never sees it.
+    static MuSigOpenTradeMessage chatMessage(MuSigOpenTradeChannel channel, UserProfile sender, long date) {
+        UserProfile receiver = channel.getMyUserIdentity().getUserProfile();
+        return new MuSigOpenTradeMessage(channel.getTradeId(),
+                StringUtils.createUid(),
+                channel.getId(),
+                sender,
+                receiver.getId(),
+                receiver.getNetworkId(),
+                CHAT_MESSAGE_TEXT,
+                Optional.empty(),
+                date,
+                false,
+                Optional.empty(),
+                Optional.empty(),
+                ChatMessageType.TEXT,
+                Optional.empty(),
+                new HashSet<>());
     }
 
     // What a resume and a chain snapshot would set: no musigd answers in the harness, so nothing overwrites it
@@ -627,26 +675,41 @@ final class MuSigOpenTradeFixture {
     // it on the thread which selected the identity. One channel is enough, so the observer is removed after it.
     static void openTradeChatOnceAProfileExists(ServiceProvider serviceProvider,
                                                 OpenTrade openTrade,
-                                                long daemonStatusDelayMs) {
+                                                long daemonStatusDelayMs,
+                                                OptionalLong peerChatMessageDelayMs,
+                                                OptionalLong mediatorChatMessageDelayMs) {
         ReadOnlyObservable<UserIdentity> selectedUserIdentity =
                 serviceProvider.getUserService().getUserIdentityService().getSelectedUserIdentityObservable();
         ObserveOnce.runOnceWhen(selectedUserIdentity, Objects::nonNull,
-                userIdentity -> openTradeChat(serviceProvider, openTrade, userIdentity, daemonStatusDelayMs));
+                userIdentity -> openTradeChat(serviceProvider, openTrade, userIdentity, daemonStatusDelayMs,
+                        peerChatMessageDelayMs, mediatorChatMessageDelayMs));
     }
 
     private static void openTradeChat(ServiceProvider serviceProvider,
                                       OpenTrade openTrade,
                                       UserIdentity userIdentity,
-                                      long daemonStatusDelayMs) {
+                                      long daemonStatusDelayMs,
+                                      OptionalLong peerChatMessageDelayMs,
+                                      OptionalLong mediatorChatMessageDelayMs) {
         try {
             serviceProvider.getSettingsService().setMuSigTradeRulesConfirmed(true);
-            serviceProvider.getChatService().getMuSigOpenTradeChannelService().traderFindOrCreatesChannel(
-                    openTrade.tradeId(),
+            MuSigOpenTradeChannelService channelService = serviceProvider.getChatService()
+                    .getMuSigOpenTradeChannelService();
+            Optional<UserProfile> mediator = mediatorChatMessageDelayMs.isPresent()
+                    ? Optional.of(MuSigClosedTradeFixture.createUserProfile("HarnessMediator",
+                    MuSigOfferFixture.createMakerNetworkId()))
+                    : Optional.empty();
+            MuSigOpenTradeChannel channel = channelService.traderFindOrCreatesChannel(openTrade.tradeId(),
                     userIdentity,
                     openTrade.peerUserProfile(),
-                    Optional.empty(),
+                    mediator,
                     Optional.empty());
+            if (mediator.isPresent()) {
+                channelService.setDisputeAgentType(channel, MuSigDisputeAgentType.MEDIATOR);
+            }
             log.info("Harness fixture: opened the trade chat of open MuSig trade {}", openTrade.tradeId());
+            peerChatMessageDelayMs.ifPresent(delayMs -> addChatMessageAfter(channel, openTrade.peerUserProfile(), delayMs));
+            mediator.ifPresent(sender -> addChatMessageAfter(channel, sender, mediatorChatMessageDelayMs.orElseThrow()));
             if (openTrade.daemonStatus().isEmpty() && openTrade.customPayoutAcceptance().isEmpty()
                     && openTrade.ownWarningTxOutcome().isEmpty()) {
                 return;
@@ -676,5 +739,16 @@ final class MuSigOpenTradeFixture {
         } catch (RuntimeException e) {
             log.error("Harness fixture: the trade chat of the open MuSig trade could not be opened", e);
         }
+    }
+
+    private static void addChatMessageAfter(MuSigOpenTradeChannel channel, UserProfile sender, long delayMs) {
+        Scheduler.run(() -> {
+                    channel.addChatMessage(chatMessage(channel, sender, System.currentTimeMillis()));
+                    log.info("Harness fixture: added a chat line of {} to open MuSig trade {}",
+                            sender.getNickName(), channel.getTradeId());
+                })
+                .host(MuSigOpenTradeFixture.class)
+                .runnableName("harnessChatMessage")
+                .after(delayMs);
     }
 }

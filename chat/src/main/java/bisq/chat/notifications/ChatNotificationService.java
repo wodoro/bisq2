@@ -28,6 +28,8 @@ import bisq.chat.bisq_easy.offerbook.BisqEasyOfferbookMessage;
 import bisq.chat.bisq_easy.open_trades.BisqEasyOpenTradeChannel;
 import bisq.chat.bisq_easy.open_trades.BisqEasyOpenTradeChannelService;
 import bisq.chat.bisq_easy.open_trades.BisqEasyOpenTradeMessage;
+import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
+import bisq.chat.mu_sig.open_trades.MuSigOpenTradeMessage;
 import bisq.chat.priv.PrivateChatMessage;
 import bisq.chat.two_party.TwoPartyPrivateChatMessage;
 import bisq.common.application.Service;
@@ -107,7 +109,8 @@ public class ChatNotificationService extends RateLimitedPersistenceClient<ChatNo
     final Set<String> notificationIdsPrunedBeforeInitialize = new HashSet<>();
     private boolean initializeCalled;
     @Nullable
-    private Pin bisqEasyOpenTradeChannelServicePin, bisqEasyOfferbookChannelServicePin, ignoredUserProfileIdsPin;
+    private Pin bisqEasyOpenTradeChannelServicePin, bisqEasyOfferbookChannelServicePin, muSigOpenTradeChannelServicePin,
+            ignoredUserProfileIdsPin;
     private final Set<Pin> commonPublicChatChannelServicePins = new HashSet<>();
     private final Set<Pin> twoPartyPrivateChatChannelServicePins = new HashSet<>();
     private final Set<Pin> prunedAndExpiredDataRequestPins = new HashSet<>();
@@ -181,6 +184,10 @@ public class ChatNotificationService extends RateLimitedPersistenceClient<ChatNo
         bisqEasyOpenTradeChannelServicePin = bisqEasyOpenTradeChannelService.getChannels().addObserver(() ->
                 onChannelsChanged(bisqEasyOpenTradeChannelService.getChannels()));
 
+        MuSigOpenTradeChannelService muSigOpenTradeChannelService = chatService.getMuSigOpenTradeChannelService();
+        muSigOpenTradeChannelServicePin = muSigOpenTradeChannelService.getChannels().addObserver(() ->
+                onChannelsChanged(muSigOpenTradeChannelService.getChannels()));
+
         BisqEasyOfferbookChannelService bisqEasyOfferbookChannelService = chatService.getBisqEasyOfferbookChannelService();
         bisqEasyOfferbookChannelServicePin = bisqEasyOfferbookChannelService.getChannels().addObserver(() ->
                 onChannelsChanged(bisqEasyOfferbookChannelService.getChannels()));
@@ -209,6 +216,10 @@ public class ChatNotificationService extends RateLimitedPersistenceClient<ChatNo
         if (bisqEasyOpenTradeChannelServicePin != null) {
             bisqEasyOpenTradeChannelServicePin.unbind();
             bisqEasyOpenTradeChannelServicePin = null;
+        }
+        if (muSigOpenTradeChannelServicePin != null) {
+            muSigOpenTradeChannelServicePin.unbind();
+            muSigOpenTradeChannelServicePin = null;
         }
         if (bisqEasyOfferbookChannelServicePin != null) {
             bisqEasyOfferbookChannelServicePin.unbind();
@@ -330,7 +341,8 @@ public class ChatNotificationService extends RateLimitedPersistenceClient<ChatNo
     // Private
     /* --------------------------------------------------------------------- */
 
-    private void addNotification(ChatNotification notification) {
+    // Returns true if the notification was not in the store before
+    private boolean addNotification(ChatNotification notification) {
         boolean wasAdded = false;
         synchronized (persistableStore) {
             if (!persistableStore.getNotifications().contains(notification)) {
@@ -343,6 +355,7 @@ public class ChatNotificationService extends RateLimitedPersistenceClient<ChatNo
         if (wasAdded) {
             persist();
         }
+        return wasAdded;
     }
 
     private void onChatMessagePruned(String notificationId) {
@@ -477,6 +490,10 @@ public class ChatNotificationService extends RateLimitedPersistenceClient<ChatNo
             return;
         }
 
+        if (isMuSigProtocolNote(chatMessage)) {
+            return;
+        }
+
         if (userProfileService.isChatUserIgnored(chatMessage.getAuthorUserProfileId())) {
             // If we un-ignore later we will get the notifications of the previously banned messages.
             // We might consider to consume the notification to avoid that.
@@ -544,8 +561,11 @@ public class ChatNotificationService extends RateLimitedPersistenceClient<ChatNo
         };
 
         if (shouldSendNotification) {
-            addNotification(chatNotification);
-            maybeDispatchNotification(chatNotification, chatMessage);
+            // A line is replayed each time its channel is observed again, for example when another channel of the
+            // same service is added. Only the first add may pop up, otherwise an unread line would pop up again.
+            if (addNotification(chatNotification)) {
+                maybeDispatchNotification(chatNotification, chatMessage);
+            }
         } else {
             consumeNotification(chatNotification);
         }
@@ -571,13 +591,7 @@ public class ChatNotificationService extends RateLimitedPersistenceClient<ChatNo
             String userName = senderUserProfile.map(UserProfile::getUserName).orElseGet(() -> Res.get("data.na"));
             String channelInfo = ChatUtil.getChannelNavigationPath(chatChannel);
             title = StringUtils.truncate(userName, 20) + " (" + channelInfo + ")";
-            String text = chatMessage.getTextOrNA();
-            if (chatMessage instanceof BisqEasyOpenTradeMessage &&
-                    chatMessage.getChatMessageType() == ChatMessageType.PROTOCOL_LOG_MESSAGE) {
-                // We have encoded the i18n key so that we can show log messages in the users language.
-                text = Res.decode(text);
-            }
-            message = StringUtils.truncate(text, 210);
+            message = StringUtils.truncate(getDisplayText(chatMessage), 210);
         }
         return new ChatNotification(id,
                 title,
@@ -587,11 +601,36 @@ public class ChatNotificationService extends RateLimitedPersistenceClient<ChatNo
                 senderUserProfile);
     }
 
+    private String getDisplayText(ChatMessage chatMessage) {
+        return switch (chatMessage.getChatMessageType()) {
+            case TEXT, TAKE_BISQ_EASY_OFFER -> chatMessage.getTextOrNA();
+            // A leave line has only one meaning, so only the ID of its sender is used: not the key and the arguments in
+            // its text, and not the name in the profile which the line carries, which its sender can choose per line.
+            case LEAVE -> Res.get("chat.privateChannel.message.leave",
+                    userProfileService.findUserProfile(chatMessage.getAuthorUserProfileId())
+                            .map(UserProfile::getUserName)
+                            .orElseGet(() -> Res.get("data.na")));
+            // The text is an encoded i18n key so that we can show the line in the users language. The last two types
+            // are placeholders which the chat adds to its own list, no channel holds them.
+            case PROTOCOL_LOG_MESSAGE, CHAT_RULES_WARNING, EXPIRED_MESSAGES_INDICATOR ->
+                    Res.decode(chatMessage.getTextOrNA());
+        };
+    }
+
+    // The MuSig trade protocol sends most of its log lines as plain English protocol notes, several per trade step,
+    // which the user cannot act on and which are not translated. Only the encoded log lines are written for the user,
+    // so only they notify. The trade chat still shows every line.
+    private static boolean isMuSigProtocolNote(ChatMessage chatMessage) {
+        return chatMessage instanceof MuSigOpenTradeMessage &&
+                chatMessage.getChatMessageType() == ChatMessageType.PROTOCOL_LOG_MESSAGE &&
+                !Res.isEncodedKnownKey(chatMessage.getTextOrNA());
+    }
+
     private void maybeDispatchNotification(ChatNotification chatNotification, ChatMessage chatMessage) {
         boolean afterStartUp = isReceivedAfterStartUp(chatNotification);
         boolean domainMatches = testChatChannelDomainPredicate(chatNotification);
         if (!isApplicationFocussed && afterStartUp && domainMatches) {
-            boolean mobileEligible = isMobileEligible(chatMessage);
+            boolean mobileEligible = isMobileEligible(chatNotification, chatMessage);
             log.debug("Dispatching notification for channel '{}': {} (mobileEligible={})",
                     chatNotification.getChatChannelDomain(), chatNotification.getTitle(), mobileEligible);
             notificationService.dispatchNotification(chatNotification, mobileEligible);
@@ -604,7 +643,9 @@ public class ChatNotificationService extends RateLimitedPersistenceClient<ChatNo
         }
     }
 
-    private boolean isMobileEligible(ChatMessage chatMessage) {
+    // The domain comes from the channel which holds the line. The domain field of the message is chosen by its sender
+    // and a channel does not check it when a line is added, for example when a dispute agent imports trader lines.
+    private boolean isMobileEligible(ChatNotification chatNotification, ChatMessage chatMessage) {
         if (chatMessage == null) {
             // Fail-closed: an eligibility whitelist can't say "yes" without knowing
             // what's being checked. In practice the caller (onMessageAdded → maybeDispatchNotification)
@@ -614,7 +655,7 @@ public class ChatNotificationService extends RateLimitedPersistenceClient<ChatNo
             return false;
         }
         return isMobileEligible(chatMessage.getChatMessageType(),
-                chatMessage.getChatChannelDomain(),
+                chatNotification.getChatChannelDomain(),
                 chatMessage instanceof TwoPartyPrivateChatMessage);
     }
 
@@ -677,11 +718,12 @@ public class ChatNotificationService extends RateLimitedPersistenceClient<ChatNo
      * <ul>
      *   <li>{@link ChatChannelDomain#BISQ_EASY_OPEN_TRADES} — Bisq Easy trade chat
      *       (1-on-1 with the peer, plus mediator when escalated).</li>
-     *   <li>{@link ChatChannelDomain#MU_SIG_OPEN_TRADES} — MuSig trade chat
-     *       (analogous to Bisq Easy). Currently not subscribed by
-     *       {@link #initialize()} but whitelisted here so the filter stays correct
-     *       if mobile relay is later wired up for MuSig.</li>
      * </ul>
+     * <p>
+     * The MuSig trade chat ({@link ChatChannelDomain#MU_SIG_OPEN_TRADES}) is desktop-only
+     * until bisq-mobile supports MuSig trades: a push would open an app which can neither
+     * show nor act on the trade, and the text of the trade chat would reach the relay for
+     * no use. Enabling it is this one case plus its test.
      * <p>
      * Public chat ({@link ChatChannelDomain#BISQ_EASY_OFFERBOOK},
      * {@link ChatChannelDomain#DISCUSSION}, {@link ChatChannelDomain#SUPPORT}) is
@@ -697,8 +739,9 @@ public class ChatNotificationService extends RateLimitedPersistenceClient<ChatNo
      */
     static boolean isMobileEligible(ChatChannelDomain domain) {
         return switch (domain) {
-            case BISQ_EASY_OPEN_TRADES, MU_SIG_OPEN_TRADES -> true;
-            case BISQ_EASY_OFFERBOOK,
+            case BISQ_EASY_OPEN_TRADES -> true;
+            case MU_SIG_OPEN_TRADES,
+                 BISQ_EASY_OFFERBOOK,
                  DISCUSSION,
                  SUPPORT,
                  BISQ_EASY_PRIVATE_CHAT, // deprecated, falls back to DISCUSSION

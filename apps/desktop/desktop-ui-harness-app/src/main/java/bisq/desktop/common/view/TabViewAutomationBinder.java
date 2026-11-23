@@ -24,7 +24,8 @@ import java.util.Locale;
 
 /**
  * Selectors for the tab bar of every {@link TabView}: scope {@code <view>-tabs} from the view class
- * (MuSigView: {@code mu-sig-tabs}), one id per tab from its navigation target (MU_SIG_OFFERBOOK: {@code mu-sig-offerbook}).
+ * (MuSigView: {@code mu-sig-tabs}), one id per tab from its navigation target (MU_SIG_OFFERBOOK: {@code mu-sig-offerbook}),
+ * and per tab its notification badge ({@code mu-sig-offerbook-badge}) and the number in it ({@code mu-sig-offerbook-badge-count}).
  * The observer binds only the first matching binder, so this one is registered after the binders of specific views,
  * and a binder of a tab view delegates to it.
  */
@@ -38,7 +39,13 @@ public final class TabViewAutomationBinder extends AbstractDesktopAutomationView
     @Override
     public void bind(TabView<?, ?> view) {
         scope(view.tabBarScope(), scopeOf(view.getClass()));
-        view.tabActions().forEach(tabButton -> id(tabButton, idOf(tabButton.getNavigationTarget())));
+        view.tabActions().forEach(tabButton -> {
+            String automationId = idOf(tabButton.getNavigationTarget());
+            id(tabButton, automationId);
+            // Visible only while the tab has notifications; read the count only then
+            id(tabButton.numNotificationsIndicator(), automationId + "-badge");
+            id(tabButton.getNumMessagesBadge().getLabel(), automationId + "-badge-count");
+        });
     }
 
     static String scopeOf(Class<?> viewClass) {

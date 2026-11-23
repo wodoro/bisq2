@@ -43,7 +43,9 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.ToString;
 
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 @ToString
 @Getter
@@ -67,7 +69,6 @@ class MuSigPendingTradeListItem implements DateTableItem {
     private final PaymentRail quotePaymentRail;
     private final PaymentMethod<?> paymentMethod;
 
-    private long peerNumNotifications, mediatorNumNotifications;
     private String mediatorUserName = "";
     private boolean isInMediation;
 
@@ -108,7 +109,7 @@ class MuSigPendingTradeListItem implements DateTableItem {
         myRole = MuSigTradeFormatter.getMakerTakerRole(trade);
         peersReputationScore = reputationService.getReputationScore(peersUserProfile);
 
-        chatNotificationService.getNotConsumedNotifications().forEach(this::handleNotification);
+        UIThread.run(this::updateNumNotifications);
         changedChatNotificationPin = chatNotificationService.getChangedNotification().addObserver(this::handleNotification);
 
         disputeAgentTypePin = channel.disputeAgentTypeObservable().addObserver(disputeAgentType -> {
@@ -134,18 +135,21 @@ class MuSigPendingTradeListItem implements DateTableItem {
             return;
         }
 
-        UIThread.run(() -> {
-            long numNotifications = chatNotificationService.getNumNotifications(channel);
-            if (isFromMediator(notification.getSenderUserProfile(), channel.getMediator())) {
-                mediatorNumNotifications = numNotifications - peerNumNotifications;
-                String value = mediatorNumNotifications > 0 ? String.valueOf(mediatorNumNotifications) : "";
-                mediatorNumNotificationsProperty.set(value);
-            } else {
-                peerNumNotifications = numNotifications - mediatorNumNotifications;
-                String value = peerNumNotifications > 0 ? String.valueOf(peerNumNotifications) : "";
-                peerNumNotificationsProperty.set(value);
-            }
-        });
+        UIThread.run(this::updateNumNotifications);
+    }
+
+    // Both numbers are counted from the channel at each change. A number derived from the other one is wrong once both
+    // have unread lines. The row has no column for the arbitrator, so its lines count as lines of the peer.
+    private void updateNumNotifications() {
+        Map<Boolean, Long> numNotificationsByIsFromMediator = chatNotificationService.getNotConsumedNotifications(channel)
+                .collect(Collectors.partitioningBy(notification ->
+                        isFromMediator(notification.getSenderUserProfile(), channel.getMediator()), Collectors.counting()));
+        mediatorNumNotificationsProperty.set(toBadgeText(numNotificationsByIsFromMediator.get(true)));
+        peerNumNotificationsProperty.set(toBadgeText(numNotificationsByIsFromMediator.get(false)));
+    }
+
+    private static String toBadgeText(long numNotifications) {
+        return numNotifications > 0 ? String.valueOf(numNotifications) : "";
     }
 
     // The channel knows the mediator. ChatNotification.getMediator() is set for Bisq Easy channels only, so it is

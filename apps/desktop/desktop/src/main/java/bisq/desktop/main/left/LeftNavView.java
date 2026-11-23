@@ -362,7 +362,15 @@ public class LeftNavView extends View<AnchorPane, LeftNavModel, LeftNavControlle
     }
 
     Node mainNavigationScope() {
-        return mainMenuItems;
+        return root;
+    }
+
+    Node horizontalExpandAction() {
+        return horizontalExpandIcon;
+    }
+
+    Node horizontalCollapseAction() {
+        return horizontalCollapseIcon;
     }
 
     Optional<Node> navigationAction(NavigationTarget navigationTarget) {

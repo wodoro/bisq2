@@ -20,6 +20,8 @@ package bisq.chat.notifications;
 import bisq.chat.ChatChannelDomain;
 import bisq.chat.bisq_easy.open_trades.BisqEasyOpenTradeChannel;
 import bisq.chat.bisq_easy.open_trades.BisqEasyOpenTradeMessage;
+import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
+import bisq.chat.mu_sig.open_trades.MuSigOpenTradeMessage;
 import bisq.chat.two_party.TwoPartyPrivateChatChannel;
 import bisq.chat.two_party.TwoPartyPrivateChatMessage;
 import bisq.user.profile.UserProfile;
@@ -96,6 +98,26 @@ class ChatNotificationTest {
 
         assertThat(notification.getTradeId()).contains("trade-abcd");
         assertThat(notification.getChannelId()).contains("bisq-easy-open-trades.trade-abcd");
+    }
+
+    // The MuSig open trades list and the left navigation find the trade of a notification by this id
+    @Test
+    void aMuSigTradeChatReportsItsTradeIdAndNoMediator() {
+        MuSigOpenTradeChannel channel = mock(MuSigOpenTradeChannel.class);
+        when(channel.getId()).thenReturn("mu_sig_open_trades.trade-abcd");
+        when(channel.getChatChannelDomain()).thenReturn(ChatChannelDomain.MU_SIG_OPEN_TRADES);
+        when(channel.getTradeId()).thenReturn("trade-abcd");
+
+        MuSigOpenTradeMessage message = mock(MuSigOpenTradeMessage.class);
+        when(message.getId()).thenReturn(MESSAGE_ID);
+        when(message.getDate()).thenReturn(1L);
+
+        ChatNotification notification = new ChatNotification("id", "title", "message",
+                channel, message, Optional.of(userProfile("Bob")));
+
+        assertThat(notification.getTradeId()).contains("trade-abcd");
+        assertThat(notification.getChannelId()).contains("mu_sig_open_trades.trade-abcd");
+        assertThat(notification.getMediator()).isEmpty();
     }
 
     private static ChatNotification notificationFrom(TwoPartyPrivateChatChannel channel,

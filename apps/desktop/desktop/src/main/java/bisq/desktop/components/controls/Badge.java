@@ -80,6 +80,10 @@ public class Badge extends StackPane {
         badge = new Group();
         badge.getChildren().add(badgePane);
         badge.setOpacity(0);
+        // Hidden as after a cleared text until refreshBadge shows it. It is not rendered before that anyway (opacity
+        // 0), but a visible node would count as shown, for example for the UI automation and for mouse events.
+        // Managed stays true, so the layout of a badge without a control does not change.
+        badge.setVisible(false);
 
         transition = new FadeTransition(ManagedDuration.getDefaultDuration(), badge);
         transition.setFromValue(0);

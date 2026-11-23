@@ -18,6 +18,10 @@
 package bisq.desktop_ui_harness_app;
 
 import bisq.account.accounts.crypto.MoneroAccountPayload;
+import bisq.chat.ChatMessageType;
+import bisq.chat.mu_sig.open_trades.MuSigDisputeAgentType;
+import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
+import bisq.chat.mu_sig.open_trades.MuSigOpenTradeMessage;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.trade.MuSigDisputeState;
@@ -38,6 +42,8 @@ import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
 import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.user.identity.UserIdentity;
+import bisq.user.profile.UserProfile;
 import com.google.protobuf.Any;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -48,9 +54,14 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.Set;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class MuSigOpenTradeFixtureTest {
     private static final long NOW = 1_795_000_000_000L;
@@ -104,6 +115,51 @@ class MuSigOpenTradeFixtureTest {
                     MuSigOpenTradeFixture.DAEMON_STATUS_DELAY_PROPERTY, invalid)::get))
                     .as(invalid)
                     .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test
+    void theChatLineDelaysAreOptionalAndWithinTheSameBound() {
+        Map<String, Function<Function<String, String>, OptionalLong>> readerByProperty = Map.of(
+                MuSigOpenTradeFixture.PEER_CHAT_MESSAGE_DELAY_PROPERTY, MuSigOpenTradeFixture::peerChatMessageDelayMs,
+                MuSigOpenTradeFixture.MEDIATOR_CHAT_MESSAGE_DELAY_PROPERTY,
+                MuSigOpenTradeFixture::mediatorChatMessageDelayMs);
+        readerByProperty.forEach((property, reader) -> {
+            assertThat(reader.apply(Map.<String, String>of()::get)).as(property).isEmpty();
+            assertThat(reader.apply(Map.of(property, " 0 ")::get)).as(property).hasValue(0);
+            assertThat(reader.apply(Map.of(property, "20000")::get)).as(property).hasValue(20_000);
+            for (String invalid : List.of("-1", "300001", "soon")) {
+                assertThatThrownBy(() -> reader.apply(Map.of(property, invalid)::get))
+                        .as(property + " " + invalid)
+                        .isInstanceOf(IllegalStateException.class);
+            }
+        });
+    }
+
+    // The line is a text of its sender to the user in the trade channel, which the channel accepts as a received line
+    @Test
+    void aChatLineIsATextOfThePeerOrTheMediatorToTheUser() {
+        UserProfile me = MuSigClosedTradeFixture.createUserProfile("HarnessUser", MuSigOfferFixture.createMakerNetworkId());
+        UserProfile peer = MuSigClosedTradeFixture.createUserProfile("HarnessPeer", MuSigOfferFixture.createMakerNetworkId());
+        UserProfile mediator = MuSigClosedTradeFixture.createUserProfile("HarnessMediator",
+                MuSigOfferFixture.createMakerNetworkId());
+        UserIdentity myUserIdentity = mock(UserIdentity.class);
+        when(myUserIdentity.getId()).thenReturn(me.getId());
+        when(myUserIdentity.getUserProfile()).thenReturn(me);
+        for (UserProfile sender : List.of(peer, mediator)) {
+            MuSigOpenTradeChannel channel = MuSigOpenTradeChannel.create("trade-id", myUserIdentity, Set.of(peer),
+                    Optional.of(mediator), Optional.empty(), MuSigDisputeAgentType.MEDIATOR);
+
+            MuSigOpenTradeMessage message = MuSigOpenTradeFixture.chatMessage(channel, sender, NOW);
+
+            assertThat(message.getChatMessageType()).isEqualTo(ChatMessageType.TEXT);
+            assertThat(message.getAuthorUserProfileId()).isEqualTo(sender.getId());
+            assertThat(message.getReceiverUserProfileId()).isEqualTo(me.getId());
+            assertThat(message.getChannelId()).isEqualTo(channel.getId());
+            assertThat(message.getTradeId()).isEqualTo("trade-id");
+            assertThat(message.getText()).contains(MuSigOpenTradeFixture.CHAT_MESSAGE_TEXT);
+            assertThat(channel.addChatMessage(message)).isTrue();
+            assertThat(channel.getChatMessages()).containsExactly(message);
         }
     }
 

@@ -23,6 +23,7 @@ import bisq.desktop.common.Transitions;
 import bisq.desktop.common.threading.UIScheduler;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.components.containers.Spacer;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
 import javafx.scene.Node;
@@ -58,6 +59,16 @@ public abstract class TabView<M extends TabModel, C extends TabController<M>> ex
     protected Pane topBox;
     private Subscription selectedTabButtonSubscription, rootWidthSubscription, tabsWidthSubscription, layoutDoneSubscription;
     private ChangeListener<View<? extends Parent, ? extends Model, ? extends Controller>> viewListener;
+    // A badge which shows or hides changes the width of the selected tab after its marker got its width
+    private final ChangeListener<Number> selectedTabButtonWidthListener = (observable, oldValue, newValue) -> {
+        if (oldValue.doubleValue() > 0) {
+            maybeAnimateMark();
+        }
+    };
+    @Nullable
+    private TabButton widthObservedTabButton;
+    @Nullable
+    private UIScheduler markerUpdateScheduler;
 
     public TabView(M model, C controller) {
         super(new VBox(), model, controller);
@@ -101,6 +112,7 @@ public abstract class TabView<M extends TabModel, C extends TabController<M>> ex
 
 
         selectedTabButtonSubscription = EasyBind.subscribe(model.getSelectedTabButton(), selectedTabButton -> {
+            observeWidthOf(selectedTabButton);
             if (selectedTabButton != null) {
                 toggleGroup.selectToggle(selectedTabButton);
                 maybeAnimateMark();
@@ -118,14 +130,26 @@ public abstract class TabView<M extends TabModel, C extends TabController<M>> ex
     void onViewDetachedInternal() {
         line.prefWidthProperty().unbind();
         selectedTabButtonSubscription.unsubscribe();
+        observeWidthOf(null);
         rootWidthSubscription.unsubscribe();
         tabsWidthSubscription.unsubscribe();
         if (layoutDoneSubscription != null) {
             layoutDoneSubscription.unsubscribe();
         }
+        stopMarkerUpdate();
         model.getTabButtons().forEach(tabButton -> tabButton.setOnAction(null));
         model.getView().removeListener(viewListener);
         super.onViewDetachedInternal();
+    }
+
+    private void observeWidthOf(@Nullable TabButton tabButton) {
+        if (widthObservedTabButton != null) {
+            widthObservedTabButton.widthProperty().removeListener(selectedTabButtonWidthListener);
+        }
+        widthObservedTabButton = tabButton;
+        if (tabButton != null) {
+            tabButton.widthProperty().addListener(selectedTabButtonWidthListener);
+        }
     }
 
     private void updateSelectionMarkerLayout() {
@@ -255,10 +279,7 @@ public abstract class TabView<M extends TabModel, C extends TabController<M>> ex
 
         layoutDoneSubscription = EasyBind.subscribe(model.getSelectedTabButton().get().layoutXProperty(), x -> {
             // Need delay to give time for rendering in case of scrollbars
-            UIScheduler.run(() -> Transitions.animateTabButtonMarks(selectionMarker,
-                            selectedTabButton.getWidth() - TabButton.BADGE_PADDING,
-                            getSelectionMarkerX(selectedTabButton)))
-                    .after(150);
+            scheduleMarkerUpdate(selectedTabButton);
 
             UIThread.runOnNextRenderFrame(() -> {
                 if (layoutDoneSubscription != null) {
@@ -269,8 +290,30 @@ public abstract class TabView<M extends TabModel, C extends TabController<M>> ex
         });
     }
 
+    // A later request replaces a pending update, so only the last state of a burst of changes animates, and a
+    // detached view gets no update
+    private void scheduleMarkerUpdate(TabButton selectedTabButton) {
+        stopMarkerUpdate();
+        markerUpdateScheduler = UIScheduler.run(() -> Transitions.animateTabButtonMarks(selectionMarker,
+                        selectedTabButton.getWidth() - TabButton.BADGE_PADDING,
+                        getSelectionMarkerX(selectedTabButton)))
+                .after(150);
+    }
+
+    private void stopMarkerUpdate() {
+        if (markerUpdateScheduler != null) {
+            markerUpdateScheduler.stop();
+            markerUpdateScheduler = null;
+        }
+    }
+
     protected double getSelectionMarkerX(TabButton selectedTabButton) {
         return selectedTabButton.getBoundsInParent().getMinX() + tabs.getBoundsInParent().getMinX();
+    }
+
+    @VisibleForTesting
+    Region selectionMarker() {
+        return selectionMarker;
     }
 
     Node tabBarScope() {

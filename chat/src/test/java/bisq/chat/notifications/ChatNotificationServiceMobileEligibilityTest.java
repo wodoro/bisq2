@@ -37,10 +37,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       are pushable (the {@code PROTOCOL_LOG_MESSAGE} noise filter from
  *       {@code bisq-network/bisq-mobile#1450}).</li>
  *   <li>{@link ChatChannelDomain} — only the user's private trade channels
- *       ({@code BISQ_EASY_OPEN_TRADES}, {@code MU_SIG_OPEN_TRADES}) push. Public
+ *       ({@code BISQ_EASY_OPEN_TRADES}) push. Public
  *       chat domains (offerbook, discussion, support) stay desktop-only, fixing
  *       the "global community chat keeps notifying my phone after my trade
- *       closed" bug reported in {@code bisq-network/bisq-mobile#1464}.</li>
+ *       closed" bug reported in {@code bisq-network/bisq-mobile#1464}.
+ *       The MuSig trade chat stays desktop-only as long as bisq-mobile has no MuSig
+ *       trade flow to open it in.</li>
  * </ol>
  * Both checks must pass for a message to reach the mobile relay, with one exception:
  * a two-party private message (a DM) bypasses the domain check. That third axis is
@@ -54,8 +56,7 @@ public class ChatNotificationServiceMobileEligibilityTest {
     );
 
     private static final Set<ChatChannelDomain> EXPECTED_MOBILE_ELIGIBLE_DOMAINS = EnumSet.of(
-            ChatChannelDomain.BISQ_EASY_OPEN_TRADES,
-            ChatChannelDomain.MU_SIG_OPEN_TRADES
+            ChatChannelDomain.BISQ_EASY_OPEN_TRADES
     );
 
 
@@ -124,10 +125,16 @@ public class ChatNotificationServiceMobileEligibilityTest {
                 "Bisq Easy private trade chat is the user's main signal — must reach mobile push");
     }
 
+    // A push would open an app which cannot show or act on a MuSig trade, and would send the trade chat text to the
+    // relay for nothing. Flip this together with the switch once bisq-mobile supports MuSig trades.
     @Test
-    void muSigOpenTradeChannelsAreMobileEligible() {
-        assertTrue(ChatNotificationService.isMobileEligible(ChatChannelDomain.MU_SIG_OPEN_TRADES),
-                "MuSig private trade chat must reach mobile push — kept in the allowlist for when the mobile relay is wired up for MuSig");
+    void muSigOpenTradeChannelsAreSuppressedFromMobile() {
+        assertFalse(ChatNotificationService.isMobileEligible(ChatChannelDomain.MU_SIG_OPEN_TRADES),
+                "MuSig trade chat stays desktop-only until bisq-mobile can open a MuSig trade");
+        assertFalse(ChatNotificationService.isMobileEligible(ChatMessageType.TEXT,
+                        ChatChannelDomain.MU_SIG_OPEN_TRADES,
+                        false),
+                "A peer text of a MuSig trade must not reach mobile push");
     }
 
     @Test

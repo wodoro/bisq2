@@ -270,6 +270,17 @@ public class Res {
         return key + PARAM_SEPARATOR + args;
     }
 
+    /**
+     * Returns true if the text is the result of {@link #encode(String, Object...)} for a key of the loaded bundles: a
+     * known key alone, or a known key followed by its arguments. A resolved or plain text, and an encoded text with an
+     * unknown key, return false.
+     */
+    public static boolean isEncodedKnownKey(String text) {
+        int separatorIndex = text.indexOf(PARAM_SEPARATOR);
+        String key = separatorIndex < 0 ? text : text.substring(0, separatorIndex);
+        return !key.isEmpty() && has(key);
+    }
+
     public static String decode(String encoded) {
         String separator = String.valueOf(Res.PARAM_SEPARATOR);
         if (!encoded.contains(separator)) {

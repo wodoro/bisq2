@@ -17,8 +17,14 @@
 
 package bisq.desktop.main.content.mu_sig;
 
+import bisq.chat.ChatChannelDomain;
+import bisq.chat.notifications.ChatNotification;
+import bisq.chat.notifications.ChatNotificationService;
+import bisq.common.observable.Pin;
 import bisq.desktop.ServiceProvider;
+import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.view.Controller;
+import bisq.desktop.common.view.TabButton;
 import bisq.desktop.main.content.ContentTabController;
 import bisq.desktop.main.content.mu_sig.trade.history.MuSigHistoryController;
 import bisq.desktop.main.content.mu_sig.offer.my_offers.MuSigMyOffersController;
@@ -33,11 +39,31 @@ import java.util.Optional;
 public class MuSigController extends ContentTabController<MuSigModel> {
     @Getter
     private final MuSigView view;
+    private final ChatNotificationService chatNotificationService;
+    private Pin changedChatNotificationPin;
 
     public MuSigController(ServiceProvider serviceProvider) {
         super(new MuSigModel(), NavigationTarget.MU_SIG, serviceProvider);
 
+        chatNotificationService = serviceProvider.getChatService().getChatNotificationService();
+
         view = new MuSigView(model, this);
+    }
+
+    @Override
+    public void onActivate() {
+        super.onActivate();
+
+        // The count can have changed while the tab bar was not shown
+        updateOpenTradesNotifications();
+        changedChatNotificationPin = chatNotificationService.getChangedNotification().addObserver(this::handleNotification);
+    }
+
+    @Override
+    public void onDeactivate() {
+        super.onDeactivate();
+
+        changedChatNotificationPin.unbind();
     }
 
     @Override
@@ -50,5 +76,22 @@ public class MuSigController extends ContentTabController<MuSigModel> {
             case MU_SIG_HISTORY -> Optional.of(new MuSigHistoryController(serviceProvider));
             default -> Optional.empty();
         };
+    }
+
+    private void handleNotification(ChatNotification notification) {
+        if (notification != null && notification.getChatChannelDomain() == ChatChannelDomain.MU_SIG_OPEN_TRADES) {
+            UIThread.run(this::updateOpenTradesNotifications);
+        }
+    }
+
+    private void updateOpenTradesNotifications() {
+        findTabButton(NavigationTarget.MU_SIG_OPEN_TRADES).ifPresent(tabButton ->
+                tabButton.setNumNotifications(chatNotificationService.getNumNotifications(ChatChannelDomain.MU_SIG_OPEN_TRADES)));
+    }
+
+    private Optional<TabButton> findTabButton(NavigationTarget navigationTarget) {
+        return model.getTabButtons().stream()
+                .filter(tabButton -> navigationTarget == tabButton.getNavigationTarget())
+                .findAny();
     }
 }

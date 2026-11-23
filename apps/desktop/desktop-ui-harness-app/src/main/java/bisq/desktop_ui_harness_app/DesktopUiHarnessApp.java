@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -80,9 +81,12 @@ public class DesktopUiHarnessApp {
                     MuSigAgentRoleFixture.runOnceAProfileExists(executable.applicationService().getServiceProvider()));
         }
         long daemonStatusDelayMs = MuSigOpenTradeFixture.daemonStatusDelayMs(System::getProperty);
+        OptionalLong peerChatMessageDelayMs = MuSigOpenTradeFixture.peerChatMessageDelayMs(System::getProperty);
+        OptionalLong mediatorChatMessageDelayMs = MuSigOpenTradeFixture.mediatorChatMessageDelayMs(System::getProperty);
         openTrade.ifPresent(trade -> runOnceWhenInitialized(executable.applicationService().getState(), () ->
                 MuSigOpenTradeFixture.openTradeChatOnceAProfileExists(
-                        executable.applicationService().getServiceProvider(), trade, daemonStatusDelayMs)));
+                        executable.applicationService().getServiceProvider(), trade, daemonStatusDelayMs,
+                        peerChatMessageDelayMs, mediatorChatMessageDelayMs)));
 
         Stage stage = new DesktopUiHarnessStageLocator(config.stageTimeoutMs(), config.fxTimeoutMs()).awaitStage();
         // Popups are no views; they are bound when their window shows

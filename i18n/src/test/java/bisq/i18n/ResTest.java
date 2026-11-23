@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Slf4j
 public class ResTest {
@@ -76,6 +77,19 @@ public class ResTest {
         encoded = Res.encode(key);
         decoded = Res.decode(encoded);
         assertEquals(expected, decoded);
+    }
+
+    @Test
+    public void testIsEncodedKnownKey() {
+        String key = "bisqEasy.openTrades.tradeLogMessage.cancelled";
+        assertTrue(Res.isEncodedKnownKey(Res.encode(key, "Alice")));
+        assertTrue(Res.isEncodedKnownKey(Res.encode("bisqEasy.openTrades.cancelTrade")));
+
+        assertFalse(Res.isEncodedKnownKey(Res.get(key, "Alice")));
+        assertFalse(Res.isEncodedKnownKey("Taker published deposit tx."));
+        assertFalse(Res.isEncodedKnownKey(Res.encode("unknown.key", "x")));
+        assertFalse(Res.isEncodedKnownKey(""));
+        assertFalse(Res.isEncodedKnownKey(String.valueOf(PARAM_SEPARATOR)));
     }
 
     @Test

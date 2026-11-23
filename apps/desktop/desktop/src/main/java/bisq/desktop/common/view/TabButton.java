@@ -40,6 +40,7 @@ import javafx.beans.value.WeakChangeListener;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.scene.Cursor;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.Toggle;
@@ -192,6 +193,11 @@ public class TabButton extends Pane implements Toggle {
                 });
             }, false);
         });
+    }
+
+    // Shown only while the tab has notifications; the badge inside it keeps its last number when hidden
+    Node numNotificationsIndicator() {
+        return numMessagesBadgeBox;
     }
 
     public void showNewBadge() {

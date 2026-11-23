@@ -48,7 +48,17 @@ public final class LeftNavAutomationBinder extends AbstractDesktopAutomationView
     @Override
     public void bind(LeftNavView view) {
         scope(view.mainNavigationScope(), "left-nav");
+        id(view.horizontalExpandAction(), "expand");
+        id(view.horizontalCollapseAction(), "collapse");
         LEFT_NAV_IDS.forEach((target, automationId) ->
-                view.navigationAction(target).ifPresent(node -> id(node, automationId)));
+                view.navigationAction(target).ifPresent(node -> {
+                    id(node, automationId);
+                    if (node instanceof LeftNavButton button) {
+                        // The group is visible only while the button has notifications. Its label keeps the last
+                        // count once the group is hidden, so read the count only while the group is visible.
+                        id(button.getNumMessagesBadge().getBadge(), automationId + "-badge");
+                        id(button.getNumMessagesBadge().getLabel(), automationId + "-badge-count");
+                    }
+                }));
     }
 }

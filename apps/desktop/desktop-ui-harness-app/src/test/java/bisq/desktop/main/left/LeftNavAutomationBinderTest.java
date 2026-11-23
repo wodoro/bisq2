@@ -17,6 +17,7 @@
 
 package bisq.desktop.main.left;
 
+import bisq.desktop.components.controls.Badge;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.desktop_ui_harness_app.DesktopAutomationBinderTestSupport;
 import javafx.scene.Node;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 class LeftNavAutomationBinderTest extends DesktopAutomationBinderTestSupport {
@@ -50,6 +52,8 @@ class LeftNavAutomationBinderTest extends DesktopAutomationBinderTestSupport {
         LeftNavView view = new LeftNavView(new LeftNavModel(), mock(LeftNavController.class), new VBox());
 
         assertNoScope(view.mainNavigationScope());
+        assertNoId(view.horizontalExpandAction());
+        assertNoId(view.horizontalCollapseAction());
         EXPECTED_IDS.keySet().stream()
                 .map(target -> navigationAction(view, target))
                 .forEach(node -> assertNoId(node));
@@ -57,7 +61,38 @@ class LeftNavAutomationBinderTest extends DesktopAutomationBinderTestSupport {
         new LeftNavAutomationBinder().bind(view);
 
         assertScope(view.mainNavigationScope(), "left-nav");
+        assertId(view.horizontalExpandAction(), "expand");
+        assertId(view.horizontalCollapseAction(), "collapse");
         EXPECTED_IDS.forEach((target, automationId) -> assertId(navigationAction(view, target), automationId));
+    }
+
+    @Test
+    void bindsTheNotificationBadgeOfEveryButton() {
+        LeftNavView view = new LeftNavView(new LeftNavModel(), mock(LeftNavController.class), new VBox());
+
+        new LeftNavAutomationBinder().bind(view);
+
+        EXPECTED_IDS.forEach((target, automationId) -> {
+            Badge badge = ((LeftNavButton) navigationAction(view, target)).getNumMessagesBadge();
+            assertId(badge.getBadge(), automationId + "-badge");
+            assertId(badge.getLabel(), automationId + "-badge-count");
+        });
+    }
+
+    // The scenarios wait for the badge to show, so its visibility must follow the count
+    @Test
+    void theBadgeOfAButtonIsVisibleOnlyWhileItHasNotifications() {
+        LeftNavView view = new LeftNavView(new LeftNavModel(), mock(LeftNavController.class), new VBox());
+        LeftNavButton muSig = (LeftNavButton) navigationAction(view, NavigationTarget.MU_SIG);
+        Badge badge = muSig.getNumMessagesBadge();
+        assertThat(badge.getBadge().isVisible()).isFalse();
+
+        muSig.setNumNotifications(1);
+        assertThat(badge.getBadge().isVisible()).isTrue();
+        assertThat(badge.getLabel().getText()).isEqualTo("1");
+
+        muSig.setNumNotifications(0);
+        assertThat(badge.getBadge().isVisible()).isFalse();
     }
 
     private static Node navigationAction(LeftNavView view, NavigationTarget target) {
