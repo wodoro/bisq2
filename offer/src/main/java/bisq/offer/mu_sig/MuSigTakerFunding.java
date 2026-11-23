@@ -42,6 +42,18 @@ public final class MuSigTakerFunding {
     public record Check(Refusal refusal, long requiredSats) {
     }
 
+    /**
+     * What a trader locks in the multisig escrow of the DepositTx until the trade ends: its security deposit, and the
+     * trade amount when it sells Bitcoin. Its trade fee goes to the DepositTx too but is not returned.
+     *
+     * @param tradeAmountSats 0 unless the trader sells Bitcoin
+     */
+    public record Escrow(long depositSats, long tradeAmountSats, boolean sellsBitcoin) {
+        public long totalSats() {
+            return Math.addExact(depositSats, tradeAmountSats);
+        }
+    }
+
     private MuSigTakerFunding() {
     }
 
@@ -98,13 +110,27 @@ public final class MuSigTakerFunding {
      * @throws IllegalArgumentException as MuSigSecurityDeposits.compute and MuSigTradeFee.compute
      */
     public static long committedSats(MuSigOffer offer, long btcSideAmount, boolean isMaker) {
-        MuSigSecurityDeposits deposits = MuSigSecurityDeposits.compute(offer, btcSideAmount);
         long fee = MuSigTradeFee.compute(offer, btcSideAmount).getFee(isMaker);
+        return Math.addExact(escrow(offer, btcSideAmount, isMaker).totalSats(), fee);
+    }
+
+    /**
+     * What the taker locks in the escrow (take-offer.md, Review).
+     *
+     * @param btcSideAmount the Bitcoin amount of the trade in sats
+     * @throws IllegalArgumentException as MuSigSecurityDeposits.compute
+     */
+    public static Escrow escrow(MuSigOffer offer, long btcSideAmount) {
+        return escrow(offer, btcSideAmount, false);
+    }
+
+    private static Escrow escrow(MuSigOffer offer, long btcSideAmount, boolean isMaker) {
+        MuSigSecurityDeposits deposits = MuSigSecurityDeposits.compute(offer, btcSideAmount);
         // The offer direction is the maker's, from the Bitcoin side
         boolean isBuyer = offer.getDirection().isBuy() == isMaker;
-        long deposit = isBuyer ? deposits.getBuyerSecurityDeposit() : deposits.getSellerSecurityDeposit();
-        long committed = Math.addExact(deposit, fee);
-        return isBuyer ? committed : Math.addExact(committed, btcSideAmount);
+        return isBuyer
+                ? new Escrow(deposits.getBuyerSecurityDeposit(), 0, false)
+                : new Escrow(deposits.getSellerSecurityDeposit(), btcSideAmount, true);
     }
 
     public static boolean isAffordable(long spendableSats, long requiredSats) {

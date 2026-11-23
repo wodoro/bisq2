@@ -107,19 +107,26 @@ public class PaymentAccountsRestApi extends RestApiBase {
                                     ),
                                     @ExampleObject(
                                             name = "Monero account",
-                                            value = "{\n  \"accountName\": \"My Monero Account\",\n  \"paymentRail\": \"MONERO\",\n  \"accountPayload\": {\n    \"currencyCode\": \"XMR\",\n    \"address\": \"84f....\",\n    \"isInstant\": false,\n    \"isAutoConf\": false,\n    \"autoConfNumConfirmations\": 1,\n    \"autoConfMaxTradeAmount\": 100000,\n    \"autoConfExplorerUrls\": \"https://xmrchain.net\",\n    \"useSubAddresses\": false,\n    \"mainAddress\": null,\n    \"privateViewKey\": null,\n    \"subAddress\": null,\n    \"accountIndex\": null,\n    \"initialSubAddressIndex\": null\n  }\n}"
+                                            value = "{\n  \"accountName\": \"My Monero Account\",\n  \"paymentRail\": \"MONERO\",\n  \"accountPayload\": {\n    \"address\": \"84f....\",\n    \"isInstant\": false,\n    \"isAutoConf\": false,\n    \"useSubAddresses\": false,\n    \"mainAddress\": null,\n    \"privateViewKey\": null,\n    \"subAddress\": null,\n    \"accountIndex\": null,\n    \"initialSubAddressIndex\": null\n  }\n}"
                                     ),
                                     @ExampleObject(
                                             name = "Other crypto account",
-                                            value = "{\n  \"accountName\": \"My LTC Account\",\n  \"paymentRail\": \"OTHER_CRYPTO_ASSET\",\n  \"accountPayload\": {\n    \"currencyCode\": \"LTC\",\n    \"address\": \"ltc1....\",\n    \"isInstant\": false,\n    \"isAutoConf\": false,\n    \"autoConfNumConfirmations\": 1,\n    \"autoConfMaxTradeAmount\": 100000,\n    \"autoConfExplorerUrls\": \"https://blockchair.com/litecoin\"\n  }\n}"
+                                            value = "{\n  \"accountName\": \"My LTC Account\",\n  \"paymentRail\": \"OTHER_CRYPTO_ASSET\",\n  \"accountPayload\": {\n    \"currencyCode\": \"LTC\",\n    \"address\": \"ltc1....\",\n    \"isInstant\": false,\n    \"isAutoConf\": false\n  }\n}"
                                     )
                             }
                     )
             ),
             responses = {
-                    @ApiResponse(responseCode = "201", description = "Payment account created successfully",
+                    @ApiResponse(responseCode = "201", description = "Payment account created successfully. The body " +
+                            "shows the stored account, without ignored values.",
                             content = @Content(schema = @Schema(implementation = PaymentAccountDto.class))),
-                    @ApiResponse(responseCode = "400", description = "Invalid input"),
+                    @ApiResponse(responseCode = "400", description = "Invalid input. A crypto account request is " +
+                            "refused when it switches on a feature that is not available: isAutoConf true (\"Autoconfirm " +
+                            "is not available\"), or for Monero useSubAddresses true or any privateViewKey (\"Monero " +
+                            "subaddresses are not available yet\"). Other values of an unavailable feature " +
+                            "(autoConfNumConfirmations, autoConfMaxTradeAmount, autoConfExplorerUrls, mainAddress, " +
+                            "subAddress, accountIndex, initialSubAddressIndex) are ignored and not stored; version 2.1.15 " +
+                            "stored them."),
                     @ApiResponse(responseCode = "409", description = "Payment account already exists"),
                     @ApiResponse(responseCode = "500", description = "Internal server error"),
                     @ApiResponse(responseCode = "503", description = "Request timed out")

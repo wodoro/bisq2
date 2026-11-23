@@ -43,5 +43,6 @@ class MuSigCreateOfferPriceAutomationBinderTest extends DesktopAutomationBinderT
         assertId(view.fixedPriceModeAction(), "fixed-mode");
         assertId(view.priceSlider(), "slider");
         assertId(view.fixedPriceInput(), "fixed-input");
+        assertId(view.streetPriceNotice(), "street-price-notice");
     }
 }

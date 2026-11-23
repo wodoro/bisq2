@@ -33,6 +33,7 @@ public class MuSigTakeOfferAmountModel implements Model {
     private final StringProperty amountLimitInfoOverlayInfo = new SimpleStringProperty();
     private final BooleanProperty shouldShowAmountLimitInfo = new SimpleBooleanProperty();
     private final BooleanProperty shouldShowHowToBuildReputationButton = new SimpleBooleanProperty();
+    private final BooleanProperty shouldShowLinkToWiki = new SimpleBooleanProperty();
     private final BooleanProperty shouldShowWarningIcon = new SimpleBooleanProperty();
     private final BooleanProperty learnMoreVisible = new SimpleBooleanProperty();
     @Setter
@@ -49,6 +50,7 @@ public class MuSigTakeOfferAmountModel implements Model {
         amountLimitInfoOverlayInfo.set(null);
         shouldShowAmountLimitInfo.set(false);
         shouldShowHowToBuildReputationButton.set(false);
+        shouldShowLinkToWiki.set(false);
         shouldShowWarningIcon.set(false);
         learnMoreVisible.set(false);
         amountLimitInfoLink = null;

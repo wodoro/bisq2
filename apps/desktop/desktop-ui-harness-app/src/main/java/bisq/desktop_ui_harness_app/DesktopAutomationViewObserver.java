@@ -34,8 +34,11 @@ import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_pric
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.direction_and_market.MuSigCreateOfferDirectionAndMarketAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.payment.MuSigCreateOfferPaymentAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.MuSigTakeOfferAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.amount.MuSigTakeOfferAmountAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.amount.container.fix.MuSigTakeOfferFixAmountAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.review.MuSigTakeOfferReviewAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.listing.MuSigOfferbookAutomationBinder;
+import bisq.desktop.main.content.mu_sig.onboarding.MuSigDashboardAutomationBinder;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.MuSigTradeStateAutomationBinder;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigBuyerSendPaymentAutomationBinder;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigDepositWaitAutomationBinder;
@@ -92,6 +95,9 @@ final class DesktopAutomationViewObserver implements ViewLifecycleObserver {
                 new MuSigTakeOfferFixAmountAutomationBinder(),
                 new MuSigCreateOfferPriceAutomationBinder(),
                 new MuSigTakeOfferAutomationBinder(),
+                new MuSigTakeOfferReviewAutomationBinder(),
+                new MuSigTakeOfferAmountAutomationBinder(),
+                new MuSigDashboardAutomationBinder(),
                 new SplashAutomationBinder(),
                 new TacAutomationBinder(),
                 new TacRiskAckAutomationBinder(),

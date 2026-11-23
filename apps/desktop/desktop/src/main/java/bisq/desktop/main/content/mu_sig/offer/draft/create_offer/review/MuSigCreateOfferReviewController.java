@@ -18,6 +18,7 @@
 package bisq.desktop.main.content.mu_sig.offer.draft.create_offer.review;
 
 import bisq.account.accounts.Account;
+import bisq.account.accounts.util.AccountUtils;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpecFormatter;
 import bisq.account.payment_method.crypto.CryptoPaymentMethod;
@@ -57,12 +58,14 @@ import bisq.trade.mu_sig.MuSigNewTradesNotAllowedException;
 import bisq.trade.mu_sig.NoUsableBurningmanSnapshotException;
 import bisq.user.banned.RateLimitExceededException;
 import bisq.user.banned.UserProfileBannedException;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
 import javafx.scene.input.KeyEvent;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.annotation.Nullable;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -98,6 +101,11 @@ public class MuSigCreateOfferReviewController implements Controller {
     }
 
     public void initialize() {
+        // The wizard calls this on every visit of the review. If a check below throws, the offer and the account check
+        // of an earlier visit must not stay behind for publishOffer.
+        model.setOffer(null);
+        model.setAccountsShareableWithPeer(false);
+
         // One synchronized capture: the offer parts and the displayed values come from the same
         // snapshot, so a concurrent market-price update cannot make them diverge.
         CreateOfferUseCase.Handoff handoff = createOfferUseCase.getHandoff()
@@ -120,6 +128,7 @@ public class MuSigCreateOfferReviewController implements Controller {
                 .map(Account::getAccountName)
                 .toList();
         model.setPaymentMethodDetails(Joiner.on(", ").join(accountNames));
+        model.setAccountsShareableWithPeer(canShareAllWithPeer(accountByPaymentMethod.values()));
 
 
         model.setPaymentMethodsDisplayString(PaymentMethodSpecFormatter.fromPaymentMethods(paymentMethods));
@@ -144,6 +153,11 @@ public class MuSigCreateOfferReviewController implements Controller {
                 : Res.get("muSig.offer.create.review.sellerPaysMinerFeeLong"));
     }
 
+    @VisibleForTesting
+    static boolean canShareAllWithPeer(Collection<? extends Account<?, ?>> accounts) {
+        return accounts.stream().allMatch(account -> AccountUtils.canShareWithPeer(account.getAccountPayload()));
+    }
+
     private String formatMakersTradeFee(MuSigOffer offer) {
         boolean isBaseCurrencyBitcoin = offer.getMarket().isBaseCurrencyBitcoin();
         if (model.isRangeAmount()) {
@@ -159,6 +173,17 @@ public class MuSigCreateOfferReviewController implements Controller {
         // The Create offer button and the Enter key both call this. Once a publish runs or succeeded, another call
         // would add and broadcast the offer a second time.
         if (model.isPublishInFlight() || model.getShowCreateOfferSuccess().get()) {
+            return;
+        }
+        // initialize() did not complete, so nothing was checked that could be published
+        if (model.getOffer() == null) {
+            log.warn("The offer is not published: the review of the draft did not complete");
+            onPublishRefused(Res.get("muSig.offer.create.publishError.warning"));
+            return;
+        }
+        // The trade service rejects every take of such an offer, so it is not published (BT-31)
+        if (!model.isAccountsShareableWithPeer()) {
+            onPublishRefused(Res.get("muSig.offer.create.accountSecretNotShareable.warning"));
             return;
         }
         MuSigOffer muSigOffer = model.getOffer();

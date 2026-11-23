@@ -81,8 +81,22 @@ class MuSigTakeOfferReviewModel implements Model {
     private double securityDepositAsPercent;
     @Setter
     private String formattedSecurityDepositAsPercent;
-    @Setter
-    private String securityDepositAsBtc;
+    private final StringProperty securityDepositAsBtc = new SimpleStringProperty();
+
+    public void setSecurityDepositAsBtc(String value) {
+        securityDepositAsBtc.set(value);
+    }
+
+    // Set while the market price of the offer's market may be a street rate (MuSigStreetPriceNotice)
+    private final StringProperty streetPriceNotice = new SimpleStringProperty();
+
+    // Null while the escrow of the amount cannot be computed
+    private final StringProperty escrowNotice = new SimpleStringProperty();
+
+    public void setEscrowNotice(String value) {
+        escrowNotice.set(value);
+    }
+
     private final StringProperty fee = new SimpleStringProperty();
 
     public void setFee(String value) {
@@ -114,7 +128,9 @@ class MuSigTakeOfferReviewModel implements Model {
         paymentMethodDisplayString = null;
         securityDepositAsPercent = 0;
         formattedSecurityDepositAsPercent = null;
-        securityDepositAsBtc = null;
+        securityDepositAsBtc.set(null);
+        escrowNotice.set(null);
+        streetPriceNotice.set(null);
         fee.set(null);
         feeDetails.set(null);
         marketPrice = 0;

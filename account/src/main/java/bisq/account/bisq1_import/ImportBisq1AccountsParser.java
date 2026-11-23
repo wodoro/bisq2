@@ -60,7 +60,9 @@ import bisq.account.bisq1_import.fiat.ImportWiseAccountParser;
 import bisq.account.bisq1_import.fiat.ImportWiseUsdAccountParser;
 import bisq.account.bisq1_import.fiat.ImportZelleAccountParser;
 import bisq.common.json.JsonMapperProvider;
+import bisq.common.util.StringUtils;
 import bisq.security.keys.KeyGeneration;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.extern.slf4j.Slf4j;
 
@@ -70,7 +72,10 @@ import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 @Slf4j
 public class ImportBisq1AccountsParser {
@@ -95,18 +100,21 @@ public class ImportBisq1AccountsParser {
                         accounts.add(account);
                     }
                 } catch (Exception e) {
-                    log.debug("Failed to parse account from Bisq 1 import data.\nnode={}\n",
-                            node.toPrettyString(), e);
-                    String accountId = asText(node, "id");
-                    String methodId = asText(node.path("paymentMethod"), "id");
-                    log.warn("Failed to parse account from Bisq 1 import data. accountId={}, paymentMethodId={}",
-                            accountId, methodId, e);
+                    // The account node and the message of an exception can carry account data, such as a Monero
+                    // private view key, so the log names only the account, the payment method and the failure
+                    log.warn("Failed to parse account from Bisq 1 import data. accountId={}, paymentMethodId={}, reason={}",
+                            StringUtils.sanitizeForLog(asText(node, "id")),
+                            StringUtils.sanitizeForLog(asText(node.path("paymentMethod"), "id")),
+                            describeFailure(e));
                 }
             }
             return accounts;
         } catch (Exception e) {
-            log.error("importBisq1AccountData failed", e);
-            throw new RuntimeException(e);
+            // The message of a Jackson parse exception can quote a snippet of the file, which can hold a Monero
+            // private view key, so neither the message nor the exception is logged or passed on
+            String reason = describeFileFailure(e);
+            log.error("importBisq1AccountData failed. reason={}", reason);
+            throw new RuntimeException("Import of Bisq 1 account data failed. " + reason);
         }
     }
 
@@ -183,6 +191,39 @@ public class ImportBisq1AccountsParser {
                 yield null;
             }
         };
+    }
+
+    // Class names of the cause chain and the JSON line and column, never a message
+    private static String describeFileFailure(Exception e) {
+        StringBuilder sb = new StringBuilder();
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable t = e; t != null && seen.add(t); t = t.getCause()) {
+            if (sb.length() > 0) {
+                sb.append(" <- ");
+            }
+            sb.append(t.getClass().getSimpleName());
+            if (t instanceof JsonProcessingException jsonException && jsonException.getLocation() != null) {
+                sb.append(" at line ").append(jsonException.getLocation().getLineNr())
+                        .append(", column ").append(jsonException.getLocation().getColumnNr());
+            }
+        }
+        return sb.toString();
+    }
+
+    // The messages of IllegalArgumentExceptions thrown by the import parsers name a field or carry a fixed text; the
+    // MercadoPago and Satispay parsers append the unexpected country code. None carries account secrets. Other
+    // messages, such as the one of a NumberFormatException, can contain the value they failed on, so they are left out.
+    private static String describeFailure(Exception e) {
+        StackTraceElement[] stackTrace = e.getStackTrace();
+        if (stackTrace.length == 0) {
+            return e.getClass().getSimpleName();
+        }
+        StackTraceElement origin = stackTrace[0];
+        boolean isParserMessage = e.getClass() == IllegalArgumentException.class
+                && origin.getClassName().startsWith(ImportBisq1AccountsParser.class.getPackageName() + ".");
+        String message = isParserMessage ? ": " + StringUtils.sanitizeForLog(e.getMessage()) : "";
+        return e.getClass().getSimpleName() + message + " at " + origin.getClassName() + "." + origin.getMethodName()
+                + ":" + origin.getLineNumber();
     }
 
     @Nullable

@@ -21,6 +21,8 @@ import bisq.account.accounts.crypto.MoneroAccountPayload;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.BooleanFormatter;
 
+import java.util.Optional;
+
 public class MoneroSummaryDetails extends SummaryDetails<MoneroAccountPayload> {
     public MoneroSummaryDetails(MoneroAccountPayload accountPayload) {
         super(accountPayload);
@@ -29,15 +31,22 @@ public class MoneroSummaryDetails extends SummaryDetails<MoneroAccountPayload> {
     protected void addDetails(MoneroAccountPayload accountPayload) {
         super.addDetails(accountPayload);
 
-        String isUseSubAddresses = BooleanFormatter.toEnabledDisabled(accountPayload.isUseSubAddresses());
-        addDescriptionAndValue(Res.get("paymentAccounts.crypto.address.xmr.useSubAddresses"), isUseSubAddresses);
+        // While no form creates subaddress accounts, a "Disabled" row would name a switch nobody can see. As in the
+        // account details, a stored private view key is always shown.
+        boolean isUseSubAddresses = accountPayload.isUseSubAddresses();
+        Optional<String> privateViewKey = accountPayload.getPrivateViewKey();
+        if (!MoneroAccountPayload.SUB_ADDRESS_CREATION_AVAILABLE && !isUseSubAddresses && privateViewKey.isEmpty()) {
+            return;
+        }
+        addDescriptionAndValue(Res.get("paymentAccounts.crypto.address.xmr.useSubAddresses"),
+                BooleanFormatter.toEnabledDisabled(isUseSubAddresses));
+        privateViewKey.ifPresent(key ->
+                addDescriptionAndValue(Res.get("paymentAccounts.crypto.address.xmr.privateViewKey"), key));
 
-        if (accountPayload.isUseSubAddresses()) {
-            String privateViewKey = accountPayload.getPrivateViewKey().orElseThrow();
-            addDescriptionAndValue(Res.get("paymentAccounts.crypto.address.xmr.privateViewKey"), privateViewKey);
-
-            String accountIndex = String.valueOf(accountPayload.getAccountIndex().orElseThrow());
-            String initialSubAddressIndex = String.valueOf(accountPayload.getInitialSubAddressIndex().orElseThrow());
+        if (isUseSubAddresses && accountPayload.getAccountIndex().isPresent()
+                && accountPayload.getInitialSubAddressIndex().isPresent()) {
+            String accountIndex = String.valueOf(accountPayload.getAccountIndex().get());
+            String initialSubAddressIndex = String.valueOf(accountPayload.getInitialSubAddressIndex().get());
             String combined = Res.get("paymentAccounts.crypto.summary.details.xmr.indices.value", accountIndex, initialSubAddressIndex);
             addDescriptionAndValue(Res.get("paymentAccounts.crypto.summary.details.xmr.indices.description"), combined);
         }

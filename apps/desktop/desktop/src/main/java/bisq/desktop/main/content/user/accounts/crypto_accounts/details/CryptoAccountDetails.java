@@ -21,6 +21,7 @@ import bisq.account.accounts.crypto.CryptoAssetAccount;
 import bisq.account.accounts.crypto.CryptoAssetAccountPayload;
 import bisq.account.payment_method.crypto.CryptoPaymentRail;
 import bisq.account.timestamp.AccountTimestampService;
+import bisq.common.asset.CryptoAssetRepository;
 import bisq.common.data.Triple;
 import bisq.common.monetary.Coin;
 import bisq.desktop.components.controls.BisqTooltip;
@@ -63,7 +64,10 @@ public abstract class CryptoAccountDetails<A extends CryptoAssetAccount<?>> exte
         String isInstant = BooleanFormatter.toEnabledDisabled(accountPayload.isInstant());
         addDescriptionAndValue(Res.get("paymentAccounts.crypto.isInstant"), isInstant);
 
-        if (accountPayload.getIsAutoConf().isPresent()) {
+        // An account stored by an earlier build can carry autoconfirm values; while autoconfirm is not available they
+        // are not shown, so that no account looks as if its payments were checked automatically (bisq2#4178)
+        if (CryptoAssetRepository.isAutoConfSupported(accountPayload.getCurrencyCode())
+                && accountPayload.getIsAutoConf().isPresent()) {
             Label autoConfHeadline = new Label(Res.get("paymentAccounts.crypto.address.autoConf").toUpperCase());
             autoConfHeadline.getStyleClass().add("trade-wizard-review-details-headline");
             GridPane.setMargin(autoConfHeadline, new Insets(20, 0, 0, 0));

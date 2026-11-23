@@ -27,6 +27,7 @@ import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.KeyHandlerUtil;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.components.overlay.Popup;
+import bisq.desktop.main.content.mu_sig.MuSigStreetPriceNotice;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigPriceInput;
 import bisq.i18n.Res;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
@@ -38,6 +39,7 @@ import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.offer.price.spec.PriceSpec;
 import bisq.presentation.formatters.PercentageFormatter;
 import bisq.presentation.formatters.PriceFormatter;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.scene.input.KeyEvent;
@@ -87,6 +89,11 @@ public class MuSigCreateOfferPriceController implements Controller {
         view = new MuSigCreateOfferPriceView(model, this, priceInput.getRoot(), priceInput.getTextInputControl());
     }
 
+    @VisibleForTesting
+    MuSigCreateOfferPriceModel getModel() {
+        return model;
+    }
+
     public ReadOnlyObjectProperty<PriceSpec> getPriceSpec() {
         return model.getPriceSpec();
     }
@@ -114,6 +121,7 @@ public class MuSigCreateOfferPriceController implements Controller {
     @Override
     public void onActivate() {
         Market market = marketSelection.getMarket();
+        model.getStreetPriceNotice().set(MuSigStreetPriceNotice.find(market).orElse(null));
         String marketCodes = market.getMarketCodes();
         model.getMarketCodes().set(marketCodes);
 

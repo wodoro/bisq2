@@ -11,23 +11,12 @@ import bisq.api.dto.mappings.account.PaymentAccountDtoMappingHelper;
 import bisq.common.asset.CryptoAssetRepository;
 import bisq.common.util.StringUtils;
 
+import static bisq.api.dto.mappings.account.crypto.CryptoAssetAccountDtoChecks.isSwitchedOn;
+import static bisq.api.dto.mappings.account.crypto.CryptoAssetAccountDtoChecks.keepIf;
+
 public class MoneroAccountDtoMapping {
     public static MoneroAccount toBisq2Model(String accountName, CreateMoneroAccountPayloadDto payloadDto) {
-        MoneroAccountPayload payload = new MoneroAccountPayload(
-                StringUtils.createUid(),
-                payloadDto.address(),
-                payloadDto.isInstant(),
-                payloadDto.isAutoConf(),
-                payloadDto.autoConfNumConfirmations(),
-                payloadDto.autoConfMaxTradeAmount(),
-                payloadDto.autoConfExplorerUrls(),
-                payloadDto.useSubAddresses(),
-                payloadDto.mainAddress(),
-                payloadDto.privateViewKey(),
-                payloadDto.subAddress(),
-                payloadDto.accountIndex(),
-                payloadDto.initialSubAddressIndex()
-        );
+        MoneroAccountPayload payload = toPayload(payloadDto);
         return new MoneroAccount(
                 StringUtils.createUid(),
                 System.currentTimeMillis(),
@@ -37,6 +26,34 @@ public class MoneroAccountDtoMapping {
                 PaymentAccountDtoMappingHelper.getDefaultKeyType(),
                 AccountOrigin.BISQ2_NEW
         );
+    }
+
+    // The values of a feature which is off for this request are dropped, as the account forms do
+    static MoneroAccountPayload toPayload(CreateMoneroAccountPayloadDto payloadDto) {
+        verify(payloadDto);
+        boolean autoConfSupported = CryptoAssetRepository.isAutoConfSupported(CryptoAssetRepository.XMR.getCode());
+        boolean autoConfOn = autoConfSupported && isSwitchedOn(payloadDto.isAutoConf());
+        boolean subAddresses = payloadDto.useSubAddresses();
+        return new MoneroAccountPayload(
+                StringUtils.createUid(),
+                payloadDto.address(),
+                payloadDto.isInstant(),
+                keepIf(autoConfSupported, payloadDto.isAutoConf()),
+                keepIf(autoConfOn, payloadDto.autoConfNumConfirmations()),
+                keepIf(autoConfOn, payloadDto.autoConfMaxTradeAmount()),
+                keepIf(autoConfOn, payloadDto.autoConfExplorerUrls()),
+                subAddresses,
+                keepIf(subAddresses, payloadDto.mainAddress()),
+                keepIf(subAddresses, payloadDto.privateViewKey()),
+                keepIf(subAddresses, payloadDto.subAddress()),
+                keepIf(subAddresses, payloadDto.accountIndex()),
+                keepIf(subAddresses, payloadDto.initialSubAddressIndex())
+        );
+    }
+
+    static void verify(CreateMoneroAccountPayloadDto payloadDto) {
+        CryptoAssetAccountDtoChecks.verifyAutoConf(CryptoAssetRepository.XMR.getCode(), payloadDto.isAutoConf());
+        CryptoAssetAccountDtoChecks.verifySubAddresses(payloadDto.useSubAddresses(), payloadDto.privateViewKey());
     }
 
     public static PaymentAccountDto fromBisq2Model(MoneroAccount account) {

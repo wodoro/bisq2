@@ -19,6 +19,7 @@ package bisq.account.accounts.util;
 
 import bisq.account.accounts.AccountPayload;
 import bisq.account.accounts.crypto.CryptoAssetAccountPayload;
+import bisq.account.accounts.crypto.MoneroAccountPayload;
 import bisq.account.accounts.fiat.BankAccountPayload;
 import bisq.account.accounts.fiat.CashByMailAccountPayload;
 import bisq.account.accounts.fiat.CountryBasedAccountPayload;
@@ -80,6 +81,16 @@ public class AccountUtils {
             return Collections.singletonList(countryBasedAccountPayload.getCountry().getCode());
         }
         return List.of();
+    }
+
+    /**
+     * The whole account payload goes to the trade peer and into the contract hash. A Monero private view key shows
+     * every incoming payment of the wallet, so a payload which carries one must not leave this node. Removed once the
+     * peer gets a view of the payload without the key.
+     */
+    public static boolean canShareWithPeer(AccountPayload<?> accountPayload) {
+        return !(accountPayload instanceof MoneroAccountPayload moneroAccountPayload)
+                || moneroAccountPayload.getPrivateViewKey().isEmpty();
     }
 
     public static boolean showReasonForPayment(AccountPayload<?> accountPayload) {

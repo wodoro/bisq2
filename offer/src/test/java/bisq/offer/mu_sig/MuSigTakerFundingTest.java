@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -113,6 +114,54 @@ class MuSigTakerFundingTest {
                 .isEqualTo(250_000 + MuSigTradeFee.compute(buying, AMOUNT).getFee(true));
         assertThat(MuSigTakerFunding.committedSats(selling, AMOUNT, false))
                 .isEqualTo(MuSigTakerFunding.requiredSats(selling, AMOUNT));
+    }
+
+    // BU-33: what the taker locks in the escrow. The maker sells, so the taker buys and locks only the buyer deposit
+    @Test
+    void aBuyingTakerLocksOnlyItsDepositInTheEscrow() {
+        MuSigTakerFunding.Escrow escrow = MuSigTakerFunding.escrow(offer(Direction.SELL), AMOUNT);
+
+        assertThat(escrow).isEqualTo(new MuSigTakerFunding.Escrow(250_000, 0, false));
+        assertThat(escrow.totalSats()).isEqualTo(250_000);
+    }
+
+    // The maker buys, so the taker sells and locks the seller deposit and the trade amount
+    @Test
+    void aSellingTakerLocksItsDepositAndTheTradeAmountInTheEscrow() {
+        MuSigTakerFunding.Escrow escrow = MuSigTakerFunding.escrow(offer(Direction.BUY), AMOUNT);
+
+        assertThat(escrow).isEqualTo(new MuSigTakerFunding.Escrow(300_000, AMOUNT, true));
+        assertThat(escrow.totalSats()).isEqualTo(300_000 + AMOUNT);
+    }
+
+    @Test
+    void theEscrowDepositIsAtLeastTheMinimumDeposit() {
+        assertThat(MuSigTakerFunding.escrow(offer(Direction.SELL), 100_000).depositSats())
+                .isEqualTo(MuSigSecurityDeposits.MIN_DEPOSIT_SATS);
+        assertThat(MuSigTakerFunding.escrow(offer(Direction.BUY), 100_000).depositSats())
+                .isEqualTo(MuSigSecurityDeposits.MIN_DEPOSIT_SATS);
+    }
+
+    // The escrow and the funds check come from one rule: the commitment is the escrow and the taker fee
+    @Test
+    void theRequiredFundsAreTheEscrowAndTheTakerFee() {
+        for (Direction makersDirection : Direction.values()) {
+            MuSigOffer offer = offer(makersDirection);
+
+            assertThat(MuSigTakerFunding.requiredSats(offer, AMOUNT))
+                    .isEqualTo(MuSigTakerFunding.escrow(offer, AMOUNT).totalSats()
+                            + MuSigTradeFee.compute(offer, AMOUNT).getFee(false));
+        }
+    }
+
+    @Test
+    void anEscrowOfAnAmountWhichCannotBeComputedThrows() {
+        MuSigOffer offer = offer(Direction.BUY);
+
+        assertThatThrownBy(() -> MuSigTakerFunding.escrow(offer, 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> MuSigTakerFunding.escrow(offer, -1)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> MuSigTakerFunding.escrow(offer, Long.MAX_VALUE).totalSats())
+                .isInstanceOfAny(IllegalArgumentException.class, ArithmeticException.class);
     }
 
     @Test

@@ -31,6 +31,8 @@ import bisq.i18n.Res;
 import de.jensd.fx.fontawesome.AwesomeIcon;
 import javafx.geometry.HPos;
 import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.geometry.VPos;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.layout.ColumnConstraints;
@@ -52,8 +54,10 @@ class MuSigTakeOfferReviewView extends View<StackPane, MuSigTakeOfferReviewModel
     private final WizardOverlay sendTakeOfferMessageOverlay, takeOfferSuccessOverlay;
     private final Button takeOfferSuccessButton;
     private final Label priceDetails, paymentMethod, paymentMethodDetails, securityDepositInfoIcon,
-            securityDeposit, securityDepositDetails, fee, feeDetails;
+            securityDeposit, securityDepositDetails, fee, feeDetails, escrowNotice;
     private final GridPane gridPane;
+    private final HBox streetPriceNotice;
+    private final Label streetPriceNoticeLabel;
     private final TextFlow price;
     private final MuSigProtocolWaitingAnimation takeOfferSendMessageWaitingAnimation;
     private Subscription takeOfferStatusPin;
@@ -84,7 +88,8 @@ class MuSigTakeOfferReviewView extends View<StackPane, MuSigTakeOfferReviewModel
         Label headline = new Label(Res.get("muSig.offer.taker.review.headline"));
         headline.getStyleClass().add("trade-wizard-review-headline");
         GridPane.setHalignment(headline, HPos.CENTER);
-        GridPane.setMargin(headline, new Insets(10, 0, 30, 0));
+        // 29 px less than in the create review: the escrow notice row below the fees needs them (BU-33)
+        GridPane.setMargin(headline, new Insets(0, 0, 11, 0));
         gridPane.add(headline, 0, rowIndex, 4, 1);
 
         rowIndex++;
@@ -108,15 +113,44 @@ class MuSigTakeOfferReviewView extends View<StackPane, MuSigTakeOfferReviewModel
         rowIndex++;
         Label priceDescription = new Label(Res.get("muSig.offer.taker.review.price.price"));
         priceDescription.getStyleClass().add(DESCRIPTION_STYLE);
+        // At the top like the price, which a TextFlow shows at the top, when the street price notice adds lines
+        GridPane.setValignment(priceDescription, VPos.TOP);
         gridPane.add(priceDescription, 0, rowIndex);
 
         price = new TextFlow();
         price.getStyleClass().add(VALUE_STYLE);
-        gridPane.add(price, 1, rowIndex);
 
         priceDetails = new Label();
         priceDetails.getStyleClass().add(DETAILS_STYLE);
-        gridPane.add(priceDetails, 2, rowIndex, 2, 1);
+
+        Label streetPriceWarningIcon = Icons.getIcon(AwesomeIcon.WARNING_SIGN, "1em");
+        streetPriceWarningIcon.getStyleClass().add("text-fill-grey-dimmed");
+        streetPriceWarningIcon.setMinWidth(Label.USE_PREF_SIZE);
+        streetPriceNoticeLabel = new Label();
+        streetPriceNoticeLabel.getStyleClass().add(DETAILS_STYLE);
+        streetPriceNoticeLabel.setWrapText(true);
+        streetPriceNoticeLabel.setMinHeight(Region.USE_PREF_SIZE);
+        streetPriceNotice = new HBox(5, streetPriceWarningIcon, streetPriceNoticeLabel);
+        streetPriceNotice.setAlignment(Pos.TOP_LEFT);
+
+        // The price row holds a grid of its own whose three columns match the three value columns of the review, so
+        // the street price notice under the price uses the width of all three. In the details column alone, a
+        // translation slightly longer than English needs a third line, and the largest review (a selling taker in ARS)
+        // then no longer fits the content. The notice is not in a row of the review grid: a GridPane keeps the
+        // vertical gap of a row whose node is not managed, which would move the other markets' layout. For the same
+        // reason the price grid has no vertical gap and the notice a top margin instead.
+        GridPane priceGrid = new GridPane();
+        priceGrid.setHgap(gridPane.getHgap());
+        for (int column = 0; column < 3; column++) {
+            ColumnConstraints constraints = new ColumnConstraints();
+            constraints.setPercentWidth(100d / 3);
+            priceGrid.getColumnConstraints().add(constraints);
+        }
+        priceGrid.add(price, 0, 0);
+        priceGrid.add(priceDetails, 1, 0, 2, 1);
+        GridPane.setMargin(streetPriceNotice, new Insets(5, 0, 0, 0));
+        priceGrid.add(streetPriceNotice, 0, 1, 3, 1);
+        gridPane.add(priceGrid, 1, rowIndex, 3, 1);
 
         rowIndex++;
         Label paymentMethodDescription = new Label(Res.get("muSig.offer.taker.review.paymentMethod.description"));
@@ -162,6 +196,15 @@ class MuSigTakeOfferReviewView extends View<StackPane, MuSigTakeOfferReviewModel
         feeDetails = new Label();
         feeDetails.getStyleClass().add(DETAILS_STYLE);
         gridPane.add(feeDetails, 2, rowIndex, 2, 1);
+
+        // Under the fees. It wraps instead of cutting a longer translation: the grid is mouse transparent, so a
+        // tooltip could not show the rest. The English text fits one line.
+        rowIndex++;
+        escrowNotice = new Label();
+        escrowNotice.getStyleClass().add(DETAILS_STYLE);
+        escrowNotice.setWrapText(true);
+        escrowNotice.setMinHeight(Region.USE_PREF_SIZE);
+        gridPane.add(escrowNotice, 0, rowIndex, 4, 1);
 
         rowIndex++;
         Region line3 = getLine();
@@ -209,7 +252,13 @@ class MuSigTakeOfferReviewView extends View<StackPane, MuSigTakeOfferReviewModel
         securityDepositInfoIcon.setTooltip(new BisqTooltip(Res.get("muSig.offer.wizard.review.securityDeposit.info")));
 
         securityDeposit.setText(model.getFormattedSecurityDepositAsPercent());
-        securityDepositDetails.setText(model.getSecurityDepositAsBtc());
+        securityDepositDetails.textProperty().bind(model.getSecurityDepositAsBtc());
+        streetPriceNoticeLabel.textProperty().bind(model.getStreetPriceNotice());
+        streetPriceNotice.visibleProperty().bind(model.getStreetPriceNotice().isNotEmpty());
+        streetPriceNotice.managedProperty().bind(model.getStreetPriceNotice().isNotEmpty());
+        escrowNotice.textProperty().bind(model.getEscrowNotice());
+        escrowNotice.visibleProperty().bind(model.getEscrowNotice().isNotEmpty());
+        escrowNotice.managedProperty().bind(model.getEscrowNotice().isNotEmpty());
 
         fee.textProperty().bind(model.getFee());
         feeDetails.textProperty().bind(model.getFeeDetails());
@@ -229,6 +278,13 @@ class MuSigTakeOfferReviewView extends View<StackPane, MuSigTakeOfferReviewModel
             priceDetailsSubscription.unsubscribe();
             priceDetailsSubscription = null;
         }
+        securityDepositDetails.textProperty().unbind();
+        streetPriceNoticeLabel.textProperty().unbind();
+        streetPriceNotice.visibleProperty().unbind();
+        streetPriceNotice.managedProperty().unbind();
+        escrowNotice.textProperty().unbind();
+        escrowNotice.visibleProperty().unbind();
+        escrowNotice.managedProperty().unbind();
         fee.textProperty().unbind();
         feeDetails.textProperty().unbind();
         paymentMethodDetails.setTooltip(null);
@@ -275,6 +331,18 @@ class MuSigTakeOfferReviewView extends View<StackPane, MuSigTakeOfferReviewModel
             minWaitingTimeScheduler.stop();
             minWaitingTimeScheduler = null;
         }
+    }
+
+    Label escrowNoticeLabel() {
+        return escrowNotice;
+    }
+
+    HBox streetPriceNotice() {
+        return streetPriceNotice;
+    }
+
+    Label securityDepositDetailsLabel() {
+        return securityDepositDetails;
     }
 
     private Region getLine() {

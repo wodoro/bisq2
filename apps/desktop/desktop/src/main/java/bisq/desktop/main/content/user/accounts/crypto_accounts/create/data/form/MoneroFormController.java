@@ -22,6 +22,7 @@ import bisq.account.payment_method.DigitalAssetPaymentMethod;
 import bisq.common.util.StringUtils;
 import bisq.desktop.ServiceProvider;
 import bisq.presentation.parser.AmountParser;
+import com.google.common.annotations.VisibleForTesting;
 import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
@@ -40,20 +41,25 @@ public class MoneroFormController extends FormController<MoneroFormView, MoneroF
     public void onActivate() {
         super.onActivate();
 
-        createSubAddressPin = EasyBind.subscribe(EasyBind.combine(model.getMainAddress(),
-                        model.getPrivateViewKey(),
-                        model.getAccountIndex(),
-                        model.getInitialSubAddressIndex(),
-                        this::createSubAddress),
-                subAddress -> model.getSubAddress().set(subAddress));
+        // The derivation is a stub, so it runs only once subaddress creation is available
+        if (MoneroAccountPayload.SUB_ADDRESS_CREATION_AVAILABLE) {
+            createSubAddressPin = EasyBind.subscribe(EasyBind.combine(model.getMainAddress(),
+                            model.getPrivateViewKey(),
+                            model.getAccountIndex(),
+                            model.getInitialSubAddressIndex(),
+                            this::createSubAddress),
+                    subAddress -> model.getSubAddress().set(subAddress));
+        }
     }
 
     @Override
     public void onDeactivate() {
         super.onDeactivate();
 
-        createSubAddressPin.unsubscribe();
-
+        if (createSubAddressPin != null) {
+            createSubAddressPin.unsubscribe();
+            createSubAddressPin = null;
+        }
     }
 
     @Override
@@ -68,20 +74,37 @@ public class MoneroFormController extends FormController<MoneroFormView, MoneroF
 
     @Override
     public MoneroAccountPayload createAccountPayload() {
-        Optional<Boolean> isAutoConf = model.isAutoConfSupported() ? Optional.of(model.getIsAutoConf().get()) : Optional.empty();
+        return createAccountPayload(model, MoneroAccountPayload.SUB_ADDRESS_CREATION_AVAILABLE);
+    }
+
+    // Reads the inputs only of the features which are available. The inputs of a hidden feature can still hold values,
+    // for example after a user switched subaddresses on and off again, and must not reach the payload: a stored
+    // private view key goes to the trade peer with it.
+    @VisibleForTesting
+    static MoneroAccountPayload createAccountPayload(MoneroFormModel model, boolean subAddressCreationAvailable) {
+        boolean isAutoConfSupported = model.isAutoConfSupported();
+        Optional<Boolean> isAutoConf = isAutoConfSupported ? Optional.of(model.getIsAutoConf().get()) : Optional.empty();
         Optional<Integer> autoConfNumConfirmations = Optional.ofNullable(model.getAutoConfNumConfirmations().get())
+                .filter(e -> isAutoConfSupported)
                 .map(Integer::valueOf);
         Optional<Long> autoConfMaxTradeAmount = Optional.ofNullable(model.getAutoConfMaxTradeAmount().get())
+                .filter(e -> isAutoConfSupported)
                 .map(e -> AmountParser.parse(e, "BTC").getValue());
-        Optional<String> autoConfExplorerUrls = Optional.ofNullable(model.getAutoConfExplorerUrls().get());
+        Optional<String> autoConfExplorerUrls = Optional.ofNullable(model.getAutoConfExplorerUrls().get())
+                .filter(e -> isAutoConfSupported);
 
-        boolean useSubAddresses = model.getUseSubAddresses().get();
-        Optional<String> mainAddress = Optional.ofNullable(model.getMainAddress().get());
-        Optional<String> privateViewKey = Optional.ofNullable(model.getPrivateViewKey().get());
-        Optional<String> subAddress = Optional.ofNullable(model.getSubAddress().get());
+        boolean useSubAddresses = subAddressCreationAvailable && model.getUseSubAddresses().get();
+        Optional<String> mainAddress = Optional.ofNullable(model.getMainAddress().get())
+                .filter(e -> useSubAddresses);
+        Optional<String> privateViewKey = Optional.ofNullable(model.getPrivateViewKey().get())
+                .filter(e -> useSubAddresses);
+        Optional<String> subAddress = Optional.ofNullable(model.getSubAddress().get())
+                .filter(e -> useSubAddresses);
         Optional<Integer> accountIndex = Optional.ofNullable(model.getAccountIndex().get())
+                .filter(e -> useSubAddresses)
                 .map(Integer::valueOf);
         Optional<Integer> initialSubAddressIndex = Optional.ofNullable(model.getInitialSubAddressIndex().get())
+                .filter(e -> useSubAddresses)
                 .map(Integer::valueOf);
 
         return new MoneroAccountPayload(model.getId(),

@@ -48,7 +48,7 @@ public class MuSigTakeOfferAmountView extends View<StackPane, MuSigTakeOfferAmou
     private final Label headlineLabel, amountLimitInfo, amountLimitInfoOverlayInfo, linkToWikiText, warningIcon;
     private final Hyperlink learnMore, linkToWiki;
     @Getter
-    private final VBox overlay;
+    private final WizardOverlay overlay;
     private final Button learnHowToBuildReputation, closeOverlayButton;
     private final HBox amountLimitInfoHBox, learnHowToBuildReputationBox;
     private final VBox content;
@@ -88,7 +88,7 @@ public class MuSigTakeOfferAmountView extends View<StackPane, MuSigTakeOfferAmou
         learnMore.setMinWidth(Hyperlink.USE_PREF_SIZE);
 
         amountLimitInfoHBox = new HBox(2.5, warningIcon, amountLimitInfo, learnMore);
-        amountLimitInfoHBox.setAlignment(Pos.TOP_CENTER);
+        amountLimitInfoHBox.setAlignment(Pos.CENTER);
 
 
         // Amount limit overlay
@@ -105,7 +105,7 @@ public class MuSigTakeOfferAmountView extends View<StackPane, MuSigTakeOfferAmou
 
         overlay = new WizardOverlay(root)
                 .warning()
-                .headlineFromI18nKey("muSig.offer.wizard.amount.limitInfo.overlay.headline")
+                .headlineFromI18nKey("muSig.offer.create.amount.limitInfo.overlay.headline")
                 .description(createAndGetOverlayContent(amountLimitInfoOverlayInfo, linkToWikiText, linkToWiki, learnHowToBuildReputationBox))
                 .buttons(closeOverlayButton)
                 .build();
@@ -130,18 +130,19 @@ public class MuSigTakeOfferAmountView extends View<StackPane, MuSigTakeOfferAmou
         amountLimitInfoHBox.managedProperty().bind(model.getShouldShowAmountLimitInfo());
         learnMore.visibleProperty().bind(model.getLearnMoreVisible());
         learnMore.managedProperty().bind(model.getLearnMoreVisible());
+        linkToWikiText.visibleProperty().bind(model.getShouldShowLinkToWiki());
+        linkToWikiText.managedProperty().bind(model.getShouldShowLinkToWiki());
+        linkToWiki.visibleProperty().bind(model.getShouldShowLinkToWiki());
+        linkToWiki.managedProperty().bind(model.getShouldShowLinkToWiki());
         learnHowToBuildReputationBox.visibleProperty().bind(model.getShouldShowHowToBuildReputationButton());
         learnHowToBuildReputationBox.managedProperty().bind(model.getShouldShowHowToBuildReputationButton());
         warningIcon.visibleProperty().bind(model.getShouldShowWarningIcon());
         warningIcon.managedProperty().bind(model.getShouldShowWarningIcon());
 
-        subscriptions.add(EasyBind.subscribe(model.getIsOverlayVisible(), isOverlayVisible -> {
-            if (isOverlayVisible) {
-                root.setOnKeyPressed(controller::onKeyPressedWhileShowingOverlay);
-            } else {
-                root.setOnKeyPressed(null);
-            }
-        }));
+        // The overlay also sets and clears the key handler of the root
+        subscriptions.add(EasyBind.subscribe(model.getIsOverlayVisible(), isOverlayVisible ->
+                overlay.updateOverlayVisibility(content, isOverlayVisible,
+                        controller::onKeyPressedWhileShowingOverlay)));
 
         learnMore.setOnAction(e -> controller.onShowOverlay());
         linkToWiki.setOnAction(e -> controller.onOpenWiki(linkToWiki.getText()));
@@ -160,6 +161,10 @@ public class MuSigTakeOfferAmountView extends View<StackPane, MuSigTakeOfferAmou
         learnMore.managedProperty().unbind();
         amountLimitInfoHBox.visibleProperty().unbind();
         amountLimitInfoHBox.managedProperty().unbind();
+        linkToWikiText.visibleProperty().unbind();
+        linkToWikiText.managedProperty().unbind();
+        linkToWiki.visibleProperty().unbind();
+        linkToWiki.managedProperty().unbind();
         learnHowToBuildReputationBox.visibleProperty().unbind();
         learnHowToBuildReputationBox.managedProperty().unbind();
         warningIcon.visibleProperty().unbind();
@@ -171,6 +176,34 @@ public class MuSigTakeOfferAmountView extends View<StackPane, MuSigTakeOfferAmou
         learnHowToBuildReputation.setOnAction(null);
 
         root.setOnKeyPressed(null);
+    }
+
+    Hyperlink learnMoreAction() {
+        return learnMore;
+    }
+
+    Label amountLimitInfo() {
+        return amountLimitInfo;
+    }
+
+    Label amountLimitInfoOverlayInfo() {
+        return amountLimitInfoOverlayInfo;
+    }
+
+    Label linkToWikiText() {
+        return linkToWikiText;
+    }
+
+    Hyperlink linkToWiki() {
+        return linkToWiki;
+    }
+
+    HBox learnHowToBuildReputationBox() {
+        return learnHowToBuildReputationBox;
+    }
+
+    Button closeOverlayButton() {
+        return closeOverlayButton;
     }
 
     private static VBox createAndGetOverlayContent(Label amountLimitInfo,

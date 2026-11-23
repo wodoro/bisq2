@@ -28,6 +28,7 @@ import bisq.desktop.common.Transitions;
 import bisq.desktop.components.overlay.Overlay;
 import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.MuSigTakeOfferWarnings;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
+import bisq.desktop.testutil.ViewSnapshots;
 import bisq.i18n.Res;
 import bisq.mu_sig.MuSigService;
 import bisq.offer.Direction;
@@ -35,6 +36,7 @@ import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.use_case.take_offer.TakeOfferUseCase;
 import bisq.offer.mu_sig.use_case.take_offer.TakeOfferValidationException.Reason;
 import bisq.settings.SettingsService;
+import bisq.trade.mu_sig.MuSigTakeOfferRefusedException;
 import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
@@ -58,6 +60,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -161,6 +164,34 @@ class MuSigTakeOfferReviewControllerTest {
 
         assertThat(popupTexts()).contains(Res.get("muSig.takeOffer.validation.invalidOffer"));
         assertNoTrade();
+    }
+
+    // BT-31: the service refuses an account which carries a Monero private view key before any trade exists; the review
+    // only explains it, and the take can be tried again with another account
+    @Test
+    void anAccountWhichCannotBeSharedWithThePeerIsExplained() throws Exception {
+        when(takeOfferUseCase.getHandoffBlockReason()).thenReturn(Optional.empty());
+        when(takeOfferUseCase.getHandoff()).thenReturn(Optional.of(new TakeOfferUseCase.Handoff(
+                Coin.asBtcFromValue(500_000), Fiat.fromFaceValue(500, "USD"), 1_000_000_000L)));
+        when(muSigService.takerCreatesProtocol(any(), any(), any(), any(), any(), any(), anyLong()))
+                .thenThrow(new MuSigTakeOfferRefusedException(
+                        MuSigTakeOfferRefusedException.Reason.ACCOUNT_SECRET_NOT_SHAREABLE, "not shareable"));
+
+        onFx(() -> controller.takeOffer());
+
+        assertThat(popupTexts()).contains(Res.get("muSig.offer.taker.accountSecretNotShareable.warning"));
+        onFx(() -> ViewSnapshots.writePopupIfRequested(popupScene(), "take-offer-account-secret-not-shareable-popup"));
+        verify(muSigService, never()).takeOffer(any());
+        assertThat(controller.getModel().getTakeOfferStatus().get())
+                .isEqualTo(MuSigTakeOfferReviewModel.TakeOfferStatus.NOT_STARTED);
+    }
+
+    private Scene popupScene() {
+        return Window.getWindows().stream()
+                .filter(window -> window != stage && window.getScene() != null)
+                .map(Window::getScene)
+                .findFirst()
+                .orElseThrow();
     }
 
     private void assertNoTrade() throws Exception {

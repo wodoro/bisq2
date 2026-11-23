@@ -92,4 +92,8 @@ public class MuSigDashboardView extends View<VBox, MuSigDashboardModel, MuSigDas
         tradeGuide.setOnAction(null);
         amountLimitsButton.setOnAction(null);
     }
+
+    Button amountLimitsAction() {
+        return amountLimitsButton;
+    }
 }

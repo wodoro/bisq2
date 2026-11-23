@@ -30,6 +30,7 @@ import bisq.desktop.components.controls.MaterialTextField;
 import bisq.desktop.components.controls.Switch;
 import bisq.desktop.main.content.mu_sig.trade.trade_limits.TradeLimitsViewUtils;
 import bisq.i18n.Res;
+import bisq.offer.mu_sig.MuSigTradeAmountLimitsPolicy;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
@@ -132,6 +133,8 @@ public class MuSigTradeLimitsSimulationView extends View<VBox, MuSigTradeLimitsS
                 gridPane,
                 buttons);
         contentBox.getStyleClass().addAll("bisq-common-bg", "common-line-spacing");
+        TradeLimitsViewUtils.findAccountAgeNotActiveNote(MuSigTradeAmountLimitsPolicy.ACCOUNT_AGE_TIERS_ACTIVE)
+                .ifPresent(note -> contentBox.getChildren().add(1, note));
 
         root.getChildren().addAll(contentBox);
     }

@@ -18,13 +18,17 @@
 package bisq.desktop.main.content.mu_sig.trade.trade_limits;
 
 import bisq.desktop.common.Styles;
+import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.view.TabView;
 import bisq.desktop.components.containers.Spacer;
 import bisq.desktop.components.controls.BisqIconButton;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.desktop.overlay.OverlayModel;
 import bisq.i18n.Res;
+import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
+import javafx.scene.Node;
+import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.layout.HBox;
@@ -33,6 +37,26 @@ import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 public class TradeLimitsView extends TabView<TradeLimitsModel, TradeLimitsController> {
+    // When the overlay window is shown, the scene focuses the first focusable node, on the overview the Next button
+    // below the fold, and the scroll pane scrolls it into view after TabView reset the scroll position of the new page.
+    // The same happens after a tab change, as the focused node left with the previous page. The scene moved the focus,
+    // not the user, so the page goes back to its top, and the focus goes to the page itself: left on the Next button
+    // below the fold, Space would activate a button the user cannot see, and Tab starts from the top of the page.
+    // A page must not replace a focused node while the user works on it: the scene would move the focus, and the page
+    // would go back to its top.
+    private final ChangeListener<Node> focusOwnerListener = (observable, oldOwner, newOwner) -> {
+        boolean movedByTheScene = oldOwner == null || oldOwner.getScene() == null;
+        if (movedByTheScene && isOnPage(newOwner)) {
+            UIThread.runOnNextRenderFrame(() -> {
+                Node page = scrollPane.getContent();
+                if (page != null && page.getScene() != null) {
+                    page.requestFocus();
+                }
+                scrollPane.setVvalue(0);
+            });
+        }
+    };
+    private Scene scene;
     private Button closeButton;
 
     public TradeLimitsView(TradeLimitsModel model, TradeLimitsController controller) {
@@ -66,12 +90,30 @@ public class TradeLimitsView extends TabView<TradeLimitsModel, TradeLimitsContro
 
         root.setPrefWidth(OverlayModel.WIDTH + 60);
         root.setPrefHeight(OverlayModel.HEIGHT + 140);
+
+        scene = root.getScene();
+        scene.focusOwnerProperty().addListener(focusOwnerListener);
     }
 
     @Override
     protected void onViewDetached() {
         line.prefWidthProperty().unbind();
         closeButton.setOnAction(null);
+
+        if (scene != null) {
+            scene.focusOwnerProperty().removeListener(focusOwnerListener);
+            scene = null;
+        }
+    }
+
+    private boolean isOnPage(Node node) {
+        Node page = scrollPane.getContent();
+        for (Node current = node; current != null && page != null; current = current.getParent()) {
+            if (current == page) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

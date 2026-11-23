@@ -24,9 +24,12 @@ import bisq.common.monetary.Fiat;
 import bisq.common.mu_sig.MuSigReleasePhase;
 import bisq.offer.mu_sig.use_case.create_offer.amount.limits.AbsoluteAmountLimitsProvider;
 import bisq.offer.mu_sig.use_case.create_offer.amount.limits.PaymentMethodBasedAmountLimitsProvider;
+import bisq.offer.mu_sig.use_case.create_offer.amount.limits.UserSpecificAmountLimitsProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -47,6 +50,25 @@ class MuSigTradeAmountLimitsPolicyTest {
     void nonFiatRailsGetTheProtocolLimit() {
         assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(BitcoinPaymentRail.MAIN_CHAIN, MuSigReleasePhase.GA))
                 .isEqualTo(MuSigTradeAmountLimitsPolicy.GA_MAX_USD_TRADE_AMOUNT);
+    }
+
+    // The new-user tier is the only user tier: the trade limits pages must keep saying that the account age tiers and
+    // the trade rate limit they describe are not active. Change this test together with the flag once #4164 lands.
+    @Test
+    void accountAgeTiersAreNotActiveWhileTheNewUserTierIsTheOnlyUserTier() {
+        assertThat(MuSigTradeAmountLimitsPolicy.ACCOUNT_AGE_TIERS_ACTIVE).isFalse();
+        assertThat(MuSigTradeAmountLimitsPolicy.getNewUserLimitInUsd(FiatPaymentRail.SEPA))
+                .isEqualTo(Fiat.fromFaceValue(500, "USD"));
+    }
+
+    // The limit which the create and the take flow apply takes no account, so no account age can raise it above the
+    // new-user tier. An account age tier changes this method, and then this test and the flag together (#4164).
+    @ParameterizedTest
+    @EnumSource(FiatPaymentRail.class)
+    void theAppliedUserSpecificLimitIsTheNewUserTierWhileAccountAgeTiersAreNotActive(FiatPaymentRail rail) {
+        assertThat(MuSigTradeAmountLimitsPolicy.ACCOUNT_AGE_TIERS_ACTIVE).isFalse();
+        assertThat(UserSpecificAmountLimitsProvider.getUserSpecificLimitInUsd(List.of(rail)))
+                .isEqualTo(MuSigTradeAmountLimitsPolicy.getNewUserLimitInUsd(rail));
     }
 
     // INV-0008-07: the phase sets the cap; DEV keeps the GA value for testing.

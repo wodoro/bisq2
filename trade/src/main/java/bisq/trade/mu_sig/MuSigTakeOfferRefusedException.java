@@ -33,7 +33,10 @@ public class MuSigTakeOfferRefusedException extends RuntimeException {
         // The offer is of another trade protocol version than this node runs (ADR-0008 D5).
         PROTOCOL_VERSION_NOT_SUPPORTED,
         // The wallet has not reported a completed sync, so it could fund the deposit with a spent coin (BI-24).
-        WALLET_NOT_SYNCED
+        WALLET_NOT_SYNCED,
+        // The account payload carries a secret which must not go to the peer, such as a Monero private view key
+        // (AccountUtils.canShareWithPeer)
+        ACCOUNT_SECRET_NOT_SHAREABLE
     }
 
     private final Reason reason;

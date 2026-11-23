@@ -417,8 +417,25 @@ UI behavior:
 * A **restricted slider track** indicates the user-specific limit within that base
   range.
 * Slider interaction is capped at the user-specific limit.
-* Contextual information is shown in the UI and a detailed explanation can be opened in
-  an overlay view.
+* Under the amount, an info line names the limit ("You can trade up to ...") with a
+  "Learn more" link which opens the limit overlay. The overlay content follows the create
+  offer overlay (create-offer.md, User-specific trade amount limit): it names the limit,
+  says that it follows the chargeback risk of the payment method and that the age of the
+  payment account does not raise it in this release
+  (`MuSigTradeAmountLimitsPolicy.ACCOUNT_AGE_TIERS_ACTIVE` is false), and offers no
+  reputation button and no link to the reputation wiki page, as the reputation does not
+  change this limit. The value is the domain value
+  (`TakeOfferAmountService.getUserSpecificTradeAmountLimit`) in the active input currency,
+  formatted as the info line formats it. Without a user-specific limit (a seller, or a
+  market which is not a Bitcoin-Fiat market) the info line, the link and the overlay text
+  are empty.
+* The amount step, and with it the info line and the overlay, exists only for a range
+  offer whose effective range stays open after the user-specific limit
+  (`TakeOfferUseCase.shouldShowAmountStep`). A fixed amount offer and a range which
+  collapses to one amount skip the amount step. The review step then shows the amount
+  but no user-specific limit. If the amount is outside the effective limits, the
+  confirmation is blocked with the validation warning of the amount limits (see
+  Amount limits).
 
 Value: without an attested account age the limit is the new-user tier, 10% of the GA
 rail cap of the selected payment rail; without a selected rail it is the tier of the most
@@ -559,11 +576,26 @@ the take by rule 4 (`wallet-state.md` rule 9).
 The review step summarizes the trade before confirmation:
 
 * trade amounts on both sides (to send / to receive from the taker's perspective)
-* the resolved price and its details
+* the resolved price and its details, and for a market whose market price may be a street rate
+  (`StreetPriceMarkets`, currently BTC/ARS; the price node can fall back to the official rate) a notice that the
+  market price may be based on the street rate and can differ from the official rate; the notice is information only
+  and changes no check
 * the taker's payment method and account
 * the security deposit derived from the offer's collateral option
 * the taker's trade fee and the mining-fee payer (the Bitcoin seller pays the mining
   fee)
+* one sentence on what the taker locks in the multisig escrow until the trade is
+  completed: the security deposit when the taker buys Bitcoin, and the sum of the
+  trade amount and the security deposit when the taker sells Bitcoin
+
+The security deposit row and the escrow sentence follow the trade amount and the price
+while the review is shown. The escrow sentence comes from `MuSigTakerFunding.escrow`, the
+rule of the wallet affordability check, so it agrees with the funds the check requires.
+The row comes from `OfferAmountUtil.findSecurityDepositAsBTC`. Both compute the deposit
+with `MuSigSecurityDeposits.computeDeposit` from the offer's deposit fraction, and the
+review opens only for an offer whose buyer and seller deposits are equal, so the row and
+the sentence show the same deposit. An amount whose escrow cannot be computed shows no
+sentence; the handoff refuses it.
 
 The review shows the taker's trade fee from `MuSigTradeFee.compute` for the selected
 Bitcoin amount, the rule the protocol pays in the DepositTx (see
@@ -625,6 +657,25 @@ trade fee setup guard and the SwapTx coverage rule (see
 `docs/specifications/trade/mu-sig/trade-fee.md`). If either fails it refuses the take
 with `MuSigTakeOfferRefusedException` (`NO_BURNINGMAN_SNAPSHOT` or
 `TRADE_AMOUNTS_NOT_SUPPORTED`) before any trade exists, and the review shows the reason.
+
+The trade sends each trader's account payload whole to the peer, and it is part of the
+contract hash. A payload which carries a secret that must not go to the peer
+(`AccountUtils.canShareWithPeer` is false: a Monero account which stores the private view
+key of its wallet, as an account imported from Bisq 1 with subaddresses can) is refused
+on both sides before any trade exists:
+
+* The taker: `MuSigTradeService.takerCreatesProtocol` refuses the take with
+  `MuSigTakeOfferRefusedException` (`ACCOUNT_SECRET_NOT_SHAREABLE`), and the review shows
+  a popup which names the stored private view key as the cause and asks the user to create
+  a new Monero account, which stores no private view key.
+* The maker: when the maker admits a take request, it refuses the request if its own
+  account for the offer's payment method carries such a secret. The taker gets the same
+  generic answer as for a removed account (`OFFER_NOT_AVAILABLE`), and the maker logs the
+  cause without the payload. No trade and no setup admission is stored.
+
+The rule applies when a trade is created. A trade which an earlier development build
+created with such a payload, and which has not yet sent its account payload, still sends
+it. MuSig has not been released, so no released build can hold such a trade.
 
 These guarantees are established at the use-case boundary; the trade protocol and the
 musigd backend are outside the scope of the take-offer process and must not need to

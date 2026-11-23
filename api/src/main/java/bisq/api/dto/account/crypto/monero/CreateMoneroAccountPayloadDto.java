@@ -18,4 +18,21 @@ public record CreateMoneroAccountPayloadDto(
         Optional<Integer> accountIndex,
         Optional<Integer> initialSubAddressIndex
 ) implements CreatePaymentAccountPayloadDto {
+    // The private view key shows every incoming payment of the wallet, so it is left out of any log line which prints
+    // this request or a request which holds it
+    @Override
+    public String toString() {
+        return "CreateMoneroAccountPayloadDto[address=" + address +
+                ", isInstant=" + isInstant +
+                ", isAutoConf=" + isAutoConf +
+                ", autoConfNumConfirmations=" + autoConfNumConfirmations +
+                ", autoConfMaxTradeAmount=" + autoConfMaxTradeAmount +
+                ", autoConfExplorerUrls=" + autoConfExplorerUrls +
+                ", useSubAddresses=" + useSubAddresses +
+                ", mainAddress=" + mainAddress +
+                ", subAddress=" + subAddress +
+                ", accountIndex=" + accountIndex +
+                ", initialSubAddressIndex=" + initialSubAddressIndex +
+                "]";
+    }
 }

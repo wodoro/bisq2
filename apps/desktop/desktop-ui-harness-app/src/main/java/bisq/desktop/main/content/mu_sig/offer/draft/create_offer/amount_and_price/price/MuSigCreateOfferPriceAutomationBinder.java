@@ -33,5 +33,6 @@ public final class MuSigCreateOfferPriceAutomationBinder extends AbstractDesktop
         id(view.fixedPriceModeAction(), "fixed-mode");
         id(view.priceSlider(), "slider");
         id(view.fixedPriceInput(), "fixed-input");
+        id(view.streetPriceNotice(), "street-price-notice");
     }
 }

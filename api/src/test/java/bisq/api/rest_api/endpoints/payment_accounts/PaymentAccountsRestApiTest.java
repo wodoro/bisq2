@@ -17,15 +17,24 @@
 
 package bisq.api.rest_api.endpoints.payment_accounts;
 
+import bisq.api.dto.account.create.CreatePaymentAccountDto;
+import bisq.api.dto.account.crypto.common.CryptoPaymentRailDto;
+import bisq.api.dto.account.crypto.monero.CreateMoneroAccountPayloadDto;
 import bisq.api.dto.account.fiat.payment_method.FiatPaymentMethodDto;
 import bisq.i18n.Res;
+import jakarta.ws.rs.container.AsyncResponse;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * Regression coverage for the mobile-client-facing GET /payment-accounts/payment-methods/fiat endpoint.
@@ -72,5 +81,50 @@ class PaymentAccountsRestApiTest {
                 .extracting(FiatPaymentMethodDto::paymentRail)
                 .extracting(Enum::name)
                 .doesNotContain("TELE_BIRR", "CASH_APP", "CUSTOM");
+    }
+
+    // BT-31: the create request refuses what a closed feature would store, with 400 and before any account is built.
+    // A refused request never reaches the account service, which this endpoint gets as null here.
+    @Test
+    void aMoneroAccountWithAPrivateViewKeyIsRefusedWithBadRequest() {
+        Response response = addMoneroAccount(false, Optional.of("f747f4a4838027c9af80e6364a941b60c538e67e9ea198b6ec452b74c276de06"));
+
+        assertThat(response.getStatus()).isEqualTo(Response.Status.BAD_REQUEST.getStatusCode());
+        assertThat(response.getEntity()).isEqualTo(Map.of("error", "Monero subaddresses are not available yet"));
+    }
+
+    @Test
+    void aMoneroAccountWithAutoconfirmIsRefusedWithBadRequest() {
+        Response response = addMoneroAccount(true, Optional.empty());
+
+        assertThat(response.getStatus()).isEqualTo(Response.Status.BAD_REQUEST.getStatusCode());
+        assertThat(response.getEntity()).isEqualTo(Map.of("error", "Autoconfirm is not available"));
+    }
+
+    @Test
+    void aMoneroAccountWithSubaddressesIsRefusedWithBadRequest() {
+        Response response = addMoneroAccount(false, true, Optional.empty());
+
+        assertThat(response.getStatus()).isEqualTo(Response.Status.BAD_REQUEST.getStatusCode());
+        assertThat(response.getEntity()).isEqualTo(Map.of("error", "Monero subaddresses are not available yet"));
+    }
+
+    private static Response addMoneroAccount(boolean isAutoConf, Optional<String> privateViewKey) {
+        return addMoneroAccount(isAutoConf, false, privateViewKey);
+    }
+
+    private static Response addMoneroAccount(boolean isAutoConf, boolean useSubAddresses, Optional<String> privateViewKey) {
+        CreateMoneroAccountPayloadDto payload = new CreateMoneroAccountPayloadDto(
+                "44AFFq5kSiGBoZ4NMDwYtN18obc8AemS33DBLWs3H7otXft3XjrpDtQGv7SqSsaBYBb98uNbr2VBBEt7f2wfn3RVGQBEP3A",
+                false, Optional.of(isAutoConf), Optional.empty(), Optional.empty(), Optional.empty(),
+                useSubAddresses, Optional.empty(), privateViewKey, Optional.empty(), Optional.empty(), Optional.empty());
+        AsyncResponse asyncResponse = mock(AsyncResponse.class);
+
+        new PaymentAccountsRestApi(null).addAccount(
+                new CreatePaymentAccountDto("My Monero Account", CryptoPaymentRailDto.MONERO, payload), asyncResponse);
+
+        ArgumentCaptor<Response> response = ArgumentCaptor.forClass(Response.class);
+        verify(asyncResponse).resume(response.capture());
+        return response.getValue();
     }
 }

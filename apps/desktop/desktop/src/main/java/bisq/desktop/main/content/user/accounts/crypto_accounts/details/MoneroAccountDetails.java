@@ -28,6 +28,8 @@ import javafx.scene.control.Label;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.Region;
 
+import java.util.Optional;
+
 public class MoneroAccountDetails extends CryptoAccountDetails<MoneroAccount> {
     public MoneroAccountDetails(MoneroAccount account, AccountTimestampService accountTimestampService) {
         super(account, accountTimestampService);
@@ -38,6 +40,15 @@ public class MoneroAccountDetails extends CryptoAccountDetails<MoneroAccount> {
         super.addDetails();
 
         MoneroAccountPayload accountPayload = account.getAccountPayload();
+        boolean isUseSubAddresses = accountPayload.isUseSubAddresses();
+        Optional<String> privateViewKey = accountPayload.getPrivateViewKey();
+        // While no form creates subaddress accounts, the section is shown only for an account which uses them (an
+        // import from Bisq 1) or which stores a private view key (an earlier build accepted one without subaddresses);
+        // for any other account it would name a switch nobody can see. The MuSig screens refuse an account with a
+        // private view key, so the user must be able to see that this account stores one.
+        if (!MoneroAccountPayload.SUB_ADDRESS_CREATION_AVAILABLE && !isUseSubAddresses && privateViewKey.isEmpty()) {
+            return;
+        }
 
         Label subAddressesHeadline = new Label(Res.get("paymentAccounts.crypto.address.xmr.useSubAddresses").toUpperCase());
         subAddressesHeadline.getStyleClass().add("trade-wizard-review-details-headline");
@@ -47,21 +58,22 @@ public class MoneroAccountDetails extends CryptoAccountDetails<MoneroAccount> {
         GridPane.setMargin(subAddressesLine, new Insets(-10, 0, -5, 0));
         gridPane.add(subAddressesLine, 0, ++rowIndex, 3, 1);
 
-        boolean isUseSubAddresses = accountPayload.isUseSubAddresses();
         String isUseSubAddressesString = BooleanFormatter.toEnabledDisabled(isUseSubAddresses);
         addDescriptionAndValue(Res.get("state.enabled"), isUseSubAddressesString);
         if (isUseSubAddresses) {
             addressDescriptionLabel.setText(Res.get("paymentAccounts.crypto.address.xmr.mainAddress"));
-            String privateViewKey = accountPayload.getPrivateViewKey().orElseThrow();
-            Label privateViewKeyLabel = addDescriptionAndValue(Res.get("paymentAccounts.crypto.address.xmr.privateViewKey"), privateViewKey);
-            if (privateViewKey.length() > 70) {
-                privateViewKeyLabel.setTooltip(new BisqTooltip(privateViewKey));
-            }
-            String accountIndex = String.valueOf(accountPayload.getAccountIndex().orElseThrow());
-            addDescriptionAndValue(Res.get("paymentAccounts.crypto.address.xmr.accountIndex"), accountIndex);
-
-            String initialSubAddressIndex = String.valueOf(accountPayload.getInitialSubAddressIndex().orElseThrow());
-            addDescriptionAndValue(Res.get("paymentAccounts.crypto.address.xmr.initialSubAddressIndex"), initialSubAddressIndex);
+        }
+        privateViewKey.ifPresent(key -> {
+            Label privateViewKeyLabel = addDescriptionAndValue(Res.get("paymentAccounts.crypto.address.xmr.privateViewKey"), key);
+            // A key has 64 hex characters, which the value column cuts at a narrow window
+            privateViewKeyLabel.setTooltip(new BisqTooltip(key));
+        });
+        if (isUseSubAddresses) {
+            // An earlier build stored what a REST request sent, so the indices can be missing
+            accountPayload.getAccountIndex().ifPresent(accountIndex ->
+                    addDescriptionAndValue(Res.get("paymentAccounts.crypto.address.xmr.accountIndex"), String.valueOf(accountIndex)));
+            accountPayload.getInitialSubAddressIndex().ifPresent(initialSubAddressIndex ->
+                    addDescriptionAndValue(Res.get("paymentAccounts.crypto.address.xmr.initialSubAddressIndex"), String.valueOf(initialSubAddressIndex)));
         }
     }
 }

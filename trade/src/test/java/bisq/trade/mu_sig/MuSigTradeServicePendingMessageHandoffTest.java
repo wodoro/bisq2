@@ -20,6 +20,7 @@ package bisq.trade.mu_sig;
 import bisq.account.AccountService;
 import bisq.account.accounts.Account;
 import bisq.account.accounts.AccountPayload;
+import bisq.account.accounts.crypto.MoneroAccountPayload;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
@@ -98,6 +99,7 @@ import bisq.user.profile.UserProfileService;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import ch.qos.logback.core.read.ListAppender;
 import io.grpc.Grpc;
 import io.grpc.InsecureServerCredentials;
@@ -499,6 +501,8 @@ class MuSigTradeServicePendingMessageHandoffTest {
         when(serviceProvider.getMuSigBurningmanSnapshotService()).thenReturn(regtestSnapshotService);
         MuSigOffer offer = createOffer("coverage-failure-offer", List.of(new CollateralOption(0.25, 0.25)));
         int numTrades = service.getTrades().size();
+        // Protocols are keyed by trade id, so the count shows that none was added
+        int numProtocols = service.getTradeProtocolById().size();
         AccountPayload<?> accountPayload = mock(AccountPayload.class);
         when(accountPayload.serializeForHash()).thenReturn(new byte[32]);
         // 250 x 226 = 56,500 sat/kwu: the SwapTx fee of 25,086 sats is more than half of the 50,000 sats seller deposit.
@@ -520,7 +524,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
             MuSigFeeRateProvider.setOptimalSatPerVByte(MuSigFeeRateProvider.DEFAULT_OPTIMAL_SAT_PER_V_BYTE);
         }
         assertThat(service.getTrades()).hasSize(numTrades);
-        assertThat(service.getTradeProtocolById()).doesNotContainKey(offer.getId());
+        assertThat(service.getTradeProtocolById()).hasSize(numProtocols);
     }
 
     // ADR-0007 D4: without a usable oracle burningman list the taker's node refuses the take before any
@@ -534,6 +538,8 @@ class MuSigTradeServicePendingMessageHandoffTest {
                 .thenReturn(new MuSigBurningmanSnapshotService(burningmanService, BitcoinNetwork.MAINNET));
         MuSigOffer offer = createOffer("no-snapshot-offer", List.of(new CollateralOption(0.25, 0.25)));
         int numTrades = service.getTrades().size();
+        // Protocols are keyed by trade id, so the count shows that none was added
+        int numProtocols = service.getTradeProtocolById().size();
 
         assertThatThrownBy(() -> service.takerCreatesProtocol(identity,
                 offer,
@@ -548,7 +554,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
                 .isInstanceOfSatisfying(MuSigTakeOfferRefusedException.class, e -> assertThat(e.getReason())
                         .isEqualTo(MuSigTakeOfferRefusedException.Reason.NO_BURNINGMAN_SNAPSHOT));
         assertThat(service.getTrades()).hasSize(numTrades);
-        assertThat(service.getTradeProtocolById()).doesNotContainKey(offer.getId());
+        assertThat(service.getTradeProtocolById()).hasSize(numProtocols);
     }
 
     // BI-24: the service refuses a take from a wallet which has not completed its sync, whoever calls it, before any
@@ -573,6 +579,35 @@ class MuSigTradeServicePendingMessageHandoffTest {
                 .isInstanceOfSatisfying(MuSigTakeOfferRefusedException.class, e -> assertThat(e.getReason())
                         .isEqualTo(MuSigTakeOfferRefusedException.Reason.WALLET_NOT_SYNCED));
         assertThat(service.getTrades()).hasSize(numTrades);
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+    }
+
+    // BT-31: the account payload goes to the maker whole, so an account which carries a Monero private view key is
+    // refused before the contract is built and before any trade, protocol or message exists
+    @Test
+    void takeWithAnAccountWhichCarriesAMoneroPrivateViewKeyCreatesNoTrade() throws Exception {
+        service.initialize().get(5, SECONDS);
+        MuSigOffer offer = createOffer("private-view-key-take-offer", List.of(new CollateralOption(0.25, 0.25)));
+        int numTrades = service.getTrades().size();
+        // Protocols are keyed by trade id, so the count shows that none was added
+        int numProtocols = service.getTradeProtocolById().size();
+
+        assertThatThrownBy(() -> service.takerCreatesProtocol(identity,
+                offer,
+                Coin.asBtcFromValue(100_000),
+                Fiat.fromValue(3_500_000, "EUR"),
+                PaymentMethodSpecUtil.createPaymentMethodSpec(PAYMENT_METHOD, MARKET.getQuoteCurrencyCode()),
+                moneroAccountPayloadWithPrivateViewKey(),
+                Optional.empty(),
+                Optional.empty(),
+                new MarketPriceSpec(),
+                0))
+                .isInstanceOfSatisfying(MuSigTakeOfferRefusedException.class, e -> {
+                    assertThat(e.getReason()).isEqualTo(MuSigTakeOfferRefusedException.Reason.ACCOUNT_SECRET_NOT_SHAREABLE);
+                    assertThat(String.valueOf(e.getMessage())).doesNotContain("private-view-key");
+                });
+        assertThat(service.getTrades()).hasSize(numTrades);
+        assertThat(service.getTradeProtocolById()).hasSize(numProtocols);
         verify(networkService, never()).confidentialSend(any(), any(), any());
     }
 
@@ -798,6 +833,55 @@ class MuSigTradeServicePendingMessageHandoffTest {
         verify(networkService).confidentialSend(report.capture(), any(), any());
         assertThat(report.getValue().getTradeId()).isEqualTo(request.tradeId());
         assertThat(report.getValue().getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+    }
+
+    // BT-31: the maker's account payload goes to the taker whole. An offer backed by an account which carries a Monero
+    // private view key is refused before a trade exists. The taker gets the generic answer; only the maker's log names
+    // the cause.
+    @Test
+    void takeOfferRequestForAMakerAccountWhichCarriesAMoneroPrivateViewKeyIsRejectedWithoutATrade() throws Exception {
+        service.initialize().get(5, SECONDS);
+        TakeOfferRequestOfNewTrade request = takeOfferRequestOfNewTrade();
+        stubTheMakerOfTheOffer("my-account", moneroAccountPayloadWithPrivateViewKey());
+        int numTrades = service.getTrades().size();
+
+        // Every logger: no log line may carry the key, and the service's line names the cause
+        Logger rootLogger = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        rootLogger.addAppender(appender);
+        try {
+            try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
+                         mockStatic(MuSigTakeOfferRequestValidator.class)) {
+                validator.when(() -> MuSigTakeOfferRequestValidator.validateOffer(any(), any()))
+                        .thenReturn(request.offer());
+                validator.when(() -> MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(any(), any()))
+                        .thenReturn(MuSigTestTrades.SNAPSHOT);
+                service.onMessage(request.message());
+            }
+            awaitIdleExecutor();
+        } finally {
+            rootLogger.detachAppender(appender);
+        }
+
+        assertThat(service.findProtocol(request.tradeId())).isEmpty();
+        assertThat(service.getTrades()).hasSize(numTrades);
+        assertThat(service.wasTradeIdUsed(request.tradeId())).isFalse();
+        assertThat(service.findSetupAdmissionDate(request.tradeId())).isEmpty();
+        ArgumentCaptor<MuSigReportErrorMessage> report = ArgumentCaptor.forClass(MuSigReportErrorMessage.class);
+        verify(networkService).confidentialSend(report.capture(), any(), any());
+        assertThat(report.getValue().getTradeId()).isEqualTo(request.tradeId());
+        assertThat(report.getValue().getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+        assertThat(report.getValue().getErrorMessage()).isEqualTo("The maker can no longer take this offer.");
+        List<ILoggingEvent> events = List.copyOf(appender.list);
+        assertThat(events).anySatisfy(event -> {
+            assertThat(event.getLoggerName()).isEqualTo(MuSigTradeService.class.getName());
+            assertThat(event.getFormattedMessage()).contains("carries a secret which must not go to the peer");
+        });
+        // Neither the message nor an attached exception, with its causes
+        assertThat(events).noneMatch(event -> event.getFormattedMessage().contains("private-view-key"));
+        assertThat(events).noneMatch(event -> event.getThrowableProxy() != null
+                && ThrowableProxyUtil.asString(event.getThrowableProxy()).contains("private-view-key"));
     }
 
     // BI-24: the sync is checked after the identity, so a sender which is not the taker of the signed contract gets the
@@ -2429,6 +2513,13 @@ class MuSigTradeServicePendingMessageHandoffTest {
         return new TakeOfferRequestOfNewTrade(request, offer, requestedTrade);
     }
 
+    // As an account imported from Bisq 1 with subaddresses can carry it
+    private static MoneroAccountPayload moneroAccountPayloadWithPrivateViewKey() {
+        return new MoneroAccountPayload("monero-payload", new byte[32], "XMR", "address", false, Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty(), true, Optional.of("main-address"),
+                Optional.of("private-view-key"), Optional.of("sub-address"), Optional.of(0), Optional.of(1));
+    }
+
     private record TakeOfferRequestOfNewTrade(SetupTradeMessage_A message, MuSigOffer offer, MuSigTrade trade) {
         String tradeId() {
             return trade.getId();
@@ -2437,13 +2528,17 @@ class MuSigTradeServicePendingMessageHandoffTest {
 
     // The maker of the offer: its identity, an active user identity, and the account which the offer names
     private void stubTheMakerOfTheOffer(String accountId) {
+        stubTheMakerOfTheOffer(accountId, mock(AccountPayload.class));
+    }
+
+    private void stubTheMakerOfTheOffer(String accountId, AccountPayload<?> accountPayload) {
         when(identityService.findAnyIdentityByNetworkId(myNetworkId)).thenReturn(Optional.of(identity));
         UserIdentityService userIdentityService = mock(UserIdentityService.class);
         when(userService.getUserIdentityService()).thenReturn(userIdentityService);
         when(userIdentityService.findUserIdentity(identity.getId())).thenReturn(Optional.of(mock(UserIdentity.class)));
         Account<?, ?> account = mock(Account.class);
         when(account.getId()).thenReturn(accountId);
-        doReturn(mock(AccountPayload.class)).when(account).getAccountPayload();
+        doReturn(accountPayload).when(account).getAccountPayload();
         AccountService accountService = mock(AccountService.class);
         doReturn(Set.of(account)).when(accountService).getAccounts(any(PaymentMethod.class));
         when(serviceProvider.getAccountService()).thenReturn(accountService);

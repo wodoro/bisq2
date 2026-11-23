@@ -27,6 +27,9 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 public class CryptoAssetRepository {
+    // XMR autoconfirm is paused until a security audit of the Bisq 1 code (bisq2#4178). While false, no account form,
+    // API or details screen offers it, and the REST create paths reject its values.
+    public static final boolean AUTO_CONF_ACTIVE = false;
     private static final Set<String> AUTO_CONF_SUPPORTED_CODES = Set.of("XMR");
 
     // The precision is Bisq's trade precision for the coin (<= its native on-chain decimals).
@@ -83,6 +86,6 @@ public class CryptoAssetRepository {
     }
 
     public static boolean isAutoConfSupported(String code) {
-        return AUTO_CONF_SUPPORTED_CODES.contains(code);
+        return AUTO_CONF_ACTIVE && AUTO_CONF_SUPPORTED_CODES.contains(code);
     }
 }

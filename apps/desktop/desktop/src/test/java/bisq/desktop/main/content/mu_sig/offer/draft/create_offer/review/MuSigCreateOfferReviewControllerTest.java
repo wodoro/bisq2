@@ -17,6 +17,13 @@
 
 package bisq.desktop.main.content.mu_sig.offer.draft.create_offer.review;
 
+import bisq.account.accounts.Account;
+import bisq.account.accounts.AccountPayload;
+import bisq.account.accounts.crypto.MoneroAccountPayload;
+import bisq.account.payment_method.crypto.CryptoPaymentMethod;
+import bisq.common.market.Market;
+import bisq.common.market.MarketRepository;
+import bisq.common.monetary.PriceQuote;
 import bisq.common.observable.Observable;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.Transitions;
@@ -27,10 +34,18 @@ import bisq.desktop.testutil.ViewSnapshots;
 import bisq.i18n.Res;
 import bisq.mu_sig.MuSigService;
 import bisq.network.p2p.services.data.BroadcastResult;
+import bisq.offer.Direction;
+import bisq.offer.amount.spec.AmountSpec;
+import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
+import bisq.offer.mu_sig.use_case.create_offer.DraftSnapshot;
+import bisq.offer.options.CollateralOption;
+import bisq.offer.price.spec.FixPriceSpec;
+import bisq.offer.price.spec.PriceSpec;
 import bisq.settings.SettingsService;
 import bisq.user.banned.RateLimitExceededException;
+import com.google.common.collect.ImmutableMap;
 import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
@@ -50,11 +65,16 @@ import org.testfx.util.WaitForAsyncUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -68,6 +88,7 @@ class MuSigCreateOfferReviewControllerTest {
     private final List<Boolean> mainButtonsVisible = new ArrayList<>();
     private final List<NavigationTarget> closedTo = new ArrayList<>();
     private MuSigCreateOfferReviewController controller;
+    private CreateOfferUseCase createOfferUseCase;
     private Stage stage;
 
     @BeforeEach
@@ -85,12 +106,15 @@ class MuSigCreateOfferReviewControllerTest {
         ServiceProvider serviceProvider = mock(ServiceProvider.class);
         when(serviceProvider.getMuSigService()).thenReturn(muSigService);
 
+        createOfferUseCase = mock(CreateOfferUseCase.class);
         WaitForAsyncUtils.asyncFx(() -> {
             controller = new MuSigCreateOfferReviewController(serviceProvider,
-                    mock(CreateOfferUseCase.class),
+                    createOfferUseCase,
                     mainButtonsVisible::add,
                     closedTo::add);
+            // What initialize() sets for a draft whose accounts can go to the peer
             controller.getModel().setOffer(offer);
+            controller.getModel().setAccountsShareableWithPeer(true);
             // The review itself is not shown: it needs the data of a complete draft, and the popups need only an owner
             StackPane container = new StackPane();
             stage = new Stage();
@@ -192,6 +216,137 @@ class MuSigCreateOfferReviewControllerTest {
         onFx(() -> popupButton(Res.get("action.close")).fire());
         onFx(() -> controller.publishOffer());
         verify(muSigService, times(2)).publishOffer(offer);
+    }
+
+    // BT-31: the account payload goes to the taker whole, so an offer backed by an account which carries a Monero private
+    // view key is not published; the trade service would reject every take of it
+    @Test
+    void anOfferWithAnAccountWhichCannotBeSharedWithThePeerIsNotPublished() throws Exception {
+        controller.getModel().setAccountsShareableWithPeer(false);
+        int windowsBefore = Window.getWindows().size();
+
+        onFx(() -> controller.publishOffer());
+
+        assertThat(Window.getWindows()).hasSize(windowsBefore + 1);
+        assertThat(popupTexts()).contains(Res.get("muSig.offer.create.accountSecretNotShareable.warning"));
+        onFx(() -> ViewSnapshots.writePopupIfRequested(popupButton(Res.get("action.close")).getScene(),
+                "create-offer-account-secret-not-shareable-popup"));
+        verify(muSigService, never()).publishOffer(any());
+        assertThat(controller.getModel().isPublishInFlight()).isFalse();
+    }
+
+    // AccountUtils.canShareWithPeer refuses an account because of the stored private view key alone, also without
+    // subaddresses, so both refusal texts name the key as the cause and give a remedy which removes it
+    @Test
+    void theRefusalTextsNameTheStoredPrivateViewKeyAsTheCause() {
+        for (String key : List.of("muSig.offer.create.accountSecretNotShareable.warning",
+                "muSig.offer.taker.accountSecretNotShareable.warning")) {
+            assertThat(Res.get(key))
+                    .contains("stores the private view key")
+                    .contains("new Monero account, which stores no private view key")
+                    .doesNotContain("without subaddresses");
+        }
+    }
+
+    // The same refusal through initialize(), which reads the accounts of the draft
+    @Test
+    void aDraftWithAMoneroAccountWhichCarriesAPrivateViewKeyIsNotPublished() throws Exception {
+        reviewXmrDraft(moneroPayloadWithPrivateViewKey());
+        int windowsBefore = Window.getWindows().size();
+
+        onFx(() -> controller.initialize());
+        assertThat(controller.getModel().isAccountsShareableWithPeer()).isFalse();
+        onFx(() -> controller.publishOffer());
+
+        assertThat(Window.getWindows()).hasSize(windowsBefore + 1);
+        assertThat(popupTexts()).contains(Res.get("muSig.offer.create.accountSecretNotShareable.warning"));
+        verify(muSigService, never()).publishOffer(any());
+    }
+
+    @Test
+    void aDraftWithAMoneroAccountWithoutAPrivateViewKeyIsPublished() throws Exception {
+        reviewXmrDraft(new MoneroAccountPayload("monero-payload", new byte[32], "XMR", "address", false,
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), false, Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()));
+
+        onFx(() -> controller.initialize());
+        assertThat(controller.getModel().isAccountsShareableWithPeer()).isTrue();
+        onFx(() -> controller.publishOffer());
+
+        verify(muSigService, times(1)).publishOffer(offer);
+    }
+
+    @Test
+    void aResetReviewDoesNotPublishUntilTheAccountsAreCheckedAgain() throws Exception {
+        onFx(() -> controller.getModel().reset());
+
+        assertThat(controller.getModel().isAccountsShareableWithPeer()).isFalse();
+        onFx(() -> controller.publishOffer());
+        verify(muSigService, never()).publishOffer(any());
+    }
+
+    // setUp left the offer and the account check of an earlier visit of the review. When the checks of the next visit
+    // throw, that offer is not published, and the user gets the generic text instead of the Monero specific one.
+    @Test
+    void aReviewWhoseChecksThrewDoesNotPublishTheOfferOfAnEarlierVisit() throws Exception {
+        when(createOfferUseCase.getHandoff()).thenReturn(Optional.empty());
+        int windowsBefore = Window.getWindows().size();
+
+        onFx(() -> assertThatThrownBy(() -> controller.initialize()).isInstanceOf(IllegalStateException.class));
+        onFx(() -> controller.publishOffer());
+
+        verify(muSigService, never()).publishOffer(any());
+        assertThat(Window.getWindows()).hasSize(windowsBefore + 1);
+        assertThat(popupTexts()).contains(Res.get("muSig.offer.create.publishError.warning"))
+                .doesNotContain(Res.get("muSig.offer.create.accountSecretNotShareable.warning"));
+        onFx(() -> ViewSnapshots.writePopupIfRequested(popupButton(Res.get("action.close")).getScene(),
+                "create-offer-review-not-complete-popup"));
+        assertThat(controller.getModel().isPublishInFlight()).isFalse();
+    }
+
+    @Test
+    void anAccountWhichCarriesAMoneroPrivateViewKeyCannotBeSharedWithThePeer() {
+        Account<?, ?> zelle = mock(Account.class);
+        doReturn(mock(AccountPayload.class)).when(zelle).getAccountPayload();
+        Account<?, ?> monero = mock(Account.class);
+        doReturn(moneroPayloadWithPrivateViewKey()).when(monero).getAccountPayload();
+
+        assertThat(MuSigCreateOfferReviewController.canShareAllWithPeer(List.of(zelle))).isTrue();
+        assertThat(MuSigCreateOfferReviewController.canShareAllWithPeer(List.of(zelle, monero))).isFalse();
+    }
+
+    // Undoes the shortcut of setUp, so that only initialize() decides
+    private void reviewXmrDraft(MoneroAccountPayload payload) {
+        controller.getModel().setAccountsShareableWithPeer(false);
+        CryptoPaymentMethod xmr = new CryptoPaymentMethod("XMR");
+        Account<?, ?> monero = mock(Account.class);
+        doReturn(payload).when(monero).getAccountPayload();
+        doReturn(xmr).when(monero).getPaymentMethod();
+        when(monero.getAccountName()).thenReturn("XMR account");
+        when(createOfferUseCase.getHandoff()).thenReturn(Optional.of(xmrHandoff(xmr, monero)));
+        when(muSigService.createAndGetMuSigOffer(any(), any(), any(), any(), any(), any(), any())).thenReturn(offer);
+        // The review formats the maker's fee from the offer
+        when(offer.getMarket()).thenReturn(MarketRepository.getXmrBtcMarket());
+        when(offer.getDirection()).thenReturn(Direction.SELL);
+        doReturn(List.of(new CollateralOption(0.25, 0.25))).when(offer).getOfferOptions();
+    }
+
+    private static MoneroAccountPayload moneroPayloadWithPrivateViewKey() {
+        return new MoneroAccountPayload("monero-payload", new byte[32], "XMR", "address", false, Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty(), true, Optional.of("main-address"),
+                Optional.of("private-view-key"), Optional.of("sub-address"), Optional.of(0), Optional.of(1));
+    }
+
+    // A fixed amount XMR offer at a fixed price, as the create offer wizard hands it to the review
+    private static CreateOfferUseCase.Handoff xmrHandoff(CryptoPaymentMethod xmr, Account<?, ?> account) {
+        Market market = MarketRepository.getXmrBtcMarket();
+        AmountSpec amountSpec = new QuoteSideFixedAmountSpec(500_000);
+        PriceQuote price = PriceQuote.fromAltCoinPrice(0.003, "XMR");
+        PriceSpec priceSpec = new FixPriceSpec(price);
+        DraftSnapshot snapshot = new DraftSnapshot(market, Direction.SELL, amountSpec, priceSpec,
+                ImmutableMap.of(xmr, account), Optional.of(price), Optional.of(price), 0);
+        return new CreateOfferUseCase.Handoff("offer-id", Direction.SELL, market, amountSpec, priceSpec, List.of(xmr),
+                List.of(new CollateralOption(0.25, 0.25)), snapshot);
     }
 
     private Button popupButton(String text) {

@@ -34,6 +34,10 @@ public class MuSigTradeAmountLimitsPolicy {
     public static final Fiat GA_MAX_USD_TRADE_AMOUNT = Fiat.fromFaceValue(10000, "USD");
     // Without an attested account age the buyer gets this share of the GA rail cap (ADR-0008 D4).
     static final double NEW_USER_SHARE_OF_GA_RAIL_CAP = 0.1;
+    // False while the new-user tier is the only user tier: the account age and an imported Bisq 1 signed account age
+    // witness do not raise the limit and no trade rate limit applies (#4164, ADR-0008 D4). The trade limits pages
+    // describe the planned design and show a note while this is false.
+    public static final boolean ACCOUNT_AGE_TIERS_ACTIVE = false;
 
     public static Fiat getMaxUsdTradeAmount() {
         return getMaxUsdTradeAmount(MuSigReleasePhase.current());

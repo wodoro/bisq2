@@ -19,6 +19,7 @@ package bisq.trade.mu_sig;
 
 import bisq.account.accounts.Account;
 import bisq.account.accounts.AccountPayload;
+import bisq.account.accounts.util.AccountUtils;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.bonded_roles.BondedRoleType;
@@ -1525,6 +1526,11 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             throw new MuSigTakeOfferRefusedException(MuSigTakeOfferRefusedException.Reason.PROTOCOL_VERSION_NOT_SUPPORTED,
                     "The offer uses another MuSig trade protocol version");
         }
+        // The payload goes to the maker whole and into the contract hash (BT-31)
+        if (!AccountUtils.canShareWithPeer(takersAccountPayload)) {
+            throw new MuSigTakeOfferRefusedException(MuSigTakeOfferRefusedException.Reason.ACCOUNT_SECRET_NOT_SHAREABLE,
+                    "The account carries a secret which must not go to the peer");
+        }
 
         // The taker names its newest usable snapshot; the maker accepts it if it is one of its own two
         // newest (ADR-0007 D5). Without one there is no receiver to pay, so no trade starts.
@@ -2692,6 +2698,11 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     }
 
     @VisibleForTesting
+    Optional<Long> findSetupAdmissionDate(String tradeId) {
+        return Optional.ofNullable(setupAdmissionDateByTradeId.get(tradeId));
+    }
+
+    @VisibleForTesting
     void setClock(LongSupplier clock) {
         this.clock = clock;
     }
@@ -2812,6 +2823,14 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             Optional<Account<? extends PaymentMethod<?>, ?>> myAccount = findMyAccount(trade, claimedOffer);
             if (myAccount.isEmpty()) {
                 log.warn("Rejecting a take offer request: no maker account backs the offer's payment method anymore. tradeId={}",
+                        StringUtils.sanitizeForLog(tradeId));
+                throw new TradeProtocolException("The maker can no longer take this offer.",
+                        TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+            }
+            // The payload goes to the taker whole (BT-31). The taker gets the generic answer, as for a removed account;
+            // the log names the cause but not the payload, which holds account data the log does not need.
+            if (!AccountUtils.canShareWithPeer(myAccount.get().getAccountPayload())) {
+                log.warn("Rejecting a take offer request: the maker account carries a secret which must not go to the peer, such as a Monero private view key. tradeId={}",
                         StringUtils.sanitizeForLog(tradeId));
                 throw new TradeProtocolException("The maker can no longer take this offer.",
                         TradeProtocolFailure.OFFER_NOT_AVAILABLE);

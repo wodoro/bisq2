@@ -21,4 +21,24 @@ public record MoneroAccountPayloadDto(
         String currencyCode,
         boolean supportAutoConf
 ) implements CryptoAssetAccountPayloadDto {
+    // The private view key shows every incoming payment of the wallet, so it is left out of any log line which prints
+    // this account or an account DTO which holds it
+    @Override
+    public String toString() {
+        return "MoneroAccountPayloadDto[address=" + address +
+                ", isInstant=" + isInstant +
+                ", isAutoConf=" + isAutoConf +
+                ", autoConfNumConfirmations=" + autoConfNumConfirmations +
+                ", autoConfMaxTradeAmount=" + autoConfMaxTradeAmount +
+                ", autoConfExplorerUrls=" + autoConfExplorerUrls +
+                ", useSubAddresses=" + useSubAddresses +
+                ", mainAddress=" + mainAddress +
+                ", subAddress=" + subAddress +
+                ", accountIndex=" + accountIndex +
+                ", initialSubAddressIndex=" + initialSubAddressIndex +
+                ", currencyName=" + currencyName +
+                ", currencyCode=" + currencyCode +
+                ", supportAutoConf=" + supportAutoConf +
+                "]";
+    }
 }

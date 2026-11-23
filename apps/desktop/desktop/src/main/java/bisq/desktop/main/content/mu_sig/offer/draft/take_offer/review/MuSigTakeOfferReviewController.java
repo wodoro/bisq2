@@ -33,6 +33,7 @@ import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.main.content.mu_sig.MuSigSecurityDepositDisplay;
+import bisq.desktop.main.content.mu_sig.MuSigStreetPriceNotice;
 import bisq.desktop.main.content.mu_sig.MuSigTradeFeeDisplay;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigPriceInput;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigReviewDataDisplay;
@@ -138,6 +139,7 @@ public class MuSigTakeOfferReviewController implements Controller {
     public void init(MuSigOffer muSigOffer) {
         model.setMuSigOffer(muSigOffer);
         Market market = muSigOffer.getMarket();
+        model.getStreetPriceNotice().set(MuSigStreetPriceNotice.find(market).orElse(null));
 
         String marketCodes = market.getMarketCodes();
         priceInput.setDescription(Res.get("muSig.offer.taker.review.price.price", marketCodes));
@@ -434,6 +436,7 @@ public class MuSigTakeOfferReviewController implements Controller {
                 case PROTOCOL_VERSION_NOT_SUPPORTED -> "muSig.offer.taker.protocolVersionNotSupported.warning";
                 // isAffordable refused a syncing wallet already, so the wallet closed or reopened since then
                 case WALLET_NOT_SYNCED -> "muSig.offer.taker.wallet.notReady.warning";
+                case ACCOUNT_SECRET_NOT_SHAREABLE -> "muSig.offer.taker.accountSecretNotShareable.warning";
             };
             UIThread.run(() -> new Popup().warning(Res.get(key)).show());
         } catch (RuntimeException e) {
@@ -571,6 +574,7 @@ public class MuSigTakeOfferReviewController implements Controller {
                 ? fixBaseSideAmount
                 : fixQuoteSideAmount;
         model.setFee(MuSigTradeFeeDisplay.formatFee(model.getMuSigOffer(), btcSideAmount.getValue(), false));
+        model.setEscrowNotice(MuSigEscrowNotice.find(model.getMuSigOffer(), btcSideAmount.getValue()).orElse(null));
         // The mining fee is charged to the Bitcoin seller. The display direction is
         // altcoin-denominated in Altcoin-Bitcoin markets, so the fee note keys on the
         // Bitcoin-side taker direction (the mirror of the Bitcoin-side offer direction).

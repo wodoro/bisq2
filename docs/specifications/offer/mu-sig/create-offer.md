@@ -135,6 +135,8 @@ Publishing is also refused with `NoUsableBurningmanSnapshotException` while the 
 
 Publishing is also refused with an `IllegalArgumentException` when a payment method does not support the currency of its side of the market, before the offer is added to My offers (rule 2 of [`../payment-methods.md`](../payment-methods.md)). The create flow offers only payment methods of the selected market, so its own output passes; the check stops a crafted offer.
 
+The maker refuses every take request whose maker account carries a secret that must not go to the peer, such as a Monero account which stores the private view key of its wallet (take-offer.md, Handoff to the trade protocol). So the create offer review does not publish an offer for which one of the selected accounts fails `AccountUtils.canShareWithPeer`, and it shows a popup which names the stored private view key as the cause and asks the user to create a new Monero account, which stores no private view key. Open point: only the create offer review applies this rule. Activating a stored offer in My offers (`MuSigOfferService.activateOffer`) and a publish which does not come from the create offer review (`MuSigService.publishOffer` does not check it) do not apply it yet, so such an offer can be listed, and every take of it is refused with `OFFER_NOT_AVAILABLE`. No secret goes to the peer in that case. The rule belongs in the offer domain at publish and activation.
+
 #### Dependencies / update triggers
 
 * Payment-method availability depends on the selected market.
@@ -171,6 +173,12 @@ Changing the price affects:
 * trade amounts
 
 The entered amount is treated as the **stable value**, while price changes are applied to the **passive value**.
+
+For a market whose market price may be a street rate (`StreetPriceMarkets`, currently only BTC/ARS: the Bisq price
+node usually converts the ARS price to the blue dollar rate, and falls back to the official rate when the blue dollar
+gap is unavailable), the price column shows a notice under the price input that the market price may be based on the
+street rate and can differ from the official rate. The notice is information
+only: it changes no price, limit or check. It is set again each time the step is shown, so it follows a market change.
 
 #### Dependencies / update triggers
 
@@ -316,3 +324,5 @@ Additionally:
 * A detailed explanation can be opened in an overlay view. It names the limit and that it follows the account age
   and the selected payment methods. It offers no reputation button and no link to the reputation wiki page, as the
   reputation does not change this limit.
+* The take offer amount step shows the same overlay content for a taker who buys Bitcoin, but only for range offers
+  whose range stays open (take-offer.md, User-specific trade amount limit).

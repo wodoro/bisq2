@@ -17,6 +17,7 @@
 
 package bisq.desktop.main.content.user.accounts.crypto_accounts.create.data.form;
 
+import bisq.account.accounts.crypto.MoneroAccountPayload;
 import bisq.common.util.StringUtils;
 import bisq.desktop.components.containers.Spacer;
 import bisq.desktop.components.controls.MaterialTextField;
@@ -48,6 +49,9 @@ public class MoneroFormView extends FormView<MoneroFormModel, MoneroFormControll
     protected void addContent() {
         useSubAddressesSwitch = new Switch(Res.get("paymentAccounts.crypto.address.xmr.useSubAddresses.switch"));
         HBox useSubAddressesSwitchHBox = new HBox(useSubAddressesSwitch, Spacer.fillHBox());
+        // Kept in the scene graph, so that the automation ids stay, but not shown until the derivation exists
+        useSubAddressesSwitchHBox.setVisible(MoneroAccountPayload.SUB_ADDRESS_CREATION_AVAILABLE);
+        useSubAddressesSwitchHBox.setManaged(MoneroAccountPayload.SUB_ADDRESS_CREATION_AVAILABLE);
 
         mainAddress = new MaterialTextField(Res.get("paymentAccounts.crypto.address.xmr.mainAddress"),
                 Res.get("paymentAccounts.crypto.address.xmr.mainAddress.prompt"));

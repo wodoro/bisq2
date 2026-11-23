@@ -35,8 +35,15 @@ import java.util.Optional;
 @ToString
 @EqualsAndHashCode(callSuper = true)
 public final class MoneroAccountPayload extends CryptoAssetAccountPayload {
+    // The subaddress derivation is a stub (bisq2#4373), and an account with subaddresses stores the private view key,
+    // which goes to the trade peer with the payload (MoneroPrivateViewKeyPeerExposureTest). While false, no form or
+    // API creates such an account; reading and the Bisq 1 import of existing ones are unchanged.
+    public static final boolean SUB_ADDRESS_CREATION_AVAILABLE = false;
+
     private final boolean useSubAddresses;
     private final Optional<String> mainAddress;
+    // A wallet secret: kept out of toString, so that no log line which renders the payload carries it
+    @ToString.Exclude
     private final Optional<String> privateViewKey;
     // subAddress is generated from privateViewKey, accountIndex and subAddressIndex
     private final Optional<String> subAddress;

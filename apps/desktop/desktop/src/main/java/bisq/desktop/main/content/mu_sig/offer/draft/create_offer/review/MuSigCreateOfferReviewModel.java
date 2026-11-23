@@ -33,6 +33,11 @@ import java.util.List;
 class MuSigCreateOfferReviewModel implements Model {
     @Setter
     private MuSigOffer offer;
+    // From the accounts of the reviewed draft; the trade service rejects every take of an offer whose account payload
+    // must not go to the peer. False until initialize() checked the accounts, so a review without that check does not
+    // publish.
+    @Setter
+    private boolean accountsShareableWithPeer;
     @Setter
     private PaymentMethod<?> takersSelectedPaymentMethod;
     @Setter
@@ -96,6 +101,7 @@ class MuSigCreateOfferReviewModel implements Model {
     void reset() {
         offer = null;
         publishInFlight = false;
+        accountsShareableWithPeer = false;
         takersSelectedPaymentMethod = null;
         minBaseSideAmount = null;
         maxBaseSideAmount = null;
