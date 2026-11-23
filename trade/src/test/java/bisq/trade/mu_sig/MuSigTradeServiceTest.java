@@ -35,6 +35,7 @@ import bisq.chat.mu_sig.open_trades.MuSigDisputeAgentType;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.application.DevMode;
+import bisq.common.data.ByteArray;
 import bisq.common.market.Market;
 import bisq.common.mu_sig.MuSigDaemonInfo;
 import bisq.common.mu_sig.MusigdOutcome;
@@ -74,6 +75,7 @@ import bisq.security.keys.TorKeyGeneration;
 import bisq.security.pow.ProofOfWork;
 import bisq.settings.SettingsService;
 import bisq.support.arbitration.mu_sig.MuSigArbitrationRequest;
+import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsRequest;
 import bisq.support.mediation.MediationCaseState;
 import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.MediationResultReason;
@@ -129,6 +131,9 @@ import bisq.user.banned.BannedUserService;
 import bisq.user.identity.UserIdentity;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.protobuf.ByteString;
 import io.grpc.Grpc;
 import io.grpc.InsecureServerCredentials;
@@ -147,6 +152,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.slf4j.LoggerFactory;
 
 import java.lang.management.ManagementFactory;
 import java.security.KeyPair;
@@ -165,6 +171,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -178,6 +185,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static bisq.trade.StoreWriteWaits.awaitNoWritePending;
@@ -193,11 +201,14 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.same;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -5055,6 +5066,930 @@ class MuSigTradeServiceTest {
         throw new AssertionError("Expected " + count + " tasks waiting for the monitor");
     }
 
+    /* --------------------------------------------------------------------- */
+    // Redaction of the account data of finished trades (closed-trades.md rule 13g, record BT-40)
+    /* --------------------------------------------------------------------- */
+
+    private static final long DAY = TimeUnit.DAYS.toMillis(1);
+
+    // A closure which musigd can no longer replace: a Swap Tx, Custom Payout Tx or payout sweep is final
+    @ParameterizedTest
+    @CsvSource({"true, BUYER_CLOSED_TRADE, TradeClosed:Cooperative",
+            "false, SELLER_CLOSED_TRADE, TradeClosed:Cooperative",
+            "false, SELLER_FORCE_CLOSED_TRADE, TradeClosed:Forced",
+            "true, BUYER_FORCE_CLOSED_TRADE, TradeClosed:Forced",
+            "true, CUSTOM_PAYOUT_CLOSED_TRADE, TradeClosed:Custom"})
+    void aPositiveReadOfTheClosureRemovesTheAccountDataAndTheQueueOfAnOldFinishedTrade(boolean isBuyer,
+                                                                                         MuSigTradeState state,
+                                                                                         String daemonState)
+            throws Exception {
+        MuSigTrade trade = finishedTrade(isBuyer, state, 91);
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            assertThat(trade.getEventQueue()).hasSize(1);
+            fixture.rpc.tradeStatus.set(closedStatus(daemonState, true));
+
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
+            assertThat(trade.getMyself().getAccountPayload()).isEmpty();
+            assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+            assertThat(trade.getEventQueue()).isEmpty();
+            assertThat(trade.getTradeState()).isEqualTo(state);
+            assertThat(trade.findWarningPathClosure()).isEmpty();
+            verify(fixture.persistence, times(1)).persistAsync(any());
+            // What the store holds after the write: the next load has neither the payloads nor the queued message
+            bisq.trade.protobuf.Trade stored = trade.toProto(false);
+            assertThat(stored.getQueuedTradeMessagesList()).isEmpty();
+            MuSigTrade reloaded = MuSigTrade.fromProto(stored);
+            assertThat(reloaded.getMyself().getAccountPayload()).isEmpty();
+            assertThat(reloaded.getPeer().getAccountPayload()).isEmpty();
+            assertThat(reloaded.getEventQueue()).isEmpty();
+
+            // Nothing is left to remove: no read and no write
+            clearInvocations(fixture.persistence);
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
+            verify(fixture.persistence, never()).persistAsync(any());
+        }
+    }
+
+    @Test
+    void aTradeWhichCompletedLessThanTheDaysOfTheSettingAgoKeepsItsData() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 89);
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+            assertKept(fixture, trade);
+        }
+    }
+
+    // A changeable closure is never removed on the status of an earlier read, here a positive one which a daemon that
+    // is not ready now, or a read which fails now, cannot confirm
+    @Test
+    void aChangeableClosureKeepsItsDataWithoutAReadInThisRun() throws Exception {
+        MuSigTrade notReady = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 91);
+        try (MediationFixture fixture = new MediationFixture(notReady, false, false)) {
+            fixture.initialize();
+            fixture.rpc.tradeStatusCalls.set(0);
+            awaitNoWritePending(fixture.service);
+            clearInvocations(fixture.persistence);
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+            setDaemonTradeStatus(fixture, notReady, positiveStatus("TradeClosed:Cooperative"));
+
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+            assertKept(fixture, notReady);
+        }
+        MuSigTrade failedRead = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 91);
+        try (MediationFixture fixture = startedWithoutRead(failedRead)) {
+            setDaemonTradeStatus(fixture, failedRead, positiveStatus("TradeClosed:Cooperative"));
+
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
+            assertKept(fixture, failedRead);
+        }
+    }
+
+    // The read applies a closure of the Warning path which replaced the trade's closure, and the data stays: the
+    // peer's Claim and both Redirects are dispute evidence, and no closure of the Warning path is redacted
+    @ParameterizedTest
+    @CsvSource({"true, BUYER_CLOSED_TRADE, TradeClosed:SellersClaim, PEERS_CLAIM_CLOSED_TRADE, true",
+            "false, SELLER_FORCE_CLOSED_TRADE, TradeClosed:SellersRedirect, OWN_REDIRECT_CLOSED_TRADE, true",
+            "true, CUSTOM_PAYOUT_CLOSED_TRADE, TradeClosed:SellersRedirect, PEERS_REDIRECT_CLOSED_TRADE, true",
+            "true, BUYER_CLOSED_TRADE, TradeClosed:BuyersClaim, OWN_CLAIM_CLOSED_TRADE, false",
+            "false, SELLER_CLOSED_TRADE, TradeClosed:Penalty, PENALTY_CLOSED_TRADE, false"})
+    void aReadWhichReportsAClosureOfTheWarningPathKeepsTheDataAndStoresTheClosure(boolean isBuyer,
+                                                                                 MuSigTradeState state,
+                                                                                 String daemonState,
+                                                                                 MuSigTradeState closure,
+                                                                                 boolean evidence)
+            throws Exception {
+        MuSigTrade trade = finishedTrade(isBuyer, state, 91);
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            fixture.rpc.tradeStatus.set(closedStatus(daemonState, true));
+
+            redactAccountData(fixture);
+
+            assertThat(trade.getClosureState()).isEqualTo(closure);
+            assertThat(MuSigClosedTrade.isDisputeEvidence(trade)).isEqualTo(evidence);
+            assertThat(trade.getMyself().getAccountPayload()).isPresent();
+            assertThat(trade.getPeer().getAccountPayload()).isPresent();
+            assertThat(trade.getEventQueue()).hasSize(1);
+            verify(fixture.persistence, times(1)).persistAsync(any());
+
+            // The stored closure needs no further read
+            clearInvocations(fixture.persistence);
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
+            verify(fixture.persistence, never()).persistAsync(any());
+        }
+    }
+
+    // Each of them is no proof that the closure can no longer change, also when the flag is set
+    @ParameterizedTest
+    @MethodSource("closureReadsWithoutProof")
+    void aReadWithoutAPositiveReportKeepsTheData(Object answer) throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 91);
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            fixture.rpc.tradeStatus.set(answer);
+
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
+            assertThat(trade.findWarningPathClosure()).isEmpty();
+            assertKept(fixture, trade);
+        }
+    }
+
+    private static Stream<Arguments> closureReadsWithoutProof() {
+        return Stream.of(
+                Arguments.of(Status.UNAVAILABLE.asRuntimeException()),
+                Arguments.of(MusigdTestFailures.failure(Status.Code.NOT_FOUND, Reason.REASON_TRADE_NOT_FOUND,
+                        Outcome.OUTCOME_NOT_APPLIED_PERMANENT)),
+                // A daemon without GetTradeStatus
+                Arguments.of(Status.UNIMPLEMENTED.asRuntimeException()),
+                Arguments.of(TradeStatus.newBuilder().setStatus("unloadable").setWarningObligationsEnded(true).build()),
+                Arguments.of(TradeStatus.newBuilder().setStatus("aborted").setWarningObligationsEnded(true).build()),
+                Arguments.of(TradeStatus.newBuilder().setStatus("degraded").setState("TradeClosed:Cooperative")
+                        .setWarningObligationsEnded(true).build()),
+                Arguments.of(TradeStatus.newBuilder().setStatus("a-new-status").setState("TradeClosed:Cooperative")
+                        .setWarningObligationsEnded(true).build()),
+                Arguments.of(closedStatus("TradeClosed:SomethingNew", true)),
+                Arguments.of(closedStatus("BuyersWarning", true)),
+                Arguments.of(closedStatus("SellersWarning", true)),
+                Arguments.of(closedStatus("TradeClosed:Cooperative", true).toBuilder().setErrorState("Reorged")
+                        .build()),
+                Arguments.of(closedStatus("TradeClosed:Cooperative", true).toBuilder().setErrorState("StaleStore")
+                        .build()),
+                // Both payouts unspent, a Warning Tx waiting for its answer, no snapshot yet, or an older daemon
+                Arguments.of(closedStatus("TradeClosed:Cooperative", false)),
+                Arguments.of(closedStatus("TradeClosed:Forced", false)),
+                Arguments.of(TradeStatus.newBuilder().setStatus("live").setState("TradeClosed:Cooperative").build()));
+    }
+
+    // The field of the setting stores each value which the user types: on the way to 365 it holds 36. Such a value
+    // removes nothing, neither in the run of the change nor in an hourly run: only a value which stayed unchanged for
+    // the delay counts, and a later change within the delay replaces the run of an earlier one
+    @Test
+    void aValueOnTheWayToTheTypedSettingRemovesNothing() throws Exception {
+        MuSigTrade young = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 40);
+        MuSigTrade old = finishedTrade(false, MuSigTradeState.SELLER_CLOSED_TRADE, 100);
+        List<ScheduledRun> pendingAtShutdown;
+        try (MediationFixture fixture = new MediationFixture(young, false)) {
+            fixture.service.getPersistableStore().addTrade(old);
+            fixture.numDaysAfterRedactingTradeData.set(365);
+            fixture.initialize();
+            awaitNoWritePending(fixture.service);
+            fixture.rpc.tradeStatusCalls.set(0);
+            clearInvocations(fixture.persistence);
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+
+            fixture.numDaysAfterRedactingTradeData.set(36);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+            assertKept(fixture, young);
+            assertKept(fixture, old);
+
+            fixture.numDaysAfterRedactingTradeData.set(365);
+
+            assertThat(runSettingChangeRuns(fixture)).isEqualTo(1);
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+            assertKept(fixture, young);
+            assertKept(fixture, old);
+
+            // A value which the user keeps removes the data in the run of its change
+            changeSettingAndWait(fixture, 60);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
+            assertThat(old.getPeer().getAccountPayload()).isEmpty();
+            assertThat(young.getPeer().getAccountPayload()).isPresent();
+
+            fixture.numDaysAfterRedactingTradeData.set(30);
+            pendingAtShutdown = List.copyOf(fixture.settingChangeRuns);
+        }
+        // The shutdown cancels the run which a change scheduled
+        assertThat(pendingAtShutdown).singleElement().satisfies(run -> assertThat(run.cancelled()).isTrue());
+    }
+
+    // Only a lower value waits for the delay: a raise keeps more data, so a run within the delay uses it at once
+    @Test
+    void aRaiseOfTheSettingKeepsTheDataAlsoWithinTheDelay() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 40);
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            fixture.numDaysAfterRedactingTradeData.set(30);
+            fixture.initialize();
+            awaitNoWritePending(fixture.service);
+            fixture.rpc.tradeStatusCalls.set(0);
+            clearInvocations(fixture.persistence);
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+
+            fixture.numDaysAfterRedactingTradeData.set(365);
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+            assertKept(fixture, trade);
+        }
+    }
+
+    // A run which a later change replaced does nothing, also when its scheduler runs it after the cancel
+    @Test
+    void aReplacedRunOfTheSettingDoesNothing() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 100);
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            fixture.numDaysAfterRedactingTradeData.set(365);
+            fixture.initialize();
+            awaitNoWritePending(fixture.service);
+            fixture.rpc.tradeStatusCalls.set(0);
+            clearInvocations(fixture.persistence);
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+
+            fixture.numDaysAfterRedactingTradeData.set(36);
+            ScheduledRun replaced = fixture.settingChangeRuns.get(0);
+            fixture.numDaysAfterRedactingTradeData.set(40);
+
+            assertThat(replaced.cancelled()).isTrue();
+            replaced.task().run();
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+            assertKept(fixture, trade);
+
+            // The run of the value which the user kept still runs
+            assertThat(runSettingChangeRuns(fixture)).isEqualTo(1);
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
+            assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+        }
+    }
+
+    // The run settles the value of its own change. A keystroke at the moment the run fires, which an observer of the
+    // setting before the trade service's sees first, has not stayed unchanged and is not settled
+    @Test
+    void aRunOfTheSettingSettlesTheValueOfItsChange() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 100);
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            AtomicBoolean armed = new AtomicBoolean();
+            fixture.numDaysAfterRedactingTradeData.addObserver(numDays -> {
+                if (numDays == 36 && armed.getAndSet(false)) {
+                    fixture.settingChangeRuns.stream().filter(run -> !run.cancelled().get())
+                            .forEach(run -> run.task().run());
+                }
+            });
+            fixture.numDaysAfterRedactingTradeData.set(365);
+            fixture.initialize();
+            awaitNoWritePending(fixture.service);
+            fixture.rpc.tradeStatusCalls.set(0);
+            clearInvocations(fixture.persistence);
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+            fixture.numDaysAfterRedactingTradeData.set(360);
+
+            armed.set(true);
+            fixture.numDaysAfterRedactingTradeData.set(36);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(armed.get()).isFalse();
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+            assertKept(fixture, trade);
+        }
+    }
+
+    // A call of the setting observer which is in flight while the service shuts down, here at the removal of the
+    // message listener, schedules no run: the shutdown stops the runs of the setting when it cancels the scheduled one
+    @Test
+    void aChangeOfTheSettingDuringTheShutdownSchedulesNoRun() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 100);
+        List<ScheduledRun> runs;
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Consumer<Integer>> observer = ArgumentCaptor.forClass(Consumer.class);
+            verify(fixture.numDaysAfterRedactingTradeData).addObserver(observer.capture());
+            doAnswer(invocation -> {
+                observer.getValue().accept(40);
+                return null;
+            }).when(fixture.networkService).removeConfidentialMessageListener(fixture.service);
+            runs = fixture.settingChangeRuns;
+            assertThat(runs).isEmpty();
+        }
+        assertThat(runs).isEmpty();
+    }
+
+    // A raise also reaches a pass which already runs: each trade is decided again under its monitor with the value of
+    // that moment, so the trades after the raise keep their data although the pass started with the lower value
+    @Test
+    void aRaiseOfTheSettingDuringAPassKeepsTheDataOfTheTradesNotDecidedYet() throws Exception {
+        MuSigTrade first = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 40);
+        MuSigTrade second = finishedTrade(false, MuSigTradeState.SELLER_CLOSED_TRADE, 50);
+        try (MediationFixture fixture = new MediationFixture(first, false)) {
+            fixture.service.getPersistableStore().addTrade(second);
+            fixture.numDaysAfterRedactingTradeData.set(30);
+            fixture.initialize();
+            awaitNoWritePending(fixture.service);
+            fixture.rpc.tradeStatusCalls.set(0);
+            clearInvocations(fixture.persistence);
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+            CountDownLatch release = new CountDownLatch(1);
+            fixture.rpc.beforeTradeStatusAnswer.set(() -> {
+                if (fixture.rpc.tradeStatusCalls.get() > 1) {
+                    return;
+                }
+                try {
+                    release.await(10, SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+
+            CompletableFuture<Void> pass = fixture.service.redactAccountDataOfFinishedTrades();
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+            fixture.numDaysAfterRedactingTradeData.set(365);
+            release.countDown();
+            pass.get(5, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(2);
+            assertKept(fixture, first);
+            assertKept(fixture, second);
+        }
+    }
+
+    // The periodic run removes the data of a trade which became due while the node runs, without a change of the
+    // setting; the run of the setting observer at the start found it too young
+    @Test
+    void thePeriodicRunRemovesTheDataOfATradeWhichBecameDueWithoutAChangeOfTheSetting() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 89);
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            fixture.service.setAccountDataRedactionInterval(Duration.ofMillis(20));
+            fixture.initialize();
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+            assertThat(trade.getPeer().getAccountPayload()).isPresent();
+
+            fixture.clock.addAndGet(2 * DAY);
+
+            awaitCondition(() -> trade.getPeer().getAccountPayload().isEmpty());
+            assertThat(trade.getMyself().getAccountPayload()).isEmpty();
+            assertThat(fixture.numDaysAfterRedactingTradeData.get()).isEqualTo(90);
+        }
+    }
+
+    // The flag decides in the run which the user's change of the setting starts and in the hourly run
+    @Test
+    void bothEntryPointsOfThePassKeepTheDataUntilTheWarningObligationsEnded() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 91);
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", false));
+
+            changeSettingAndWait(fixture, 60);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
+            assertKept(fixture, trade);
+
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(2);
+            assertKept(fixture, trade);
+
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+            changeSettingAndWait(fixture, 61);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(3);
+            assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+            verify(fixture.persistence, times(1)).persistAsync(any());
+        }
+    }
+
+    // While both payouts are unspent the peer can still post its Warning Tx, so a cooperative trade keeps its data at
+    // any age and is read again in every run
+    @Test
+    void anUnsweptCooperativeTradeKeepsItsDataInEveryRun() throws Exception {
+        MuSigTrade trade = finishedTrade(false, MuSigTradeState.SELLER_CLOSED_TRADE, 400);
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", false));
+
+            for (int run = 1; run <= 3; run++) {
+                redactAccountData(fixture);
+
+                assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(run);
+                assertKept(fixture, trade);
+            }
+        }
+    }
+
+    // A trade reloaded with a closure of the Warning path from an earlier run is dispute evidence without a read
+    @ParameterizedTest
+    @EnumSource(value = MuSigTradeState.class, names = {"PEERS_CLAIM_CLOSED_TRADE", "PEERS_REDIRECT_CLOSED_TRADE"})
+    void aStoredClosureOfTheWarningPathKeepsTheDataWithoutARead(MuSigTradeState closure) throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 91);
+        trade.setWarningPathClosure(closure);
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+            assertThat(trade.getClosureState()).isEqualTo(closure);
+            assertKept(fixture, trade);
+        }
+    }
+
+    // A dispute case which is requested or open can still ask for the payment details
+    @ParameterizedTest
+    @CsvSource({"MEDIATION_OPEN, false", "ARBITRATION_REQUESTED, false", "MEDIATION_CLOSED, true"})
+    void anOpenOrRequestedDisputeKeepsTheData(MuSigDisputeState disputeState, boolean redacted) throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_FORCE_CLOSED_TRADE, 91);
+        trade.getTradeDispute().setDisputeState(disputeState);
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Forced", true));
+
+            redactAccountData(fixture);
+
+            assertThat(trade.getPeer().getAccountPayload().isEmpty()).isEqualTo(redacted);
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(redacted ? 1 : 0);
+        }
+    }
+
+    // A rejected result of a closed mediation can still be taken to arbitration, whose arbitrator asks for the payment
+    // details: the trade keeps its data and is not read
+    @Test
+    void aRejectedResultOfAClosedMediationKeepsTheData() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_FORCE_CLOSED_TRADE, 91);
+        trade.getTradeDispute().setDisputeState(MuSigDisputeState.MEDIATION_CLOSED);
+        trade.getPeer().setMediationResultRejected();
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Forced", true));
+
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+            assertKept(fixture, trade);
+        }
+    }
+
+    // A trade which failed before the commit point has no funds on chain and no closure to read: its take offer date
+    // counts, with the setting held between 45 and 90 days
+    @Test
+    void aFailedTradeWithoutDepositLosesItsDataAfterTheClampedDaysWithoutARead() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.FAILED, Optional.empty(),
+                System.currentTimeMillis() - 44 * DAY);
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            changeSettingAndWait(fixture, 30);
+
+            assertKept(fixture, trade);
+
+            fixture.clock.addAndGet(2 * DAY);
+            redactAccountData(fixture);
+
+            assertThat(trade.getMyself().getAccountPayload()).isEmpty();
+            assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+            assertThat(trade.getEventQueue()).isEmpty();
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
+        }
+    }
+
+    // The read runs outside of the monitor of the protocol. A change of the dispute state under the monitor or the
+    // user's close (which runs outside of the lane) while it runs wins over its positive answer: the decision under the
+    // monitor sees the trade as it is then
+    @Test
+    void aDisputeOrACloseDuringTheReadKeepsTheData() throws Exception {
+        MuSigTrade requested = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 91);
+        try (MediationFixture fixture = startedWithoutRead(requested)) {
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+            fixture.rpc.beforeTradeStatusAnswer.set(() -> {
+                synchronized (fixture.service.getTradeProtocolById().get(requested.getId())) {
+                    requested.getTradeDispute().setDisputeState(MuSigDisputeState.MEDIATION_REQUESTED);
+                }
+            });
+
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
+            assertKept(fixture, requested);
+        }
+
+        MuSigTrade closed = finishedTrade(false, MuSigTradeState.SELLER_CLOSED_TRADE, 91);
+        try (MediationFixture fixture = startedWithoutRead(closed)) {
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+            fixture.rpc.beforeTradeStatusAnswer.set(() -> fixture.service.closeTrade(closed,
+                    createUserProfile(closed.getMyself().getNetworkId(), "me"),
+                    createUserProfile(closed.getPeer().getNetworkId(), "peer")));
+
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
+            assertThat(fixture.service.getClosedTrades()).singleElement()
+                    .satisfies(closedTrade -> assertThat(closedTrade.getTradeId()).isEqualTo(closed.getId()));
+            // The close wrote the store; the pass leaves the retired trade, which a screen may still show, as it is
+            assertThat(closed.getMyself().getAccountPayload()).isPresent();
+            assertThat(closed.getPeer().getAccountPayload()).isPresent();
+        }
+    }
+
+    // A payment details request of the mediator which arrives before the mediator's state change is held until that
+    // change. It shows that a case needs the data, so the trade keeps it while the request is held
+    @Test
+    void aPaymentDetailsRequestWhichThisNodeHoldsKeepsTheData() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 91);
+        trade.getTradeDispute().setDisputeState(MuSigDisputeState.NO_DISPUTE);
+        try (MediationFixture fixture = startedWithChannelWithoutRead(trade)) {
+            fixture.service.onMessage(new MuSigDisputeCasePaymentDetailsRequest(trade.getId(),
+                    trade.getContract().getMediator().orElseThrow().getNetworkId()));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.service.getMuSigTradeDisputeService().getPendingDisputeMessages(trade.getId()))
+                    .singleElement().isInstanceOf(MuSigDisputeCasePaymentDetailsRequest.class);
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+
+            redactAccountData(fixture);
+
+            assertKept(fixture, trade);
+            assertThat(fixture.service.getMuSigTradeDisputeService().getPendingDisputeMessages(trade.getId()))
+                    .hasSize(1);
+        }
+    }
+
+    // The user's mediation request during the read waits in the lane of the trade behind the redaction task. The
+    // trade keeps its data, and the request then runs and finds it
+    @Test
+    void aMediationRequestWhichWaitsInTheLaneDuringTheReadKeepsTheData() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 91);
+        trade.getTradeDispute().setDisputeState(MuSigDisputeState.NO_DISPUTE);
+        try (MediationFixture fixture = startedWithChannelWithoutRead(trade)) {
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+            AtomicInteger waitingAtTheRead = new AtomicInteger(-1);
+            fixture.rpc.beforeTradeStatusAnswer.set(() -> {
+                fixture.service.requestMediation(trade);
+                waitingAtTheRead.set(fixture.service.countWaitingTradeTasks(trade.getId()));
+            });
+
+            redactAccountData(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
+            assertThat(waitingAtTheRead.get()).isEqualTo(1);
+            assertThat(trade.getTradeDispute().getDisputeState()).isEqualTo(MuSigDisputeState.MEDIATION_REQUESTED);
+            assertThat(trade.getMyself().getAccountPayload()).isPresent();
+            assertThat(trade.getPeer().getAccountPayload()).isPresent();
+            assertThat(trade.getEventQueue()).hasSize(1);
+        }
+    }
+
+    // The log names the count and the trade, never the account data or the queued message, in any logger
+    @Test
+    void theLogOfTheRedactionHoldsNoAccountData() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 91);
+        Logger logger = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+            logger.addAppender(appender);
+
+            redactAccountData(fixture);
+
+            assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+            assertThat(appender.list).map(ILoggingEvent::getFormattedMessage)
+                    .contains("We removed the account data of 1 finished trades after 90 days: ["
+                            + trade.getShortId() + "]")
+                    .noneMatch(message -> Stream.of("my-account", "peer-account", "DE902", "DE903",
+                            "queued-message").anyMatch(message::contains));
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    // A pass which fails outside of the gate of its trades is logged with the class of the exception only, and the
+    // next run goes on
+    @Test
+    void aFailedPassIsLoggedWithoutAccountDataAndTheNextRunGoesOn() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 91);
+        Logger logger = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+            logger.addAppender(appender);
+            fixture.service.setClock(() -> {
+                throw new IllegalStateException("clock of " + trade.getPeer().getAccountPayload().orElseThrow());
+            });
+
+            CompletableFuture<Void> failed = fixture.service.redactAccountDataOfFinishedTrades();
+
+            assertThatThrownBy(() -> failed.get(5, SECONDS)).isInstanceOf(ExecutionException.class);
+            assertThat(appender.list).map(ILoggingEvent::getFormattedMessage)
+                    .contains("The removal of the account data of finished trades failed with "
+                            + "IllegalStateException. The next run tries again.")
+                    .noneMatch(message -> Stream.of("my-account", "peer-account", "DE902", "DE903",
+                            "queued-message").anyMatch(message::contains));
+            assertKept(fixture, trade);
+
+            fixture.service.setClock(fixture.clock::get);
+            redactAccountData(fixture);
+
+            assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    // An optional cleanup uses no resubmission: a trade whose task cannot be submitted waits for the next run, and the
+    // other trades go on
+    @Test
+    void aTradeWhoseTaskCannotBeSubmittedIsSkippedWithoutResubmission() throws Exception {
+        MuSigTrade beforeStart = finishedTrade(true, MuSigTradeState.FAILED, Optional.empty(),
+                System.currentTimeMillis() - 100 * DAY);
+        try (MediationFixture fixture = new MediationFixture(beforeStart, false)) {
+            // The lanes do not exist before the start
+            fixture.service.redactAccountDataOfFinishedTrades().get(5, SECONDS);
+
+            assertThat(beforeStart.getPeer().getAccountPayload()).isPresent();
+            assertThat(fixture.service.getWaitingResubmissions()).isZero();
+
+            fixture.initialize();
+
+            assertThat(beforeStart.getPeer().getAccountPayload()).isEmpty();
+        }
+
+        MuSigTrade busy = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 91);
+        MuSigTrade rejected = finishedTrade(true, MuSigTradeState.FAILED, Optional.empty(),
+                System.currentTimeMillis() - 89 * DAY);
+        try (MediationFixture fixture = new MediationFixture(busy, false)) {
+            fixture.service.getPersistableStore().addTrade(rejected);
+            fixture.initialize();
+            fixture.rpc.tradeStatusCalls.set(0);
+            CountDownLatch readGate = new CountDownLatch(1);
+            // The first read waits and proves nothing, the read of the second pass is a positive report
+            fixture.rpc.beforeTradeStatusAnswer.set(() -> {
+                if (fixture.rpc.tradeStatusCalls.get() > 1) {
+                    fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+                    return;
+                }
+                try {
+                    readGate.await(10, SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", false));
+            CompletableFuture<Void> first = fixture.service.redactAccountDataOfFinishedTrades();
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+            // The second pass waits behind the first and starts in the task of the busy trade: the lane of that trade
+            // takes a further task, a new lane needs the executor, which now rejects
+            fixture.service.getExecutor().shutdown();
+            fixture.clock.addAndGet(2 * DAY);
+
+            CompletableFuture<Void> second = fixture.service.redactAccountDataOfFinishedTrades();
+            readGate.countDown();
+            first.get(5, SECONDS);
+            second.get(5, SECONDS);
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(2);
+            assertThat(busy.getPeer().getAccountPayload()).isEmpty();
+            assertThat(rejected.getPeer().getAccountPayload()).isPresent();
+            assertThat(fixture.service.getWaitingResubmissions()).isZero();
+        }
+    }
+
+    // The workers and the queue of the trade tasks also serve peer messages, chain facts and user actions. A pass runs
+    // its trades one after the other, so that many due trades and a slow daemon hold one worker, not all of them
+    @Test
+    void aPassRunsTheTasksOfItsTradesOneAfterTheOther() throws Exception {
+        MuSigTrade first = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 91);
+        MuSigTrade second = finishedTrade(false, MuSigTradeState.SELLER_CLOSED_TRADE, 92);
+        MuSigTrade third = finishedTrade(true, MuSigTradeState.BUYER_FORCE_CLOSED_TRADE, 93);
+        try (MediationFixture fixture = new MediationFixture(first, false)) {
+            fixture.service.getPersistableStore().addTrade(second);
+            fixture.service.getPersistableStore().addTrade(third);
+            fixture.initialize();
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            awaitNoWritePending(fixture.service);
+            fixture.rpc.tradeStatusCalls.set(0);
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", true));
+            AtomicInteger readsInFlight = new AtomicInteger();
+            AtomicInteger maxReadsInFlight = new AtomicInteger();
+            CountDownLatch release = new CountDownLatch(1);
+            fixture.rpc.beforeTradeStatusAnswer.set(() -> {
+                maxReadsInFlight.accumulateAndGet(readsInFlight.incrementAndGet(), Math::max);
+                try {
+                    release.await(10, SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    readsInFlight.decrementAndGet();
+                }
+            });
+            ThreadPoolExecutor executor = (ThreadPoolExecutor) fixture.service.getExecutor();
+
+            CompletableFuture<Void> pass = fixture.service.redactAccountDataOfFinishedTrades();
+            awaitCondition(() -> readsInFlight.get() >= 1);
+            // Every task of the pass which is submitted runs or waits in the executor
+            awaitCondition(() -> executor.getQueue().isEmpty() && executor.getActiveCount() == readsInFlight.get());
+
+            assertThat(readsInFlight.get()).isEqualTo(1);
+
+            release.countDown();
+            pass.get(5, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(3);
+            assertThat(maxReadsInFlight.get()).isEqualTo(1);
+            for (MuSigTrade trade : List.of(first, second, third)) {
+                assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+            }
+        }
+    }
+
+    // The run at the start runs on the start of the trade service. A trade whose gate cannot be read keeps its data and
+    // is logged by its short ID, and neither the start nor the other trades of the pass depend on it
+    @Test
+    void aTradeWhoseGateFailsKeepsItsDataAndThePassGoesOn() throws Exception {
+        MuSigTrade failing = spy(finishedTrade(true, MuSigTradeState.FAILED, Optional.empty(),
+                System.currentTimeMillis() - 100 * DAY));
+        doThrow(new IllegalStateException("unreadable")).when(failing).isOnTheWarningPath();
+        MuSigTrade due = finishedTrade(false, MuSigTradeState.FAILED, Optional.empty(),
+                System.currentTimeMillis() - 100 * DAY);
+        Logger logger = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try (MediationFixture fixture = new MediationFixture(due, false)) {
+            fixture.service.getPersistableStore().addTrade(failing);
+
+            fixture.initialize();
+            awaitNoWritePending(fixture.service);
+
+            assertThat(due.getPeer().getAccountPayload()).isEmpty();
+            assertThat(failing.getMyself().getAccountPayload()).isPresent();
+            assertThat(failing.getPeer().getAccountPayload()).isPresent();
+            assertThat(appender.list).map(ILoggingEvent::getFormattedMessage)
+                    .contains("The removal of the account data of finished trades skips trade "
+                            + failing.getShortId() + ", as its gate failed with IllegalStateException");
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    // One pass runs at a time: a run which starts while a pass runs waits behind it, and a further run joins the
+    // waiting one, so that the runs of the start, of the hour and of a change never pile up on the trade tasks
+    @Test
+    void aRunDuringAPassWaitsBehindItAndAFurtherRunJoinsIt() throws Exception {
+        MuSigTrade trade = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 91);
+        try (MediationFixture fixture = startedWithoutRead(trade)) {
+            fixture.rpc.tradeStatus.set(closedStatus("TradeClosed:Cooperative", false));
+            CountDownLatch release = new CountDownLatch(1);
+            fixture.rpc.beforeTradeStatusAnswer.set(() -> {
+                try {
+                    release.await(10, SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+
+            CompletableFuture<Void> running = fixture.service.redactAccountDataOfFinishedTrades();
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+            CompletableFuture<Void> waiting = fixture.service.redactAccountDataOfFinishedTrades();
+            CompletableFuture<Void> joining = fixture.service.redactAccountDataOfFinishedTrades();
+
+            assertThat(joining).isSameAs(waiting);
+            assertThat(fixture.service.countWaitingTradeTasks(trade.getId())).isZero();
+
+            release.countDown();
+            running.get(5, SECONDS);
+            waiting.get(5, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(2);
+            assertKept(fixture, trade);
+        }
+    }
+
+    // The trade service counts the open and the closed trades of its store for the peer it is asked about
+    @Test
+    void theNumberOfCompletedTradesWithAPeerCountsItsOpenAndItsClosedTrades() throws Exception {
+        MuSigTrade open = finishedTrade(true, MuSigTradeState.BUYER_CLOSED_TRADE, 10);
+        MuSigTrade closed = finishedTrade(false, MuSigTradeState.SELLER_FORCE_CLOSED_TRADE, 20);
+        try (MediationFixture fixture = startedWithoutRead(open)) {
+            NetworkId peer = open.getPeer().getNetworkId();
+            fixture.service.getPersistableStore().addClosedTrade(MuSigClosedTrade.of(closed,
+                    createUserProfile(closed.getMyself().getNetworkId(), "me"), createUserProfile(peer, "peer")));
+
+            assertThat(fixture.service.getNumCompletedTradesWithPeer(peer.getId())).isEqualTo(2);
+            assertThat(fixture.service.getNumCompletedTradesWithPeer(open.getMyself().getNetworkId().getId()))
+                    .isZero();
+        }
+    }
+
+    private static MuSigTrade finishedTrade(boolean isBuyer, MuSigTradeState state, int completedDaysAgo)
+            throws Exception {
+        return finishedTrade(isBuyer, state, Optional.of(System.currentTimeMillis() - completedDaysAgo * DAY),
+                System.currentTimeMillis() - (completedDaysAgo + 1) * DAY);
+    }
+
+    // A finished trade with the account data of both traders and a queued message of the peer, which a final state
+    // never applies
+    private static MuSigTrade finishedTrade(boolean isBuyer,
+                                            MuSigTradeState state,
+                                            Optional<Long> completedDate,
+                                            long takeOfferDate) throws Exception {
+        MuSigTrade created = createMediatedTrade(isBuyer, state, Optional.empty(), takeOfferDate);
+        CooperativeClosureMessage_G queued = new CooperativeClosureMessage_G("queued-message",
+                created.getId(),
+                MuSigProtocol.VERSION,
+                created.getPeer().getNetworkId(),
+                created.getMyself().getNetworkId(),
+                new ByteArray(MuSigTestKeys.scalar(5)));
+        MuSigTrade trade = MuSigTrade.fromProto(created.toProto(false).toBuilder()
+                .addQueuedTradeMessages(queued.toValueProto(false))
+                .build());
+        trade.setProtocolVersion(MuSigProtocol.VERSION);
+        completedDate.ifPresent(trade::setTradeCompletedDate);
+        trade.getMyself().setAccountPayload(new NationalBankAccountPayload("my-account", "DE", "EUR",
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), "DE903",
+                Optional.empty(), Optional.empty()));
+        return trade;
+    }
+
+    // Started while musigd answers no status read, so that the run at the start changes nothing; the test counts its
+    // own reads and writes
+    private static MediationFixture startedWithoutRead(MuSigTrade trade) throws Exception {
+        MediationFixture fixture = new MediationFixture(trade, false);
+        fixture.initialize();
+        awaitNoWritePending(fixture.service);
+        fixture.rpc.tradeStatusCalls.set(0);
+        clearInvocations(fixture.persistence);
+        return fixture;
+    }
+
+    // As startedWithoutRead, with the channel of the trade, which the dispute messages and requests need
+    private static MediationFixture startedWithChannelWithoutRead(MuSigTrade trade) throws Exception {
+        MediationFixture fixture = new MediationFixture(trade, false);
+        fixture.addChannel();
+        fixture.initialize();
+        awaitNoWritePending(fixture.service);
+        fixture.rpc.tradeStatusCalls.set(0);
+        clearInvocations(fixture.persistence);
+        return fixture;
+    }
+
+    // Runs the pass as the hourly scheduler does and waits for its tasks and its write
+    private static void redactAccountData(MediationFixture fixture) throws Exception {
+        fixture.service.redactAccountDataOfFinishedTrades().get(5, SECONDS);
+        fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+        awaitNoWritePending(fixture.service);
+    }
+
+    // Changes the setting as the user does and runs what the change scheduled, once its delay passed
+    private static void changeSettingAndWait(MediationFixture fixture, int numDays) throws Exception {
+        fixture.numDaysAfterRedactingTradeData.set(numDays);
+        runSettingChangeRuns(fixture);
+    }
+
+    // Runs the scheduled runs of the setting changes which were not cancelled, as their scheduler would after the delay
+    private static int runSettingChangeRuns(MediationFixture fixture) throws Exception {
+        int numRuns = 0;
+        for (ScheduledRun run : fixture.settingChangeRuns) {
+            fixture.settingChangeRuns.remove(run);
+            assertThat(run.delay()).isEqualTo(MuSigTradeService.SETTING_CHANGE_REDACTION_DELAY);
+            if (!run.cancelled().get()) {
+                run.task().run();
+                numRuns++;
+            }
+        }
+        fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+        awaitNoWritePending(fixture.service);
+        return numRuns;
+    }
+
+    private record ScheduledRun(Duration delay, Runnable task, AtomicBoolean cancelled) {
+    }
+
+    private static void assertKept(MediationFixture fixture, MuSigTrade trade) throws Exception {
+        awaitNoWritePending(fixture.service);
+        assertThat(trade.getMyself().getAccountPayload()).isPresent();
+        assertThat(trade.getPeer().getAccountPayload()).isPresent();
+        assertThat(trade.getEventQueue()).hasSize(1);
+        verify(fixture.persistence, never()).persistAsync(any());
+    }
+
+    private static void setDaemonTradeStatus(MediationFixture fixture, MuSigTrade trade, MuSigDaemonTradeStatus status) {
+        synchronized (fixture.service.getTradeProtocolById().get(trade.getId())) {
+            trade.setDaemonTradeStatus(status);
+        }
+    }
+
+    private static MuSigDaemonTradeStatus positiveStatus(String state) {
+        return MuSigDaemonTradeStatus.fromProto(closedStatus(state, true));
+    }
+
+    private static TradeStatus closedStatus(String state, boolean warningObligationsEnded) {
+        return TradeStatus.newBuilder().setStatus("live").setState(state)
+                .setWarningObligationsEnded(warningObligationsEnded).build();
+    }
+
     private static final class MediationFixture implements AutoCloseable {
         private final PendingRpcService rpc = new PendingRpcService();
         private final Server server;
@@ -5084,6 +6019,11 @@ class MuSigTradeServiceTest {
         // What musigd's GetInfo reports as tradesAllowed
         private final AtomicBoolean daemonTradesAllowed = new AtomicBoolean(true);
         private final BannedUserService bannedUserService = mock(BannedUserService.class);
+        // The user's setting of the days after which the account data of a finished trade is removed
+        // A spy, so that a test can call the trade service's observer itself
+        private final Observable<Integer> numDaysAfterRedactingTradeData = spy(new Observable<>(90));
+        // The runs which a change of the setting scheduled; runSettingChangeRuns runs them as their scheduler would
+        private final List<ScheduledRun> settingChangeRuns = new CopyOnWriteArrayList<>();
 
         private MediationFixture(MuSigTrade trade, boolean initialize, boolean daemonReported) throws Exception {
             this(trade, initialize, daemonReported, true);
@@ -5129,7 +6069,7 @@ class MuSigTradeServiceTest {
                         return role;
                     }));
             SettingsService settingsService = mock(SettingsService.class);
-            when(settingsService.getNumDaysAfterRedactingTradeData()).thenReturn(new Observable<>(90));
+            when(settingsService.getNumDaysAfterRedactingTradeData()).thenReturn(numDaysAfterRedactingTradeData);
             @SuppressWarnings("unchecked")
             Persistence<MuSigTradeStore> persistence = mock(Persistence.class);
             this.persistence = persistence;
@@ -5148,6 +6088,11 @@ class MuSigTradeServiceTest {
             service = new MuSigTradeService(new MuSigTradeService.Config(TestMusigdCookie.forPort(server.getPort())),
                     serviceProvider, AppType.DESKTOP);
             service.setClock(clock::get);
+            service.setSettingChangeRedactionScheduler((delay, task) -> {
+                ScheduledRun run = new ScheduledRun(delay, task, new AtomicBoolean());
+                settingChangeRuns.add(run);
+                return () -> run.cancelled().set(true);
+            });
             // As the application passes it; before the start, so it resumes nothing itself
             if (walletReported) {
                 service.onWalletSyncedChanged(true, true);

@@ -219,11 +219,7 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
   before that date:
   - Why it remains: until the date an open trade can still continue and need the message. A trade which continues
     after the date cannot apply the removed message.
-  - MuSig: the MuSig trade service does not redact trade data yet (its redaction pass selects trades and changes
-    nothing). An open MuSig trade keeps its queued trade messages for as long as it is open, also after the date for
-    the redaction: its funds stay in the 2-of-2 output of the DepositTx until a close, and a queued message of the peer
-    can be the step which closes the trade. Decided on the MuSig feature branch (record BT-13), pending upstream
-    ratification.
+  - MuSig: a MuSig trade which is not final keeps its queued trade messages and its payment account data for as long as it is not final, also after the date for the redaction: its funds stay in the 2-of-2 output of the DepositTx until a close, and a queued message of the peer can be the step which closes the trade. The MuSig trade service removes the payment account data of both traders and all queued trade messages of a final trade which the user has not closed, after the date, when the trade is not disputed and not dispute evidence, and writes the store without drop only when it removed something (rule 13g of [closed trades](mu-sig/closed-trades.md)). For a cooperative, forced or custom closure, which musigd can still replace, it does so only after a closure read in the same trade task that is a positive report: `LIVE`, a `TradeClosed:Cooperative`, `Forced` or `Custom` state, no error state and `warningObligationsEnded` true, so a Swap Tx, a Custom Payout Tx or a sweep of a payout is final. A cooperative trade whose payouts are both unspent is therefore not redacted by the pass. Every other read keeps the data (fail closed). A final trade applies no queued message (`Fsm.handle`), so the removal changes no step; rule 8 already removes the queue when a trade reaches a final state, so the pass removes only what a stored trade still holds, for example one of an earlier build. Decided on the MuSig feature branch (records BT-13 and BT-40), pending upstream ratification.
   - What would remove it: encrypted payment account data in the store, or a rule which removes the message earlier
     together with a way to send the account data again.
   - Who decides: the developers.

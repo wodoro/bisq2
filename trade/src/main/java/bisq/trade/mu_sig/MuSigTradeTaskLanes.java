@@ -71,6 +71,14 @@ public final class MuSigTradeTaskLanes {
         pending++;
     }
 
+    /**
+     * Whether a task of the trade waits behind the one which runs. Takes only the monitor of the lanes, so a caller may
+     * hold the monitor of a protocol.
+     */
+    synchronized boolean hasWaitingTasks(String key) {
+        return countWaitingTasks(key) > 0;
+    }
+
     @VisibleForTesting
     synchronized int countWaitingTasks(String key) {
         Lane lane = laneByKey.get(key);

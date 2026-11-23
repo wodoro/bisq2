@@ -4,6 +4,10 @@ import bisq.common.proto.ProtoEnum;
 import bisq.common.proto.ProtobufUtils;
 import bisq.common.proto.UnresolvableProtobufException;
 
+/**
+ * Not used by MuSig: the MuSig history is the set of closed trades (docs/specifications/trade/mu-sig/closed-trades.md,
+ * "Design decision: separate lists").
+ */
 public enum TradeLifecycleState implements ProtoEnum {
     ACTIVE,     // In progress, or completed but user hasn't moved it
     HISTORICAL, // Finished and moved to history view

@@ -65,7 +65,8 @@ public final class MuSigTradeParty extends TradeParty {
     private Optional<SwapTxSignature> peersSwapTxSignature = Optional.empty();
     private Optional<CloseTradeResponse> myCloseTradeResponse = Optional.empty();
     private Optional<ByteArray> peersOutputPrvKeyShare = Optional.empty();
-    private Optional<AccountPayload<?>> accountPayload = Optional.empty();
+    // Volatile, as the redaction of a finished trade clears it on a trade task while the UI thread reads it
+    private volatile Optional<AccountPayload<?>> accountPayload = Optional.empty();
     private Optional<MuSigCustomPayoutPartyData> customPayoutData = Optional.empty();
     @Getter(AccessLevel.NONE)
     private final Observable<Boolean> mediationResultRejectedObservable = new Observable<>(false);
@@ -248,6 +249,17 @@ public final class MuSigTradeParty extends TradeParty {
 
     public void setAccountPayload(AccountPayload<?> accountPayload) {
         this.accountPayload = Optional.of(accountPayload);
+    }
+
+    /**
+     * Removes the payment account data of the party from a finished trade (closed-trades.md rule 13g).
+     *
+     * @return whether the party held account data
+     */
+    public boolean redactAccountPayload() {
+        boolean held = accountPayload.isPresent();
+        accountPayload = Optional.empty();
+        return held;
     }
 
     // The setters keep the invariant of verify(), which fromProto checks, so that no party is stored which its next

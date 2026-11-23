@@ -567,6 +567,12 @@ final class MuSigTradeDisputeService {
         pendingDisputeMessages.add(tradeId, message);
     }
 
+    // A held message of a dispute agent, such as a payment details request before the agent's state change, shows that
+    // a case of the trade still needs its data
+    boolean hasPendingDisputeMessages(String tradeId) {
+        return !pendingDisputeMessages.get(tradeId).isEmpty();
+    }
+
     @VisibleForTesting
     List<EnvelopePayloadMessage> getPendingDisputeMessages(String tradeId) {
         return pendingDisputeMessages.get(tradeId);

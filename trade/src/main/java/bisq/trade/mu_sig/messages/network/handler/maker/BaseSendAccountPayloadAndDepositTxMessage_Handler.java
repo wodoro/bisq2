@@ -67,7 +67,10 @@ public abstract class BaseSendAccountPayloadAndDepositTxMessage_Handler extends 
                     });
         }
 
-        // TODO should maker also try to publish deposit tx for redundancy?
+        // No publish of the DepositTx here: the maker holds the taker's signed deposit PSBT only from this message on,
+        // which the taker sends after its own publish, so a publish would be a rebroadcast. The received depositTx is
+        // stored without a check, and the maker's account data is sent without one: an open protocol point
+        // (deposit-confirmation.md, residual risks)
     }
 
     @Override

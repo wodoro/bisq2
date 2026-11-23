@@ -555,6 +555,13 @@ class MusigdTradeE2eTest {
                 log.info("TC02 {} daemon trade status after close: {}", trader.role, status);
                 assertThat(status.isClosed()).as("%s daemon closed the trade: %s", trader.role, status).isTrue();
                 assertThat(status.isForceClosed()).isFalse();
+                // BT-40: the redaction of a finished trade reads these fields. A cooperative close puts nothing on
+                // chain, so both payouts are unspent and a Warning Tx can still confirm
+                assertThat(status.status()).isEqualTo(MuSigDaemonTradeStatus.Status.LIVE);
+                assertThat(status.state()).isEqualTo("TradeClosed:Cooperative");
+                assertThat(status.errorState()).isEmpty();
+                assertThat(status.warningObligationsEnded())
+                        .as("%s warning obligations ended after a cooperative close", trader.role).isFalse();
             }
         });
     }
@@ -720,6 +727,9 @@ class MusigdTradeE2eTest {
             MuSigDaemonTradeStatus takersStatus = MusigdE2eEnvironment.await("buyer's daemon closes on the payout",
                     WAIT, () -> Optional.of(taker.tradeStatus()).filter(MuSigDaemonTradeStatus::isCustomClosed));
             log.info("TC02 taker daemon trade status after the payout confirmed: {}", takersStatus);
+            // BT-40: one confirmation is not final, so a Warning Tx can still replace the payout
+            assertThat(takersStatus.warningObligationsEnded()).as("warning obligations ended at one confirmation")
+                    .isFalse();
             assertThat(takersStatus.customPayout().map(MuSigDaemonTradeStatus.CustomPayout::txId))
                     .contains(makersTxId);
             assertThat(taker.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
@@ -759,6 +769,18 @@ class MusigdTradeE2eTest {
                                 .filter(b -> b.getBalance() == b.getConfirmed()));
                 log.info("TC02 {} balance after the custom payout {} (before {})", trader.role, oneLine(balance),
                         before);
+            }
+            // BT-40: the Custom Payout Tx is FINAL_DEPTH deep, so no Warning Tx can confirm any more and the
+            // redaction of a finished trade may remove the account data on this report
+            for (Trader trader : List.of(maker, taker)) {
+                MuSigDaemonTradeStatus status = MusigdE2eEnvironment.await(trader.role
+                                + " warning obligations ended at the final custom payout", WAIT,
+                        () -> Optional.of(trader.tradeStatus())
+                                .filter(MuSigDaemonTradeStatus::warningObligationsEnded));
+                log.info("TC02 {} daemon trade status at the final custom payout: {}", trader.role, status);
+                assertThat(status.status()).isEqualTo(MuSigDaemonTradeStatus.Status.LIVE);
+                assertThat(status.state()).isEqualTo("TradeClosed:Custom");
+                assertThat(status.errorState()).isEmpty();
             }
         });
     }

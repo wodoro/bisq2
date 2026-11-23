@@ -49,8 +49,8 @@ import static com.google.common.base.Preconditions.checkArgument;
  *                                decision needs as well is the rule of that decision. The daemon sends true only for a
  *                                live trade whose chain snapshot has no alert. Alerts that it keeps in memory only end
  *                                at its restart, and true can show for a moment before the resubmission drops a beaten
- *                                tx with an alert (rpc.proto). Not read yet: kept for the redaction of completed trades
- *                                (BT-40)
+ *                                tx with an alert (rpc.proto). The removal of the account data of a finished
+ *                                trade reads it (MuSigAccountDataRedaction, closed-trades.md rule 13g)
  */
 public record MuSigDaemonTradeStatus(Status status,
                                      String state,
@@ -63,6 +63,7 @@ public record MuSigDaemonTradeStatus(Status status,
                                      boolean warningObligationsEnded) {
     // The daemon's names are short; a longer text is not one of them and is cut for the log
     private static final int MAX_NAME_LENGTH = 64;
+    static final String COOPERATIVE_CLOSE_STATE = "TradeClosed:Cooperative";
     static final String FORCED_CLOSE_STATE = "TradeClosed:Forced";
     static final String CUSTOM_CLOSE_STATE = "TradeClosed:Custom";
     private static final String CONFLICTING_CUSTOM_PAYOUT = "ConflictingCustomPayout";

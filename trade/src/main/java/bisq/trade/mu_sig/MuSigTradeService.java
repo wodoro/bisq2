@@ -136,7 +136,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
@@ -218,6 +220,33 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     private Pin authorizedAlertDataSetPin, numDaysAfterRedactingTradeDataPin;
     private Pin tradeByIdPin, muSigOpenTradeChannelPin;
     private Scheduler numDaysAfterRedactingTradeDataScheduler;
+    static final Duration ACCOUNT_DATA_REDACTION_INTERVAL = Duration.ofHours(1);
+    private volatile Duration accountDataRedactionInterval = ACCOUNT_DATA_REDACTION_INTERVAL;
+    // The text field of the setting stores each value which the user types, so 36 on the way to 365. A value counts
+    // once it stayed unchanged for this delay. Not derived: well above the time it takes to type a number of days, and
+    // the removal is not urgent
+    static final Duration SETTING_CHANGE_REDACTION_DELAY = Duration.ofMinutes(1);
+    // Runs the pass after a change of the setting once its delay passed, and returns what cancels it
+    private volatile BiFunction<Duration, Runnable, Runnable> settingChangeRedactionScheduler = (delay, task) -> {
+        Scheduler scheduler = Scheduler.run(task).host(this).runnableName("redactAfterSettingChange")
+                .after(delay.toMillis());
+        // Without waiting: the user's thread changes the setting
+        return scheduler::shutdownNow;
+    };
+    private final Object settingChangeRedactionLock = new Object();
+    // Guarded by settingChangeRedactionLock: cancels the run which the last change of the setting scheduled
+    private Optional<Runnable> cancelSettingChangeRedaction = Optional.empty();
+    // Guarded by settingChangeRedactionLock. Set by the shutdown when it cancels the scheduled run, before isShutDown:
+    // a call of the setting observer which is already in flight then schedules no new run
+    private boolean isSettingChangeRedactionStopped;
+    // The value at the start, then each value of the setting which stayed unchanged for SETTING_CHANGE_REDACTION_DELAY.
+    // A pass uses the higher of it and the current value. Null before the start, when the pass reads the setting
+    @Nullable
+    private volatile Integer settledNumDaysAfterRedactingTradeData;
+    private final Object accountDataRedactionPassLock = new Object();
+    // Guarded by accountDataRedactionPassLock: the pass which runs or waits last, and whether it waits
+    private CompletableFuture<Void> lastAccountDataRedactionPass = CompletableFuture.completedFuture(null);
+    private boolean isAccountDataRedactionPassWaiting;
     private final PendingTradeMessages<MuSigTradeMessage> pendingTradeMessages = new PendingTradeMessages<>();
     // The time a trader waits for the cooperative closure before it closes alone. Not derived: a day leaves the peer
     // time across time zones; to be reviewed with the timelocks of ADR-0001
@@ -444,14 +473,23 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
 
                     // The state observer of each protocol starts the deposit observation of a committed trade
 
-                    numDaysAfterRedactingTradeDataScheduler = Scheduler.run(this::maybeRedactDataOfCompletedTrades)
+                    numDaysAfterRedactingTradeDataScheduler = Scheduler.run(this::redactAccountDataOfFinishedTrades)
                             .host(this)
-                            .periodically(1, TimeUnit.HOURS);
+                            .periodically(accountDataRedactionInterval.toMillis());
                     setupExpirySweepScheduler = Scheduler.run(this::sweepSetups)
                             .host(this)
                             .runnableName("sweepExpiredSetups")
                             .periodically(setupExpirySweepInterval.toMillis());
-                    numDaysAfterRedactingTradeDataPin = settingsService.getNumDaysAfterRedactingTradeData().addObserver(numDays -> maybeRedactDataOfCompletedTrades());
+                    // The observer is called at once with the stored value: that call runs the pass at the start
+                    AtomicBoolean isFirstCall = new AtomicBoolean(true);
+                    numDaysAfterRedactingTradeDataPin = settingsService.getNumDaysAfterRedactingTradeData().addObserver(numDays -> {
+                        if (isFirstCall.getAndSet(false)) {
+                            settledNumDaysAfterRedactingTradeData = numDays;
+                            redactAccountDataOfFinishedTrades();
+                        } else {
+                            scheduleRedactionAfterSettingChange(numDays);
+                        }
+                    });
                     return true;
                 });
     }
@@ -465,6 +503,11 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         if (numDaysAfterRedactingTradeDataPin != null) {
             numDaysAfterRedactingTradeDataPin.unbind();
             numDaysAfterRedactingTradeDataPin = null;
+        }
+        synchronized (settingChangeRedactionLock) {
+            isSettingChangeRedactionStopped = true;
+            cancelSettingChangeRedaction.ifPresent(Runnable::run);
+            cancelSettingChangeRedaction = Optional.empty();
         }
         if (tradeByIdPin != null) {
             tradeByIdPin.unbind();
@@ -1116,6 +1159,15 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
 
     public ReadOnlyObservableSet<MuSigClosedTrade> getClosedTrades() {
         return persistableStore.getClosedTrades();
+    }
+
+    /**
+     * The number of completed MuSig trades with the peer of this profile ID, open and closed (closed-trades.md,
+     * "Completed trades with a peer"). The collections are copied, as trade tasks change them while a UI thread counts.
+     */
+    public int getNumCompletedTradesWithPeer(String peerUserProfileId) {
+        return MuSigCompletedTradeCount.count(List.copyOf(getTrades()), List.copyOf(getClosedTrades()),
+                peerUserProfileId);
     }
 
     // A store written between the two steps of closeTrade contains the trade also as an open trade
@@ -2169,19 +2221,21 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     }
 
     // Runs in a task of the trade, outside of the monitor. A closed trade takes no event (Fsm.handle), so the replaced
-    // closure is kept beside its state (MuSigTrade.getClosureState)
-    private void readClosureOfClosedTrade(MuSigProtocol protocol) {
+    // closure is kept beside its state (MuSigTrade.getClosureState). Returns the status which it read, empty when the
+    // read failed or musigd does not know the trade
+    private Optional<MuSigDaemonTradeStatus> readClosureOfClosedTrade(MuSigProtocol protocol) {
         MuSigTrade trade = protocol.getTrade();
         Optional<MuSigDaemonTradeStatus> status;
         try {
             status = requestDaemonTradeStatus(trade.getId());
         } catch (RuntimeException e) {
-            log.warn("GetTradeStatus for the closed trade {} failed: {}. The next start or the next view of the closed "
-                    + "trade asks again.", trade.getId(), e.getClass().getSimpleName());
-            return;
+            log.warn("GetTradeStatus for the closed trade {} failed: {}. The next start, the next view of the trade "
+                    + "or the next run of the account data removal asks again.", trade.getId(),
+                    e.getClass().getSimpleName());
+            return Optional.empty();
         }
         if (status.isEmpty()) {
-            return;
+            return status;
         }
         MuSigDaemonTradeStatus known = status.get();
         synchronized (protocol) {
@@ -2195,6 +2249,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                 persist();
             }
         }
+        return status;
     }
 
     // Whether the trade followed the daemon on the Warning path (MuSigDaemonClosure), as the snapshot check does; the
@@ -2719,6 +2774,17 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         this.setupExpirySweepInterval = interval;
     }
 
+    // Before initialize(), which schedules the removal of the account data of finished trades
+    @VisibleForTesting
+    void setAccountDataRedactionInterval(Duration interval) {
+        this.accountDataRedactionInterval = interval;
+    }
+
+    @VisibleForTesting
+    void setSettingChangeRedactionScheduler(BiFunction<Duration, Runnable, Runnable> scheduler) {
+        this.settingChangeRedactionScheduler = scheduler;
+    }
+
     @VisibleForTesting
     Optional<Scheduler> findSetupExpirySweepScheduler() {
         return Optional.ofNullable(setupExpirySweepScheduler);
@@ -3016,23 +3082,195 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     // Redact sensible data
     /* --------------------------------------------------------------------- */
 
-    private void maybeRedactDataOfCompletedTrades() {
-        int numDays = settingsService.getNumDaysAfterRedactingTradeData().get();
-        long redactDate = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(numDays);
-        // Trades which ended up with a failure or got stuck will never get the completed date set.
-        // We use a more constrained duration of 45-90 days.
-        int numDaysForNotCompletedTrades = Math.max(45, Math.min(90, numDays));
-        long redactDateForNotCompletedTrades = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(numDaysForNotCompletedTrades);
-        long numChanges = getTrades().stream()
-                .filter(trade -> {
-                    boolean doRedaction = trade.getTradeCompletedDate().map(date -> date < redactDate)
-                            .orElseGet(() -> trade.getContract().getTakeOfferDate() < redactDateForNotCompletedTrades);
-                    //todo
-                    return doRedaction;
-                })
-                .count();
-        if (numChanges > 0) {
-            persist();
+    /**
+     * Removes the payment account data of both traders and the queued trade messages of the finished trades which are
+     * older than the user's setting and which the user has not closed yet (closed-trades.md rule 13g). The start, the
+     * hourly scheduler and a change of the setting run it. A change runs it once the new value stayed unchanged for
+     * {@link #SETTING_CHANGE_REDACTION_DELAY}, on the thread of that delay, and every run uses the higher of the
+     * current value and the last value which stayed unchanged, so that a value on the way to the one the user types
+     * removes nothing and a raise counts at once, also for the trades of a pass which already runs. Each trade is
+     * decided and changed in a task of its own lane under the monitor of its protocol, so that a dispute message of the
+     * same trade cannot interleave. A trade whose closure musigd can still replace is read first and keeps its data
+     * unless the read is a positive report. A trade keeps its data in this run while this node holds a dispute message
+     * of it, or while a task of the trade waits behind the redaction task in its lane. The trades run one after the
+     * other, each task submitted when the one before it ended: the workers and the queue of the trade tasks also serve
+     * peer messages, chain facts and user actions, so a pass holds at most one worker, and a read waits at most the
+     * deadline of the musigd calls (MusigdCallDeadlines). A task which cannot be submitted is skipped and not submitted
+     * again: the next run tries again. One pass runs at a time: a run which starts while a pass runs waits behind it, a
+     * further run joins the waiting one, and the waiting pass reads the setting and the trades when it starts.
+     *
+     * @return completes when the pass which this run started or joined has run
+     */
+    @VisibleForTesting
+    CompletableFuture<Void> redactAccountDataOfFinishedTrades() {
+        synchronized (accountDataRedactionPassLock) {
+            if (!isAccountDataRedactionPassWaiting) {
+                isAccountDataRedactionPassWaiting = true;
+                lastAccountDataRedactionPass = lastAccountDataRedactionPass
+                        .exceptionally(e -> null)
+                        .thenCompose(previous -> {
+                            synchronized (accountDataRedactionPassLock) {
+                                isAccountDataRedactionPassWaiting = false;
+                            }
+                            return runAccountDataRedactionPass();
+                        })
+                        .whenComplete((nil, throwable) -> {
+                            if (throwable != null) {
+                                // Only the class: a message can hold values of the trades
+                                Throwable cause = throwable instanceof CompletionException
+                                        && throwable.getCause() != null ? throwable.getCause() : throwable;
+                                log.warn("The removal of the account data of finished trades failed with {}. The next "
+                                        + "run tries again.", cause.getClass().getSimpleName());
+                            }
+                        });
+            }
+            return lastAccountDataRedactionPass;
+        }
+    }
+
+    private CompletableFuture<Void> runAccountDataRedactionPass() {
+        int numDays = getNumDaysAfterRedactingTradeData();
+        long now = clock.getAsLong();
+        boolean daemonReady = isDaemonReady();
+        // Read without the monitors of the trades, so only a preselection: each task decides again under its monitor
+        List<MuSigTrade> candidates = List.copyOf(getTrades()).stream()
+                .filter(trade -> isAccountDataRedactionCandidate(trade, numDays, now, daemonReady))
+                .toList();
+        List<String> shortIds = new CopyOnWriteArrayList<>();
+        AtomicInteger numSkipped = new AtomicInteger();
+        CompletableFuture<Void> pass = CompletableFuture.completedFuture(null);
+        for (MuSigTrade trade : candidates) {
+            pass = pass.thenCompose(previous -> redactAccountDataInTradeTask(trade, numDays, now)
+                    .thenAccept(redacted -> redacted.ifPresent(shortIds::add))
+                    .exceptionally(e -> {
+                        numSkipped.incrementAndGet();
+                        return null;
+                    }));
+        }
+        return pass.thenRun(() -> {
+            if (numSkipped.get() > 0) {
+                log.warn("The removal of the account data of finished trades skips {} trades, as their tasks could "
+                        + "not be submitted. The next run tries again.", numSkipped.get());
+            }
+            if (!shortIds.isEmpty()) {
+                log.info("We removed the account data of {} finished trades after {} days: {}",
+                        shortIds.size(), numDays, shortIds);
+            }
+        });
+    }
+
+    // More days keep more data, so only a lower value waits for the delay; a raise counts at once
+    private int getNumDaysAfterRedactingTradeData() {
+        int currentNumDays = settingsService.getNumDaysAfterRedactingTradeData().get();
+        return Math.max(currentNumDays,
+                Optional.ofNullable(settledNumDaysAfterRedactingTradeData).orElse(currentNumDays));
+    }
+
+    // The run at the start runs on the start of the service, so a trade whose gate cannot be read keeps its data and
+    // stops neither the start nor the other trades
+    private static boolean isAccountDataRedactionCandidate(MuSigTrade trade, int numDays, long now,
+                                                           boolean daemonReady) {
+        try {
+            return MuSigAccountDataRedaction.isDue(trade, numDays, now)
+                    && (daemonReady || !MuSigAccountDataRedaction.needsClosureRead(trade));
+        } catch (RuntimeException e) {
+            log.warn("The removal of the account data of finished trades skips trade {}, as its gate failed with {}",
+                    trade.getShortId(), e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    // A later change within the delay replaces the scheduled run, so only the value which the user keeps runs a pass.
+    // The run settles the value of its change, not the value when it fires: a keystroke at that moment has not stayed
+    // unchanged for the delay
+    private void scheduleRedactionAfterSettingChange(int numDays) {
+        synchronized (settingChangeRedactionLock) {
+            if (isSettingChangeRedactionStopped) {
+                return;
+            }
+            cancelSettingChangeRedaction.ifPresent(Runnable::run);
+            AtomicReference<Runnable> self = new AtomicReference<>();
+            Runnable cancel = settingChangeRedactionScheduler.apply(SETTING_CHANGE_REDACTION_DELAY, () -> {
+                synchronized (settingChangeRedactionLock) {
+                    // A run which a later change replaced, or which the shutdown ended, while it waited for the lock
+                    if (cancelSettingChangeRedaction.filter(current -> current == self.get()).isEmpty()) {
+                        return;
+                    }
+                    cancelSettingChangeRedaction = Optional.empty();
+                    settledNumDaysAfterRedactingTradeData = numDays;
+                }
+                redactAccountDataOfFinishedTrades();
+            });
+            self.set(cancel);
+            cancelSettingChangeRedaction = Optional.of(cancel);
+        }
+    }
+
+    // Completes with the short ID of the trade when its data was removed, exceptionally when the task could not be
+    // submitted
+    private CompletableFuture<Optional<String>> redactAccountDataInTradeTask(MuSigTrade trade, int numDays, long now) {
+        String tradeId = trade.getId();
+        CompletableFuture<Optional<String>> redaction = new CompletableFuture<>();
+        try {
+            submitTradeTask(tradeId, () -> {
+                boolean redacted = false;
+                try {
+                    redacted = redactAccountDataIfDue(tradeId, numDays, now);
+                } finally {
+                    redaction.complete(redacted ? Optional.of(trade.getShortId()) : Optional.empty());
+                }
+            });
+        } catch (IllegalStateException | RejectedExecutionException e) {
+            redaction.completeExceptionally(e);
+        }
+        return redaction;
+    }
+
+    // Must be called while holding the monitor of the trade's protocol. A dispute message which this node holds, or a
+    // task of the trade which waits behind the redaction task in its lane (the user's mediation request or a dispute
+    // message which arrived during the read), may need the data, so the trade keeps it and the next run decides again
+    private boolean isDisputeOfTradeWaiting(String tradeId) {
+        MuSigTradeTaskLanes lanes = tradeTaskLanes;
+        return muSigTradeDisputeService.hasPendingDisputeMessages(tradeId)
+                || lanes == null
+                || lanes.hasWaitingTasks(tradeId);
+    }
+
+    // Runs in a task of the trade. The read runs outside of the monitor, the decision and the change under it.
+    private boolean redactAccountDataIfDue(String tradeId, int numDays, long now) {
+        Optional<MuSigProtocol> found = findProtocol(tradeId);
+        if (found.isEmpty()) {
+            return false;
+        }
+        MuSigProtocol protocol = found.get();
+        MuSigTrade trade = protocol.getTrade();
+        if (!MuSigAccountDataRedaction.isDue(trade, numDays, now)) {
+            return false;
+        }
+        // Only a status of this read counts, never one which an earlier read stored with the trade
+        Optional<MuSigDaemonTradeStatus> status = MuSigAccountDataRedaction.needsClosureRead(trade)
+                ? readClosureOfClosedTrade(protocol)
+                : Optional.empty();
+        synchronized (protocol) {
+            // A raise of the setting during the pass counts for the trades which the pass has not decided yet
+            int numDaysNow = Math.max(numDays, getNumDaysAfterRedactingTradeData());
+            if (persistableStore.findOpenTrade(tradeId).isEmpty()
+                    || !MuSigAccountDataRedaction.isDue(trade, numDaysNow, now)
+                    || (MuSigAccountDataRedaction.needsClosureRead(trade)
+                    && status.filter(MuSigAccountDataRedaction::isPositiveClosureReport).isEmpty())
+                    || isDisputeOfTradeWaiting(tradeId)) {
+                return false;
+            }
+            boolean changed = trade.getMyself().redactAccountPayload();
+            changed |= trade.getPeer().redactAccountPayload();
+            if (!trade.getEventQueue().isEmpty()) {
+                protocol.clearEventQueue();
+                changed = true;
+            }
+            if (changed) {
+                persist();
+            }
+            return changed;
         }
     }
 

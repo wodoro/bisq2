@@ -17,6 +17,7 @@
 
 package bisq.trade.mu_sig;
 
+import bisq.account.accounts.fiat.NationalBankAccountPayload;
 import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
@@ -28,6 +29,7 @@ import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -94,6 +96,20 @@ class MuSigTradePartyTest {
         assertThat(restoredLocal.getCustomPayoutData()).isEqualTo(local.getCustomPayoutData());
         assertThat(restoredPeer.isMediationResultRejected()).isFalse();
         assertThat(restoredPeer.getCustomPayoutData()).isEqualTo(peer.getCustomPayoutData());
+    }
+
+    // closed-trades.md rule 13g: the redaction of a finished trade reports a change only once
+    @Test
+    void theRedactionRemovesTheAccountPayloadAndReportsWhetherItHeldOne() throws UnresolvableProtobufException {
+        MuSigTradeParty party = new MuSigTradeParty(createNetworkId());
+        party.setAccountPayload(new NationalBankAccountPayload("account", "DE", "EUR", Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), "DE902", Optional.empty(),
+                Optional.empty()));
+
+        assertThat(party.redactAccountPayload()).isTrue();
+        assertThat(party.getAccountPayload()).isEmpty();
+        assertThat(party.redactAccountPayload()).isFalse();
+        assertThat(MuSigTradeParty.fromProto(party.toProto(false)).getAccountPayload()).isEmpty();
     }
 
     private static CustomPayoutPsbt createLocalPsbt() {

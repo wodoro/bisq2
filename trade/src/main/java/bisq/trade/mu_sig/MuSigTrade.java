@@ -158,7 +158,8 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
     /**
      * Whether a payout tx of the trade spent the deposit: a cooperative or forced close, a custom payout after
      * mediation, or a closure of the Warning path (a Redirect Tx, a Claim Tx or a Penalty Tx). A failed
-     * trade did not complete.
+     * trade did not complete. Wider than the completed states of closed-trades.md rule 7, which the completed trade
+     * count with a peer uses (MuSigCompletedTradeCount).
      */
     public static boolean isCompleted(MuSigTradeState state) {
         return switch (state) {

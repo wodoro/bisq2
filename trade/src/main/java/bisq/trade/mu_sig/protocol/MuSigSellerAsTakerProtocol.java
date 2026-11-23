@@ -161,6 +161,8 @@ public final class MuSigSellerAsTakerProtocol extends MuSigProtocol {
                 .run(MediationResultAcceptedEventHandler.class)
                 .to(CUSTOM_PAYOUT_SIGNED);
 
+        // The trade ends by the signed custom payout, so a confirmation of the receipt, for example a late click, does
+        // not sign the Swap Tx and send message F
         from(CUSTOM_PAYOUT_SIGNED)
                 .on(PaymentReceiptConfirmedEvent.class)
                 .stay();

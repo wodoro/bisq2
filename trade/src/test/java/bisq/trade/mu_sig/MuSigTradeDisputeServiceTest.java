@@ -332,6 +332,26 @@ class MuSigTradeDisputeServiceTest {
                 fixture.maker().getAccountPayload().orElseThrow());
     }
 
+    // closed-trades.md rule 13g: a request after the removal of the account data gets no payment details, and the
+    // handler neither throws on the message thread nor keeps the request
+    @Test
+    void givenRedactedAccountData_whenPaymentDetailsRequest_thenIgnoredWithoutResponse() {
+        TradeFixture fixture = createTradeFixture(MuSigDisputeState.MEDIATION_OPEN, true, false);
+        fixture.taker().setAccountPayload(createNationalBankPayload("taker-10", "DE901"));
+        fixture.maker().setAccountPayload(createNationalBankPayload("maker-10", "DE902"));
+        fixture.taker().redactAccountPayload();
+        fixture.maker().redactAccountPayload();
+        tradeById.put(fixture.tradeId(), fixture.trade());
+        stubOpenTradeChannel(fixture);
+
+        service.onDisputeMessage(new MuSigDisputeCasePaymentDetailsRequest(fixture.tradeId(),
+                fixture.mediator().orElseThrow().getNetworkId()));
+
+        verifyNoInteractions(muSigTraderMediationService);
+        assertThat(service.getPendingDisputeMessages(fixture.tradeId())).isEmpty();
+        assertThat(persistCalls.get()).isZero();
+    }
+
     @Test
     void givenAuthorizedOpenArbitrationMessage_whenOnDisputeMessage_thenTransitionsToArbitrationOpenAndPersists() {
         TradeFixture fixture = createTradeFixture(MuSigDisputeState.MEDIATION_CLOSED, true, true);
