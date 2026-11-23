@@ -19,8 +19,9 @@ package bisq.trade.mu_sig;
 
 /**
  * A payment step needs the account data of the peer: the buyer pays to the seller's account, and the seller checks the
- * receipt against the buyer's account. The data arrives with the deposit messages, so it is missing only after a
- * defect. The step is refused, and the user is asked to request mediation (deposit-confirmation.md rule 9).
+ * receipt against the buyer's account. The taker can reach the payment steps before the maker's data arrives
+ * (deposit-confirmation.md rule 8). The step is refused, and the user is asked to wait and to request mediation if the
+ * data does not arrive (rule 9).
  */
 public class MuSigPeerAccountDataMissingException extends IllegalStateException {
     public MuSigPeerAccountDataMissingException(String message) {

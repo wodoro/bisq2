@@ -17,6 +17,7 @@
 
 package bisq.desktop_ui_harness_app;
 
+import bisq.account.accounts.crypto.MoneroAccountPayload;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.trade.MuSigDisputeState;
@@ -338,6 +339,34 @@ class MuSigOpenTradeFixtureTest {
             assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.ALERT);
         });
         assertThat(MuSigTradeAlert.find(trade)).contains(MuSigTradeAlert.STEP_REFUSED);
+    }
+
+    // The payment steps of a crypto market: the buyer of Bitcoin pays in XMR, and both traders have Monero accounts
+    @Test
+    void theXmrMarketStoresAnXmrTradeWithMoneroAccounts() throws Exception {
+        Map<String, String> properties = Map.of(MuSigOpenTradeFixture.STAGE_PROPERTY, "buyer",
+                MuSigOpenTradeFixture.MARKET_PROPERTY, "xmr");
+        MuSigOpenTradeFixture.Request request = MuSigOpenTradeFixture.fromProperties(properties::get).orElseThrow();
+        assertThat(request.market()).isEqualTo(MuSigOfferFixture.MarketChoice.XMR);
+        assertThatThrownBy(() -> MuSigOpenTradeFixture.fromProperties(Map.of(MuSigOpenTradeFixture.STAGE_PROPERTY,
+                "buyer", MuSigOpenTradeFixture.MARKET_PROPERTY, "eur")::get))
+                .isInstanceOf(IllegalStateException.class);
+
+        for (boolean isBuyer : List.of(true, false)) {
+            MuSigOpenTradeFixture.Stage stage = isBuyer ? MuSigOpenTradeFixture.Stage.BUYER
+                    : MuSigOpenTradeFixture.Stage.SELLER;
+            MuSigTrade trade = MuSigTrade.fromProto(MuSigOpenTradeFixture.create(new MuSigOpenTradeFixture.Request(
+                    stage, true, Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
+                    MuSigOfferFixture.MarketChoice.XMR), NOW).trade());
+
+            assertThat(trade.getContract().getOffer().getMarket().isBaseCurrencyBitcoin()).isFalse();
+            assertThat(trade.getContract().getOffer().getMarket().getBaseCurrencyCode()).isEqualTo("XMR");
+            assertThat(trade.isBuyer()).isEqualTo(isBuyer);
+            // The display direction of the maker's offer is the one of Bitcoin: the maker of a buying taker sells
+            assertThat(trade.getContract().getOffer().getDisplayDirection().isSell()).isEqualTo(isBuyer);
+            assertThat(trade.getMyself().getAccountPayload()).containsInstanceOf(MoneroAccountPayload.class);
+            assertThat(trade.getPeer().getAccountPayload()).containsInstanceOf(MoneroAccountPayload.class);
+        }
     }
 
     // The screen of a mediation result: the case is closed with a custom payout which the buyer can accept

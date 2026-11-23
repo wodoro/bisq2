@@ -18,6 +18,7 @@
 package bisq.desktop_ui_harness_app;
 
 import bisq.account.payment_method.PaymentMethodSpecUtil;
+import bisq.account.payment_method.crypto.CryptoPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.util.StringUtils;
@@ -70,6 +71,9 @@ final class MuSigClosedTradeFixture {
     private static final long FIAT_PRECISION_FACTOR = 10_000;
     private static final long PRICE_USD = 100_000;
     private static final long SATS_PER_BTC = 100_000_000;
+    // 0.004 BTC per XMR, and the atomic units of one XMR
+    private static final long XMR_PRICE_SATS = 400_000;
+    private static final long XMR_ATOMIC_UNITS = 1_000_000_000_000L;
 
     private MuSigClosedTradeFixture() {
     }
@@ -215,6 +219,34 @@ final class MuSigClosedTradeFixture {
                 arbitrator,
                 new MarketPriceSpec(),
                 Math.multiplyExact(PRICE_USD, FIAT_PRECISION_FACTOR),
+                1,
+                new byte[MuSigContract.BURNINGMAN_SNAPSHOT_HASH_LENGTH]);
+    }
+
+    // An XMR/BTC trade of MuSigOfferFixture's XMR offer: the Bitcoin amount is on the quote side and is paid in XMR
+    // at XMR_PRICE_SATS per XMR. The direction of the offer of a crypto market is the one of its base, XMR, so the
+    // maker of a taker who buys Bitcoin buys XMR (Offer.getDisplayDirection)
+    static MuSigContract createXmrContract(NetworkId makerNetworkId,
+                                           NetworkId takerNetworkId,
+                                           boolean isTakerBuyer,
+                                           long takeOfferDate) {
+        Direction makerDirection = isTakerBuyer ? Direction.BUY : Direction.SELL;
+        MuSigOffer offer = MuSigOfferFixture.createOffer(makerNetworkId,
+                new MuSigOfferFixture.Request(makerDirection, 0, false, 0, MuSigOfferFixture.MarketChoice.XMR,
+                        false));
+        long quoteSideAmount = MuSigOfferFixture.XMR_OFFER_SATS;
+        long baseSideAmount = quoteSideAmount * XMR_ATOMIC_UNITS / XMR_PRICE_SATS;
+        return new MuSigContract(takeOfferDate,
+                offer,
+                takerNetworkId,
+                baseSideAmount,
+                quoteSideAmount,
+                PaymentMethodSpecUtil.createPaymentMethodSpec(new CryptoPaymentMethod("XMR"), "XMR"),
+                new byte[20],
+                Optional.empty(),
+                Optional.empty(),
+                new MarketPriceSpec(),
+                XMR_PRICE_SATS,
                 1,
                 new byte[MuSigContract.BURNINGMAN_SNAPSHOT_HASH_LENGTH]);
     }

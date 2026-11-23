@@ -123,6 +123,14 @@ public final class MuSigBuyerAsTakerProtocol extends MuSigProtocol {
                 .run(DepositTxConfirmedEventHandler.class)
                 .to(DEPOSIT_TX_CONFIRMED)
 
+                // BT-65: the own confirmation suffices, so a maker which never sends its account data cannot hold
+                // the taker before its Warning Tx and the mediation (deposit-confirmation.md rule 8)
+                .then()
+                .from(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX)
+                .on(DepositTxConfirmedEvent.class)
+                .run(DepositTxConfirmedEventHandler.class)
+                .to(DEPOSIT_TX_CONFIRMED)
+
                 // Settlement
                 .then()
                 .from(DEPOSIT_TX_CONFIRMED)
@@ -196,6 +204,7 @@ public final class MuSigBuyerAsTakerProtocol extends MuSigProtocol {
                 .run(BuyersCloseTradeTimeoutEventHandler.class)
                 .to(BUYER_FORCE_CLOSED_TRADE);
 
+        configTakersLateAccountPayload();
         configWarningPath();
     }
 }

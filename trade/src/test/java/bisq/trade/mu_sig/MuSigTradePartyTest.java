@@ -28,6 +28,8 @@ import bisq.security.keys.PubKey;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -110,6 +112,24 @@ class MuSigTradePartyTest {
         assertThat(party.getAccountPayload()).isEmpty();
         assertThat(party.redactAccountPayload()).isFalse();
         assertThat(MuSigTradeParty.fromProto(party.toProto(false)).getAccountPayload()).isEmpty();
+    }
+
+    // deposit-confirmation.md rule 8: the trade view rebuilds the payment step when the peer's data arrives late, so
+    // the flag follows the data, also through a load and the redaction
+    @Test
+    void theAccountPayloadFlagFollowsTheData() throws UnresolvableProtobufException {
+        MuSigTradeParty party = new MuSigTradeParty(createNetworkId());
+        List<Boolean> seen = new ArrayList<>();
+        party.accountPayloadPresentObservable().addObserver(seen::add);
+
+        party.setAccountPayload(new NationalBankAccountPayload("account", "DE", "EUR", Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), "DE902", Optional.empty(),
+                Optional.empty()));
+        MuSigTradeParty loaded = MuSigTradeParty.fromProto(party.toProto(false));
+        party.redactAccountPayload();
+
+        assertThat(seen).containsExactly(false, true, false);
+        assertThat(loaded.accountPayloadPresentObservable().get()).isTrue();
     }
 
     private static CustomPayoutPsbt createLocalPsbt() {

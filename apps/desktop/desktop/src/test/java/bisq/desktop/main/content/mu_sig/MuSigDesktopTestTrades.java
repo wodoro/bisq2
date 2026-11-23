@@ -19,6 +19,7 @@ package bisq.desktop.main.content.mu_sig;
 
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
+import bisq.account.payment_method.crypto.CryptoPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.market.Market;
@@ -30,6 +31,7 @@ import bisq.identity.Identity;
 import bisq.network.identity.NetworkId;
 import bisq.offer.Direction;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
+import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.price.spec.MarketPriceSpec;
@@ -83,6 +85,28 @@ public final class MuSigDesktopTestTrades {
         Identity myIdentity = new Identity("my-identity", takerNetworkId, new KeyBundle("my-key-bundle",
                 takerKeyPair, TorKeyGeneration.generateKeyPair(), I2PKeyGeneration.generateKeyPair()));
         boolean isBuyer = offerDirection == Direction.SELL;
+        return new MuSigTrade(contract, isBuyer, true, myIdentity, offer, takerNetworkId, makerNetworkId);
+    }
+
+    // An XMR/BTC trade of the taker, who buys or sells 0.005 BTC for 1.25 XMR. The offer direction of a crypto market
+    // is the one of its base, XMR, so the maker of a taker who buys Bitcoin buys XMR
+    public static MuSigTrade xmrTakersTrade(String offerId, boolean isBuyer) {
+        KeyPair makerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
+        KeyPair takerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
+        NetworkId makerNetworkId = networkId(makerKeyPair, 9997);
+        NetworkId takerNetworkId = networkId(takerKeyPair, 9998);
+        PaymentMethod<?> paymentMethod = new CryptoPaymentMethod("XMR");
+        Market market = new Market("XMR", "BTC", "Monero", "Bitcoin");
+        long btcAmount = 500_000;
+        MuSigOffer offer = new MuSigOffer(offerId, makerNetworkId, isBuyer ? Direction.BUY : Direction.SELL, market,
+                new QuoteSideFixedAmountSpec(btcAmount), new MarketPriceSpec(), List.of(paymentMethod),
+                List.of(new CollateralOption(0.25, 0.25)), MuSigProtocol.VERSION);
+        MuSigContract contract = new MuSigContract(TAKE_OFFER_DATE, offer, takerNetworkId, 1_250_000_000_000L,
+                btcAmount, PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod, "XMR"), new byte[20],
+                Optional.empty(), Optional.empty(), new MarketPriceSpec(), 400_000, 1,
+                new byte[MuSigContract.BURNINGMAN_SNAPSHOT_HASH_LENGTH]);
+        Identity myIdentity = new Identity("my-identity", takerNetworkId, new KeyBundle("my-key-bundle",
+                takerKeyPair, TorKeyGeneration.generateKeyPair(), I2PKeyGeneration.generateKeyPair()));
         return new MuSigTrade(contract, isBuyer, true, myIdentity, offer, takerNetworkId, makerNetworkId);
     }
 

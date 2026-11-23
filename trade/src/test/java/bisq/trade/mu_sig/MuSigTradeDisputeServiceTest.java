@@ -75,6 +75,8 @@ import bisq.user.identity.UserIdentity;
 import bisq.user.profile.UserProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.security.KeyPair;
 import java.util.ArrayList;
@@ -328,6 +330,38 @@ class MuSigTradeDisputeServiceTest {
                 fixture.tradeId(),
                 fixture.identity(),
                 fixture.mediator().orElseThrow().getNetworkId(),
+                fixture.taker().getAccountPayload().orElseThrow(),
+                fixture.maker().getAccountPayload().orElseThrow());
+    }
+
+    // deposit-confirmation.md, residual risks: a taker can move on without the maker's account data (rule 8). A request
+    // which arrives while the peer's data is missing gets no answer and is not kept, so the data which arrives later
+    // answers nothing; a new request of the agent after the data arrived gets both payloads. The mediator asks in a
+    // mediation, the arbitrator in a dispute of the Warning path, for which the taker takes the late data
+    @ParameterizedTest(name = "arbitrator {0}")
+    @ValueSource(booleans = {false, true})
+    void givenMissingPeerAccountData_whenPaymentDetailsRequest_thenOnlyARequestAfterItsArrivalIsAnswered(
+            boolean byArbitrator) {
+        TradeFixture fixture = createTradeFixture(byArbitrator
+                ? MuSigDisputeState.ARBITRATION_OPEN
+                : MuSigDisputeState.MEDIATION_OPEN, true, byArbitrator);
+        fixture.myself().setAccountPayload(createNationalBankPayload("myself-12", "DE901"));
+        tradeById.put(fixture.tradeId(), fixture.trade());
+        stubOpenTradeChannel(fixture);
+        NetworkId agent = (byArbitrator ? fixture.arbitrator() : fixture.mediator()).orElseThrow().getNetworkId();
+
+        service.onDisputeMessage(new MuSigDisputeCasePaymentDetailsRequest(fixture.tradeId(), agent));
+
+        verifyNoInteractions(muSigTraderMediationService);
+        assertThat(service.getPendingDisputeMessages(fixture.tradeId())).isEmpty();
+
+        fixture.peer().setAccountPayload(createNationalBankPayload("peer-12", "DE902"));
+        service.onDisputeMessage(new MuSigDisputeCasePaymentDetailsRequest(fixture.tradeId(), agent));
+
+        verify(muSigTraderMediationService).sendDisputeCasePaymentDetailsResponse(
+                fixture.tradeId(),
+                fixture.identity(),
+                agent,
                 fixture.taker().getAccountPayload().orElseThrow(),
                 fixture.maker().getAccountPayload().orElseThrow());
     }

@@ -60,7 +60,9 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
    change of the state. When the queue holds an event of the type, the protocol drops a later event of the same type
    which it cannot process yet. The first event stays in the queue. For the MuSig types with an internal transition
    (`MuSigCustomPayoutPsbtMessage`, `MuSigMediationResultRejectionMessage`, `PaymentReceivedMessage_F` of the buyer
-   and `CooperativeClosureMessage_G` of the seller on the Warning path): Proposed (needs maintainer ratification).
+   and `CooperativeClosureMessage_G` of the seller on the Warning path, and the maker's late
+   `SendAccountPayloadMessage` of the taker from `DEPOSIT_TX_CONFIRMED` on): Proposed (needs maintainer
+   ratification).
 7. When an event changes the state of the trade, the protocol removes the other queued events of the same type.
 8. When a trade reaches a final state, the protocol removes the queued events of the trade. When the user closes a
    trade, the trade service removes them too, also when the trade did not reach a final state.
@@ -129,7 +131,10 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
   MuSig protocols. The handlers accept the first valid value: `MuSigCustomPayoutPsbtMessageHandler` ignores a PSBT
   which conflicts with the first accepted one, `MuSigMediationResultRejectionMessageHandler` sets a flag once, and
   the key share of a late `PaymentReceivedMessage_F` or `CooperativeClosureMessage_G` on the Warning path is one
-  value for each trade. The mediation result which they are checked against cannot change once it is set
+  value for each trade. The taker's handler of the maker's late account data
+  (`SendAccountPayloadMessage_AfterDepositConfirmationHandler`, rule 8 of
+  [Deposit confirmation](mu-sig/deposit-confirmation.md)) checks the data against the salted hash in the contract
+  and keeps the first valid data. The mediation result which they are checked against cannot change once it is set
   (`MuSigTradeDisputeService`). All queued copies of a type are applied in the same state and with the same data of
   the trade, so a later copy gives a peer which follows the protocol no other result. Only the trade peer can send
   these messages, and it can withhold them anyway, so a dropped later copy gives it no new capability. The local
@@ -243,7 +248,13 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
     queued again. It stays inert because no state which the trade can reach from the
     target of a state-changing transition of a trade message, the target included, has a transition for the type of
     the message, and the final state removes it. A table test over the four Bisq Easy and the four MuSig protocols
-    (`QueuedTradeMessageTableTest`) checks this rule; a new transition which breaks it fails the test.
+    (`QueuedTradeMessageTableTest`) checks this rule; a new transition which breaks it fails the test. One exception
+    is decided: the MuSig taker takes the maker's `SendAccountPayloadMessage` before the confirmation with a change
+    of the state, and from `DEPOSIT_TX_CONFIRMED` on with an internal transition (rule 8 of
+    [Deposit confirmation](mu-sig/deposit-confirmation.md)). A stale copy is applied again there, and its handler
+    keeps the stored data, or stores it when the write did not hold it. So the copy changes nothing that the first
+    message did not change. The table test allows only this type and only with that handler. Proposed (needs
+    maintainer ratification).
   - The new state without the type of a trade message which the protocol applied directly, without queueing it, when
     the write ran while the observers of the new state ran: the protocol sets the state, which runs its observers on
     the same thread, before it records the type. After a restart a copy of the message, for example a resend by the

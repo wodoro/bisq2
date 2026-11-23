@@ -106,9 +106,9 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
      * at or above the deadline with 0 confirmations), so block depositDeadline is the last one which still counts.
      * While a reclaim is reported the line only names the deadline block: the headline and the info say what the
      * reclaim means (see isReclaimReported); an unknown value is pending, so the deadline stays. The block numbers are
-     * given without grouping. The setup screen of the taker shows the same line once the taker published the DepositTx
-     * (MuSigState1aSetupDepositTx).
+     * given without grouping.
      */
+    @VisibleForTesting
     static Optional<String> depositDeadlineText(@Nullable MuSigDaemonTradeStatus daemonStatus,
                                                 @Nullable MuSigDepositTxStatus snapshot) {
         if (daemonStatus == null || daemonStatus.depositDeadline() == 0

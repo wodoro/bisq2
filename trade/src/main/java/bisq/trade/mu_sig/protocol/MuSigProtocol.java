@@ -39,6 +39,7 @@ import bisq.trade.mu_sig.MuSigTradeTaskLanes;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEvent;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEventHandler;
 import bisq.trade.mu_sig.events.MuSigReportErrorMessageHandler;
+import bisq.trade.mu_sig.events.blockchain.MakersAccountPayloadSender;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEvent;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEventHandler;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
@@ -61,8 +62,10 @@ import bisq.trade.mu_sig.handler.MuSigStepGuard;
 import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
+import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.mu_sig.messages.network.handler.buyer.PaymentReceivedMessage_F_OnTheWarningPathHandler;
 import bisq.trade.mu_sig.messages.network.handler.seller.CooperativeClosureMessage_G_OnTheWarningPathHandler;
+import bisq.trade.mu_sig.messages.network.handler.taker.SendAccountPayloadMessage_AfterDepositConfirmationHandler;
 import bisq.trade.protocol.TradeProtocol;
 import com.google.common.annotations.VisibleForTesting;
 import lombok.extern.slf4j.Slf4j;
@@ -138,6 +141,23 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         fromStates(MuSigTradeState.nonFinalStates(false))
                 .on(MuSigPeerErrorReportAfterMarkerEvent.class)
                 .run(MuSigPeerErrorReportAfterMarkerEventHandler.class)
+                .stay();
+    }
+
+    /**
+     * The taker's late account data of the maker (deposit-confirmation.md rule 8). The taker moves to
+     * DEPOSIT_TX_CONFIRMED on its own confirmation of the DepositTx, so the maker's data can arrive in any open state
+     * from there on. The trade keeps its state and stores the data once. Taker tables only: the maker sends this
+     * message and takes none (QueuedTradeMessageTableTest).
+     */
+    protected void configTakersLateAccountPayload() {
+        checkState(!getModel().isMaker(), "Only a taker takes the maker's account data after the confirmation");
+        MuSigTradeState[] sources = Arrays.stream(MuSigTradeState.values())
+                .filter(MuSigTradeState::isAfterDepositConfirmation)
+                .toArray(MuSigTradeState[]::new);
+        fromStates(sources)
+                .on(SendAccountPayloadMessage.class)
+                .run(SendAccountPayloadMessage_AfterDepositConfirmationHandler.class)
                 .stay();
     }
 
@@ -460,6 +480,35 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
             }
         }
         runDeferredSteps();
+    }
+
+    /**
+     * deposit-confirmation.md rule 8a: the maker sends its account data again, as the message of its confirmation can
+     * be lost, for example by a restart before the network took it, or held back by a trading restriction. Only a
+     * maker in an open state from its confirmation on which holds the taker's account data: the confirmation sends
+     * only after the taker's message, so a maker which never got that message never sends. Only while the chain watch
+     * of this run shows the DepositTx confirmed without a conflict, so that a reorg back or a conflicting spend after
+     * the confirmation does not release the data. The trade service calls it at a resume and on a confirmed snapshot,
+     * at most once per run of the app and trade. Returns whether the data was handed to the network; a failed send is
+     * logged and does not hold the kept step back.
+     */
+    public boolean resendMakersAccountPayload() {
+        synchronized (this) {
+            MuSigTrade trade = getModel();
+            // The set holds open states only
+            if (!trade.isMaker()
+                    || !trade.getTradeState().isAfterDepositConfirmation()
+                    || trade.getPeer().getAccountPayload().isEmpty()
+                    || trade.findDepositPaymentBlocker().isPresent()) {
+                return false;
+            }
+            try {
+                return new MakersAccountPayloadSender(serviceProvider, trade).send();
+            } catch (RuntimeException e) {
+                log.warn("The resend of the account data of trade {} failed", trade.getShortId(), e);
+                return false;
+            }
+        }
     }
 
     /**

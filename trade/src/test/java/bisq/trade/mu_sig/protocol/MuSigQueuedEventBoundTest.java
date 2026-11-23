@@ -43,6 +43,7 @@ import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
+import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.protobuf.CloseTradeRequest;
 import bisq.trade.protobuf.GetTradeStatusRequest;
 import bisq.trade.protobuf.MusigGrpc;
@@ -180,7 +181,7 @@ class MuSigQueuedEventBoundTest {
 
     // A transition which vanished from the tables would silently drop its type from every case
     @Test
-    void theDerivedTypesAreThePsbtTheRejectionAndTheLateFAndG() {
+    void theDerivedTypesAreThePsbtTheRejectionTheLateFAndGAndTheLateAccountData() {
         Set<Class<? extends TradeMessage>> types = casesOf(mock(ServiceProvider.class, RETURNS_DEEP_STUBS)).stream()
                 .map(Case::type)
                 .collect(Collectors.toSet());
@@ -188,7 +189,8 @@ class MuSigQueuedEventBoundTest {
         assertThat(types).containsExactlyInAnyOrder(MuSigCustomPayoutPsbtMessage.class,
                 MuSigMediationResultRejectionMessage.class,
                 PaymentReceivedMessage_F.class,
-                CooperativeClosureMessage_G.class);
+                CooperativeClosureMessage_G.class,
+                SendAccountPayloadMessage.class);
     }
 
     // (i) Copies with distinct message IDs before the state with the transition leave the first one queued
@@ -301,8 +303,11 @@ class MuSigQueuedEventBoundTest {
         assertThat(reached.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
     }
 
+    // With the salted hashes of the account data in the contract, so that the taker's handler of the maker's late
+    // account data accepts it
     private static MuSigTrade newTrade(Role role) {
-        MuSigTrade trade = MuSigTestTrades.createTrade(100_000, 0.25, role.makersDirection(), role.isMaker());
+        MuSigTrade trade = MuSigTestTrades.createTradeWithAccountData(100_000, 0.25, role.makersDirection(),
+                role.isMaker());
         trade.setProtocolVersion(MuSigProtocol.VERSION);
         return trade;
     }
@@ -353,6 +358,11 @@ class MuSigQueuedEventBoundTest {
             return new CooperativeClosureMessage_G(id, trade.getId(), MuSigProtocol.VERSION,
                     trade.getPeer().getNetworkId(), trade.getMyself().getNetworkId(),
                     new ByteArray(MuSigTestKeys.scalar(value)));
+        }
+        if (type == SendAccountPayloadMessage.class) {
+            // The maker sends the same data again after a restart; only the message ID differs
+            return new SendAccountPayloadMessage(id, trade.getId(), MuSigProtocol.VERSION,
+                    trade.getPeer().getNetworkId(), trade.getMyself().getNetworkId(), MuSigTestTrades.MAKERS_ACCOUNT);
         }
         throw new IllegalArgumentException("No test message for the type " + type.getSimpleName()
                 + ", which has an internal transition; add one here");

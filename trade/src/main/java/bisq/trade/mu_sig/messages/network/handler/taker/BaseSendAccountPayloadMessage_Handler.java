@@ -55,7 +55,6 @@ public abstract class BaseSendAccountPayloadMessage_Handler extends MuSigTradeMe
 
     @Override
     protected void sendLogMessage() {
-        sendLogMessage("Taker received the peers account payload.\n" +
-                "Taker starts listening for blockchain confirmation of deposit tx.");
+        sendLogMessage("Taker received the peers account payload before it saw the deposit tx confirmed.");
     }
 }

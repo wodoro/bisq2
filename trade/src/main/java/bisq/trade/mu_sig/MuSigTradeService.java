@@ -98,6 +98,7 @@ import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.MuSigTradeMessage;
+import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.messages.network.handler.maker.MuSigTakeOfferRequestValidator;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsMakerProtocol;
@@ -259,6 +260,10 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     // The retry of a kept step per trade (ADR-0009 R3)
     private final Map<String, StepRetry> stepRetryByTradeId = new ConcurrentHashMap<>();
     private final Map<String, TradeChainStatusSubscription> depositObservationByTradeId = new ConcurrentHashMap<>();
+    // The trades whose maker's account data a resume or a confirmed snapshot of this run of the app sent again, and
+    // those whose confirmation in this run sent it (deposit-confirmation.md rule 8a)
+    private final Set<String> makersAccountPayloadResentTradeIds = ConcurrentHashMap.newKeySet();
+    private final Set<String> makersAccountPayloadSentAtConfirmationTradeIds = ConcurrentHashMap.newKeySet();
     // Not derived from a fee model: 12 blocks at the 10 min target. The taker publishes right after it signed, so a
     // DepositTx without a confirmation after that time was not published or pays a fee rate below the market. Until
     // the deposit timeout of ADR-0005 D7 exists, the user is only told (deposit-confirmation.md rule 12)
@@ -571,7 +576,10 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                 verifyTradingNotOnHalt();
                 verifyMinVersionForTrading();
             } catch (TradeRestrictedException e) {
-                log.warn("Ignoring inbound trade message as trading is currently not allowed: {}", e.getMessage());
+                if (!(muSigTradeMessage instanceof SendAccountPayloadMessage message
+                        && handleTakersLateAccountPayloadWhileRestricted(message))) {
+                    log.warn("Ignoring inbound trade message as trading is currently not allowed: {}", e.getMessage());
+                }
                 return;
             }
 
@@ -598,6 +606,37 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     /* --------------------------------------------------------------------- */
     // Message event
     /* --------------------------------------------------------------------- */
+
+    /**
+     * The maker's account data reaches a taker of a confirmed trade also while trading is restricted
+     * (deposit-confirmation.md rule 8a). The maker sends it once per run, and a restriction can hold the taker alone (a
+     * minimum version) or end at the maker first, so a dropped copy would leave the taker without the data until the
+     * maker's next run. From DEPOSIT_TX_CONFIRMED on the message only stores data which the contract's hash checks: it
+     * moves no state, applies no queued event, calls no daemon and sends only the trade log line of the first data to
+     * the chat of the trade, and the restriction still refuses every money step. Before the confirmation it moves the
+     * state, so it is dropped there as every other trade message. Returns whether the message was taken or dropped
+     * here.
+     */
+    private boolean handleTakersLateAccountPayloadWhileRestricted(SendAccountPayloadMessage message) {
+        Optional<MuSigProtocol> protocol = findProtocol(message.getTradeId())
+                .filter(candidate -> candidate.getTrade().isTaker())
+                // A state of the set only moves on within the set or to a final state, which takes no message
+                .filter(candidate -> candidate.getTrade().getTradeState().isAfterDepositConfirmation());
+        if (protocol.isEmpty()) {
+            return false;
+        }
+        if (bannedUserService.isUserProfileBanned(message.getSender())) {
+            log.warn("Message ignored as sender is banned");
+            return true;
+        }
+        if (isMessageOfTradePeer(message, protocol.get())) {
+            log.info("We store the maker's account data of trade {} while trading is restricted",
+                    protocol.get().getTrade().getShortId());
+            // Without the pending messages of the trade, which the restriction holds back
+            submitTradeTaskOrResubmit(message.getTradeId(), () -> protocol.get().handle(message));
+        }
+        return true;
+    }
 
     private void handleMuSigTakeOfferMessage(SetupTradeMessage_A message) {
         if (userProfileService.isChatUserIgnored(message.getSender().getId())) {
@@ -1841,11 +1880,17 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         }
         // Every confirmed snapshot fires it until the trade moved on, so a dropped task does not lose the confirmation
         // (INV-0005-22); the Fsm keeps at most one queued event of the type and none after it applied one
-        if (status.isConfirmed() && !status.depositConflicted() && isBeforeDepositConfirmation(trade)) {
+        boolean confirmedWithoutConflict = isConfirmedWithoutConflict(status);
+        if (confirmedWithoutConflict && isBeforeDepositConfirmation(trade)) {
             // A chain fact, not a user action: the trade restrictions do not hold it back. The Fsm queues the event
-            // while the trade still waits for the account data of the peer.
-            findProtocol(tradeId).ifPresent(protocol -> submitTradeTaskOrResubmit(tradeId,
-                    () -> protocol.handle(new DepositTxConfirmedEvent())));
+            // while the maker still waits for the taker's deposit message or a kept publish of the taker waits
+            // (deposit-confirmation.md rule 8). A later snapshot without the confirmation can come before the task
+            // runs (a resubmitted task), so the task reads the latest snapshot
+            findProtocol(tradeId).ifPresent(protocol -> submitTradeTaskOrResubmit(tradeId, () -> {
+                if (isConfirmedWithoutConflict(trade.depositTxStatusObservable().get())) {
+                    protocol.handle(new DepositTxConfirmedEvent());
+                }
+            }));
             // A publish kept past the deposit deadline waits a block interval for its retry. The DepositTx in a block
             // ends the timeout, so the kept step runs now instead of up to 10 min later with the DEPOSIT_TIMED_OUT
             // alert ("do not pay") still shown; the queued confirmation applies after it (deposit-confirmation.md
@@ -1853,6 +1898,33 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             if (isKeptForTheDepositTimeout(trade)) {
                 runKeptStepNow(tradeId);
             }
+        }
+        // The maker's queued confirmation sends its account data when the taker's message arrives, possibly hours
+        // later. A later snapshot without the confirmation (a reorg back, a conflicting spend) drops it, so that the
+        // send waits for the next confirmed snapshot, which fires the event again (deposit-confirmation.md rule 8a).
+        // The task runs after the task of an earlier snapshot of the trade, which queued the event. A resubmitted task
+        // can run after a newer confirmed snapshot, so it reads the latest snapshot
+        if (!confirmedWithoutConflict && trade.isMaker() && isBeforeDepositConfirmation(trade)) {
+            findProtocol(tradeId).ifPresent(protocol -> submitTradeTaskOrResubmit(tradeId, () -> {
+                if (isBeforeDepositConfirmation(trade)
+                        && !isConfirmedWithoutConflict(trade.depositTxStatusObservable().get())
+                        && protocol.removeQueuedEvents(DepositTxConfirmedEvent.class)) {
+                    log.warn("The DepositTx {} of trade {} is no longer confirmed without a conflict. We drop the "
+                            + "queued confirmation.", status.txId(), tradeId);
+                }
+            }));
+        }
+        // A maker past its confirmation which has not sent its account data in this run, as a restriction held back
+        // the send at the confirmation or a restart came after it, sends it with a confirmed snapshot: a resume
+        // without one sends nothing, and no later resume needs to come (deposit-confirmation.md rule 8a)
+        if (confirmedWithoutConflict && trade.isMaker() && trade.getTradeState().isAfterDepositConfirmation()
+                && !makersAccountPayloadSentAtConfirmationTradeIds.contains(tradeId)
+                && !makersAccountPayloadResentTradeIds.contains(tradeId)) {
+            findProtocol(tradeId).ifPresent(protocol -> submitTradeTaskOrResubmit(tradeId, () -> {
+                if (!makersAccountPayloadSentAtConfirmationTradeIds.contains(tradeId)) {
+                    resendMakersAccountPayloadOnce(protocol);
+                }
+            }));
         }
         // The stream has no deadline fields, no daemon closure and no Warning path, so the trade status gives them
         // (deposit-confirmation.md rule 13, close-timeouts.md rule 10, step-failures.md rule 13). Every open trade,
@@ -2023,6 +2095,10 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     private void runKeptStepNow(String tradeId) {
         cancelStepRetry(tradeId);
         findProtocol(tradeId).ifPresent(protocol -> submitTradeTaskOrResubmit(tradeId, () -> runKeptStep(protocol)));
+    }
+
+    private static boolean isConfirmedWithoutConflict(@Nullable MuSigDepositTxStatus status) {
+        return status != null && status.isConfirmed() && !status.depositConflicted();
     }
 
     private static boolean isBeforeDepositConfirmation(MuSigTrade trade) {
@@ -2448,7 +2524,27 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                 && !checkDaemonTradeStatus(protocol)) {
             return;
         }
+        // The maker's account data of the confirmation can have been lost before the network took it, which only a
+        // new run of the app repairs, or held back by a restriction; the network layer resends a send which failed
+        // (deposit-confirmation.md rule 8a)
+        resendMakersAccountPayloadOnce(protocol);
         runKeptStep(protocol);
+    }
+
+    /**
+     * The maker's confirmation calls it once it handed its account data to the network, so that the confirmed
+     * snapshots of this run send no copy (deposit-confirmation.md rule 8a).
+     */
+    public void onMakersAccountPayloadSentAtConfirmation(String tradeId) {
+        makersAccountPayloadSentAtConfirmationTradeIds.add(tradeId);
+    }
+
+    // In a task of the trade, so that a resume and the snapshots of a run send at most one copy
+    private void resendMakersAccountPayloadOnce(MuSigProtocol protocol) {
+        String tradeId = protocol.getTrade().getId();
+        if (!makersAccountPayloadResentTradeIds.contains(tradeId) && protocol.resendMakersAccountPayload()) {
+            makersAccountPayloadResentTradeIds.add(tradeId);
+        }
     }
 
     // Returns whether the trade goes on. Called outside of the monitor of the trade

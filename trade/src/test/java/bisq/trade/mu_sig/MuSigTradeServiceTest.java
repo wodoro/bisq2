@@ -100,7 +100,9 @@ import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
+import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
+import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigStepFailurePolicy;
@@ -3773,7 +3775,7 @@ class MuSigTradeServiceTest {
     }
 
     // INV-0005-22: every confirmed snapshot before the confirmation fires the event, so a dropped task cannot lose it;
-    // the Fsm keeps one queued event while the trade waits for the account data of the peer
+    // the Fsm keeps one queued event while the maker waits for the taker's deposit message
     @Test
     void confirmedSnapshotsBeforeTheAccountDataQueueOneConfirmation() throws Exception {
         MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
@@ -3909,11 +3911,425 @@ class MuSigTradeServiceTest {
             assertThat(MuSigTradeAlert.find(trade)).isEmpty();
         }
     }
+    // deposit-confirmation.md rules 8a and 13: the maker cannot check the DepositTx of the taker's message, so the
+    // message with a DepositTx which never confirms moves the maker on through the real handler without its account
+    // data. The deposit timeout then fails the trade, and the maker never sent its data
+    @Test
+    void aMakerWhoseDepositNeverConfirmsFailsWithoutSendingItsAccountData() throws Exception {
+        MuSigTrade created = MuSigTestTrades.createTradeWithAccountData(100_000, 0.25, Direction.SELL, true);
+        MuSigTrade trade = MuSigTrade.fromProto(created.toProto(false).toBuilder()
+                .setState(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX.name()).build());
+        trade.setProtocolVersion(MuSigProtocol.VERSION);
+        trade.getMyself().setAccountPayload(MuSigTestTrades.MAKERS_ACCOUNT);
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.onMessage(new SendAccountPayloadAndDepositTxMessage("deposit-message", trade.getId(),
+                    MuSigProtocol.VERSION, trade.getPeer().getNetworkId(), trade.getMyself().getNetworkId(),
+                    new ByteArray(new byte[]{1}),
+                    AccountPayload.fromProto(MuSigTestTrades.TAKERS_ACCOUNT.toProto(false))));
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit")
+                    .setDepositDeadline(800_144).setDepositTimeout("RECLAIMED").build());
+
+            fixture.service.onDepositTxStatus(trade, new MuSigDepositTxTracker(false),
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 0, 800_150, List.of(), true));
+
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.FAILED);
+            assertThat(trade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.DEPOSIT_TIMED_OUT);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, never()).confidentialSend(isA(SendAccountPayloadMessage.class), any(),
+                    any());
+        }
+    }
+
+    // deposit-confirmation.md rule 8a: the message of the maker's confirmation can have been lost before the network
+    // took it, so a run of the app sends the maker's account data once more. A restart has no snapshot yet, so the
+    // copy waits for the first confirmed snapshot of the run. A run resumes its trades several times (musigd ready,
+    // wallet synced, musigd restarted, a restriction lifted) and gets a snapshot with each block; they send nothing
+    // more, as each copy is a mailbox entry for an offline taker
+    @Test
+    void aConfirmedMakerSendsItsAccountDataAgainOncePerRunWithTheFirstConfirmedSnapshot() throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        trade.getMyself().setAccountPayload(MuSigTestTrades.MAKERS_ACCOUNT);
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, never()).confidentialSend(isA(SendAccountPayloadMessage.class), any(),
+                    any());
+
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(true);
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 3, 800_152));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, times(1)).confidentialSend(isA(SendAccountPayloadMessage.class),
+                    eq(trade.getPeer().getNetworkId()), any());
+
+            fixture.service.resumeTrades("wallet synced");
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 4, 800_153));
+            fixture.service.resumeTrades("musigd restarted");
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            verify(fixture.networkService, times(1)).confidentialSend(isA(SendAccountPayloadMessage.class),
+                    eq(trade.getPeer().getNetworkId()), any());
+        }
+    }
+
+    // A resume before the confirmation sends nothing and does not use up the resend of the run: the confirmation
+    // sends, a later snapshot sends nothing more, and a later resume of the same run sends one copy
+    @Test
+    void aResumeBeforeTheConfirmationKeepsTheResendOfTheRun() throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+        trade.getMyself().setAccountPayload(MuSigTestTrades.MAKERS_ACCOUNT);
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, never()).confidentialSend(isA(SendAccountPayloadMessage.class), any(),
+                    any());
+
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(false);
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_150));
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 2, 800_151));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, times(1)).confidentialSend(isA(SendAccountPayloadMessage.class), any(),
+                    any());
+
+            fixture.service.resumeTrades("wallet synced");
+            fixture.service.resumeTrades("musigd restarted");
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 3, 800_152));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            verify(fixture.networkService, times(2)).confidentialSend(isA(SendAccountPayloadMessage.class), any(),
+                    any());
+        }
+    }
+
+    // A halt of trading does not hold back the maker's confirmation, a chain fact, but its account data, a trade
+    // message; the resume at the lift sends it (deposit-confirmation.md rule 8a)
+    @Test
+    void aHaltOfTradingHoldsBackTheMakersAccountDataUntilTheLift() throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+        trade.getMyself().setAccountPayload(MuSigTestTrades.MAKERS_ACCOUNT);
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            AuthorizedAlertData halt = haltOfTrading();
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(halt);
+
+            fixture.service.onDepositTxStatus(trade, new MuSigDepositTxTracker(false),
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_150));
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, never()).confidentialSend(isA(SendAccountPayloadMessage.class), any(),
+                    any());
+
+            // The observer of the alerts resumes the trades at once; the resume runs in a task of the trade
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(halt);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            verify(fixture.networkService, times(1)).confidentialSend(isA(SendAccountPayloadMessage.class),
+                    eq(trade.getPeer().getNetworkId()), any());
+        }
+    }
+
+    // deposit-confirmation.md rule 8a: a maker restricted at its confirmation moves on without the send. When a later
+    // snapshot no longer shows the DepositTx confirmed without a conflict, the resume at the lift sends nothing, and
+    // the next confirmed snapshot sends the data once, so that the taker is not left without it
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"unconfirmed", "conflicted"})
+    void aMakerRestrictedAtItsConfirmationSendsItsAccountDataOnlyWithAConfirmedSnapshot(String laterSnapshot)
+            throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+        trade.getMyself().setAccountPayload(MuSigTestTrades.MAKERS_ACCOUNT);
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            AuthorizedAlertData halt = haltOfTrading();
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(halt);
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(false);
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_150));
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            MuSigDepositTxStatus withoutTheConfirmation = laterSnapshot.equals("unconfirmed")
+                    ? new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 0, 800_151)
+                    : new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_151, List.of(), true);
+            fixture.service.onDepositTxStatus(trade, tracker, withoutTheConfirmation);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(halt);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, never()).confidentialSend(isA(SendAccountPayloadMessage.class), any(),
+                    any());
+
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_152));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, times(1)).confidentialSend(isA(SendAccountPayloadMessage.class),
+                    eq(trade.getPeer().getNetworkId()), any());
+
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 2, 800_153));
+            fixture.service.resumeTrades("wallet synced");
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, times(1)).confidentialSend(isA(SendAccountPayloadMessage.class),
+                    eq(trade.getPeer().getNetworkId()), any());
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        }
+    }
+
+    // deposit-confirmation.md rule 8: a confirmation which the maker queued while it waits for the taker's message
+    // is dropped by a later snapshot without it (a reorg back, or a conflicting spend of a deposit input). The
+    // taker's message then sends no account data. The next confirmed snapshot fires the confirmation again, which
+    // sends the data once
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"unconfirmed", "conflicted"})
+    void aQueuedConfirmationOfTheMakerIsDroppedByALaterSnapshotWithoutIt(String laterSnapshot) throws Exception {
+        MuSigTrade created = MuSigTestTrades.createTradeWithAccountData(100_000, 0.25, Direction.SELL, true);
+        MuSigTrade trade = MuSigTrade.fromProto(created.toProto(false).toBuilder()
+                .setState(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX.name()).build());
+        trade.setProtocolVersion(MuSigProtocol.VERSION);
+        trade.getMyself().setAccountPayload(MuSigTestTrades.MAKERS_ACCOUNT);
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit")
+                    .setDepositDeadline(900_000).build());
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(false);
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_150));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(trade.getEventQueue()).anyMatch(DepositTxConfirmedEvent.class::isInstance);
+
+            MuSigDepositTxStatus withoutTheConfirmation = laterSnapshot.equals("unconfirmed")
+                    ? new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 0, 800_151)
+                    : new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_151, List.of(), true);
+            fixture.service.onDepositTxStatus(trade, tracker, withoutTheConfirmation);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            fixture.service.onMessage(new SendAccountPayloadAndDepositTxMessage("deposit-message", trade.getId(),
+                    MuSigProtocol.VERSION, trade.getPeer().getNetworkId(), trade.getMyself().getNetworkId(),
+                    new ByteArray(new byte[]{1}),
+                    AccountPayload.fromProto(MuSigTestTrades.TAKERS_ACCOUNT.toProto(false))));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, never()).confidentialSend(isA(SendAccountPayloadMessage.class), any(),
+                    any());
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+            assertThat(trade.getEventQueue()).noneMatch(DepositTxConfirmedEvent.class::isInstance);
+
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 2, 800_152));
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, times(1)).confidentialSend(isA(SendAccountPayloadMessage.class),
+                    eq(trade.getPeer().getNetworkId()), any());
+        }
+    }
+
+    // deposit-confirmation.md rule 8: a full executor delays the drop task of an unconfirmed snapshot until after a
+    // newer confirmed one. The late drop reads the latest snapshot and keeps the queued confirmation, so the taker's
+    // message sends the data
+    @Test
+    void aLateDropOfTheMakersQueuedConfirmationKeepsItWhenTheLatestSnapshotIsConfirmed() throws Exception {
+        MuSigTrade created = MuSigTestTrades.createTradeWithAccountData(100_000, 0.25, Direction.SELL, true);
+        MuSigTrade trade = MuSigTrade.fromProto(created.toProto(false).toBuilder()
+                .setState(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX.name()).build());
+        trade.setProtocolVersion(MuSigProtocol.VERSION);
+        trade.getMyself().setAccountPayload(MuSigTestTrades.MAKERS_ACCOUNT);
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit")
+                    .setDepositDeadline(900_000).build());
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(false);
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_150));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(trade.getEventQueue()).anyMatch(DepositTxConfirmedEvent.class::isInstance);
+
+            ThreadPoolExecutor executor = (ThreadPoolExecutor) fixture.service.getExecutor();
+            CountDownLatch release = new CountDownLatch(1);
+            try {
+                fillExecutor(executor, release);
+                fixture.service.onDepositTxStatus(trade, tracker,
+                        new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 0, 800_151));
+                assertThat(fixture.service.getWaitingResubmissions()).isPositive();
+            } finally {
+                release.countDown();
+            }
+            awaitCondition(() -> executor.getQueue().isEmpty());
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_152));
+            awaitCondition(() -> fixture.service.getWaitingResubmissions() == 0);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(trade.getEventQueue()).anyMatch(DepositTxConfirmedEvent.class::isInstance);
+
+            fixture.service.onMessage(new SendAccountPayloadAndDepositTxMessage("deposit-message", trade.getId(),
+                    MuSigProtocol.VERSION, trade.getPeer().getNetworkId(), trade.getMyself().getNetworkId(),
+                    new ByteArray(new byte[]{1}),
+                    AccountPayload.fromProto(MuSigTestTrades.TAKERS_ACCOUNT.toProto(false))));
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, times(1)).confidentialSend(isA(SendAccountPayloadMessage.class),
+                    eq(trade.getPeer().getNetworkId()), any());
+        }
+    }
+
+    // deposit-confirmation.md rule 8a: a restriction can hold the taker alone (a minimum version which only its build
+    // fails), or end at the maker first, whose resume at the lift sends the data while the taker is still halted. The
+    // taker of a confirmed trade stores the data anyway, as that only stores data which the contract's hash checks.
+    // Every money step stays refused until the restriction ends
+    @ParameterizedTest(name = "{0}, buyer {1}")
+    @MethodSource("restrictionsOfTheTaker")
+    void aRestrictedTakerStoresTheMakersLateAccountDataAndKeepsItsMoneyStepsRefused(String restrictionName,
+                                                                                   boolean isBuyer) throws Exception {
+        AuthorizedAlertData restriction = restrictionName.equals("halt") ? haltOfTrading() : minimumVersionForTrading();
+        MuSigTradeState state = isBuyer
+                ? MuSigTradeState.DEPOSIT_TX_CONFIRMED
+                : MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE;
+        MuSigTrade trade = takersTradeWithoutTheMakersAccountData(isBuyer, state);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            trade.setDepositTxStatus(new MuSigDepositTxStatus("ab".repeat(32), 1, 100));
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(restriction);
+
+            fixture.service.onMessage(makersAccountPayloadMessage(trade, trade.getPeer().getNetworkId()));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.getPeer().getAccountPayload()).hasValueSatisfying(payload ->
+                    assertThat(payload.getId()).isEqualTo(MuSigTestTrades.MAKERS_ACCOUNT.getId()));
+            assertThat(trade.getTradeState()).isEqualTo(state);
+            assertThat(trade.getEventQueue()).isEmpty();
+            if (isBuyer) {
+                assertThatThrownBy(() -> fixture.service.paymentInitiated(trade))
+                        .isInstanceOf(TradeRestrictedException.class);
+            } else {
+                assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(trade))
+                        .isInstanceOf(TradeRestrictedException.class);
+            }
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(trade.getTradeState()).isEqualTo(state);
+            assertThat(fixture.rpc.partialSignaturesCalls).as("no event reached the protocol").hasValue(0);
+            assertThat(fixture.rpc.swapSigning).as("no SignSwapTx").isNotDone();
+
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(restriction);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            if (isBuyer) {
+                fixture.service.paymentInitiated(trade);
+                fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+                assertThat(fixture.rpc.partialSignaturesCalls).hasValue(1);
+            } else {
+                fixture.service.paymentReceiptConfirmed(trade);
+                assertThat(fixture.rpc.swapSigning.get(5, SECONDS)).isNotNull();
+            }
+        }
+    }
+
+    private static Stream<Arguments> restrictionsOfTheTaker() {
+        return Stream.of(Arguments.of("halt", true), Arguments.of("halt", false),
+                Arguments.of("minimum version", true), Arguments.of("minimum version", false));
+    }
+
+    // Before its confirmation the taker's message would move the state and apply the queued events, which the
+    // restriction holds back, so the restricted taker drops it as every other trade message
+    @Test
+    void aRestrictedTakerBeforeItsConfirmationDropsTheMakersAccountData() throws Exception {
+        MuSigTrade trade = takersTradeWithoutTheMakersAccountData(true,
+                MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading());
+
+            fixture.service.onMessage(makersAccountPayloadMessage(trade, trade.getPeer().getNetworkId()));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+            assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+            assertThat(trade.getEventQueue()).isEmpty();
+        }
+    }
+
+    @Test
+    void aRestrictedTakerDropsTheMakersAccountDataFromAnotherSender() throws Exception {
+        MuSigTrade trade = takersTradeWithoutTheMakersAccountData(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading());
+
+            fixture.service.onMessage(makersAccountPayloadMessage(trade, createNetworkId("third-party", 9995)));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        }
+    }
+
+    // Only the maker's account data passes the restriction; message E of the buyer moves the seller on, so it waits
+    @Test
+    void aRestrictedTakerDropsTheOtherTradeMessagesOfAConfirmedTrade() throws Exception {
+        MuSigTrade trade = takersTradeWithoutTheMakersAccountData(false, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading());
+
+            fixture.service.onMessage(new PaymentInitiatedMessage_E("message-e", trade.getId(), MuSigProtocol.VERSION,
+                    trade.getPeer().getNetworkId(), trade.getMyself().getNetworkId(), MuSigTestKeys.scalar(2)));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(trade.getEventQueue()).isEmpty();
+        }
+    }
+
+    // A taker whose offer and contract hold the salted hash of MuSigTestTrades.MAKERS_ACCOUNT, without that data
+    private static MuSigTrade takersTradeWithoutTheMakersAccountData(boolean isBuyer, MuSigTradeState state)
+            throws Exception {
+        MuSigTrade created = MuSigTestTrades.createTradeWithAccountData(100_000, 0.25,
+                isBuyer ? Direction.SELL : Direction.BUY, false);
+        MuSigTrade trade = MuSigTrade.fromProto(created.toProto(false).toBuilder().setState(state.name()).build());
+        trade.setProtocolVersion(MuSigProtocol.VERSION);
+        trade.getMyself().setAccountPayload(MuSigTestTrades.TAKERS_ACCOUNT);
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        return trade;
+    }
+
+    // A copy through the wire format, as the network delivers it
+    private static SendAccountPayloadMessage makersAccountPayloadMessage(MuSigTrade trade, NetworkId sender)
+            throws Exception {
+        return new SendAccountPayloadMessage("maker-account-data", trade.getId(), MuSigProtocol.VERSION, sender,
+                trade.getMyself().getNetworkId(),
+                AccountPayload.fromProto(MuSigTestTrades.MAKERS_ACCOUNT.toProto(false)));
+    }
+
+    // The resend follows the daemon's status check of the resume: a trade which musigd closed while the app was not
+    // running ends at that check, and its peer gets no account data
+    @Test
+    void aResumeAtWhichTheDaemonClosedTheTradeSendsNoAccountData() throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.BUYER_INITIATED_PAYMENT);
+        trade.getMyself().setAccountPayload(MuSigTestTrades.MAKERS_ACCOUNT);
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("TradeClosed:Forced")
+                    .build());
+
+            fixture.initialize();
+
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.BUYER_FORCE_CLOSED_TRADE);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, never()).confidentialSend(isA(SendAccountPayloadMessage.class), any(),
+                    any());
+        }
+    }
 
     // deposit-confirmation.md rule 13, the other outcome: the taker's PublishDepositTx is refused past the deadline
     // (DEPOSIT_TIMED_OUT) and kept with a retry one block interval later. The DepositTx then gets into a block, which
     // ends the timeout: the confirmed snapshot runs the kept publish at once through the real handler, the trade moves
-    // on, the alert clears, and the queued confirmation waits for the maker's account data
+    // on, the alert clears, and the queued confirmation then moves the taker to DEPOSIT_TX_CONFIRMED (rule 8)
     @Test
     void aKeptPublishRunsAgainWhenTheDepositConfirmsFirst() throws Exception {
         MuSigTrade trade = createMediatedTrade(false, true, MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX, Optional.empty(),
@@ -3943,15 +4359,70 @@ class MuSigTradeServiceTest {
             fixture.service.onDepositTxStatus(trade, new MuSigDepositTxTracker(false),
                     new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_150));
 
-            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.DEPOSIT_TX_CONFIRMED);
             fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
             assertThat(fixture.rpc.publishDepositTxCalls).hasValue(2);
             assertThat(trade.findDaemonProblem()).isEmpty();
             assertThat(fixture.service.hasStepRetry(trade.getId())).isFalse();
             assertThat(MuSigTradeAlert.find(trade)).isEmpty();
-            assertThat(trade.getEventQueue()).anyMatch(DepositTxConfirmedEvent.class::isInstance);
+            assertThat(trade.getEventQueue()).isEmpty();
             verify(fixture.networkService).confidentialSend(isA(SendAccountPayloadAndDepositTxMessage.class), any(),
                     any());
+        }
+    }
+
+    // BT-65, deposit-confirmation.md rules 8 and 9: the taker's own confirmation moves it on without the maker's
+    // account data, through the snapshot of the chain watch. The payment of the buyer and the receipt of the seller
+    // stay refused until the data arrives. The stored trade is the one which a build that waited for the maker's data
+    // left behind: the state and no queued confirmation, as a local event is not stored (Trade.toProto)
+    @ParameterizedTest(name = "buyer {0}")
+    @ValueSource(booleans = {true, false})
+    void aTakerWithoutTheMakersAccountDataMovesOnAtTheConfirmationAndCannotPay(boolean isBuyer) throws Exception {
+        MuSigTrade trade = withoutPeersAccountData(createMediatedTrade(isBuyer, true,
+                MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX, Optional.empty(), System.currentTimeMillis()));
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.rpc.chainStatus.get(5, SECONDS).onNext(chainStatus(DEPOSIT_TX_ID_BYTES, 1));
+
+            awaitCondition(() -> fixture.trade.getTradeState() == MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.trade.getPeer().getAccountPayload()).isEmpty();
+            assertThat(fixture.trade.getEventQueue()).isEmpty();
+            if (isBuyer) {
+                assertThatThrownBy(() -> fixture.service.paymentInitiated(fixture.trade))
+                        .isInstanceOf(MuSigPeerAccountDataMissingException.class);
+            } else {
+                assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade))
+                        .isInstanceOf(MuSigPeerAccountDataMissingException.class);
+            }
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(fixture.rpc.partialSignaturesCalls).as("no event reached the protocol").hasValue(0);
+            assertThat(fixture.rpc.swapSigning).as("no SignSwapTx").isNotDone();
+        }
+    }
+
+    // BT-65: the exit of a taker whose maker never sends its account data is its own Warning Tx. It goes through the
+    // trade service from the state which the confirmation alone reached, with the maker's data still missing
+    @Test
+    void aTakerWithoutTheMakersAccountDataPostsItsOwnWarningTxAfterTheLock() throws Exception {
+        MuSigTrade trade = withoutPeersAccountData(createMediatedTrade(true, true,
+                MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX, Optional.empty(), System.currentTimeMillis()));
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.rpc.chainStatus.get(5, SECONDS).onNext(chainStatus(DEPOSIT_TX_ID_BYTES, 1));
+            awaitCondition(() -> fixture.trade.getTradeState() == MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            makeTheOwnWarningTxEligible(fixture.trade);
+
+            fixture.service.publishOwnWarningTx(fixture.trade);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.OWN_WARNING_TX_POSTED);
+            assertThat(fixture.trade.ownWarningTxOutcomeObservable().get())
+                    .isEqualTo(MuSigOwnWarningTxOutcome.POSTED);
+            assertThat(fixture.rpc.publishWarningTxCalls.get()).isEqualTo(1);
+            assertThat(fixture.trade.getPeer().getAccountPayload()).isEmpty();
         }
     }
 
@@ -6070,6 +6541,7 @@ class MuSigTradeServiceTest {
                     }));
             SettingsService settingsService = mock(SettingsService.class);
             when(settingsService.getNumDaysAfterRedactingTradeData()).thenReturn(numDaysAfterRedactingTradeData);
+            when(settingsService.getCloseMyOfferWhenTaken()).thenReturn(new Observable<>(false));
             @SuppressWarnings("unchecked")
             Persistence<MuSigTradeStore> persistence = mock(Persistence.class);
             this.persistence = persistence;
@@ -6240,7 +6712,7 @@ class MuSigTradeServiceTest {
                 makerNetworkId);
         MuSigTrade trade = MuSigTrade.fromProto(initialTrade.toProto(false).toBuilder().setState(state.name()).build());
         trade.setProtocolVersion(MuSigProtocol.VERSION);
-        // The peer's account data arrives with the deposit messages, before the payment states of these tests
+        // The peer's account data, as the payment states of these tests have it (deposit-confirmation.md rule 9)
         trade.getPeer().setAccountPayload(new NationalBankAccountPayload("peer-account", "DE", "EUR",
                 Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), "DE902",
                 Optional.empty(), Optional.empty()));

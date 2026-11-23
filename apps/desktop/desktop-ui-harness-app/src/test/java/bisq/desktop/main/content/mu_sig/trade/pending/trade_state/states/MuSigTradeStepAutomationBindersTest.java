@@ -56,20 +56,6 @@ class MuSigTradeStepAutomationBindersTest extends DesktopAutomationBinderTestSup
     }
 
     @Test
-    void bindsTheDepositDeadlineOfTheSetup() {
-        MuSigState1aSetupDepositTx.View view = new MuSigState1aSetupDepositTx(
-                mock(ServiceProvider.class, RETURNS_DEEP_STUBS), trade(), mock(MuSigOpenTradeChannel.class))
-                .getView();
-
-        assertNoId(view.depositDeadline());
-
-        new MuSigSetupDepositAutomationBinder().bind(view);
-
-        assertScope(view.getRoot(), "mu-sig-setup-deposit");
-        assertId(view.depositDeadline(), "deposit-deadline");
-    }
-
-    @Test
     void bindsThePaymentSentButtonOfTheBuyer() {
         MuSigState2BuyerSendPayment.View view = (MuSigState2BuyerSendPayment.View) new MuSigState2BuyerSendPayment(
                 mock(ServiceProvider.class, RETURNS_DEEP_STUBS), trade(), mock(MuSigOpenTradeChannel.class))

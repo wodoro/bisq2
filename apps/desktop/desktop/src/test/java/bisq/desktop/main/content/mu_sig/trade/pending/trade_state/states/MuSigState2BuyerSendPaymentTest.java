@@ -141,14 +141,74 @@ class MuSigState2BuyerSendPaymentTest {
             MuSigState2BuyerSendPayment.Controller controller = shownController();
 
             assertThat(controller.model.getConfirmFiatSentButtonDisabled().get()).isTrue();
-            assertThat(controller.model.getSellersAccountData()).isEqualTo(Res.get("data.na"));
-            // The buyer is told why the step is blocked and what to do
-            assertThat(controller.model.getAccountDataMissingValidator().getIsInvalid()).isTrue();
+            assertThat(controller.model.getSellersAccountData())
+                    .isEqualTo(Res.get("muSig.trade.details.dataNotYetProvided"));
+            // The buyer is told why the step is blocked and what to do, as information and not as an error, as the
+            // data normally arrives soon after the confirmation (deposit-confirmation.md rule 9)
+            assertThat(controller.model.isPeersAccountDataMissing()).isTrue();
+            assertThat(controller.getView().accountDataWaitInfo().isVisible()).isTrue();
+            assertThat(controller.getView().accountDataWaitInfo().textProperty().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase2a.accountDataWaitInfo"));
             assertThat(controller.getView().confirmFiatSentButton().isDisabled()).isTrue();
             assertThat(controller.getView().sellersAccountData().getIconButton().isVisible()).isFalse();
+            // A copy of the amount would invite the transfer which the step says not to start yet
+            assertThat(controller.getView().quoteAmount().getIconButton().isVisible()).isFalse();
+            // No line of the step reads as an instruction to pay while the data is missing
+            assertThat(controller.getView().headline().textProperty().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase2a.headline.waitingForAccountData.fiat"));
+            assertThat(controller.getView().paymentReasonHbox().isVisible()).isFalse();
             ViewSnapshots.writeIfRequested(controller.getView().getRoot().getScene(),
                     "trade-payment-step-seller-account-missing");
         });
+    }
+
+    // A market whose base is not Bitcoin names the peer as its texts do: the buyer of XMR, who gets the XMR. The
+    // info below the headline does not repeat what the headline names
+    @Test
+    void aMissingPeerAccountInACryptoMarketNamesThePeerAsTheMarketDoes() {
+        trade = MuSigDesktopTestTrades.xmrTakersTrade("buyer-step-xmr-offer", true);
+        trade.setDepositTxStatus(new MuSigDepositTxStatus(DEPOSIT_TX_ID, 1, 100));
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState2BuyerSendPayment.Controller controller = shownController();
+
+            assertThat(controller.getView().headline().textProperty().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase2a.headline.waitingForAccountData.crypto", "XMR"));
+            assertThat(controller.getView().accountDataWaitInfo().textProperty().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase2a.accountDataWaitInfo"));
+            assertThat(controller.getView().sellersAccountData().getDescription())
+                    .isEqualTo(Res.get("muSig.trade.state.phase2a.sellersAccount.crypto", "XMR"));
+            assertThat(controller.getView().quoteAmount().getIconButton().isVisible()).isFalse();
+            assertThat(controller.getView().confirmFiatSentButton().isDisabled()).isTrue();
+        });
+    }
+
+    @Test
+    void theAmountCanBeCopiedWithTheSellersAccountData() {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState2BuyerSendPayment.Controller controller = shownController();
+
+            assertThat(controller.getView().accountDataWaitInfo().isVisible()).isFalse();
+            assertThat(controller.getView().quoteAmount().getIconButton().isVisible()).isTrue();
+            assertThat(controller.getView().sellersAccountData().getIconButton().isVisible()).isTrue();
+        });
+    }
+
+    @Test
+    void aRefusalOfTheDomainForMissingAccountDataInACryptoMarketNamesTheAddress() throws Exception {
+        trade = MuSigDesktopTestTrades.xmrTakersTrade("buyer-step-xmr-refusal", true);
+        trade.setDepositTxStatus(new MuSigDepositTxStatus(DEPOSIT_TX_ID, 1, 100));
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+        doThrow(new MuSigPeerAccountDataMissingException("refused in the test"))
+                .when(support.muSigTradeService).paymentInitiated(trade);
+
+        JavaFxToolkitExtension.runOnFxThread(() -> activatedController().onConfirmFiatSent());
+        support.firePopupButton(Res.get("confirmation.yes"));
+
+        support.awaitPopupText(Res.get("muSig.trade.state.phase2a.sellersAccountMissing.buyer.crypto", "XMR"));
+        support.firePopupButton(Res.get("action.close"));
     }
 
     @Test
@@ -170,9 +230,14 @@ class MuSigState2BuyerSendPaymentTest {
         JavaFxToolkitExtension.runOnFxThread(() -> {
             MuSigState2BuyerSendPayment.Controller controller = shownController();
 
-            assertThat(controller.model.getAccountDataMissingValidator().getIsInvalid()).isFalse();
+            assertThat(controller.model.isPeersAccountDataMissing()).isFalse();
+            assertThat(controller.getView().accountDataWaitInfo().isVisible()).isFalse();
             assertThat(controller.getView().confirmFiatSentButton().isDisabled()).isFalse();
             assertThat(controller.getView().sellersAccountData().getIconButton().isVisible()).isTrue();
+            assertThat(controller.getView().headline().textProperty().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase2a.headline.fiat",
+                            controller.model.getFormattedNonBtcAmount(),
+                            trade.getContract().getNonBtcSidePaymentMethodSpec().getShortDisplayString()));
         });
     }
 

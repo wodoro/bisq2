@@ -38,10 +38,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Record BT-31 action 2: a Monero account with subaddresses stores the private view key (PVK) in its payload. The
  * MuSig handlers send the stored payload as it is (PublishDepositTxEventHandler.sendMessage passes the taker's stored
- * payload, BaseSendAccountPayloadAndDepositTxMessage_Handler.sendMessage passes trade.getMaker().getAccountPayload()),
- * so this test shows what the peer receives and what the salted account payload hash covers. The tests build the two
- * messages with such a payload and do not run the handlers: that the handlers pass the payload unchanged is read from
- * their code. A PVK shows every incoming transaction of the wallet, so it is a privacy finding, not a fund loss.
+ * payload, MakersAccountPayloadSender.send passes the maker's own stored payload at the maker's confirmation of the
+ * DepositTx and at the resend of a resume), so this test shows what the peer receives and what the salted account
+ * payload hash covers. The tests build the two messages with such a payload and do not run the handlers: that the
+ * handlers pass the payload unchanged is read from their code. A PVK shows every incoming transaction of the wallet,
+ * so it is a privacy finding, not a fund loss.
  */
 class MoneroPrivateViewKeyPeerExposureTest {
     private static final String PRIVATE_VIEW_KEY = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9";

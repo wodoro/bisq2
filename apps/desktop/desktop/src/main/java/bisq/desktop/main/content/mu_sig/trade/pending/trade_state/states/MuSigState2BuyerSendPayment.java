@@ -103,18 +103,18 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             MuSigTrade trade = model.getTrade();
 
             AccountPayload<?> peersAccountPayload = trade.getPeer().getAccountPayload().orElse(null);
+            // A taker can get here before the maker's account data (deposit-confirmation.md rule 8). This is a normal
+            // wait, shown as information and not as an error. Without the seller's account data the buyer cannot pay,
+            // so the confirmation stays disabled until the trade view builds the step again with the data.
+            model.setPeersAccountDataMissing(peersAccountPayload == null);
             if (peersAccountPayload == null) {
-                // The payloads arrive with the deposit messages, before this state. Without the seller's account data
-                // the buyer cannot pay, so the confirmation stays disabled.
-                log.error("The peer's account data of trade {} is missing", trade.getShortId());
+                log.info("The peer's account data of trade {} has not arrived yet", trade.getShortId());
                 peersAccountBlocked = true;
                 model.getAccountDataBannedValidator().setIsInvalid(false);
-                model.getAccountDataMissingValidator().setIsInvalid(true);
-                model.setSellersAccountData(Res.get("data.na"));
+                model.setSellersAccountData(Res.get("muSig.trade.details.dataNotYetProvided"));
             } else if (muSigService.isAccountDataBanned(peersAccountPayload)) {
                 peersAccountBlocked = true;
                 model.getAccountDataBannedValidator().setIsInvalid(true);
-                model.getAccountDataMissingValidator().setIsInvalid(false);
 
                 // The service reports the displayed account data once per trade, not the stored payload, which can
                 // hold private data
@@ -124,7 +124,6 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             } else {
                 peersAccountBlocked = false;
                 model.getAccountDataBannedValidator().setIsInvalid(false);
-                model.getAccountDataMissingValidator().setIsInvalid(false);
             }
 
             if (peersAccountPayload != null) {
@@ -148,23 +147,30 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
                 } else {
                     model.setMyAccountName(Optional.empty());
                 }
-                model.setPaymentReasonVisible(AccountUtils.showReasonForPayment(myAccountPayload));
+                // The hint belongs to a transfer which the buyer must not start before the seller's data arrived
+                model.setPaymentReasonVisible(peersAccountPayload != null
+                        && AccountUtils.showReasonForPayment(myAccountPayload));
             } else {
                 log.error("My account data of trade {} is missing", trade.getShortId());
                 model.setMyAccountName(Optional.of(Res.get("data.na")));
                 model.setPaymentReasonVisible(false);
             }
 
+            // While the seller's data is missing the headline says to wait, so that no line of the step reads as an
+            // instruction to pay. The amount stays in its field below
             String formattedNonBtcAmount = model.getFormattedNonBtcAmount();
             if (model.getMarket().isBaseCurrencyBitcoin()) {
                 String paymentMethodName = trade.getContract().getNonBtcSidePaymentMethodSpec().getShortDisplayString();
-                model.setHeadline(Res.get("muSig.trade.state.phase2a.headline.fiat",
-                        formattedNonBtcAmount, paymentMethodName));
+                model.setHeadline(peersAccountPayload == null
+                        ? Res.get("muSig.trade.state.phase2a.headline.waitingForAccountData.fiat")
+                        : Res.get("muSig.trade.state.phase2a.headline.fiat", formattedNonBtcAmount, paymentMethodName));
                 model.setPeersAccountDataDescription(Res.get("muSig.trade.state.phase2a.sellersAccount.fiat"));
             } else {
                 String nonBtcCurrencyCode = model.getNonBtcCurrencyCode();
-                model.setHeadline(Res.get("muSig.trade.state.phase2a.headline.crypto",
-                        formattedNonBtcAmount, nonBtcCurrencyCode));
+                model.setHeadline(peersAccountPayload == null
+                        ? Res.get("muSig.trade.state.phase2a.headline.waitingForAccountData.crypto", nonBtcCurrencyCode)
+                        : Res.get("muSig.trade.state.phase2a.headline.crypto", formattedNonBtcAmount,
+                        nonBtcCurrencyCode));
                 model.setPeersAccountDataDescription(Res.get("muSig.trade.state.phase2a.sellersAccount.crypto",
                         nonBtcCurrencyCode));
             }
@@ -218,7 +224,10 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
                 showDepositNotConfirmedWarning(e.getReason());
             } catch (MuSigPeerAccountDataMissingException e) {
                 // The step checks it before the question; the domain refuses it as well
-                new Popup().warning(Res.get("muSig.trade.state.phase2a.sellersAccountMissing.buyer")).show();
+                new Popup().warning(model.getMarket().isBaseCurrencyBitcoin()
+                        ? Res.get("muSig.trade.state.phase2a.sellersAccountMissing.buyer")
+                        : Res.get("muSig.trade.state.phase2a.sellersAccountMissing.buyer.crypto",
+                        model.getNonBtcCurrencyCode())).show();
             } catch (MuSigWarningPathException e) {
                 // The daemon status changed while the question was shown
                 new Popup().warning(Res.get("muSig.trade.state.paymentStep.warningPath")).show();
@@ -242,7 +251,8 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
         // A disabled button takes no mouse event, so a tooltip would not show; the reason is shown below it
         private final BooleanProperty warningPathHintVisible = new SimpleBooleanProperty();
         private final SettableErrorValidator accountDataBannedValidator = new SettableErrorValidator(Res.get("muSig.trade.state.phase2a.accountDataBannedError.buyer"));
-        private final SettableErrorValidator accountDataMissingValidator = new SettableErrorValidator(Res.get("muSig.trade.state.phase2a.sellersAccountMissing.buyer"));
+        @Setter
+        private boolean peersAccountDataMissing;
         @Setter
         private String sellersAccountData;
         @Setter
@@ -263,7 +273,7 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
         private final Button confirmFiatSentButton;
         private final MaterialTextArea sellersAccountData;
         private final MaterialTextField quoteAmount, myAccountName;
-        private final WrappingText headline;
+        private final WrappingText headline, accountDataWaitInfo;
         private final HBox paymentReasonHbox;
         private final Label warningPathHint;
 
@@ -271,11 +281,16 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             super(model, controller);
 
             headline = MuSigFormUtils.getHeadline();
+            // Right below the headline, so that it is seen in a small window, and wrapped for longer translations. The
+            // headline names what the buyer waits for, in the words of the market, so the info does not repeat it
+            accountDataWaitInfo = MuSigFormUtils.getInfo(Res.get("muSig.trade.state.phase2a.accountDataWaitInfo"));
+            // The space of the with-data screen between the headline and the first field
+            VBox.setMargin(accountDataWaitInfo, new Insets(0, 0, 10, 0));
 
             quoteAmount = MuSigFormUtils.getTextField(Res.get("muSig.trade.state.phase2a.quoteAmount.buyer"), "", false);
             myAccountName = MuSigFormUtils.getTextField(Res.get("muSig.trade.state.phase2a.myAccountName.buyer"), "", false);
             sellersAccountData = MuSigFormUtils.addTextArea("", "", false);
-            sellersAccountData.setValidators(model.getAccountDataBannedValidator(), model.getAccountDataMissingValidator());
+            sellersAccountData.setValidator(model.getAccountDataBannedValidator());
 
             Label paymentReason = new Label(Res.get("muSig.trade.state.phase2a.paymentReason"));
             paymentReason.setWrapText(true);
@@ -295,6 +310,7 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             VBox.setMargin(confirmFiatSentButton, new Insets(10, 0, 5, 0));
             root.getChildren().addAll(
                     headline,
+                    accountDataWaitInfo,
                     quoteAmount,
                     myAccountName,
                     sellersAccountData,
@@ -316,12 +332,18 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             sellersAccountData.setDescription(model.getPeersAccountDataDescription());
             sellersAccountData.setText(model.getSellersAccountData());
             sellersAccountData.validate();
-            // Without the seller's data there is nothing to copy
-            if (model.getAccountDataMissingValidator().getIsInvalid()) {
+            // Without the seller's data there is nothing to copy, and a copy of the amount would invite the transfer
+            // which the step says not to start yet
+            boolean accountDataMissing = model.isPeersAccountDataMissing();
+            if (accountDataMissing) {
                 sellersAccountData.hideIcon();
+                quoteAmount.hideIcon();
             } else {
                 sellersAccountData.showIcon();
+                quoteAmount.showIcon();
             }
+            accountDataWaitInfo.setVisible(accountDataMissing);
+            accountDataWaitInfo.setManaged(accountDataMissing);
             paymentReasonHbox.setVisible(model.isPaymentReasonVisible());
             paymentReasonHbox.setManaged(model.isPaymentReasonVisible());
             confirmFiatSentButton.setText(Res.get("muSig.trade.state.phase2a.confirmFiatSent"));
@@ -344,6 +366,26 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
         @VisibleForTesting
         MaterialTextArea sellersAccountData() {
             return sellersAccountData;
+        }
+
+        @VisibleForTesting
+        WrappingText accountDataWaitInfo() {
+            return accountDataWaitInfo;
+        }
+
+        @VisibleForTesting
+        WrappingText headline() {
+            return headline;
+        }
+
+        @VisibleForTesting
+        MaterialTextField quoteAmount() {
+            return quoteAmount;
+        }
+
+        @VisibleForTesting
+        HBox paymentReasonHbox() {
+            return paymentReasonHbox;
         }
 
         @Override

@@ -17,6 +17,7 @@
 
 package bisq.trade.mu_sig;
 
+import bisq.account.accounts.fiat.NationalBankAccountPayload;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
@@ -37,7 +38,10 @@ import bisq.network.identity.NetworkId;
 import bisq.offer.Direction;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
+import bisq.offer.options.OfferOption;
+import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.security.keys.I2PKeyGeneration;
 import bisq.security.keys.KeyBundle;
@@ -59,6 +63,10 @@ import static org.mockito.Mockito.when;
  */
 public final class MuSigTestTrades {
     public static final BurningmanSnapshot SNAPSHOT = regtestSnapshotService().findNewestUsableSnapshot().orElseThrow();
+    // The account data whose salted hashes createTradeWithAccountData puts into the offer and the contract
+    public static final NationalBankAccountPayload MAKERS_ACCOUNT = bankAccount("maker-account", "DE111");
+    public static final NationalBankAccountPayload TAKERS_ACCOUNT = bankAccount("taker-account", "DE222");
+    private static final String OFFER_ID = "test-offer";
 
     private MuSigTestTrades() {
     }
@@ -79,20 +87,40 @@ public final class MuSigTestTrades {
 
     public static MuSigTrade createTrade(long btcAmount, double depositFraction, Direction makersDirection,
                                          boolean isMaker, Market market, PaymentMethod<?> paymentMethod) {
+        return createTrade(btcAmount, depositFraction, makersDirection, isMaker, market, paymentMethod, false);
+    }
+
+    /**
+     * A trade whose offer and contract hold the salted hashes of {@link #MAKERS_ACCOUNT} and {@link #TAKERS_ACCOUNT},
+     * so that the handlers of the account data accept them. The parties hold no account data yet.
+     */
+    public static MuSigTrade createTradeWithAccountData(long btcAmount, double depositFraction,
+                                                        Direction makersDirection, boolean isMaker) {
+        return createTrade(btcAmount, depositFraction, makersDirection, isMaker,
+                new Market("BTC", "EUR", "Bitcoin", "Euro"),
+                FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.NATIONAL_BANK), true);
+    }
+
+    private static MuSigTrade createTrade(long btcAmount, double depositFraction, Direction makersDirection,
+                                          boolean isMaker, Market market, PaymentMethod<?> paymentMethod,
+                                          boolean withAccountData) {
         KeyPair makerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
         KeyPair takerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
         NetworkId makerNetworkId = createNetworkId(makerKeyPair, 9997, "maker-key");
         NetworkId takerNetworkId = createNetworkId(takerKeyPair, 9998, "taker-key");
         MarketPriceSpec priceSpec = new MarketPriceSpec();
+        List<OfferOption> offerOptions = withAccountData
+                ? List.of(new CollateralOption(depositFraction, depositFraction), makersAccountOption(paymentMethod))
+                : List.of(new CollateralOption(depositFraction, depositFraction));
         MuSigOffer offer = new MuSigOffer(
-                "test-offer",
+                OFFER_ID,
                 makerNetworkId,
                 makersDirection,
                 market,
                 new BaseSideFixedAmountSpec(btcAmount),
                 priceSpec,
                 List.of(paymentMethod),
-                List.of(new CollateralOption(depositFraction, depositFraction)),
+                offerOptions,
                 MuSigProtocol.VERSION);
         PaymentMethodSpec<?> paymentMethodSpec =
                 PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod, market.getRelevantCurrencyCode());
@@ -103,7 +131,9 @@ public final class MuSigTestTrades {
                 btcAmount,
                 btcAmount * 35,
                 paymentMethodSpec,
-                new byte[20],
+                withAccountData
+                        ? OfferOptionUtil.createSaltedAccountPayloadHash(TAKERS_ACCOUNT, OFFER_ID)
+                        : new byte[20],
                 Optional.empty(),
                 Optional.empty(),
                 priceSpec,
@@ -163,6 +193,21 @@ public final class MuSigTestTrades {
         BurningmanService burningmanService = mock(BurningmanService.class);
         when(burningmanService.getCurrentlyAuthorizedBurningmanLists()).thenReturn(List.of());
         return new MuSigBurningmanSnapshotService(burningmanService, BitcoinNetwork.REGTEST);
+    }
+
+    private static AccountOption makersAccountOption(PaymentMethod<?> paymentMethod) {
+        return new AccountOption(paymentMethod,
+                OfferOptionUtil.createdSaltedAccountId(MAKERS_ACCOUNT.getId(), OFFER_ID),
+                Optional.of("DE"),
+                List.of(),
+                Optional.empty(),
+                List.of(),
+                OfferOptionUtil.createSaltedAccountPayloadHash(MAKERS_ACCOUNT, OFFER_ID));
+    }
+
+    private static NationalBankAccountPayload bankAccount(String id, String accountNr) {
+        return new NationalBankAccountPayload(id, "DE", "EUR", Optional.of("Holder " + id), Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty(), accountNr, Optional.empty(), Optional.empty());
     }
 
     private static NetworkId createNetworkId(KeyPair keyPair, int port, String keyId) {

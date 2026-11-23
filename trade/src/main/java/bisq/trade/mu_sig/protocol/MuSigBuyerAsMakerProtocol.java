@@ -22,7 +22,7 @@ import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.events.MuSigFsmErrorEventHandler;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
-import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEventHandler;
+import bisq.trade.mu_sig.events.blockchain.MakersDepositTxConfirmedEventHandler;
 import bisq.trade.mu_sig.events.buyer.BuyersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.buyer.BuyersCloseTradeTimeoutEventHandler;
 import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
@@ -103,7 +103,7 @@ public final class MuSigBuyerAsMakerProtocol extends MuSigProtocol {
                 .then()
                 .from(MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX)
                 .on(DepositTxConfirmedEvent.class)
-                .run(DepositTxConfirmedEventHandler.class)
+                .run(MakersDepositTxConfirmedEventHandler.class)
                 .to(DEPOSIT_TX_CONFIRMED)
 
                 // Settlement

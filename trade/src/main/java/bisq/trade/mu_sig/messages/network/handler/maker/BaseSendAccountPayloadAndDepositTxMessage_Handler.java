@@ -18,22 +18,19 @@
 package bisq.trade.mu_sig.messages.network.handler.maker;
 
 import bisq.account.accounts.AccountPayload;
-import bisq.account.payment_method.PaymentMethod;
 import bisq.common.data.ByteArray;
-import bisq.common.util.StringUtils;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeUtils;
-import bisq.trade.mu_sig.handler.MuSigTradeMessageHandlerAsMessageSender;
+import bisq.trade.mu_sig.handler.MuSigTradeMessageHandler;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
-import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import lombok.extern.slf4j.Slf4j;
 
 import static com.google.common.base.Preconditions.checkArgument;
 
 @Slf4j
-public abstract class BaseSendAccountPayloadAndDepositTxMessage_Handler extends MuSigTradeMessageHandlerAsMessageSender<MuSigTrade, SendAccountPayloadAndDepositTxMessage> {
+public abstract class BaseSendAccountPayloadAndDepositTxMessage_Handler extends MuSigTradeMessageHandler<MuSigTrade, SendAccountPayloadAndDepositTxMessage> {
     private ByteArray depositTx;
     private AccountPayload<?> accountPayload;
 
@@ -69,8 +66,8 @@ public abstract class BaseSendAccountPayloadAndDepositTxMessage_Handler extends 
 
         // No publish of the DepositTx here: the maker holds the taker's signed deposit PSBT only from this message on,
         // which the taker sends after its own publish, so a publish would be a rebroadcast. The received depositTx is
-        // stored without a check, and the maker's account data is sent without one: an open protocol point
-        // (deposit-confirmation.md, residual risks)
+        // stored without a check, so the maker sends its own account data only at its confirmation of the DepositTx
+        // (MakersDepositTxConfirmedEventHandler, deposit-confirmation.md rule 8a)
     }
 
     @Override
@@ -80,24 +77,8 @@ public abstract class BaseSendAccountPayloadAndDepositTxMessage_Handler extends 
     }
 
     @Override
-    protected void sendMessage() {
-        // Now as the peer published the deposit transaction (and we have received it as well)
-        // we send our payment account data.
-        // We require that both peers exchange the account data to allow verification
-        // that the buyer used the account defined in the contract to avoid fraud.
-
-        AccountPayload<? extends PaymentMethod<?>> myAccountPayload = trade.getMaker().getAccountPayload().orElseThrow();
-        send(new SendAccountPayloadMessage(StringUtils.createUid(),
-                trade.getId(),
-                trade.getProtocolVersion(),
-                trade.getMyIdentity().getNetworkId(),
-                trade.getPeer().getNetworkId(),
-                myAccountPayload));
-    }
-
-    @Override
     protected void sendLogMessage() {
-        sendLogMessage("Maker received the published deposit tx and the peers account payload.\n" +
-                "Maker sends account payload to taker.");
+        sendLogMessage("Maker received the taker's deposit message and the peers account payload.\n" +
+                "Maker waits for the blockchain confirmation of the deposit tx before it sends its account payload.");
     }
 }

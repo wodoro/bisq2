@@ -215,7 +215,7 @@ class MuSigProtocolTest {
     @Test
     void givenQueuedPaymentReceivedMessage_whenStateBecomesEligible_thenClosesNormallyOnReplay()
             throws UnresolvableProtobufException {
-        MuSigTrade trade = copyTradeWithState(createTrade(), DEPOSIT_TX_CONFIRMED);
+        MuSigTrade trade = withPeersAccountData(copyTradeWithState(createTrade(), DEPOSIT_TX_CONFIRMED));
         MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
         PaymentReceivedMessage_F paymentReceivedMessage = createPaymentReceivedMessage(trade);
         when(blockingStub.getPartialSignatures(any(PartialSignaturesRequest.class)))
@@ -409,9 +409,9 @@ class MuSigProtocolTest {
     @Test
     void givenSellerAcceptsMediationFirst_whenPaymentReceiptConfirmed_thenKeepsCustomPayoutPath()
             throws UnresolvableProtobufException {
-        MuSigTrade sellerTrade = copyTradeWithState(
+        MuSigTrade sellerTrade = withPeersAccountData(copyTradeWithState(
                 createTrade(false, false),
-                SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
+                SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE));
         MuSigProtocol sellerProtocol = new MuSigSellerAsMakerProtocol(serviceProvider, sellerTrade);
         stubCustomPayoutSigning(sellerTrade);
 
@@ -429,9 +429,9 @@ class MuSigProtocolTest {
     @Test
     void givenSwapTxResponseWithoutKeyShare_whenPaymentReceiptConfirmed_thenNothingIsStoredOrStarted()
             throws UnresolvableProtobufException {
-        MuSigTrade sellerTrade = copyTradeWithState(
+        MuSigTrade sellerTrade = withPeersAccountData(copyTradeWithState(
                 createTrade(false, false),
-                SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
+                SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE));
         MuSigProtocol sellerProtocol = new MuSigSellerAsMakerProtocol(serviceProvider, sellerTrade);
         when(blockingStub.signSwapTx(any(SwapTxSignatureRequest.class)))
                 .thenReturn(bisq.trade.protobuf.SwapTxSignatureResponse.getDefaultInstance());
@@ -678,8 +678,8 @@ class MuSigProtocolTest {
     @MethodSource("sellerPostFTransitionCases")
     void givenPeerPsbtStoredBeforeTheReceipt_whenTheSellerConfirmsTheReceipt_thenNoCustomCloseRuns(
             CustomPayoutAcceptanceTransitionCase testCase) throws UnresolvableProtobufException {
-        MuSigTrade trade = copyTradeWithState(createTrade(testCase.isBuyer(), testCase.isTaker()),
-                SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
+        MuSigTrade trade = withPeersAccountData(copyTradeWithState(createTrade(testCase.isBuyer(), testCase.isTaker()),
+                SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE));
         setCustomPayoutMediationResult(trade);
         MuSigProtocol protocol = testCase.protocolFactory().apply(serviceProvider, trade);
         protocol.handle(createCustomPayoutPsbtMessage(trade));
@@ -2150,6 +2150,14 @@ class MuSigProtocolTest {
                         .build());
         when(blockingStub.publishDepositTx(any(PublishDepositTxRequest.class)))
                 .thenReturn(List.of(TxConfirmationStatus.getDefaultInstance()).iterator());
+    }
+
+    // The payment steps need the peer's account data (deposit-confirmation.md rule 9)
+    private static MuSigTrade withPeersAccountData(MuSigTrade trade) {
+        trade.getPeer().setAccountPayload(new NationalBankAccountPayload("peer-account", "DE", "EUR",
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), "DE902",
+                Optional.empty(), Optional.empty()));
+        return trade;
     }
 
     private static MuSigTrade createTakerTradeWaitingForMessageD() throws UnresolvableProtobufException {

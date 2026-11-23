@@ -42,6 +42,7 @@ import org.junit.jupiter.api.Test;
 
 import javax.annotation.Nullable;
 
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -370,6 +371,41 @@ class MuSigTradeStateControllerTest {
         return new MuSigMediationResult(HexFormat.of().parseHex("ab".repeat(20)), MediationResultReason.OTHER,
                 distributionType, noPayout ? Optional.empty() : Optional.of(90_000L),
                 noPayout ? Optional.empty() : Optional.of(60_000L), Optional.empty(), Optional.empty());
+    }
+
+    // deposit-confirmation.md rules 8 and 13: from its publish on, the taker sees the deposit wait with the txid, the
+    // confirmations and the deadline, as it no longer waits for the maker's account data; the setup states before
+    // the DepositTx is on the network show the setup screen
+    @Test
+    void theTakersPublishedDepositTxShowsTheDepositWait() {
+        assertThat(MuSigTradeStateController.isDepositWait(MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX))
+                .isTrue();
+        assertThat(MuSigTradeStateController.isDepositWait(MuSigTradeState.TAKER_RECEIVED_ACCOUNT_PAYLOAD)).isTrue();
+        assertThat(MuSigTradeStateController.isDepositWait(
+                MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX)).isTrue();
+        assertThat(Set.of(MuSigTradeState.TAKER_INITIALIZED_TRADE,
+                MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES,
+                MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES,
+                MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX,
+                MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX))
+                .noneMatch(MuSigTradeStateController::isDepositWait);
+    }
+
+    // deposit-confirmation.md rule 9: only the buyer's payment step and the seller's receipt step read the peer's
+    // account data when they are built, so only these are built again when the data arrives later. A screen which does
+    // not read it, such as the deposit wait of an early payload, is not built a second time
+    @Test
+    void onlyThePaymentStepsAreBuiltAgainForLateAccountData() {
+        List<String> readers = new ArrayList<>();
+        for (boolean isBuyer : List.of(true, false)) {
+            for (MuSigTradeState state : MuSigTradeState.values()) {
+                if (MuSigTradeStateController.readsPeersAccountData(state, isBuyer)) {
+                    readers.add((isBuyer ? "buyer " : "seller ") + state.name());
+                }
+            }
+        }
+        assertThat(readers).containsExactlyInAnyOrder("buyer DEPOSIT_TX_CONFIRMED",
+                "seller SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE");
     }
 
     // warning-path.md rule 9: the alert of the Warning path tells that the trade has not followed the daemon's report

@@ -109,6 +109,7 @@ public class MuSigTradeStateController implements Controller {
     private Pin tradeStatePin, errorMessagePin, peersErrorMessagePin, disputeStatePin,
             requestMediationDeliveryStatusPin, requestArbitrationDeliveryStatusPin,
             messageDeliveryStatusByMessageIdPin, myMediationResultRejectedPin, peerMediationResultRejectedPin,
+            peerAccountPayloadPin,
             daemonProblemPin, daemonStatusAlertPin, daemonTradeStatusPin, depositTxStatusPin, closeTradeDelayedPin,
             walletSyncingPin, depositTxConfirmationOverduePin, customPayoutAcceptancePin, ownWarningTxOutcomePin;
     private Subscription channelPin;
@@ -118,6 +119,8 @@ public class MuSigTradeStateController implements Controller {
     private Optional<MuSigTradeAlert> tradeAlert = Optional.empty();
     private boolean tradeOnTheWarningPath;
     private boolean walletSyncing;
+    // Whether the shown step read the peer's account data while it was missing
+    private boolean stepBuiltWithoutPeersAccountData;
 
     public MuSigTradeStateController(ServiceProvider serviceProvider) {
         this.serviceProvider = serviceProvider;
@@ -139,6 +142,11 @@ public class MuSigTradeStateController implements Controller {
 
     public void setSelectedChannel(MuSigOpenTradeChannel channel) {
         model.getChannel().set(channel);
+    }
+
+    @VisibleForTesting
+    MuSigTradeStateModel getModel() {
+        return model;
     }
 
     @Override
@@ -258,6 +266,19 @@ public class MuSigTradeStateController implements Controller {
                         }
                         updateDisputePresentation();
                     }));
+            // The taker can get the maker's account data after the state which built the screen (deposit-confirmation.md
+            // rule 8). The payment steps read it when they are built, so the step is built again once it arrives. The
+            // check runs on the UI thread, after the build which it follows, and asks what that build read, so data
+            // which arrives during a build is not missed and a screen which does not read the data is not rebuilt
+            peerAccountPayloadPin = trade.getPeer().accountPayloadPresentObservable().addObserver(present -> {
+                if (present) {
+                    UIThread.run(() -> {
+                        if (isSelectedTrade(trade, selectionVersion) && stepBuiltWithoutPeersAccountData) {
+                            handleStateChange(model.getTradeState().get());
+                        }
+                    });
+                }
+            });
             peerMediationResultRejectedPin = trade.getPeer().mediationResultRejectedObservable().addObserver(rejected ->
                     UIThread.run(() -> {
                         if (!isSelectedTrade(trade, selectionVersion)) {
@@ -799,8 +820,33 @@ public class MuSigTradeStateController implements Controller {
         return Res.get("muSig.trade.pending.inMediation.resultDetails", myPayoutAmount, peerPayoutAmount);
     }
 
+    // The DepositTx is on the network: the screen shows its txid, confirmations and deadline. The taker's published
+    // DepositTx counts, as the taker no longer waits for the maker's account data (deposit-confirmation.md rules 8
+    // and 13)
+    private static final Set<MuSigTradeState> DEPOSIT_WAIT_STATES = EnumSet.of(
+            MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
+            MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX,
+            MuSigTradeState.TAKER_RECEIVED_ACCOUNT_PAYLOAD);
+
+    @VisibleForTesting
+    static boolean isDepositWait(MuSigTradeState state) {
+        return DEPOSIT_WAIT_STATES.contains(state);
+    }
+
+    /**
+     * Whether the step of the state reads the peer's account data when it is built: the buyer's payment step and the
+     * seller's receipt step (deposit-confirmation.md rule 9).
+     */
+    @VisibleForTesting
+    static boolean readsPeersAccountData(MuSigTradeState state, boolean isBuyer) {
+        return isBuyer
+                ? state == MuSigTradeState.DEPOSIT_TX_CONFIRMED
+                : state == MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE;
+    }
+
     private void handleStateChange(@Nullable MuSigTradeState state) {
         if (state == null) {
+            stepBuiltWithoutPeersAccountData = false;
             model.getStateInfoVBox().set(null);
             return;
         }
@@ -808,6 +854,9 @@ public class MuSigTradeStateController implements Controller {
         MuSigTrade trade = checkNotNull(model.getTrade().get());
         MuSigOpenTradeChannel channel = checkNotNull(model.getChannel().get());
         boolean isSeller = trade.isSeller();
+        // Read before the step is built, so that data which arrives during the build leads to a new build
+        stepBuiltWithoutPeersAccountData = readsPeersAccountData(state, trade.isBuyer())
+                && trade.getPeer().getAccountPayload().isEmpty();
 
         model.getPhaseAndInfoVisible().set(true);
         model.getError().set(false);
@@ -816,20 +865,18 @@ public class MuSigTradeStateController implements Controller {
             case INIT -> {
             }
 
-            // Deposit tx setup phase
+            // Deposit tx setup phase, then the wait for its confirmation
             case TAKER_INITIALIZED_TRADE,
                  MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES,
                  TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES,
                  MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX,
                  TAKER_SIGNED_DEPOSIT_TX,
-                 TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX -> {
-                model.getStateInfoVBox().set(new MuSigState1aSetupDepositTx(serviceProvider, trade, channel).getRoot());
-            }
-
-            // Deposit tx published and account payload exchanged
-            case MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX,
+                 TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
+                 MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX,
                  TAKER_RECEIVED_ACCOUNT_PAYLOAD -> {
-                model.getStateInfoVBox().set(new MuSigState1bWaitForDepositTxConfirmation(serviceProvider, trade, channel).getRoot());
+                model.getStateInfoVBox().set(isDepositWait(state)
+                        ? new MuSigState1bWaitForDepositTxConfirmation(serviceProvider, trade, channel).getRoot()
+                        : new MuSigState1aSetupDepositTx(serviceProvider, trade, channel).getRoot());
             }
 
             // Deposit tx confirmed, settlement phase starts
@@ -1065,6 +1112,10 @@ public class MuSigTradeStateController implements Controller {
         if (peerMediationResultRejectedPin != null) {
             peerMediationResultRejectedPin.unbind();
             peerMediationResultRejectedPin = null;
+        }
+        if (peerAccountPayloadPin != null) {
+            peerAccountPayloadPin.unbind();
+            peerAccountPayloadPin = null;
         }
         if (messageDeliveryStatusByMessageIdPin != null) {
             messageDeliveryStatusByMessageIdPin.unbind();

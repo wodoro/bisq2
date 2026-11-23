@@ -20,8 +20,16 @@ a node does while such an alert exists.
 ## Rules
 
 1. While a halt of trading applies to the node, the node takes no offer, performs no trade action and processes no
-   received trade message.
+   received trade message. One exception: a MuSig taker of a confirmed trade stores the maker's account data, which
+   moves no state and starts no trade action; it only posts the usual trade log line to the chat of the trade
+   ([Deposit confirmation](mu-sig/deposit-confirmation.md) rule 8a).
 2. While a minimum version for trading applies to the node and its own version is lower, the node does the same.
+   The exception of rule 1 holds here too, as it adds little to what an older build already does: the maker
+   committed the account data by its salted hash in the contract at take time, before the alert; the network layer
+   parses every received message before this rule applies; and no step and no daemon call follows the store, the
+   data is only stored and shown, as the same build does without a restriction. Neither alert stops this store, so a
+   bug in the processing or the display of account data needs a release which drops the message, not one of these
+   alerts.
 3. While a minimum version for trading applies to `DESKTOP` or `MOBILE_NODE`, the app types which make offers, the
    node refuses to take an offer whose maker has a lower version, also if no alert applies to the node itself. If
    both app types have a minimum version, the higher one applies. The version of the maker is the higher of two

@@ -16,6 +16,7 @@
  */
 package bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states;
 
+import bisq.account.accounts.crypto.CryptoAssetAccountPayload;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.desktop.main.content.mu_sig.MuSigDesktopTestTrades;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
@@ -120,6 +121,68 @@ class MuSigState3aSellerConfirmPaymentReceiptTest {
         support.firePopupButton(Res.get("action.close"));
     }
 
+    // A market whose base is not Bitcoin takes its own layout while the data is missing, so that the layout does not
+    // change when the data arrives, and names the peer as its texts do: the seller of XMR, who pays the XMR
+    @Test
+    void aMissingPeerAccountInACryptoMarketShowsTheLayoutOfTheMarket() {
+        MuSigTrade xmrTrade = MuSigDesktopTestTrades.xmrTakersTrade("seller-step-xmr-missing", false);
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState3aSellerConfirmPaymentReceipt.Controller controller = shownController(xmrTrade);
+
+            assertThat(controller.model.isFiatAccount()).isFalse();
+            assertThat(controller.getView().buyersAccountData().isVisible()).isFalse();
+            assertThat(controller.getView().verifyBuyersAccountInfo().isVisible()).isFalse();
+            assertThat(controller.getView().verifyReceiptInfo().isVisible()).isFalse();
+            assertThat(controller.getView().accountDataWaitInfo().isVisible()).isTrue();
+            assertThat(controller.getView().accountDataWaitInfo().textProperty().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase3a.buyersAccountMissing.seller.crypto"));
+            assertThat(controller.getView().confirmPaymentReceiptButton().isDisabled()).isTrue();
+        });
+    }
+
+    // The XMR comes to the address of the user's own account: the peer's address is the one the peer receives at
+    @Test
+    void theDataInACryptoMarketKeepsTheLayoutAndAsksForTheOwnAddress() {
+        MuSigTrade xmrTrade = MuSigDesktopTestTrades.xmrTakersTrade("seller-step-xmr-data", false);
+        xmrTrade.getPeer().setAccountPayload(cryptoAccountPayload("44PeersAddress"));
+        xmrTrade.getMyself().setAccountPayload(cryptoAccountPayload("44OwnAddress"));
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState3aSellerConfirmPaymentReceipt.Controller controller = shownController(xmrTrade);
+
+            assertThat(controller.model.isFiatAccount()).isFalse();
+            assertThat(controller.getView().buyersAccountData().isVisible()).isFalse();
+            assertThat(controller.getView().accountDataWaitInfo().isVisible()).isFalse();
+            assertThat(controller.getView().verifyReceiptInfo().isVisible()).isTrue();
+            assertThat(controller.getView().verifyReceiptInfo().textProperty().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase3a.verifyReceipt.account.crypto", "XMR", "44OwnAddress"))
+                    .doesNotContain("44PeersAddress");
+            assertThat(controller.getView().confirmPaymentReceiptButton().isDisabled()).isFalse();
+        });
+    }
+
+    // Only a damaged store loses the own account data; the question then names no address of the peer
+    @Test
+    void theQuestionInACryptoMarketWithoutTheOwnAddressNamesNoAddressOfThePeer() {
+        MuSigTrade xmrTrade = MuSigDesktopTestTrades.xmrTakersTrade("seller-step-xmr-no-own-data", false);
+        xmrTrade.getPeer().setAccountPayload(cryptoAccountPayload("44PeersAddress"));
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState3aSellerConfirmPaymentReceipt.Controller controller = shownController(xmrTrade);
+
+            assertThat(controller.getView().verifyReceiptInfo().textProperty().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase3a.verifyReceipt.account.crypto", "XMR",
+                            Res.get("data.na")));
+        });
+    }
+
+    private static CryptoAssetAccountPayload cryptoAccountPayload(String address) {
+        CryptoAssetAccountPayload payload = mock(CryptoAssetAccountPayload.class, RETURNS_DEEP_STUBS);
+        when(payload.getAddress()).thenReturn(address);
+        return payload;
+    }
+
     @Test
     void aMissingPeerAccountDisablesTheConfirmation() {
         MuSigTrade tradeWithoutPeersAccount = MuSigDesktopTestTrades.sellingTakersTrade("seller-step-missing-account");
@@ -128,11 +191,18 @@ class MuSigState3aSellerConfirmPaymentReceiptTest {
             MuSigState3aSellerConfirmPaymentReceipt.Controller controller = shownController(tradeWithoutPeersAccount);
 
             assertThat(controller.model.getConfirmPaymentReceiptButtonDisabled().get()).isTrue();
-            assertThat(controller.model.getAccountDataMissingValidator().getIsInvalid()).isTrue();
-            assertThat(controller.model.getBuyersAccountData()).isEqualTo(Res.get("data.na"));
+            // A wait shown as information and not as an error (deposit-confirmation.md rule 9)
+            assertThat(controller.model.isPeersAccountDataMissing()).isTrue();
+            assertThat(controller.getView().accountDataWaitInfo().isVisible()).isTrue();
+            assertThat(controller.getView().accountDataWaitInfo().textProperty().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase3a.buyersAccountMissing.seller"));
+            assertThat(controller.model.getBuyersAccountData())
+                    .isEqualTo(Res.get("muSig.trade.details.dataNotYetProvided"));
             assertThat(controller.getView().confirmPaymentReceiptButton().isDisabled()).isTrue();
             assertThat(controller.getView().buyersAccountData().getIconButton().isVisible()).isFalse();
             assertThat(controller.getView().verifyReceiptInfo().isVisible()).isFalse();
+            // Nothing to compare with the receipt yet
+            assertThat(controller.getView().verifyBuyersAccountInfo().isVisible()).isFalse();
             ViewSnapshots.writeIfRequested(controller.getView().getRoot().getScene(),
                     "trade-receipt-step-buyer-account-missing");
         });
@@ -160,10 +230,12 @@ class MuSigState3aSellerConfirmPaymentReceiptTest {
         JavaFxToolkitExtension.runOnFxThread(() -> {
             MuSigState3aSellerConfirmPaymentReceipt.Controller controller = shownController(trade);
 
-            assertThat(controller.model.getAccountDataMissingValidator().getIsInvalid()).isFalse();
+            assertThat(controller.model.isPeersAccountDataMissing()).isFalse();
+            assertThat(controller.getView().accountDataWaitInfo().isVisible()).isFalse();
             assertThat(controller.getView().confirmPaymentReceiptButton().isDisabled()).isFalse();
             assertThat(controller.getView().buyersAccountData().getIconButton().isVisible()).isTrue();
             assertThat(controller.getView().verifyReceiptInfo().isVisible()).isTrue();
+            assertThat(controller.getView().verifyBuyersAccountInfo().isVisible()).isTrue();
         });
     }
 

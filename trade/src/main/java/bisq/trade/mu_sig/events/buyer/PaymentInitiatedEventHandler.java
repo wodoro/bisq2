@@ -33,12 +33,22 @@ import bisq.trade.protobuf.PartialSignaturesRequest;
 
 import java.util.Optional;
 
+import static com.google.common.base.Preconditions.checkState;
+
 public class PaymentInitiatedEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, PaymentInitiatedEvent>
         implements MuSigDaemonStep<PaymentInitiatedEvent> {
     private PartialSignaturesMessage myPartialSignaturesMessage;
 
     public PaymentInitiatedEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {
         super(serviceProvider, model);
+    }
+
+    // The payment needs the seller's account data. The trade service refuses the step without it; the handler checks
+    // it again for a step which runs as a retry or after a restart (deposit-confirmation.md rule 9)
+    @Override
+    protected void verifyIntegrity(PaymentInitiatedEvent event) {
+        checkState(trade.getPeer().getAccountPayload().isPresent(),
+                "The seller's account data of trade %s is missing. The payment step is refused.", trade.getId());
     }
 
     @Override

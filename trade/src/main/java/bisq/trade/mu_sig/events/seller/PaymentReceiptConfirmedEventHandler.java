@@ -30,6 +30,8 @@ import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import bisq.trade.protobuf.SwapTxSignatureRequest;
 import lombok.extern.slf4j.Slf4j;
 
+import static com.google.common.base.Preconditions.checkState;
+
 @Slf4j
 public final class PaymentReceiptConfirmedEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, PaymentReceiptConfirmedEvent>
         implements MuSigDaemonStep<PaymentReceiptConfirmedEvent> {
@@ -38,6 +40,15 @@ public final class PaymentReceiptConfirmedEventHandler extends MuSigTradeEventHa
 
     public PaymentReceiptConfirmedEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {
         super(serviceProvider, model);
+    }
+
+    // The seller cannot check who paid without the buyer's account data. The trade service refuses the step without
+    // it; the handler checks it again for a step which runs as a retry or after a restart (deposit-confirmation.md
+    // rule 9)
+    @Override
+    protected void verifyIntegrity(PaymentReceiptConfirmedEvent event) {
+        checkState(trade.getPeer().getAccountPayload().isPresent(),
+                "The buyer's account data of trade %s is missing. The receipt confirmation is refused.", trade.getId());
     }
 
     @Override

@@ -28,7 +28,6 @@ import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.components.controls.MaterialTextArea;
 import bisq.desktop.components.controls.WrappingText;
-import bisq.desktop.components.controls.validator.SettableErrorValidator;
 import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
 import bisq.trade.mu_sig.MuSigCustomPayoutSignaturePendingException;
@@ -94,22 +93,36 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             Optional<Account<? extends PaymentMethod<?>, ?>> account = trade.getMyself().getAccountPayload()
                     .flatMap(accountService::findAccount);
             AccountPayload<?> peersAccountPayload = trade.getPeer().getAccountPayload().orElse(null);
-            // The payloads arrive with the deposit messages, before this state. Without the buyer's account data the
-            // seller cannot check who paid, and the confirmation releases the seller's side for good, so it stays
-            // disabled, as on the buyer's side.
+            // A taker can get here before the maker's account data (deposit-confirmation.md rule 8). This is a normal
+            // wait, shown as information and not as an error. Without the buyer's account data the seller cannot check
+            // who paid, and the confirmation releases the seller's side for good, so it stays disabled, as on the
+            // buyer's side, until the trade view builds the step again.
             boolean peersAccountDataMissing = peersAccountPayload == null;
             if (peersAccountDataMissing) {
-                log.error("The peer's account data of trade {} is missing", trade.getShortId());
+                log.info("The peer's account data of trade {} has not arrived yet", trade.getShortId());
             }
-            model.getAccountDataMissingValidator().setIsInvalid(peersAccountDataMissing);
+            model.setPeersAccountDataMissing(peersAccountDataMissing);
             this.peersAccountDataMissing = peersAccountDataMissing;
             updateConfirmPaymentReceiptButtonDisabled();
             // A Warning Tx of either trader can come while the step is shown (BU-91)
             daemonTradeStatusPin = trade.daemonTradeStatusObservable().addObserver(status ->
                     UIThread.run(this::updateConfirmPaymentReceiptButtonDisabled));
-            if (peersAccountPayload instanceof CryptoAssetAccountPayload cryptoAssetAccountPayload) {
-                model.setVerifyReceiptInfo(Res.get("muSig.trade.state.phase3a.verifyReceipt.account.crypto",
-                        model.getNonBtcCurrencyCode(), cryptoAssetAccountPayload.getAddress()));
+            // While the data is missing the market decides the layout, so that it does not change when the data arrives
+            boolean isBaseCurrencyBitcoin = model.getMarket().isBaseCurrencyBitcoin();
+            model.setAccountDataWaitInfo(isBaseCurrencyBitcoin
+                    ? Res.get("muSig.trade.state.phase3a.buyersAccountMissing.seller")
+                    : Res.get("muSig.trade.state.phase3a.buyersAccountMissing.seller.crypto"));
+            if (!isBaseCurrencyBitcoin) {
+                // The crypto comes to the address of the own account; the peer's address is where the peer receives.
+                // The confirmation waits for the peer's data, so the question waits with it
+                String ownAddress = trade.getMyself().getAccountPayload()
+                        .filter(CryptoAssetAccountPayload.class::isInstance)
+                        .map(payload -> ((CryptoAssetAccountPayload) payload).getAddress())
+                        .orElse(Res.get("data.na"));
+                model.setVerifyReceiptInfo(peersAccountDataMissing
+                        ? ""
+                        : Res.get("muSig.trade.state.phase3a.verifyReceipt.account.crypto",
+                        model.getNonBtcCurrencyCode(), ownAddress));
                 model.setPeersAccountDataDescription("");
                 model.setBuyersAccountData("");
                 model.setFiatAccount(false);
@@ -120,7 +133,7 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
                 model.setVerifyReceiptInfo(Res.get("muSig.trade.state.phase3a.verifyReceipt.account.fiat", accountName));
                 model.setPeersAccountDataDescription(Res.get("muSig.trade.state.phase3a.buyersAccount.fiat"));
                 model.setBuyersAccountData(peersAccountPayload == null
-                        ? Res.get("data.na")
+                        ? Res.get("muSig.trade.details.dataNotYetProvided")
                         : peersAccountPayload.getAccountDataDisplayString());
                 model.setFiatAccount(true);
             }
@@ -164,7 +177,7 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
                 }
             } catch (MuSigPeerAccountDataMissingException e) {
                 // The step checks it before the question; the domain refuses it as well
-                new Popup().warning(Res.get("muSig.trade.state.phase3a.buyersAccountMissing.seller")).show();
+                new Popup().warning(model.getAccountDataWaitInfo()).show();
             } catch (MuSigCustomPayoutSignaturePendingException e) {
                 new Popup().warning(Res.get("muSig.trade.state.phase3a.customPayoutSignaturePending")).show();
             } catch (MuSigWarningPathException e) {
@@ -185,10 +198,13 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         private String peersAccountDataDescription;
         @Setter
         private boolean isFiatAccount;
+        @Setter
+        private boolean peersAccountDataMissing;
+        @Setter
+        private String accountDataWaitInfo;
         private final BooleanProperty confirmPaymentReceiptButtonDisabled = new SimpleBooleanProperty();
         // A disabled button takes no mouse event, so a tooltip would not show; the reason is shown below it
         private final BooleanProperty warningPathHintVisible = new SimpleBooleanProperty();
-        private final SettableErrorValidator accountDataMissingValidator = new SettableErrorValidator(Res.get("muSig.trade.state.phase3a.buyersAccountMissing.seller"));
 
         protected Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
             super(trade, channel);
@@ -199,26 +215,30 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         private final WrappingText headline;
         private final Button confirmPaymentReceiptButton;
         private final Label warningPathHint;
-        private final WrappingText verifyBuyersAccountInfo, verifyReceiptInfo;
+        private final WrappingText accountDataWaitInfo, verifyBuyersAccountInfo, verifyReceiptInfo;
         private final MaterialTextArea buyersAccountData;
 
         private View(Model model, Controller controller) {
             super(model, controller);
 
             headline = MuSigFormUtils.getHeadline();
+            // Right below the headline, so that it is seen in a small window, and wrapped for longer translations
+            accountDataWaitInfo = MuSigFormUtils.getInfo();
             verifyBuyersAccountInfo = MuSigFormUtils.getInfo(Res.get("muSig.trade.state.phase3a.verifyBuyersAccount.fiat"));
             verifyReceiptInfo = MuSigFormUtils.getInfo();
             buyersAccountData = MuSigFormUtils.addTextArea("", "", false);
-            buyersAccountData.setValidator(model.getAccountDataMissingValidator());
 
             confirmPaymentReceiptButton = new Button();
             confirmPaymentReceiptButton.setDefaultButton(true);
 
+            // The space of the with-data screen between the verify line and the field
+            VBox.setMargin(accountDataWaitInfo, new Insets(0, 0, 10, 0));
             VBox.setMargin(verifyBuyersAccountInfo, new Insets(10, 0, 0, 0));
             VBox.setMargin(verifyReceiptInfo, new Insets(10, 0, 0, 0));
             VBox.setMargin(confirmPaymentReceiptButton, new Insets(5, 0, 10, 0));
             warningPathHint = MuSigFormUtils.getWarningPathHint();
-            root.getChildren().addAll(headline, verifyBuyersAccountInfo, buyersAccountData, verifyReceiptInfo,
+            root.getChildren().addAll(headline, accountDataWaitInfo, verifyBuyersAccountInfo, buyersAccountData,
+                    verifyReceiptInfo,
                     confirmPaymentReceiptButton, warningPathHint);
         }
 
@@ -227,8 +247,10 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             super.onViewAttached();
 
             boolean fiatAccount = model.isFiatAccount();
-            verifyBuyersAccountInfo.setVisible(fiatAccount);
-            verifyBuyersAccountInfo.setManaged(fiatAccount);
+            // Without the buyer's data there is nothing to compare with the receipt yet
+            boolean showVerifyBuyersAccount = fiatAccount && !model.isPeersAccountDataMissing();
+            verifyBuyersAccountInfo.setVisible(showVerifyBuyersAccount);
+            verifyBuyersAccountInfo.setManaged(showVerifyBuyersAccount);
             buyersAccountData.setVisible(fiatAccount);
             buyersAccountData.setManaged(fiatAccount);
 
@@ -236,9 +258,11 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             verifyReceiptInfo.setText(model.getVerifyReceiptInfo());
             buyersAccountData.setText(model.getBuyersAccountData());
             buyersAccountData.setDescription(model.getPeersAccountDataDescription());
-            buyersAccountData.validate();
-            // Without the buyer's data there is nothing to copy, and the question would contradict the error line
-            boolean accountDataMissing = model.getAccountDataMissingValidator().getIsInvalid();
+            // Without the buyer's data there is nothing to copy, and the question would contradict the wait line
+            boolean accountDataMissing = model.isPeersAccountDataMissing();
+            accountDataWaitInfo.setText(model.getAccountDataWaitInfo());
+            accountDataWaitInfo.setVisible(accountDataMissing);
+            accountDataWaitInfo.setManaged(accountDataMissing);
             if (accountDataMissing) {
                 buyersAccountData.hideIcon();
             } else {
@@ -271,6 +295,16 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         @VisibleForTesting
         WrappingText verifyReceiptInfo() {
             return verifyReceiptInfo;
+        }
+
+        @VisibleForTesting
+        WrappingText accountDataWaitInfo() {
+            return accountDataWaitInfo;
+        }
+
+        @VisibleForTesting
+        WrappingText verifyBuyersAccountInfo() {
+            return verifyBuyersAccountInfo;
         }
 
         @Override

@@ -26,6 +26,7 @@ import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.bitcoin.BitcoinNetwork;
+import bisq.common.data.ByteArray;
 import bisq.common.market.Market;
 import bisq.common.mu_sig.MuSigDaemonInfo;
 import bisq.common.mu_sig.MusigdException;
@@ -35,6 +36,7 @@ import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
 import bisq.common.observable.Observable;
+import bisq.common.util.StringUtils;
 import bisq.contract.ContractService;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.identity.Identity;
@@ -86,6 +88,8 @@ import bisq.trade.mu_sig.grpc.MusigGrpcClient;
 import bisq.trade.mu_sig.grpc.TradeChainStatusSubscription;
 import bisq.trade.mu_sig.messages.grpc.NonceSharesMessage;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
+import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
+import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_C;
 import bisq.trade.mu_sig.messages.network.handler.NonceSharesRequestUtil;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsTakerProtocol;
@@ -141,6 +145,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.time.Duration;
@@ -216,6 +221,10 @@ class MusigdTradeE2eTest {
     // The mediator of the second trade, whose result the traders settle with a custom payout
     private final KeyPair mediatorKeyPair = KeyGeneration.generateDefaultEcKeyPair();
     private MuSigMediationResult mediationResult;
+    // The committed setup of stage 18, whose deposit deadline stages 18 and 19 need unreached, and the maker's locked
+    // balance before it
+    private String committedSetupTradeId;
+    private long makersLockedBeforeCommittedSetup;
 
     @BeforeAll
     void startClients() {
@@ -314,8 +323,11 @@ class MusigdTradeE2eTest {
 
             assertThat(maker.trade.getTradeState()).as(describe(maker))
                     .isEqualTo(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+            // The maker sends its account data only at its confirmation of the DepositTx (deposit-confirmation.md
+            // rule 8a)
             assertThat(taker.trade.getTradeState()).as(describe(taker))
-                    .isEqualTo(MuSigTradeState.TAKER_RECEIVED_ACCOUNT_PAYLOAD);
+                    .isEqualTo(MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+            assertThat(taker.received).noneMatch(SendAccountPayloadMessage.class::isInstance);
 
             // Both traders sent musigd the bound of the snapshot which they fixed at take time (ADR-0003 D4 (e)),
             // as captured on the channel
@@ -472,11 +484,23 @@ class MusigdTradeE2eTest {
                 assertThat(confirmed.depositConflicted()).isFalse();
                 assertThat(confirmed.alerts()).isEmpty();
                 assertThat(trader.chainStatusErrors).as("%s stream errors", trader.role).isEmpty();
-                // What MuSigTradeService does on a confirmed snapshot
-                trader.protocol.handle(new DepositTxConfirmedEvent());
-                assertThat(trader.trade.getTradeState()).as(describe(trader))
-                        .isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
             }
+            // What MuSigTradeService does on a confirmed snapshot, with the taker's snapshot first: the taker moves on
+            // without the maker's account data (deposit-confirmation.md rule 8), and the maker's confirmation then
+            // sends the data, which the taker takes without a change of its state. The later stages run this trade to
+            // its closure; the other trades of this test confirm the maker first, so both orders run
+            taker.protocol.handle(new DepositTxConfirmedEvent());
+            assertThat(taker.trade.getTradeState()).as(describe(taker))
+                    .isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(taker.trade.getPeer().getAccountPayload()).as(describe(taker)).isEmpty();
+            maker.protocol.handle(new DepositTxConfirmedEvent());
+            pumpMessages();
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(taker.trade.getTradeState()).as(describe(taker))
+                    .isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(taker.received).filteredOn(SendAccountPayloadMessage.class::isInstance).hasSize(1);
+            assertThat(taker.trade.getPeer().getAccountPayload()).as(describe(taker)).isPresent();
             assertThat(env.rawTransaction(depositTxId)).contains("\"confirmations\": 1");
         });
     }
@@ -608,7 +632,7 @@ class MusigdTradeE2eTest {
             assertThat(maker.trade.getTradeState()).as(describe(maker))
                     .isEqualTo(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
             assertThat(taker.trade.getTradeState()).as(describe(taker))
-                    .isEqualTo(MuSigTradeState.TAKER_RECEIVED_ACCOUNT_PAYLOAD);
+                    .isEqualTo(MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
             String depositTxId = maker.trade.getDepositTxId();
             MusigdE2eEnvironment.await("deposit tx " + depositTxId + " in the mempool", WAIT,
                     () -> Optional.of(env.isInMempool(depositTxId)).filter(Boolean::booleanValue));
@@ -624,9 +648,11 @@ class MusigdTradeE2eTest {
                                 .filter(MuSigDepositTxStatus::isConfirmed)
                                 .findAny());
                 trader.protocol.handle(new DepositTxConfirmedEvent());
+                pumpMessages();
                 assertThat(trader.trade.getTradeState()).as(describe(trader))
                         .isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
             }
+            assertThat(taker.trade.getPeer().getAccountPayload()).as(describe(taker)).isPresent();
         });
     }
 
@@ -1147,6 +1173,8 @@ class MusigdTradeE2eTest {
 
             assertThat(join(maker.wallet.requestBalance()).getLocked()).isEqualTo(lockedByTrade);
             assertThat(maker.tradeStatus().status()).isEqualTo(MuSigDaemonTradeStatus.Status.LIVE);
+            committedSetupTradeId = maker.trade.getId();
+            makersLockedBeforeCommittedSetup = lockedBefore;
         });
     }
 
@@ -1220,6 +1248,99 @@ class MusigdTradeE2eTest {
         });
     }
 
+    // deposit-confirmation.md rule 8a against two real musigd: the taker sends SendAccountPayloadAndDepositTxMessage
+    // with garbage deposit bytes and never publishes. The message carries the taker's real account data, so that the
+    // maker's handler takes it (it checks only that data against the contract). The maker moves on, but sends no
+    // account data, as its DepositTx never confirms; its musigd reclaims the deposit inputs at the deadline
+    // (RECLAIMED once the reclaim has 6 confirmations), and the maker's locked balance returns to its value before the
+    // trade, which is 0. The last stage: it mines past the deposit deadline of stage 18's trade, which stages 18 and 19
+    // need unreached, and lets that trade reach RECLAIMED first, so that its release does not move the balance
+    // compared here. Without stage 18 it runs on its own
+    @Test
+    @Order(20)
+    void aTakerWhoseDepositNeverConfirmsGetsNoAccountDataOfTheMaker() throws Exception {
+        stage("no account data for an unconfirmed deposit", () -> {
+            for (Trader trader : List.of(maker, taker)) {
+                trader.stopChainStatusSubscription();
+                trader.exchanges.clear();
+                trader.received.clear();
+                trader.inbox.clear();
+            }
+            // Stage 18's trade, if it ran, holds a lock until its reclaim. The blocks mined for that reclaim also
+            // end the locks of earlier stages, so no other lock is open before this trade and the balance check
+            // below is exact
+            if (committedSetupTradeId != null) {
+                mineUntilTheMakersDepositIsReclaimed(committedSetupTradeId);
+                long lockedAfterCommittedSetup = MusigdE2eEnvironment.await("the maker's coins of stage 18's trade "
+                                + "are unlocked", WAIT,
+                        () -> Optional.of(join(maker.wallet.requestBalance()).getLocked())
+                                .filter(locked -> locked <= makersLockedBeforeCommittedSetup));
+                log.info("TC02 maker locked {} sat before stage 18's trade, {} sat after its reclaim",
+                        makersLockedBeforeCommittedSetup, lockedAfterCommittedSetup);
+            }
+            fundBothWallets();
+            long lockedBefore = join(maker.wallet.requestBalance()).getLocked();
+            log.info("TC02 maker locked {} sat before this trade", lockedBefore);
+            assertThat(lockedBefore).as("the maker's locked balance before this trade: a lock of an earlier stage "
+                    + "could end during the mining below and hide this trade's lock").isZero();
+            createTrades();
+
+            taker.protocol.handle(new MuSigTakeOfferEvent());
+            for (Trader receiver : List.of(maker, taker, maker)) {
+                TradeMessage message = receiver.inbox.poll();
+                assertThat(message).as("message to the %s", receiver.role).isNotNull();
+                receiver.protocol.handle(message);
+            }
+            // Message D: the taker does not sign and publish the DepositTx
+            taker.inbox.clear();
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            long lockedByTrade = MusigdE2eEnvironment.await("the maker's trade locks coins", WAIT,
+                    () -> Optional.of(join(maker.wallet.requestBalance()).getLocked())
+                            .filter(locked -> locked > lockedBefore));
+
+            SendAccountPayloadAndDepositTxMessage garbage = new SendAccountPayloadAndDepositTxMessage(
+                    StringUtils.createUid(),
+                    taker.trade.getId(),
+                    MuSigProtocol.VERSION,
+                    taker.networkId,
+                    maker.networkId,
+                    new ByteArray("not a deposit tx".getBytes(StandardCharsets.UTF_8)),
+                    taker.trade.getTaker().getAccountPayload().orElseThrow());
+            TradeMessage delivered = TradeMessage.fromProto(garbage.toValueProto(false));
+            maker.received.add(delivered);
+            maker.protocol.handle(delivered);
+
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+            assertThat(maker.trade.getPeer().getAccountPayload()).as(describe(maker)).isPresent();
+            assertThat(taker.inbox).as("messages of the maker to the taker")
+                    .noneMatch(SendAccountPayloadMessage.class::isInstance);
+            assertThat(env.isInMempool(knownDepositTxId())).as("the DepositTx in the mempool").isFalse();
+
+            String depositTxId = knownDepositTxId();
+            List<MuSigDepositTxStatus> snapshots = mineUntilTheMakersDepositIsReclaimed(maker.trade.getId()).stream()
+                    .filter(status -> status.txId().equals(depositTxId))
+                    .toList();
+            assertThat(maker.tradeStatus().depositTimeout()).isEqualTo(MuSigDaemonTradeStatus.DepositTimeout.RECLAIMED);
+            // The fact on which the maker's send depends (MuSigTradeService.onDepositTxStatus fires the confirmation
+            // only for a confirmed snapshot without a conflict): the maker's musigd never reported one for this
+            // DepositTx, and it reported the reclaim as a conflicting spend
+            assertThat(snapshots).as("the maker's chain watch of DepositTx %s", depositTxId).isNotEmpty()
+                    .noneMatch(status -> status.isConfirmed() && !status.depositConflicted())
+                    .anyMatch(MuSigDepositTxStatus::depositConflicted);
+            long lockedAfter = MusigdE2eEnvironment.await("the maker's locked balance is back", WAIT,
+                    () -> Optional.of(join(maker.wallet.requestBalance()).getLocked())
+                            .filter(locked -> locked == lockedBefore));
+            log.info("TC02 maker locked {} sat before the trade, {} sat with it, {} sat after its reclaim",
+                    lockedBefore, lockedByTrade, lockedAfter);
+            // A smoke check only: the harness hands no snapshot to the protocol, the assertion of the snapshots above
+            // and the unit tests of the maker's confirmation carry the claim
+            assertThat(taker.inbox).as("messages of the maker to the taker")
+                    .noneMatch(SendAccountPayloadMessage.class::isInstance);
+        });
+    }
+
     private static MuSigSetupRelease.Answer release(Trader trader) {
         return MuSigSetupRelease.release(trader.trade.getId(), trader.trade.isCommitted(),
                 tradeId -> Optional.of(trader.tradeStatus()), trader.musig::getBlockingStub);
@@ -1244,6 +1365,35 @@ class MusigdTradeE2eTest {
         while (env.blockCount() < tip) {
             env.mine(1);
             takeTheSnapshotAtTip(trader, env.blockCount());
+        }
+    }
+
+    // Mines one block at a time, each seen by the maker's chain watch of the trade (see mineOneByOneUpTo), until the
+    // maker's musigd reports the trade's deposit inputs RECLAIMED: the deposit deadline, then 6 confirmations of the
+    // reclaim. Gives the snapshots of the maker's chain watch, which its stop clears
+    private List<MuSigDepositTxStatus> mineUntilTheMakersDepositIsReclaimed(String tradeId) {
+        long deadline = maker.tradeStatus(tradeId).depositDeadline();
+        assertThat(deadline).as("deposit deadline of trade %s", tradeId).isPositive();
+        maker.startChainStatusSubscription(tradeId);
+        try {
+            while (maker.tradeStatus(tradeId).depositTimeout() != MuSigDaemonTradeStatus.DepositTimeout.RECLAIMED) {
+                assertThat((long) env.blockCount())
+                        .as("tip; trade %s has its deposit deadline at %s", tradeId, deadline)
+                        .isLessThan(deadline + 20);
+                env.mine(1);
+                int tip = env.blockCount();
+                MusigdE2eEnvironment.await("the maker sees tip " + tip + " for trade " + tradeId, WAIT,
+                        () -> maker.depositStatuses.stream().anyMatch(status -> status.tipHeight() >= tip)
+                                || maker.tradeStatus(tradeId).depositTimeout()
+                                == MuSigDaemonTradeStatus.DepositTimeout.RECLAIMED
+                                ? Optional.of(tip)
+                                : Optional.empty());
+            }
+            log.info("TC02 maker's musigd reclaimed the deposit inputs of trade {} at tip {} (deadline {})", tradeId,
+                    env.blockCount(), deadline);
+            return List.copyOf(maker.depositStatuses);
+        } finally {
+            maker.stopChainStatusSubscription();
         }
     }
 
@@ -1352,10 +1502,13 @@ class MusigdTradeE2eTest {
                             .filter(status -> status.txId().equals(depositTxId))
                             .filter(MuSigDepositTxStatus::isConfirmed)
                             .findAny());
+            // The maker's confirmation sends its account data, which the taker's payment step needs
             trader.protocol.handle(new DepositTxConfirmedEvent());
+            pumpMessages();
             assertThat(trader.trade.getTradeState()).as(describe(trader))
                     .isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
         }
+        assertThat(taker.trade.getPeer().getAccountPayload()).as(describe(taker)).isPresent();
         return depositHeight;
     }
 
@@ -1705,7 +1858,11 @@ class MusigdTradeE2eTest {
 
         // The stream which MuSigTradeService opens for each trade before the deposit confirmation
         private void startChainStatusSubscription() {
-            chainStatus = new TradeChainStatusSubscription(trade.getId(), musig::getAsyncStub,
+            startChainStatusSubscription(trade.getId());
+        }
+
+        private void startChainStatusSubscription(String tradeId) {
+            chainStatus = new TradeChainStatusSubscription(tradeId, musig::getAsyncStub,
                     new TradeChainStatusSubscription.Listener() {
                         @Override
                         public void onDepositTxStatus(MuSigDepositTxStatus status) {

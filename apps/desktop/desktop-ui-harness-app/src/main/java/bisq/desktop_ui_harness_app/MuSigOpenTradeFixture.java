@@ -17,6 +17,7 @@
 
 package bisq.desktop_ui_harness_app;
 
+import bisq.account.accounts.crypto.MoneroAccountPayload;
 import bisq.account.accounts.fiat.ZelleAccountPayload;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
@@ -69,7 +70,7 @@ import java.util.function.Function;
  * Writes an open MuSig trade of a made-up peer into the trade store before the application reads its stores, and
  * opens its trade chat once the user has a profile, so that a scenario can show the open trade screen without musigd
  * and without a peer. Only the harness uses it, only in dev mode. The trade is the user's take of a fixed BTC/USD
- * Zelle offer. The stored daemon problem of an alert has the decision RETRY and an empty event queue, so the resume at
+ * Zelle offer, or of an XMR/BTC offer paid in XMR (MARKET_PROPERTY). The stored daemon problem of an alert has the decision RETRY and an empty event queue, so the resume at
  * the start keeps it (MuSigTradeService.runKeptStep has no step to run).
  * <p>
  * The trade is for display only. musigd does not know it, so the fixture assumes that no musigd answers, as in the
@@ -82,6 +83,8 @@ import java.util.function.Function;
 final class MuSigOpenTradeFixture {
     static final String STAGE_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOpenTrade";
     static final String PEER_ACCOUNT_DATA_PROPERTY = STAGE_PROPERTY + ".peerAccountData";
+    // USD (default): the BTC/USD Zelle trade. XMR: an XMR/BTC trade paid in XMR, with Monero accounts
+    static final String MARKET_PROPERTY = STAGE_PROPERTY + ".market";
     static final String ALERT_PROPERTY = STAGE_PROPERTY + ".alert";
     static final String DAEMON_STATUS_PROPERTY = STAGE_PROPERTY + ".daemonStatus";
     // Milliseconds after the trade chat opens until the daemon status is set, so that a scenario can open a question
@@ -105,6 +108,8 @@ final class MuSigOpenTradeFixture {
     // The txid of the peer's PSBT at CUSTOM_PAYOUT_MISMATCH
     static final String PEERS_CUSTOM_PAYOUT_TX_ID = "d8".repeat(32);
     static final long USD_AMOUNT = 500;
+    static final String HARNESS_USER_XMR_ADDRESS = "44HarnessUser" + "1".repeat(82);
+    static final String HARNESS_PEER_XMR_ADDRESS = "44HarnessPeer" + "2".repeat(82);
     // The Redirect reserve and the missing amount of an INSUFFICIENT_FUNDS alert
     static final long RESERVE_SATS = 4_620;
     static final long MISSING_SATS = 61_234;
@@ -117,7 +122,8 @@ final class MuSigOpenTradeFixture {
         BUYER(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED, DepositTxConfirmedEvent.class),
         // The buyer reported the payment and the seller confirms its receipt
         SELLER(false, MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE, DepositTxConfirmedEvent.class),
-        // The buyer as taker published the deposit transaction and waits for the maker's account data (BU-92)
+        // The buyer as taker published the deposit transaction and waits for its block; the maker's account data has
+        // not arrived (deposit-confirmation.md rule 8)
         SETUP_PUBLISHED(true, MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX, PublishDepositTxEvent.class),
         // The deposit transaction is published and the buyer waits for its block
         DEPOSIT_WAIT(true, MuSigTradeState.TAKER_RECEIVED_ACCOUNT_PAYLOAD, PublishDepositTxEvent.class),
@@ -228,7 +234,8 @@ final class MuSigOpenTradeFixture {
                    Optional<MusigdReason> alertReason,
                    Optional<DaemonStatus> daemonStatus,
                    Optional<MuSigCustomPayoutAcceptance> customPayoutAcceptance,
-                   Optional<MuSigOwnWarningTxOutcome> ownWarningTxOutcome) {
+                   Optional<MuSigOwnWarningTxOutcome> ownWarningTxOutcome,
+                   MuSigOfferFixture.MarketChoice market) {
         Request(Stage stage, boolean hasPeerAccountData, Optional<MusigdReason> alertReason) {
             this(stage, hasPeerAccountData, alertReason, Optional.empty());
         }
@@ -246,6 +253,16 @@ final class MuSigOpenTradeFixture {
                 Optional<DaemonStatus> daemonStatus,
                 Optional<MuSigCustomPayoutAcceptance> customPayoutAcceptance) {
             this(stage, hasPeerAccountData, alertReason, daemonStatus, customPayoutAcceptance, Optional.empty());
+        }
+
+        Request(Stage stage,
+                boolean hasPeerAccountData,
+                Optional<MusigdReason> alertReason,
+                Optional<DaemonStatus> daemonStatus,
+                Optional<MuSigCustomPayoutAcceptance> customPayoutAcceptance,
+                Optional<MuSigOwnWarningTxOutcome> ownWarningTxOutcome) {
+            this(stage, hasPeerAccountData, alertReason, daemonStatus, customPayoutAcceptance, ownWarningTxOutcome,
+                    MuSigOfferFixture.MarketChoice.USD);
         }
     }
 
@@ -314,8 +331,18 @@ final class MuSigOpenTradeFixture {
                         + " (one of " + List.of(MuSigCustomPayoutAcceptance.values()) + ")", e);
             }
         }
+        String market = propertyReader.apply(MARKET_PROPERTY);
+        MuSigOfferFixture.MarketChoice parsedMarket;
+        try {
+            parsedMarket = market == null || market.isBlank()
+                    ? MuSigOfferFixture.MarketChoice.USD
+                    : MuSigOfferFixture.MarketChoice.valueOf(market.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("Invalid system property: " + MARKET_PROPERTY + " (USD or XMR)", e);
+        }
         return Optional.of(new Request(parsedStage, hasPeerAccountData, alertReason, parsedDaemonStatus,
-                parsedAcceptance, parseOwnWarningTxOutcome(propertyReader.apply(OWN_WARNING_TX_OUTCOME_PROPERTY))));
+                parsedAcceptance, parseOwnWarningTxOutcome(propertyReader.apply(OWN_WARNING_TX_OUTCOME_PROPERTY)),
+                parsedMarket));
     }
 
     static Optional<MuSigOwnWarningTxOutcome> parseOwnWarningTxOutcome(String value) {
@@ -340,16 +367,19 @@ final class MuSigOpenTradeFixture {
         }
     }
 
-    // The user took the peer's offer an hour ago. The peer's account data arrives with the deposit messages; without it
-    // the payment steps show their missing data text (deposit-confirmation.md rule 9).
+    // The user took the peer's offer an hour ago. The taker can reach the payment steps before the maker's account data
+    // arrives; without it the payment steps show their missing data text (deposit-confirmation.md rules 8 and 9).
     static OpenTrade create(Request request, long now) {
         Stage stage = request.stage();
         NetworkId myNetworkId = MuSigOfferFixture.createMakerNetworkId();
         NetworkId peerNetworkId = MuSigOfferFixture.createMakerNetworkId();
         UserProfile peerUserProfile = MuSigClosedTradeFixture.createUserProfile("HarnessPeer", peerNetworkId);
         long takeOfferDate = now - TimeUnit.HOURS.toMillis(1);
-        MuSigContract contract = MuSigClosedTradeFixture.createContract(peerNetworkId, myNetworkId, stage.isBuyer,
-                USD_AMOUNT, takeOfferDate);
+        boolean isXmr = request.market() == MuSigOfferFixture.MarketChoice.XMR;
+        MuSigContract contract = isXmr
+                ? MuSigClosedTradeFixture.createXmrContract(peerNetworkId, myNetworkId, stage.isBuyer, takeOfferDate)
+                : MuSigClosedTradeFixture.createContract(peerNetworkId, myNetworkId, stage.isBuyer, USD_AMOUNT,
+                takeOfferDate);
         Identity myIdentity = new Identity(StringUtils.createUid(),
                 myNetworkId,
                 new KeyBundle(StringUtils.createUid(),
@@ -364,13 +394,13 @@ final class MuSigOpenTradeFixture {
                 myNetworkId,
                 peerNetworkId);
         // The taker's account is part of the trade from the take on (MuSigTradeService, take offer)
-        trade.getMyself().setAccountPayload(new ZelleAccountPayload(StringUtils.createUid(),
-                "Harness User",
-                "harness.user@example.com"));
+        trade.getMyself().setAccountPayload(isXmr
+                ? moneroAccountPayload(HARNESS_USER_XMR_ADDRESS)
+                : new ZelleAccountPayload(StringUtils.createUid(), "Harness User", "harness.user@example.com"));
         if (request.hasPeerAccountData()) {
-            trade.getPeer().setAccountPayload(new ZelleAccountPayload(StringUtils.createUid(),
-                    "Harness Peer",
-                    "harness.peer@example.com"));
+            trade.getPeer().setAccountPayload(isXmr
+                    ? moneroAccountPayload(HARNESS_PEER_XMR_ADDRESS)
+                    : new ZelleAccountPayload(StringUtils.createUid(), "Harness Peer", "harness.peer@example.com"));
         }
         request.alertReason().ifPresent(reason -> trade.setDaemonProblem(new MuSigDaemonProblem(
                 stage.keptStep,
@@ -464,6 +494,13 @@ final class MuSigOpenTradeFixture {
                 .build();
         return new OpenTrade(trade.getId(), stored, peerUserProfile, request.daemonStatus(),
                 request.customPayoutAcceptance(), request.ownWarningTxOutcome());
+    }
+
+    // A made-up address of the length of a Monero address; the payload does not check its format
+    private static MoneroAccountPayload moneroAccountPayload(String address) {
+        return new MoneroAccountPayload(StringUtils.createUid(), address, false, Optional.empty(), Optional.empty(),
+                Optional.empty(), Optional.empty(), false, Optional.empty(), Optional.empty(), Optional.empty(),
+                Optional.empty(), Optional.empty());
     }
 
     // The harness does not compile against the support module, which owns the mediation result, so the stored result

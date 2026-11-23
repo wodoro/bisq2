@@ -67,6 +67,11 @@ public final class MuSigTradeParty extends TradeParty {
     private Optional<ByteArray> peersOutputPrvKeyShare = Optional.empty();
     // Volatile, as the redaction of a finished trade clears it on a trade task while the UI thread reads it
     private volatile Optional<AccountPayload<?>> accountPayload = Optional.empty();
+    // Whether accountPayload is present, for a view which shows the data: the taker can get the maker's data in a
+    // later state than the one which built the view (deposit-confirmation.md rule 8). Derived, so not compared
+    @Getter(AccessLevel.NONE)
+    @EqualsAndHashCode.Exclude
+    private final Observable<Boolean> accountPayloadPresentObservable = new Observable<>(false);
     private Optional<MuSigCustomPayoutPartyData> customPayoutData = Optional.empty();
     @Getter(AccessLevel.NONE)
     private final Observable<Boolean> mediationResultRejectedObservable = new Observable<>(false);
@@ -107,7 +112,7 @@ public final class MuSigTradeParty extends TradeParty {
         this.peersSwapTxSignature = peersSwapTxSignature;
         this.myCloseTradeResponse = myCloseTradeResponse;
         this.peersOutputPrvKeyShare = peersOutputPrvKeyShare;
-        this.accountPayload = accountPayload;
+        updateAccountPayload(accountPayload);
         this.customPayoutData = customPayoutData;
         mediationResultRejectedObservable.set(mediationResultRejected);
 
@@ -248,7 +253,18 @@ public final class MuSigTradeParty extends TradeParty {
     }
 
     public void setAccountPayload(AccountPayload<?> accountPayload) {
-        this.accountPayload = Optional.of(accountPayload);
+        updateAccountPayload(Optional.of(accountPayload));
+    }
+
+    // The one writer of accountPayload, so that its flag cannot be left behind. The data first, so that an observer of
+    // the flag reads the data
+    private void updateAccountPayload(Optional<AccountPayload<?>> accountPayload) {
+        this.accountPayload = accountPayload;
+        accountPayloadPresentObservable.set(accountPayload.isPresent());
+    }
+
+    public ReadOnlyObservable<Boolean> accountPayloadPresentObservable() {
+        return accountPayloadPresentObservable;
     }
 
     /**
@@ -258,7 +274,7 @@ public final class MuSigTradeParty extends TradeParty {
      */
     public boolean redactAccountPayload() {
         boolean held = accountPayload.isPresent();
-        accountPayload = Optional.empty();
+        updateAccountPayload(Optional.empty());
         return held;
     }
 
