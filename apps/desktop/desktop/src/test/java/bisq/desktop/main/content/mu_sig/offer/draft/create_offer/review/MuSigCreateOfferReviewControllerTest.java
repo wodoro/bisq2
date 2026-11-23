@@ -18,7 +18,6 @@
 package bisq.desktop.main.content.mu_sig.offer.draft.create_offer.review;
 
 import bisq.account.accounts.Account;
-import bisq.account.accounts.AccountPayload;
 import bisq.account.accounts.crypto.MoneroAccountPayload;
 import bisq.account.payment_method.crypto.CryptoPaymentMethod;
 import bisq.common.market.Market;
@@ -38,6 +37,7 @@ import bisq.offer.Direction;
 import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferAccountNotShareableException;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.DraftSnapshot;
 import bisq.offer.options.CollateralOption;
@@ -218,6 +218,19 @@ class MuSigCreateOfferReviewControllerTest {
         verify(muSigService, times(2)).publishOffer(offer);
     }
 
+    // The offer domain refuses such an offer too (MuSigOfferService.publishAndAddOffer); its refusal gets the same text
+    // and not the generic publish error
+    @Test
+    void aRefusalOfTheOfferDomainForAnAccountWhichCannotBeSharedIsExplained() throws Exception {
+        when(muSigService.publishOffer(offer)).thenThrow(new MuSigOfferAccountNotShareableException("offer-id"));
+
+        onFx(() -> controller.publishOffer());
+
+        assertThat(popupTexts()).contains(Res.get("muSig.offer.create.accountSecretNotShareable.warning"));
+        assertThat(controller.getModel().isPublishInFlight()).isFalse();
+        onFx(() -> popupButton(Res.get("action.close")).fire());
+    }
+
     // BT-31: the account payload goes to the taker whole, so an offer backed by an account which carries a Monero private
     // view key is not published; the trade service would reject every take of it
     @Test
@@ -248,10 +261,13 @@ class MuSigCreateOfferReviewControllerTest {
         }
     }
 
-    // The same refusal through initialize(), which reads the accounts of the draft
+    // The same refusal through initialize(), which asks the offer domain about the offer of the draft. The answer of
+    // the domain decides, not the payload of the draft, which only keeps the fixture realistic; the domain rule itself
+    // (AccountUtils.canShareWithPeer over every account of the offer) is pinned by MuSigOfferServiceAccountShareTest.
     @Test
-    void aDraftWithAMoneroAccountWhichCarriesAPrivateViewKeyIsNotPublished() throws Exception {
+    void aRefusalOfTheAccountsByTheOfferDomainShowsTheAccountTextAndIsNotPublished() throws Exception {
         reviewXmrDraft(moneroPayloadWithPrivateViewKey());
+        when(muSigService.canShareAccountsWithPeer(offer)).thenReturn(false);
         int windowsBefore = Window.getWindows().size();
 
         onFx(() -> controller.initialize());
@@ -264,16 +280,31 @@ class MuSigCreateOfferReviewControllerTest {
     }
 
     @Test
-    void aDraftWithAMoneroAccountWithoutAPrivateViewKeyIsPublished() throws Exception {
-        reviewXmrDraft(new MoneroAccountPayload("monero-payload", new byte[32], "XMR", "address", false,
-                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), false, Optional.empty(),
-                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()));
+    void anOfferWhoseAccountsTheOfferDomainAllowsIsPublished() throws Exception {
+        reviewXmrDraft(moneroPayloadWithoutPrivateViewKey());
+        when(muSigService.canShareAccountsWithPeer(offer)).thenReturn(true);
 
         onFx(() -> controller.initialize());
         assertThat(controller.getModel().isAccountsShareableWithPeer()).isTrue();
         onFx(() -> controller.publishOffer());
 
         verify(muSigService, times(1)).publishOffer(offer);
+    }
+
+    // One rule: the review does not judge the accounts of the draft itself. If the offer domain refuses an offer whose
+    // draft accounts look shareable, the review refuses it before the publish.
+    @Test
+    void theReviewTakesTheAccountRuleFromTheOfferDomain() throws Exception {
+        reviewXmrDraft(moneroPayloadWithoutPrivateViewKey());
+        when(muSigService.canShareAccountsWithPeer(offer)).thenReturn(false);
+
+        onFx(() -> controller.initialize());
+        onFx(() -> controller.publishOffer());
+
+        verify(muSigService).canShareAccountsWithPeer(offer);
+        assertThat(controller.getModel().isAccountsShareableWithPeer()).isFalse();
+        assertThat(popupTexts()).contains(Res.get("muSig.offer.create.accountSecretNotShareable.warning"));
+        verify(muSigService, never()).publishOffer(any());
     }
 
     @Test
@@ -304,17 +335,6 @@ class MuSigCreateOfferReviewControllerTest {
         assertThat(controller.getModel().isPublishInFlight()).isFalse();
     }
 
-    @Test
-    void anAccountWhichCarriesAMoneroPrivateViewKeyCannotBeSharedWithThePeer() {
-        Account<?, ?> zelle = mock(Account.class);
-        doReturn(mock(AccountPayload.class)).when(zelle).getAccountPayload();
-        Account<?, ?> monero = mock(Account.class);
-        doReturn(moneroPayloadWithPrivateViewKey()).when(monero).getAccountPayload();
-
-        assertThat(MuSigCreateOfferReviewController.canShareAllWithPeer(List.of(zelle))).isTrue();
-        assertThat(MuSigCreateOfferReviewController.canShareAllWithPeer(List.of(zelle, monero))).isFalse();
-    }
-
     // Undoes the shortcut of setUp, so that only initialize() decides
     private void reviewXmrDraft(MoneroAccountPayload payload) {
         controller.getModel().setAccountsShareableWithPeer(false);
@@ -329,6 +349,12 @@ class MuSigCreateOfferReviewControllerTest {
         when(offer.getMarket()).thenReturn(MarketRepository.getXmrBtcMarket());
         when(offer.getDirection()).thenReturn(Direction.SELL);
         doReturn(List.of(new CollateralOption(0.25, 0.25))).when(offer).getOfferOptions();
+    }
+
+    private static MoneroAccountPayload moneroPayloadWithoutPrivateViewKey() {
+        return new MoneroAccountPayload("monero-payload", new byte[32], "XMR", "address", false,
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), false, Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
     }
 
     private static MoneroAccountPayload moneroPayloadWithPrivateViewKey() {

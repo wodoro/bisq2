@@ -17,11 +17,17 @@
 
 package bisq.desktop_ui_harness_app;
 
+import bisq.account.AccountService;
+import bisq.account.accounts.Account;
+import bisq.account.accounts.AccountOrigin;
+import bisq.account.accounts.fiat.ZelleAccount;
+import bisq.account.accounts.fiat.ZelleAccountPayload;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentRail;
 import bisq.account.payment_method.crypto.CryptoPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.account.timestamp.KeyType;
 import bisq.common.encoding.Hex;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
@@ -40,9 +46,11 @@ import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
 import bisq.offer.amount.spec.QuoteSideRangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigOfferMessage;
+import bisq.offer.mu_sig.MuSigOfferService;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.options.OfferOption;
+import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.FixPriceSpec;
 import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.offer.price.spec.PriceSpec;
@@ -91,6 +99,14 @@ final class MuSigOfferFixture {
     static final String FIXED_PRICE_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.fixedPrice";
     // true makes the offer one of the user's own: its maker is the selected user identity, added once a profile exists
     static final String OWN_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.own";
+    // true puts the own offer into My offers deactivated, so it is not in the offerbook; own offers only
+    static final String OWN_DEACTIVATED_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.own.deactivated";
+    // A trigger price in USD per BTC for the own offer; USD market and market price only
+    static final String OWN_TRIGGER_PRICE_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.own.triggerPrice";
+    // true leaves the own USD offer without a payment account, as after the account was deleted; own offers only. An
+    // own XMR offer never has one, as the fixture makes no Monero account
+    static final String OWN_WITHOUT_ACCOUNT_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.own.withoutAccount";
+    static final String OWN_ZELLE_ACCOUNT_NAME = "Harness Zelle";
     static final long DEFAULT_USD_AMOUNT = 100;
     static final Market BTC_USD = new Market("BTC", "USD", "Bitcoin", "US Dollar");
     // Bitcoin amounts of an XMR offer, a few hundred USD at a market price around 100,000 USD
@@ -113,7 +129,22 @@ final class MuSigOfferFixture {
                    MarketChoice market,
                    boolean range,
                    OptionalDouble fixedUsdPrice,
-                   boolean own) {
+                   boolean own,
+                   boolean ownDeactivated,
+                   OptionalDouble ownTriggerUsdPrice,
+                   boolean ownWithoutAccount) {
+        Request(Direction makerDirection,
+                long usdAmount,
+                boolean malformed,
+                long profileDelayMs,
+                MarketChoice market,
+                boolean range,
+                OptionalDouble fixedUsdPrice,
+                boolean own) {
+            this(makerDirection, usdAmount, malformed, profileDelayMs, market, range, fixedUsdPrice, own, false,
+                    OptionalDouble.empty(), false);
+        }
+
         Request(Direction makerDirection,
                 long usdAmount,
                 boolean malformed,
@@ -184,31 +215,64 @@ final class MuSigOfferFixture {
                     + " (a positive USD price, USD market only)");
         }
         boolean own = Boolean.parseBoolean(propertyReader.apply(OWN_PROPERTY));
+        boolean ownDeactivated = Boolean.parseBoolean(propertyReader.apply(OWN_DEACTIVATED_PROPERTY));
+        if (ownDeactivated && !own) {
+            throw new IllegalStateException("Invalid system property: " + OWN_DEACTIVATED_PROPERTY + " (own offers only)");
+        }
+        String triggerPrice = propertyReader.apply(OWN_TRIGGER_PRICE_PROPERTY);
+        OptionalDouble ownTriggerUsdPrice;
+        try {
+            ownTriggerUsdPrice = triggerPrice == null || triggerPrice.isBlank()
+                    ? OptionalDouble.empty()
+                    : OptionalDouble.of(Double.parseDouble(triggerPrice.trim()));
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException("Invalid system property: " + OWN_TRIGGER_PRICE_PROPERTY, e);
+        }
+        if (ownTriggerUsdPrice.isPresent() && (!own || marketChoice != MarketChoice.USD || fixedUsdPrice.isPresent()
+                || !Double.isFinite(ownTriggerUsdPrice.getAsDouble()) || ownTriggerUsdPrice.getAsDouble() <= 0)) {
+            throw new IllegalStateException("Invalid system property: " + OWN_TRIGGER_PRICE_PROPERTY
+                    + " (a positive USD price of an own USD offer at the market price)");
+        }
+        boolean ownWithoutAccount = Boolean.parseBoolean(propertyReader.apply(OWN_WITHOUT_ACCOUNT_PROPERTY));
+        if (ownWithoutAccount && !own) {
+            throw new IllegalStateException("Invalid system property: " + OWN_WITHOUT_ACCOUNT_PROPERTY
+                    + " (own offers only)");
+        }
         return Optional.of(new Request(makerDirection, amount, malformed, profileDelayMs, marketChoice, range,
-                fixedUsdPrice, own));
+                fixedUsdPrice, own, ownDeactivated, ownTriggerUsdPrice, ownWithoutAccount));
+    }
+
+    static MuSigOffer createOffer(NetworkId makerNetworkId, Request request) {
+        return createOffer(makerNetworkId, request, Optional.empty());
     }
 
     // At the market price. USD: a USD amount paid with Zelle. XMR: a Bitcoin amount paid in XMR, as the create offer
-    // screen makes it (the amount of a crypto market is on its Bitcoin side, the quote side of XMR/BTC). The
-    // AccountOption stands for an account of the maker which does not exist: its salted ID and hash are random.
-    static MuSigOffer createOffer(NetworkId makerNetworkId, Request request) {
+    // screen makes it (the amount of a crypto market is on its Bitcoin side, the quote side of XMR/BTC). With an
+    // account of the maker, the AccountOption is made from it as the create offer screen does, so that the maker finds
+    // the account again; without one, it stands for an account which does not exist: its salted ID and hash are random.
+    static MuSigOffer createOffer(NetworkId makerNetworkId,
+                                  Request request,
+                                  Optional<? extends Account<?, ?>> makerAccount) {
         boolean isXmr = request.market() == MarketChoice.XMR;
         PaymentMethod<? extends PaymentRail> paymentMethod = isXmr
                 ? new CryptoPaymentMethod("XMR")
                 : FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE);
+        String offerId = StringUtils.createUid();
         List<OfferOption> offerOptions = new ArrayList<>();
         if (!request.malformed()) {
-            offerOptions.add(new AccountOption(paymentMethod,
-                    Hex.encode(randomHash()),
-                    isXmr ? Optional.empty() : Optional.of("US"),
-                    List.of(),
-                    Optional.empty(),
-                    List.of(),
-                    randomHash()));
+            offerOptions.add(makerAccount
+                    .map(account -> OfferOptionUtil.createAccountOption(account, offerId))
+                    .orElseGet(() -> new AccountOption(paymentMethod,
+                            Hex.encode(randomHash()),
+                            isXmr ? Optional.empty() : Optional.of("US"),
+                            List.of(),
+                            Optional.empty(),
+                            List.of(),
+                            randomHash())));
         }
         offerOptions.add(new CollateralOption(MuSigOffer.DEFAULT_BUYER_SECURITY_DEPOSIT,
                 MuSigOffer.DEFAULT_SELLER_SECURITY_DEPOSIT));
-        return new MuSigOffer(StringUtils.createUid(),
+        return new MuSigOffer(offerId,
                 makerNetworkId,
                 request.makerDirection(),
                 isXmr ? MarketRepository.getXmrBtcMarket() : BTC_USD,
@@ -235,6 +299,25 @@ final class MuSigOfferFixture {
         return request.range()
                 ? new QuoteSideRangeAmountSpec(usdAmount / 2, usdAmount)
                 : new QuoteSideFixedAmountSpec(usdAmount);
+    }
+
+    // The Zelle account of the own USD offer, made as the payment account screen makes one. A second start with the
+    // same data directory finds it by its name.
+    static Account<? extends PaymentMethod<?>, ?> findOrAddOwnZelleAccount(AccountService accountService) {
+        Optional<Account<? extends PaymentMethod<?>, ?>> existing = accountService.findAccount(OWN_ZELLE_ACCOUNT_NAME);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        ZelleAccount account = new ZelleAccount(StringUtils.createUid(),
+                System.currentTimeMillis(),
+                OWN_ZELLE_ACCOUNT_NAME,
+                new ZelleAccountPayload(StringUtils.createUid(), "Harness User", "harness.user@example.com"),
+                KeyGeneration.generateDefaultEcKeyPair(),
+                KeyType.EC,
+                AccountOrigin.BISQ2_NEW);
+        accountService.addPaymentAccount(account);
+        log.info("Harness fixture: payment account {} added for the own offer", OWN_ZELLE_ACCOUNT_NAME);
+        return account;
     }
 
     private static byte[] randomHash() {
@@ -286,18 +369,39 @@ final class MuSigOfferFixture {
                 CompletableFuture.delayedExecutor(request.profileDelayMs(), TimeUnit.MILLISECONDS));
     }
 
-    // The user's profile is created in the onboarding of the scenario. The offer is not published; it arrives as if
-    // from the network, as the user's offer does after a restart.
+    // The user's profile is created in the onboarding of the scenario. My offers lists the offers of the own offers
+    // store, so the offer goes there; it is not published, but arrives in the offerbook as if from the network, as the
+    // user's offer does after a restart. A deactivated offer stays out of the offerbook. The account is added before
+    // the offer, as My offers checks it when the row is added.
     private static void injectOwnOnceAProfileExists(ServiceProvider serviceProvider, Request request) {
         ReadOnlyObservable<UserIdentity> selectedUserIdentity =
                 serviceProvider.getUserService().getUserIdentityService().getSelectedUserIdentityObservable();
         ObserveOnce.runOnceWhen(selectedUserIdentity, Objects::nonNull, userIdentity -> {
-            MuSigOffer offer = createOffer(userIdentity.getUserProfile().getNetworkId(), request);
+            boolean withAccount = !request.ownWithoutAccount() && request.market() == MarketChoice.USD;
+            Optional<Account<? extends PaymentMethod<?>, ?>> account = !withAccount
+                    ? Optional.empty()
+                    : Optional.of(findOrAddOwnZelleAccount(serviceProvider.getAccountService()));
+            MuSigOffer offer = createOffer(userIdentity.getUserProfile().getNetworkId(), request, account);
+            MuSigOfferService muSigOfferService = serviceProvider.getOfferService().getMuSigOfferService();
+            muSigOfferService.getMyMuSigOffersService().addOffer(offer);
+            request.ownTriggerUsdPrice().ifPresent(usdPrice -> {
+                try {
+                    muSigOfferService.getTriggerPriceService().setTriggerPrice(offer,
+                            PriceQuote.fromFiatPrice(usdPrice, "USD"));
+                } catch (RuntimeException e) {
+                    log.error("Harness fixture: the trigger price of the own offer was refused", e);
+                }
+            });
+            if (request.ownDeactivated()) {
+                muSigOfferService.getMyMuSigOffersService().deactivateOffer(offer);
+                log.info("Harness fixture: own MuSig offer {} is in My offers, deactivated", offer.getShortId());
+                return;
+            }
             serviceProvider.getOfferService().getMuSigOfferService().getMuSigOfferbookService()
                     .onAuthenticatedDataAdded(new DefaultAuthenticatedData(new MuSigOfferMessage(offer)));
-            log.info("Harness fixture: own MuSig offer {} ({} BTC, market {}, {}) arrived",
+            log.info("Harness fixture: own MuSig offer {} ({} BTC, market {}, {}, account={}) arrived",
                     offer.getShortId(), request.makerDirection(), offer.getMarket().getMarketCodes(),
-                    offer.getPriceSpec());
+                    offer.getPriceSpec(), account.isPresent());
         });
     }
 

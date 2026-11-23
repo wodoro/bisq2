@@ -104,6 +104,21 @@ class MyMuSigOffersStoreTriggerPriceTest {
         assertThat(store.toProto(false).getTriggerPricesList()).isEmpty();
     }
 
+    // My offers lists a deactivated offer after a restart, with its trigger price, so the store keeps both
+    @Test
+    void aDeactivatedOfferAndItsTriggerPriceSurviveAReload() throws Exception {
+        MyMuSigOffersStore store = storeWith(marketOffer, floatOffer);
+        assertThat(store.setTriggerPrice(marketOffer, TRIGGER)).isTrue();
+        store.deactivateOffer(marketOffer);
+
+        MyMuSigOffersStore loaded = load(store.toProto(false));
+
+        assertThat(loaded.getOffers()).containsExactlyInAnyOrder(marketOffer, floatOffer);
+        assertThat(loaded.getDeactivatedOfferIds()).containsExactly(marketOffer.getId());
+        assertThat(loaded.getActivatedOffers()).containsExactly(floatOffer);
+        assertThat(loaded.findTriggerPrice(marketOffer.getId())).contains(TRIGGER);
+    }
+
     @Test
     void deactivatingAnOfferKeepsItsTriggerPrice() {
         MyMuSigOffersStore store = storeWith(marketOffer);

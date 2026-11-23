@@ -17,6 +17,7 @@
 
 package bisq.offer.mu_sig;
 
+import bisq.account.AccountService;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
@@ -141,7 +142,7 @@ class MuSigOfferPaymentMethodCoverageTest {
         when(identityService.findActiveIdentity(makerNetworkId)).thenReturn(Optional.of(makerIdentity));
         myOffersService = createMyOffersService();
         service = new MuSigOfferService(new MuSigOfferbookService(networkService, identityService), myOffersService,
-                mock(MarketPriceService.class));
+                mock(MarketPriceService.class), mock(AccountService.class));
     }
 
     @AfterEach

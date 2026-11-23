@@ -18,6 +18,9 @@
 package bisq.mu_sig;
 
 import bisq.account.AccountService;
+import bisq.account.accounts.Account;
+import bisq.account.accounts.AccountPayload;
+import bisq.account.accounts.crypto.MoneroAccountPayload;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
@@ -34,14 +37,18 @@ import bisq.identity.IdentityService;
 import bisq.network.NetworkService;
 import bisq.network.identity.NetworkId;
 import bisq.network.p2p.services.data.BroadcastResult;
+import bisq.network.p2p.services.data.storage.OwnershipVerifiableData;
 import bisq.notifications.NotificationService;
 import bisq.offer.Direction;
 import bisq.offer.OfferService;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferAccountNotShareableException;
+import bisq.offer.mu_sig.MuSigOfferMessage;
 import bisq.offer.mu_sig.MuSigOfferService;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
+import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.persistence.DbSubDirectory;
 import bisq.persistence.PersistableStore;
@@ -57,11 +64,14 @@ import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.user.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.security.KeyPair;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -74,6 +84,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -91,6 +102,7 @@ class MuSigServicePublishOfferTest {
             Address.from("127.0.0.1", 9999))), new PubKey(makerKeyPair.getPublic(), "maker"));
     private NetworkService networkService;
     private MuSigOfferService muSigOfferService;
+    private AccountService accountService;
     private MuSigService service;
 
     @BeforeEach
@@ -98,12 +110,15 @@ class MuSigServicePublishOfferTest {
         networkService = mock(NetworkService.class);
         when(networkService.publishAuthenticatedData(any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(mock(BroadcastResult.class)));
+        when(networkService.removeAuthenticatedData(any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(mock(BroadcastResult.class)));
         IdentityService identityService = mock(IdentityService.class);
         Identity makerIdentity = mock(Identity.class, RETURNS_DEEP_STUBS);
         when(makerIdentity.getNetworkIdWithKeyPair().getKeyPair()).thenReturn(makerKeyPair);
         when(identityService.findActiveIdentity(makerNetworkId)).thenReturn(Optional.of(makerIdentity));
+        accountService = mock(AccountService.class);
         muSigOfferService = new MuSigOfferService(createPersistenceService(), networkService, identityService,
-                mock(MarketPriceService.class));
+                mock(MarketPriceService.class), accountService);
 
         OfferService offerService = mock(OfferService.class);
         when(offerService.getMuSigOfferService()).thenReturn(muSigOfferService);
@@ -123,7 +138,7 @@ class MuSigServicePublishOfferTest {
                 networkService,
                 identityService,
                 mock(BondedRolesService.class, RETURNS_DEEP_STUBS),
-                mock(AccountService.class),
+                accountService,
                 offerService,
                 mock(ContractService.class),
                 mock(UserService.class, RETURNS_DEEP_STUBS),
@@ -153,6 +168,77 @@ class MuSigServicePublishOfferTest {
         assertThat(service.publishOffer(zelle)).isCompleted();
         assertThat(muSigOfferService.getMyMuSigOffersService().getActivatedOffers()).containsExactly(zelle);
         verify(networkService).publishAuthenticatedData(any(), any());
+    }
+
+    // BT-31: the maker would send the account payload with the Monero private view key to every taker
+    @Test
+    void anOfferBackedByAnAccountWhichCannotBeSharedWithThePeerIsRefusedBeforeItIsAddedAndNothingIsBroadcast() {
+        MuSigOffer offer = offerBackedBy("monero-account");
+        givenZelleAccountWithPayload("monero-account", moneroPayloadWithPrivateViewKey());
+
+        assertThatThrownBy(() -> service.publishOffer(offer))
+                .isInstanceOf(MuSigOfferAccountNotShareableException.class);
+        assertThat(muSigOfferService.getMyMuSigOffersService().getOffers()).isEmpty();
+        verify(networkService, never()).publishAuthenticatedData(any(), any());
+    }
+
+    // The shareable offer is the control: the republish ran and broadcast that offer only
+    @Test
+    void theRepublishBroadcastsNoOfferBackedByAnAccountWhichCannotBeSharedWithThePeer() {
+        MuSigOffer offer = offerBackedBy("monero-account");
+        MuSigOffer shareable = offerBackedBy("zelle-account");
+        muSigOfferService.getMyMuSigOffersService().addOffer(offer);
+        muSigOfferService.getMyMuSigOffersService().addOffer(shareable);
+        givenZelleAccountsWithPayloads(Map.of("monero-account", moneroPayloadWithPrivateViewKey(),
+                "zelle-account", mock(AccountPayload.class)));
+
+        service.republishMyOffers();
+
+        ArgumentCaptor<OwnershipVerifiableData> published = ArgumentCaptor.forClass(OwnershipVerifiableData.class);
+        verify(networkService, times(1)).publishAuthenticatedData(published.capture(), any());
+        assertThat(((MuSigOfferMessage) published.getValue()).getOffer()).isEqualTo(shareable);
+        // The refused offer may be on the network from an earlier publish, so it is removed once
+        verify(networkService, times(1)).removeAuthenticatedData(any(), any());
+        assertThat(muSigOfferService.getMyMuSigOffersService().getActivatedOffers())
+                .containsExactlyInAnyOrder(offer, shareable);
+    }
+
+    private MuSigOffer offerBackedBy(String accountId) {
+        PaymentMethod<?> paymentMethod = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE);
+        String offerId = "offer-backed-by-" + accountId;
+        return new MuSigOffer(offerId,
+                makerNetworkId,
+                Direction.SELL,
+                BTC_USD,
+                new BaseSideFixedAmountSpec(1_000_000),
+                new MarketPriceSpec(),
+                List.of(paymentMethod),
+                List.of(new CollateralOption(0.25, 0.25),
+                        new AccountOption(paymentMethod, OfferOptionUtil.createdSaltedAccountId(accountId, offerId),
+                                Optional.empty(), List.of(), Optional.empty(), List.of(), new byte[20])),
+                "1.0.0");
+    }
+
+    private void givenZelleAccountWithPayload(String accountId, AccountPayload<?> payload) {
+        givenZelleAccountsWithPayloads(Map.of(accountId, payload));
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void givenZelleAccountsWithPayloads(Map<String, AccountPayload<?>> payloadByAccountId) {
+        Set accounts = new HashSet<>();
+        payloadByAccountId.forEach((accountId, payload) -> {
+            Account account = mock(Account.class);
+            when(account.getId()).thenReturn(accountId);
+            when(account.getAccountPayload()).thenReturn(payload);
+            accounts.add(account);
+        });
+        when(accountService.getAccounts(FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE))).thenReturn(accounts);
+    }
+
+    private static MoneroAccountPayload moneroPayloadWithPrivateViewKey() {
+        return new MoneroAccountPayload("payload-1", new byte[32], "XMR", "address", false, Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty(), false, Optional.empty(), Optional.of("viewkey"),
+                Optional.empty(), Optional.empty(), Optional.empty());
     }
 
     private MuSigOffer offer(FiatPaymentRail paymentRail) {

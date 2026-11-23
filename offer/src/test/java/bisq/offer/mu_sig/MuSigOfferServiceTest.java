@@ -17,6 +17,7 @@
 
 package bisq.offer.mu_sig;
 
+import bisq.account.AccountService;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.observable.collection.CollectionObserver;
 import bisq.network.p2p.services.data.BroadcastResult;
@@ -66,7 +67,8 @@ class MuSigOfferServiceTest {
         myOffersService.addOffer(activeOffer);
         myOffersService.addOffer(deactivatedOffer);
         myOffersService.deactivateOffer(deactivatedOffer);
-        service = new MuSigOfferService(offerbookService, myOffersService, mock(MarketPriceService.class));
+        service = new MuSigOfferService(offerbookService, myOffersService, mock(MarketPriceService.class),
+                mock(AccountService.class));
     }
 
     @Test
@@ -186,7 +188,7 @@ class MuSigOfferServiceTest {
     void anOfferRemovedBeforeTheFlipOfItsActivationIsNotPublished() {
         MyMuSigOffersService spiedOffers = spy(myOffersService);
         MuSigOfferService offerService = new MuSigOfferService(offerbookService, spiedOffers,
-                mock(MarketPriceService.class));
+                mock(MarketPriceService.class), mock(AccountService.class));
         doAnswer(invocation -> {
             offerService.removeOffer(deactivatedOffer).join();
             return invocation.callRealMethod();
@@ -206,7 +208,7 @@ class MuSigOfferServiceTest {
     void anOfferRemovedWhileThePublishIsInFlightIsRemovedAgainAlsoWithoutItsDeactivatedId() {
         MyMuSigOffersService spiedOffers = spy(myOffersService);
         MuSigOfferService offerService = new MuSigOfferService(offerbookService, spiedOffers,
-                mock(MarketPriceService.class));
+                mock(MarketPriceService.class), mock(AccountService.class));
         CompletableFuture<BroadcastResult> publish = new CompletableFuture<>();
         when(offerbookService.publishToNetwork(deactivatedOffer)).thenReturn(publish);
         CompletableFuture<BroadcastResult> activate = offerService.activateOffer(deactivatedOffer);

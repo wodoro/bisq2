@@ -27,7 +27,10 @@ import javafx.collections.transformation.SortedList;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -41,6 +44,10 @@ public class MuSigMyOffersModel implements Model {
     private Market muSigMarket;
 
     private final Set<String> muSigMyOffersIds = new HashSet<>();
+    private final Map<String, MuSigMyOfferRowState> rowStateByOfferId = new HashMap<>();
+    // The ids of the offers whose activation or deactivation runs. Kept while My offers is not shown, as the row
+    // states are built again when it opens and the call still runs.
+    private final Set<String> pendingOfferIds = new HashSet<>();
     private final ObservableList<MuSigOfferListItem> muSigMyOffersListItems = FXCollections.observableArrayList();
     private final FilteredList<MuSigOfferListItem> filteredMuSigMyOffersListItems = new FilteredList<>(muSigMyOffersListItems);
     private final SortedList<MuSigOfferListItem> sortedMuSigMyOffersListItems = new SortedList<>(filteredMuSigMyOffersListItems);
@@ -51,4 +58,8 @@ public class MuSigMyOffersModel implements Model {
     private final Predicate<MuSigOfferListItem> muSigMyOffersFilterPredicate = item -> true;
     @Setter
     private Predicate<MuSigOfferListItem> searchStringPredicate = item -> true;
+
+    Optional<MuSigMyOfferRowState> findRowState(String offerId) {
+        return Optional.ofNullable(rowStateByOfferId.get(offerId));
+    }
 }

@@ -17,6 +17,7 @@
 
 package bisq.offer.mu_sig;
 
+import bisq.account.AccountService;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.persistence.DbSubDirectory;
 import bisq.persistence.Persistence;
@@ -61,7 +62,8 @@ class MuSigOfferServiceLoggingTest {
         myOffer = mock(MuSigOffer.class);
         when(myOffer.getId()).thenReturn("my-offer");
         myOffersService.addOffer(myOffer);
-        service = new MuSigOfferService(offerbookService, myOffersService, mock(MarketPriceService.class));
+        service = new MuSigOfferService(offerbookService, myOffersService, mock(MarketPriceService.class),
+                mock(AccountService.class));
     }
 
     @AfterEach

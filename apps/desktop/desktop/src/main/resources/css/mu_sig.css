@@ -154,6 +154,36 @@
     -fx-fill: -bisq-dark-grey-40 !important;
 }
 
+/* A deactivated own offer is not in the offerbook: its data is dimmed, its switch, trigger price and actions are not.
+   The maker reads that data to choose an offer to activate, so its dimmest text (#d4d4d4) keeps a contrast of at least
+   4.5:1 (WCAG AA) in every state of the row. A hovered (-bisq-dark-grey-50) or selected (-bisq-dark-grey-40) row has a
+   lighter background than a resting one, so it is dimmed less there. */
+.mu-sig-my-offers-table .table-row-cell:deactivated .table-cell {
+    -fx-opacity: 0.6;
+}
+
+.mu-sig-my-offers-table .table-row-cell:deactivated:hover .table-cell,
+.mu-sig-my-offers-table .table-row-cell:deactivated:selected .table-cell {
+    -fx-opacity: 0.75;
+}
+
+.mu-sig-my-offers-table .mu-sig-my-offers-no-fresh-price-hint {
+    -fx-text-fill: -fx-mid-text-color;
+    -fx-font-size: 0.9em;
+}
+
+.mu-sig-my-offers-table .table-row-cell:deactivated .mu-sig-my-offers-active-cell,
+.mu-sig-my-offers-table .table-row-cell:deactivated .mu-sig-my-offers-trigger-price-cell,
+.mu-sig-my-offers-table .table-row-cell:deactivated .mu-sig-my-offers-actions-cell,
+.mu-sig-my-offers-table .table-row-cell:deactivated:hover .mu-sig-my-offers-active-cell,
+.mu-sig-my-offers-table .table-row-cell:deactivated:hover .mu-sig-my-offers-trigger-price-cell,
+.mu-sig-my-offers-table .table-row-cell:deactivated:hover .mu-sig-my-offers-actions-cell,
+.mu-sig-my-offers-table .table-row-cell:deactivated:selected .mu-sig-my-offers-active-cell,
+.mu-sig-my-offers-table .table-row-cell:deactivated:selected .mu-sig-my-offers-trigger-price-cell,
+.mu-sig-my-offers-table .table-row-cell:deactivated:selected .mu-sig-my-offers-actions-cell {
+    -fx-opacity: 1;
+}
+
 
 /*******************************************************************************
  *                                                                             *

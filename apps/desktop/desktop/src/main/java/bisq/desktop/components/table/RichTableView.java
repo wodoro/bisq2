@@ -65,6 +65,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -94,8 +95,9 @@ public class RichTableView<T> extends VBox {
     private Subscription searchTextPin;
     @Setter
     private Optional<List<String>> csvHeaders = Optional.empty();
+    // Called when the export runs, so that the file holds the rows and their state at that time
     @Setter
-    private Optional<List<List<String>>> csvData = Optional.empty();
+    private Supplier<List<List<String>>> csvDataSupplier = this::buildCsvData;
     private Optional<String> learnMoreTitle = Optional.empty();
     private Optional<String> learnMoreContent = Optional.empty();
 
@@ -243,7 +245,7 @@ public class RichTableView<T> extends VBox {
         searchTextHandler.ifPresent(stringConsumer -> searchTextPin = EasyBind.subscribe(searchBox.textProperty(), stringConsumer));
         exportButton.setOnAction(ev -> {
             List<String> headers = csvHeaders.orElseGet(this::buildCsvHeaders);
-            List<List<String>> data = csvData.orElseGet(this::buildCsvData);
+            List<List<String>> data = csvDataSupplier.get();
             String csv = Csv.toCsv(headers, data);
             String initialFileName = headline.orElse("Bisq-table-data") + ".csv";
             FileChooserUtil.saveFile(tableView.getScene(), initialFileName)
@@ -255,6 +257,10 @@ public class RichTableView<T> extends VBox {
                         }
                     });
         });
+    }
+
+    public void setCsvData(Optional<List<List<String>>> csvData) {
+        csvDataSupplier = csvData.<Supplier<List<List<String>>>>map(data -> () -> data).orElse(this::buildCsvData);
     }
 
     public void dispose() {

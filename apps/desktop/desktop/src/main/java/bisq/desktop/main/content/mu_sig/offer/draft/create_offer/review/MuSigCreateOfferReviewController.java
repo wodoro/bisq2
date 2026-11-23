@@ -18,7 +18,6 @@
 package bisq.desktop.main.content.mu_sig.offer.draft.create_offer.review;
 
 import bisq.account.accounts.Account;
-import bisq.account.accounts.util.AccountUtils;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpecFormatter;
 import bisq.account.payment_method.crypto.CryptoPaymentMethod;
@@ -44,6 +43,7 @@ import bisq.offer.amount.OfferAmountUtil;
 import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.amount.spec.RangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferAccountNotShareableException;
 import bisq.offer.mu_sig.MuSigOfferPolicyException;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.DraftSnapshot;
@@ -58,14 +58,12 @@ import bisq.trade.mu_sig.MuSigNewTradesNotAllowedException;
 import bisq.trade.mu_sig.NoUsableBurningmanSnapshotException;
 import bisq.user.banned.RateLimitExceededException;
 import bisq.user.banned.UserProfileBannedException;
-import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
 import javafx.scene.input.KeyEvent;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.annotation.Nullable;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -128,7 +126,6 @@ public class MuSigCreateOfferReviewController implements Controller {
                 .map(Account::getAccountName)
                 .toList();
         model.setPaymentMethodDetails(Joiner.on(", ").join(accountNames));
-        model.setAccountsShareableWithPeer(canShareAllWithPeer(accountByPaymentMethod.values()));
 
 
         model.setPaymentMethodsDisplayString(PaymentMethodSpecFormatter.fromPaymentMethods(paymentMethods));
@@ -143,6 +140,9 @@ public class MuSigCreateOfferReviewController implements Controller {
                 handoff.paymentMethods(),
                 handoff.offerOptions());
         model.setOffer(offer);
+        // The rule of the offer domain, which refuses the publish of such an offer too; checked here to explain it
+        // before the call
+        model.setAccountsShareableWithPeer(muSigService.canShareAccountsWithPeer(offer));
 
         // The maker's trade fee from the rule the DepositTx pays, as in the take review. The mining fee
         // note keys on the Bitcoin-side offer direction, because the display direction is
@@ -151,11 +151,6 @@ public class MuSigCreateOfferReviewController implements Controller {
         model.setFeeDetails(handoff.direction().isSell()
                 ? Res.get("muSig.offer.create.review.makerPaysMinerFee")
                 : Res.get("muSig.offer.create.review.sellerPaysMinerFeeLong"));
-    }
-
-    @VisibleForTesting
-    static boolean canShareAllWithPeer(Collection<? extends Account<?, ?>> accounts) {
-        return accounts.stream().allMatch(account -> AccountUtils.canShareWithPeer(account.getAccountPayload()));
     }
 
     private String formatMakersTradeFee(MuSigOffer offer) {
@@ -206,6 +201,10 @@ public class MuSigCreateOfferReviewController implements Controller {
             return;
         } catch (MuSigNewTradesNotAllowedException e) {
             onPublishRefused(Res.get("muSig.offer.create.newTradesNotAllowed.warning"));
+            return;
+        } catch (MuSigOfferAccountNotShareableException e) {
+            // The offer domain refuses it as well; the check above explains it before the call in the usual case
+            onPublishRefused(Res.get("muSig.offer.create.accountSecretNotShareable.warning"));
             return;
         } catch (RuntimeException e) {
             // Thrown before the offer was added: MuSigOfferService.publishAndAddOffer reports a failure after the add

@@ -84,7 +84,7 @@ public final class MuSigOfferbookAutomationBinder extends AbstractDesktopAutomat
 
     // A table updates its cells in the layout pass of the pulse, also when the table itself does not change its layout
     // state (a filtered market list), so the selectors follow the scene's layout pulses
-    static void tagAfterEveryLayout(Node node, Consumer<Parent> tagger) {
+    public static void tagAfterEveryLayout(Node node, Consumer<Parent> tagger) {
         if (!(node instanceof Parent table) || table.getProperties().containsKey(TAGGER_KEY)) {
             return;
         }
@@ -115,7 +115,7 @@ public final class MuSigOfferbookAutomationBinder extends AbstractDesktopAutomat
     }
 
     // The offer table reuses its cells; a hidden node keeps no selector, so the selector is on a node which shows
-    static void tagFirstVisible(Parent table, String styleClass, String id) {
+    public static void tagFirstVisible(Parent table, String styleClass, String id) {
         boolean tagged = false;
         for (Node node : table.lookupAll("." + styleClass)) {
             node.getProperties().remove(DesktopAutomationMetadata.ID_KEY);

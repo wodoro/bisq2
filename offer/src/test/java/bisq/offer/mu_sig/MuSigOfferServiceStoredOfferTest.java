@@ -17,6 +17,7 @@
 
 package bisq.offer.mu_sig;
 
+import bisq.account.AccountService;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
@@ -132,7 +133,8 @@ class MuSigOfferServiceStoredOfferTest {
         when(identityService.findActiveIdentity(makerNetworkId)).thenReturn(Optional.of(makerIdentity));
         offerbookService = new MuSigOfferbookService(networkService, identityService);
         myOffersService = createMyOffersService();
-        service = new MuSigOfferService(offerbookService, myOffersService, mock(MarketPriceService.class));
+        service = new MuSigOfferService(offerbookService, myOffersService, mock(MarketPriceService.class),
+                mock(AccountService.class));
     }
 
     @AfterEach
@@ -214,6 +216,8 @@ class MuSigOfferServiceStoredOfferTest {
 
         assertOneWarning(broken.getId(), breakage);
         verify(networkService, never()).publishAuthenticatedData(any(), any());
+        // Only a refusal by the account rule removes an earlier copy of the offer from the network
+        verify(networkService, never()).removeAuthenticatedData(any(), any());
     }
 
     // A success ends the run of failures, so the next failure is a warning again
@@ -231,6 +235,8 @@ class MuSigOfferServiceStoredOfferTest {
         service.republishMyOffers();
 
         assertThat(appender.list.stream().filter(event -> event.getLevel() == Level.WARN)).hasSize(2);
+        // A failed broadcast does not withdraw the offer from the network
+        verify(networkService, never()).removeAuthenticatedData(any(), any());
     }
 
     @Test

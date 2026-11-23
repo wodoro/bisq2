@@ -19,6 +19,8 @@ package bisq.mu_sig;
 
 import bisq.account.AccountService;
 import bisq.account.accounts.Account;
+import bisq.account.accounts.AccountPayload;
+import bisq.account.accounts.crypto.MoneroAccountPayload;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
@@ -44,6 +46,7 @@ import bisq.offer.Direction;
 import bisq.offer.OfferService;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferAccountNotShareableException;
 import bisq.offer.mu_sig.MuSigOfferMessage;
 import bisq.offer.mu_sig.MuSigOfferPolicy;
 import bisq.offer.mu_sig.MuSigOfferPolicyException;
@@ -139,9 +142,10 @@ class MuSigServiceActivateOfferTest {
         when(identityService.findActiveIdentity(makerNetworkId)).thenReturn(Optional.of(makerIdentity));
         when(identityService.findAnyIdentityByNetworkId(makerNetworkId)).thenReturn(Optional.of(makerIdentity));
         marketPriceService = mock(MarketPriceService.class);
+        accountService = mock(AccountService.class);
         // A spy, so that a test can make the deactivation throw
         muSigOfferService = spy(new MuSigOfferService(createPersistenceService(), networkService,
-                identityService, marketPriceService));
+                identityService, marketPriceService, accountService));
         myOffersService = muSigOfferService.getMyMuSigOffersService();
 
         OfferService offerService = mock(OfferService.class);
@@ -153,7 +157,6 @@ class MuSigServiceActivateOfferTest {
         UserService userService = mock(UserService.class, RETURNS_DEEP_STUBS);
         bannedUserService = mock(BannedUserService.class);
         when(userService.getBannedUserService()).thenReturn(bannedUserService);
-        accountService = mock(AccountService.class);
 
         service = spy(new MuSigService(mock(PersistenceService.class),
                 mock(SecurityService.class),
@@ -267,6 +270,16 @@ class MuSigServiceActivateOfferTest {
         givenAccounts(FiatPaymentRail.ZELLE, "another-account");
 
         assertRefusedAndUnchanged(MuSigOfferAccountMissingException.class);
+    }
+
+    // My offers names the offer with the same lookup as the refusal
+    @Test
+    void theOfferHasAnAccountOnlyWhenAnOfferedPaymentMethodResolvesToOne() {
+        assertThat(service.hasAccountForAnOfferedPaymentMethod(offer)).isTrue();
+
+        givenAccounts(FiatPaymentRail.ZELLE, "another-account");
+
+        assertThat(service.hasAccountForAnOfferedPaymentMethod(offer)).isFalse();
     }
 
     // The maker refuses a take only for the method without an account, so the offer can still be taken
@@ -438,6 +451,29 @@ class MuSigServiceActivateOfferTest {
         assertRefusedAndUnchanged(MuSigTriggerPriceMetException.class);
     }
 
+    // BT-31: the maker would send the account payload with the Monero private view key to every taker. The rule reads
+    // only the payload of the account which the option resolves to.
+    @Test
+    void anActivationIsRefusedForAnOfferBackedByAnAccountWhichCannotBeSharedWithThePeer() {
+        givenAccountWithPayload(FiatPaymentRail.ZELLE, ZELLE_ACCOUNT_ID, moneroPayloadWithPrivateViewKey());
+
+        assertRefusedAndUnchanged(MuSigOfferAccountNotShareableException.class);
+    }
+
+    // The account reason does not go away, so it is reported before a met trigger price, which would tell the maker
+    // to wait for the market price
+    @Test
+    void anAccountWhichCannotGoToThePeerIsReportedBeforeAMetTriggerPrice() {
+        givenAccountWithPayload(FiatPaymentRail.ZELLE, ZELLE_ACCOUNT_ID, moneroPayloadWithPrivateViewKey());
+        muSigOfferService.getTriggerPriceService().setTriggerPrice(offer, PriceQuote.fromFiatPrice(60_000, "USD"));
+        MarketPrice freshPrice = new MarketPrice(PriceQuote.fromFiatPrice(59_000, "USD"), System.currentTimeMillis(),
+                mock(MarketPriceProviderInfo.class));
+        when(marketPriceService.findMarketPrice(BTC_USD)).thenReturn(Optional.of(freshPrice));
+        assertThat(muSigOfferService.getTriggerPriceService().isTriggerPriceMet(offer)).isTrue();
+
+        assertRefusedAndUnchanged(MuSigOfferAccountNotShareableException.class);
+    }
+
     private void assertRefusedAndUnchanged(Class<? extends Exception> expected) {
         assertThatThrownBy(() -> service.activateOffer(offer)).isInstanceOf(expected);
 
@@ -455,6 +491,22 @@ class MuSigServiceActivateOfferTest {
             accounts.add(account);
         }
         when(accountService.getAccounts(FiatPaymentMethod.fromPaymentRail(paymentRail))).thenReturn(accounts);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void givenAccountWithPayload(FiatPaymentRail paymentRail, String accountId, AccountPayload<?> payload) {
+        Account account = mock(Account.class);
+        when(account.getId()).thenReturn(accountId);
+        when(account.getAccountPayload()).thenReturn(payload);
+        Set accounts = new java.util.HashSet<>();
+        accounts.add(account);
+        when(accountService.getAccounts(FiatPaymentMethod.fromPaymentRail(paymentRail))).thenReturn(accounts);
+    }
+
+    private static MoneroAccountPayload moneroPayloadWithPrivateViewKey() {
+        return new MoneroAccountPayload("payload-1", new byte[32], "XMR", "address", false, Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty(), false, Optional.empty(), Optional.of("viewkey"),
+                Optional.empty(), Optional.empty(), Optional.empty());
     }
 
     private MuSigOffer offer(String offerId, List<FiatPaymentRail> paymentRails, List<String> accountIds) {

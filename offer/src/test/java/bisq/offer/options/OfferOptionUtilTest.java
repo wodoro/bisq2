@@ -35,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -202,6 +203,33 @@ public class OfferOptionUtilTest {
 
         assertNotEquals(first.getSaltedAccountId(), second.getSaltedAccountId());
         assertFalse(Arrays.equals(first.getSaltedAccountPayloadHash(), second.getSaltedAccountPayloadHash()));
+    }
+
+    // Documents the rule which a copy or an edit of an offer must follow: an offer with a new id needs newly built
+    // account options, as the maker finds the account of a take by the salted account id under the offer id
+    // (create-offer.md, "Copy and edit (not implemented)"). It does not guard a future copy, which must ship its own
+    // test that its options resolve under the new id.
+    @Test
+    void anAccountOptionResolvesOnlyUnderTheOfferItWasMadeFor() {
+        ZelleAccountPayload payload = new ZelleAccountPayload("payload-4", "Alice", "alice@example.com");
+        Account<?, ?> account = accountOf("account-4",
+                FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE), payload);
+        Set<Account<? extends PaymentMethod<?>, ?>> accounts = Set.of(castAccount(account));
+
+        AccountOption madeForFirstOffer = OfferOptionUtil.createAccountOption(account, "offer-1");
+        AccountOption rebuiltForSecondOffer = OfferOptionUtil.createAccountOption(account, "offer-2");
+
+        assertEquals(Optional.of(account), OfferOptionUtil.findAccountFromSaltedAccountId(accounts,
+                madeForFirstOffer.getSaltedAccountId(), "offer-1"));
+        assertEquals(Optional.empty(), OfferOptionUtil.findAccountFromSaltedAccountId(accounts,
+                madeForFirstOffer.getSaltedAccountId(), "offer-2"));
+        assertEquals(Optional.of(account), OfferOptionUtil.findAccountFromSaltedAccountId(accounts,
+                rebuiltForSecondOffer.getSaltedAccountId(), "offer-2"));
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Account<? extends PaymentMethod<?>, ?> castAccount(Account<?, ?> account) {
+        return (Account) account;
     }
 
     private static Account<?, ?> accountOf(String id, PaymentMethod<?> paymentMethod, AccountPayload<?> payload) {

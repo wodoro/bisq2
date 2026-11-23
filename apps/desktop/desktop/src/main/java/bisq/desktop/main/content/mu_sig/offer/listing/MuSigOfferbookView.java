@@ -33,6 +33,7 @@ import bisq.desktop.components.table.BisqTableColumn;
 import bisq.desktop.components.table.BisqTableView;
 import bisq.desktop.components.table.RichTableView;
 import bisq.desktop.main.content.components.MarketImageComposition;
+import bisq.desktop.main.content.mu_sig.offer.MuSigOfferActions;
 import bisq.desktop.main.content.mu_sig.offer.MuSigOfferListItem;
 import bisq.desktop.main.content.mu_sig.offer.MuSigOfferUtil;
 import bisq.i18n.Res;
@@ -612,7 +613,14 @@ public final class MuSigOfferbookView extends View<VBox, MuSigOfferbookModel, Mu
                 myOfferActionsMenuBox.setMinHeight(PREF_HEIGHT);
                 myOfferActionsMenuBox.setPrefHeight(PREF_HEIGHT);
                 myOfferActionsMenuBox.setMaxHeight(PREF_HEIGHT);
-                myOfferActionsMenuBox.getChildren().addAll(showOfferDetails, editOfferMenuItem, copyOfferMenuItem, removeOfferMenuItem);
+                myOfferActionsMenuBox.getChildren().add(showOfferDetails);
+                if (MuSigOfferActions.EDIT_OFFER_AVAILABLE) {
+                    myOfferActionsMenuBox.getChildren().add(editOfferMenuItem);
+                }
+                if (MuSigOfferActions.COPY_OFFER_AVAILABLE) {
+                    myOfferActionsMenuBox.getChildren().add(copyOfferMenuItem);
+                }
+                myOfferActionsMenuBox.getChildren().add(removeOfferMenuItem);
                 myOfferActionsMenuBox.setAlignment(Pos.CENTER);
 
                 showOfferDetails.useIconOnly();

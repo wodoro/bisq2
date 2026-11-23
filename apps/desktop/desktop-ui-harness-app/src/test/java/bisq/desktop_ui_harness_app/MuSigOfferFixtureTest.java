@@ -17,7 +17,11 @@
 
 package bisq.desktop_ui_harness_app;
 
+import bisq.account.AccountService;
+import bisq.account.accounts.Account;
+import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.crypto.CryptoPaymentMethod;
+import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.market.MarketRepository;
 import bisq.common.monetary.PriceQuote;
@@ -29,6 +33,7 @@ import bisq.offer.amount.spec.QuoteSideRangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
+import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.FixPriceSpec;
 import bisq.offer.price.spec.MarketPriceSpec;
 import org.junit.jupiter.api.Test;
@@ -36,9 +41,17 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class MuSigOfferFixtureTest {
     @Test
@@ -191,6 +204,99 @@ class MuSigOfferFixtureTest {
                 MuSigOfferFixture.OWN_PROPERTY, "true")::get).orElseThrow().own()).isTrue();
         assertThat(MuSigOfferFixture.fromProperties(Map.of(
                 MuSigOfferFixture.DIRECTION_PROPERTY, "SELL")::get).orElseThrow().own()).isFalse();
+    }
+
+    // My offers lists the own offers of the store, also a deactivated one with a trigger price
+    @Test
+    void theOwnOfferCanBeDeactivatedAndHaveATriggerPrice() {
+        MuSigOfferFixture.Request request = MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.OWN_PROPERTY, "true",
+                MuSigOfferFixture.OWN_DEACTIVATED_PROPERTY, "true",
+                MuSigOfferFixture.OWN_TRIGGER_PRICE_PROPERTY, "105000")::get).orElseThrow();
+
+        assertThat(request.ownDeactivated()).isTrue();
+        assertThat(request.ownTriggerUsdPrice()).hasValue(105000);
+        MuSigOfferFixture.Request plain = MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.OWN_PROPERTY, "true")::get).orElseThrow();
+        assertThat(plain.ownDeactivated()).isFalse();
+        assertThat(plain.ownTriggerUsdPrice()).isEmpty();
+    }
+
+    // The switch scenario shows the marker and the refusal of an offer without a payment account
+    @Test
+    void theOwnOfferCanBeWithoutAPaymentAccount() {
+        assertThat(MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.OWN_PROPERTY, "true",
+                MuSigOfferFixture.OWN_WITHOUT_ACCOUNT_PROPERTY, "true")::get).orElseThrow().ownWithoutAccount())
+                .isTrue();
+        assertThat(MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.OWN_PROPERTY, "true")::get).orElseThrow().ownWithoutAccount()).isFalse();
+        assertThatThrownBy(() -> MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.OWN_WITHOUT_ACCOUNT_PROPERTY, "true")::get))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    // The maker finds the account of an own offer again by its salted ID, as for an offer of the create offer screen;
+    // My offers and the activation look it up that way
+    @Test
+    void theOwnOfferWithAnAccountNamesItAsTheCreateOfferScreenDoes() {
+        AccountService accountService = mock(AccountService.class);
+        when(accountService.findAccount(MuSigOfferFixture.OWN_ZELLE_ACCOUNT_NAME)).thenReturn(Optional.empty());
+        Account<? extends PaymentMethod<?>, ?> account = MuSigOfferFixture.findOrAddOwnZelleAccount(accountService);
+        verify(accountService).addPaymentAccount(any());
+        MuSigOfferFixture.Request request = new MuSigOfferFixture.Request(Direction.SELL, 100, false, 0,
+                MuSigOfferFixture.MarketChoice.USD, false, OptionalDouble.empty(), true);
+
+        MuSigOffer offer = MuSigOfferFixture.createOffer(MuSigOfferFixture.createMakerNetworkId(), request,
+                Optional.of(account));
+
+        assertThat(account.getPaymentMethod()).isEqualTo(FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE));
+        assertThat(offer.getOfferOptions()).filteredOn(AccountOption.class::isInstance)
+                .singleElement()
+                .isEqualTo(OfferOptionUtil.createAccountOption(account, offer.getId()))
+                .satisfies(option -> assertThat(OfferOptionUtil.findAccountFromSaltedAccountId(Set.of(account),
+                        ((AccountOption) option).getSaltedAccountId(), offer.getId())).contains(account));
+    }
+
+    @Test
+    void theAccountOfTheOwnOfferIsAddedOnce() {
+        AccountService accountService = mock(AccountService.class);
+        when(accountService.findAccount(MuSigOfferFixture.OWN_ZELLE_ACCOUNT_NAME)).thenReturn(Optional.empty());
+        Account<? extends PaymentMethod<?>, ?> account = MuSigOfferFixture.findOrAddOwnZelleAccount(accountService);
+        AccountService withTheAccount = mock(AccountService.class);
+        when(withTheAccount.findAccount(MuSigOfferFixture.OWN_ZELLE_ACCOUNT_NAME))
+                .thenReturn(Optional.of(account));
+
+        assertThat(MuSigOfferFixture.findOrAddOwnZelleAccount(withTheAccount)).isSameAs(account);
+        verify(withTheAccount, never()).addPaymentAccount(any());
+    }
+
+    @Test
+    void aDeactivatedOfferOrATriggerPriceIsForAnOwnOfferAtTheMarketPriceOnly() {
+        assertThatThrownBy(() -> MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.OWN_DEACTIVATED_PROPERTY, "true")::get))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.OWN_TRIGGER_PRICE_PROPERTY, "105000")::get))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.OWN_PROPERTY, "true",
+                MuSigOfferFixture.FIXED_PRICE_PROPERTY, "100000",
+                MuSigOfferFixture.OWN_TRIGGER_PRICE_PROPERTY, "105000")::get))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.OWN_PROPERTY, "true",
+                MuSigOfferFixture.OWN_TRIGGER_PRICE_PROPERTY, "-1")::get))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     // The take validation requires one AccountOption per offered payment method

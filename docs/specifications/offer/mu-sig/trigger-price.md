@@ -1,6 +1,6 @@
 # Trigger price of an own MuSig offer
 
-Status: Proposed (needs maintainer ratification). This specification records the decision of the MuSig completion work for bisq2#4137 (decision record BT-30, part B). Rules 1 to 18 and 21 to 23 describe the domain code of this branch. The screens (rules 19 and 20) are not implemented yet.
+Status: Proposed (needs maintainer ratification). This specification records the decision of the MuSig completion work for bisq2#4137 (decision record BT-30, part B). Rules 1 to 18 and 21 to 23 describe the domain code of this branch. Rule 20 (My offers) is implemented; the create offer field (rule 19) is not implemented yet.
 
 ## Terms
 
@@ -63,7 +63,7 @@ Status: Proposed (needs maintainer ratification). This specification records the
 ### Screens
 
 19. Create offer: an optional trigger price field on the price step, shown only for a market-based price and cleared when the maker selects a fixed price. Not implemented yet.
-20. My offers: a trigger price column, a marker for a deactivated offer whose trigger price is met, a hint while no fresh market price exists, one notification per deactivation of rule 14, and the text of the refusal of rule 17. Not implemented yet.
+20. My offers: a trigger price column, a marker for a deactivated offer whose trigger price is met, a hint while no fresh market price exists, one notification per deactivation of rule 14, and the text of the refusal of rule 17. The marker sits next to the Active switch and shows while a fresh market price meets the trigger price; the hint shows below the trigger price while the offer has a trigger price and its market has no fresh price, and the marker of an activated offer then names this reason too, as its takes are refused (rule 15); a deactivated offer gets no marker for it, as its activation is allowed (rule 18; create-offer.md, "Activate and deactivate"). Both are derived on every market price change and every 30 seconds, as a price turns stale without a change; nothing is stored. The notification goes to the desktop only (`NotificationService.dispatchNotification` with `mobileEligible` false): its text names the trigger price, which is a local setting of the maker (rule 7). `MuSigService` registers its listener as the first step of its `initialize()`, before it observes the activation setting, whose first evaluation can start the offer service at once on another thread; so a deactivation at the first evaluation is notified too.
 
 ## Reasons and scope
 

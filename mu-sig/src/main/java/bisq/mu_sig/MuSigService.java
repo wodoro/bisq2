@@ -32,6 +32,7 @@ import bisq.chat.priv.LeavePrivateChatManager;
 import bisq.common.application.LifecycleService;
 import bisq.common.market.Market;
 import bisq.common.monetary.Monetary;
+import bisq.common.monetary.PriceQuote;
 import bisq.common.mu_sig.MuSigActivation;
 import bisq.common.observable.Observable;
 import bisq.common.observable.Pin;
@@ -40,6 +41,7 @@ import bisq.common.threading.ExecutorFactory;
 import bisq.common.util.CompletableFutureUtils;
 import bisq.common.util.ExceptionUtil;
 import bisq.contract.ContractService;
+import bisq.i18n.Res;
 import bisq.identity.IdentityService;
 import bisq.network.NetworkService;
 import bisq.network.identity.NetworkId;
@@ -49,12 +51,15 @@ import bisq.offer.Direction;
 import bisq.offer.OfferService;
 import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.MuSigOfferAccountNotShareableException;
 import bisq.offer.mu_sig.MuSigOfferPolicyException;
 import bisq.offer.mu_sig.MuSigOfferService;
+import bisq.offer.mu_sig.TriggerPrice;
 import bisq.offer.options.OfferOption;
 import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.PriceSpec;
 import bisq.persistence.PersistenceService;
+import bisq.presentation.formatters.PriceFormatter;
 import bisq.security.SecurityService;
 import bisq.settings.SettingsService;
 import bisq.support.SupportService;
@@ -126,7 +131,7 @@ public class MuSigService extends LifecycleService {
     private final MuSigTraderArbitrationService muSigTraderArbitrationService;
     private final MuSigOpenTradeChannelService muSigOpenTradeChannelService;
     private final UserProfileService userProfileService;
-    private Pin muSigActivatedPin, tradeByIdPin, daemonInfoPin;
+    private Pin muSigActivatedPin, tradeByIdPin, daemonInfoPin, triggerPriceMetPin;
     private final ExecutorService activationGateExecutor = ExecutorFactory.newSingleThreadExecutor("MuSigActivationGate");
     private final MuSigActivationGate activationGate;
     private volatile boolean activatedInDevMode;
@@ -182,6 +187,10 @@ public class MuSigService extends LifecycleService {
 
     public CompletableFuture<Boolean> initialize() {
         log.info("initialize");
+        // First, as the observer of the activation setting below can start the offer service on the gate executor at
+        // once; a deactivation at its first evaluation of the trigger prices is notified too
+        triggerPriceMetPin = muSigOfferService.getTriggerPriceService()
+                .addTriggerPriceMetListener(this::notifyTriggerPriceMet);
         muSigActivatedPin = settingsService.getMuSigActivated().addObserver(activated -> {
             activatedInDevMode = Boolean.TRUE.equals(activated);
             activationGate.requestEvaluation();
@@ -202,6 +211,10 @@ public class MuSigService extends LifecycleService {
 
     public CompletableFuture<Boolean> shutdown() {
         log.info("shutdown");
+        if (triggerPriceMetPin != null) {
+            triggerPriceMetPin.unbind();
+            triggerPriceMetPin = null;
+        }
         muSigTradeService.getMuSigDaemonInfoProvider().stop();
         if (daemonInfoPin != null) {
             daemonInfoPin.unbind();
@@ -274,6 +287,8 @@ public class MuSigService extends LifecycleService {
      * @throws IllegalArgumentException            if a payment method does not support the currency of its side of
      *                                             the market (rule 1 of offer/payment-methods.md)
      * @throws NoUsableBurningmanSnapshotException if no taker could take it for lack of burningman data
+     * @throws bisq.offer.mu_sig.MuSigOfferAccountNotShareableException if an account of the offer cannot go to the
+     *                                             trade peer (AccountUtils.canShareWithPeer)
      */
     public CompletableFuture<BroadcastResult> publishOffer(MuSigOffer muSigOffer) throws UserProfileBannedException, RateLimitExceededException {
         checkArgument(isActivated());
@@ -310,6 +325,8 @@ public class MuSigService extends LifecycleService {
      * @throws MuSigOfferPolicyException           if the release phase does not allow the offer
      * @throws NoUsableBurningmanSnapshotException if no usable burningman snapshot exists
      * @throws MuSigOfferAccountMissingException   if no payment method of the offer resolves to an account
+     * @throws MuSigOfferAccountNotShareableException if an account of the offer cannot go to the trade peer
+     *                                             (AccountUtils.canShareWithPeer); reported before a met trigger price
      * @throws bisq.offer.mu_sig.MuSigTriggerPriceMetException if a fresh market price meets the trigger price of the
      *                                             offer (rule 17 of offer/mu-sig/trigger-price.md)
      */
@@ -321,6 +338,11 @@ public class MuSigService extends LifecycleService {
         muSigTradeService.verifyOfferCanBePublished(myOffer);
         if (!hasAccountForAnOfferedPaymentMethod(myOffer)) {
             throw new MuSigOfferAccountMissingException(myOffer.getId());
+        }
+        // Checked here before the trigger price, which the offer service checks first (rule 17): the account reason
+        // does not go away, so the maker is not told to wait for the price. The offer service checks it again.
+        if (!muSigOfferService.canShareAccountsWithPeer(myOffer)) {
+            throw new MuSigOfferAccountNotShareableException(myOffer.getId());
         }
         return muSigOfferService.activateOffer(myOffer, muSigTradeService::isNewTradesAllowed);
     }
@@ -357,6 +379,54 @@ public class MuSigService extends LifecycleService {
         if (muSigTradeService.isNewTradesAllowed()) {
             muSigOfferService.republishMyOffers();
         }
+    }
+
+    /**
+     * The own offers, the activated and the deactivated ones. The offerbook holds only the published ones.
+     */
+    public ReadOnlyObservableSet<MuSigOffer> getObservableMyOffers() {
+        return muSigOfferService.getMyMuSigOffersService().getObservableOffers();
+    }
+
+    /**
+     * The ids of the deactivated own offers; an id without an own offer is no row. Observers run under the lock of
+     * the own offers, so an observer hands off to its own thread and never blocks.
+     */
+    public ReadOnlyObservableSet<String> getObservableDeactivatedOfferIds() {
+        return muSigOfferService.getMyMuSigOffersService().getObservableDeactivatedOfferIds();
+    }
+
+    public boolean isDeactivated(MuSigOffer muSigOffer) {
+        return muSigOfferService.getMyMuSigOffersService().isDeactivated(muSigOffer);
+    }
+
+    public Optional<PriceQuote> findTriggerPrice(String offerId) {
+        return muSigOfferService.getTriggerPriceService().findTriggerPrice(offerId);
+    }
+
+    /**
+     * Whether a fresh market price meets the trigger price of the offer (rule 17 of offer/mu-sig/trigger-price.md):
+     * an activation is refused while this is true.
+     */
+    public boolean isTriggerPriceMet(MuSigOffer muSigOffer) {
+        return muSigOfferService.getTriggerPriceService().isTriggerPriceMet(muSigOffer);
+    }
+
+    /**
+     * Whether the market has a price which decides a trigger price (rule 21 of offer/mu-sig/trigger-price.md). Without
+     * one, takes of an offer with a trigger price are refused (rule 15).
+     */
+    public boolean hasFreshMarketPrice(Market market) {
+        return TriggerPrice.findFreshMarketPriceQuote(bondedRolesService.getMarketPriceService().findMarketPrice(market))
+                .isPresent();
+    }
+
+    public boolean canShareAccountsWithPeer(MuSigOffer muSigOffer) {
+        return muSigOfferService.canShareAccountsWithPeer(muSigOffer);
+    }
+
+    public boolean isNewTradesAllowed() {
+        return muSigTradeService.isNewTradesAllowed();
     }
 
 
@@ -609,14 +679,32 @@ public class MuSigService extends LifecycleService {
         return muSigOfferService.getMuSigOfferbookService().getObservableOffers();
     }
 
+    // Rule 20 of trigger-price.md. The notification stays on this device: it names the trigger price, a local setting
+    // of the maker (rule 7), and the mobile relay is a third party.
+    private void notifyTriggerPriceMet(MuSigOffer muSigOffer) {
+        String triggerPrice = findTriggerPrice(muSigOffer.getId())
+                .map(PriceFormatter::formatWithCode)
+                .orElse(Res.get("data.na"));
+        notificationService.dispatchNotification(new MuSigOfferNotification(
+                        "MuSigOfferTriggerPriceMet." + muSigOffer.getId() + "." + System.currentTimeMillis(),
+                        Res.get("muSig.offer.mine.triggerPriceMet.notification.title"),
+                        Res.get("muSig.offer.mine.triggerPriceMet.notification.message", muSigOffer.getShortId(),
+                                triggerPrice)),
+                false);
+    }
+
     private MuSigOffer findMyOfferOrThrow(MuSigOffer muSigOffer) {
         return muSigOfferService.findMyOffer(muSigOffer.getId())
                 .orElseThrow(() -> new IllegalArgumentException("The offer is not one of my offers. offerId="
                         + muSigOffer.getId()));
     }
 
-    // Same lookup as MuSigTradeService.findMyAccount uses at take time, over all payment methods of the offer
-    private boolean hasAccountForAnOfferedPaymentMethod(MuSigOffer muSigOffer) {
+    /**
+     * Whether a payment method of the offer resolves to an account, with the lookup which MuSigTradeService.findMyAccount
+     * uses at take time. Without one the maker refuses every take of the offer and its activation is refused
+     * ({@link MuSigOfferAccountMissingException}).
+     */
+    public boolean hasAccountForAnOfferedPaymentMethod(MuSigOffer muSigOffer) {
         return OfferOptionUtil.findAccountOptions(muSigOffer.getOfferOptions()).stream()
                 .anyMatch(accountOption -> OfferOptionUtil.findAccountFromSaltedAccountId(
                         accountService.getAccounts(accountOption.getPaymentMethod()),

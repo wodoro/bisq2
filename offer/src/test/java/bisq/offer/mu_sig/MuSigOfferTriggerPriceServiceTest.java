@@ -17,6 +17,7 @@
 
 package bisq.offer.mu_sig;
 
+import bisq.account.AccountService;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
@@ -105,7 +106,8 @@ class MuSigOfferTriggerPriceServiceTest {
         when(offerbookService.publishToNetwork(any()))
                 .thenReturn(CompletableFuture.completedFuture(mock(BroadcastResult.class)));
         myOffersService = createMyOffersService();
-        muSigOfferService = new MuSigOfferService(offerbookService, myOffersService, marketPriceService);
+        muSigOfferService = new MuSigOfferService(offerbookService, myOffersService, marketPriceService,
+                mock(AccountService.class));
         service = muSigOfferService.getTriggerPriceService();
         service.addTriggerPriceMetListener(offer -> metOfferIds.add(offer.getId()));
         sellOffer = offer("sell-offer", Direction.SELL, new MarketPriceSpec());
@@ -241,7 +243,8 @@ class MuSigOfferTriggerPriceServiceTest {
     @Test
     void aFailureForOneOfferDoesNotStopTheOthers() {
         MyMuSigOffersService orderedOffers = spy(createMyOffersService());
-        MuSigOfferService offerService = new MuSigOfferService(offerbookService, orderedOffers, marketPriceService);
+        MuSigOfferService offerService = new MuSigOfferService(offerbookService, orderedOffers, marketPriceService,
+                mock(AccountService.class));
         MuSigOfferTriggerPriceService triggerService = offerService.getTriggerPriceService();
         List<String> notified = new ArrayList<>();
         triggerService.addTriggerPriceMetListener(offer -> notified.add(offer.getId()));
@@ -312,7 +315,8 @@ class MuSigOfferTriggerPriceServiceTest {
     @Test
     void aDeactivationWhichThrowsAfterItsFlipIsNotifiedOnce() {
         MyMuSigOffersService spiedOffers = spy(createMyOffersService());
-        MuSigOfferService offerService = new MuSigOfferService(offerbookService, spiedOffers, marketPriceService);
+        MuSigOfferService offerService = new MuSigOfferService(offerbookService, spiedOffers, marketPriceService,
+                mock(AccountService.class));
         MuSigOfferTriggerPriceService triggerService = offerService.getTriggerPriceService();
         List<String> notified = new ArrayList<>();
         triggerService.addTriggerPriceMetListener(offer -> notified.add(offer.getId()));
@@ -545,7 +549,8 @@ class MuSigOfferTriggerPriceServiceTest {
     @Test
     void theFlipOfAnActivationRunsUnderTheLockOfTheEvaluation() {
         MyMuSigOffersService spiedOffers = spy(createMyOffersService());
-        MuSigOfferService offerService = new MuSigOfferService(offerbookService, spiedOffers, marketPriceService);
+        MuSigOfferService offerService = new MuSigOfferService(offerbookService, spiedOffers, marketPriceService,
+                mock(AccountService.class));
         MuSigOfferTriggerPriceService triggerService = offerService.getTriggerPriceService();
         spiedOffers.addOffer(sellOffer);
         triggerService.setTriggerPrice(sellOffer, TRIGGER);

@@ -17,6 +17,7 @@
 
 package bisq.offer;
 
+import bisq.account.AccountService;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.application.Service;
 import bisq.identity.IdentityService;
@@ -40,9 +41,10 @@ public class OfferService implements Service {
     public OfferService(NetworkService networkService,
                         IdentityService identityService,
                         PersistenceService persistenceService,
-                        MarketPriceService marketPriceService) {
+                        MarketPriceService marketPriceService,
+                        AccountService accountService) {
         muSigOfferService = new MuSigOfferService(persistenceService, networkService, identityService,
-                marketPriceService);
+                marketPriceService, accountService);
     }
 
     public CompletableFuture<Boolean> initializeMuSigOfferService() {

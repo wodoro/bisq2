@@ -10,6 +10,8 @@ ratification):
 * under [Direction](#direction): the roles paragraph (Bitcoin-side buyer and seller on every market)
 * under [Market](#market): the section [Markets and release phases](#markets-and-release-phases) and its exit criteria, including the payment method rule of Bitcoin-Fiat offers and the market lists of the offer screens. Its subsection [UX shape options for non-fiat markets](#ux-shape-options-for-non-fiat-markets) lists options and sets no rule
 * under [Amount](#amount): the section [Amount display precision](#amount-display-precision)
+* the section [Own offers in My offers](#own-offers-in-my-offers): the activation and the deactivation in My offers,
+  the accounts which cannot go to the peer, and the rules for a future copy or edit of an offer
 
 The list of the three stored price specifications under [Price](#price) was also added. It records the existing
 behavior of `PriceSelection` and adds no rule.
@@ -326,3 +328,122 @@ Additionally:
   reputation does not change this limit.
 * The take offer amount step shows the same overlay content for a taker who buys Bitcoin, but only for range offers
   whose range stays open (take-offer.md, User-specific trade amount limit).
+
+### Own offers in My offers
+
+My offers lists the own offers of the own offers store (`MyMuSigOffersService`), the activated and the deactivated
+ones. The offerbook holds only the published offers, so it is not the source of My offers: a deactivated offer is not in
+the offerbook but stays in My offers until the maker removes it.
+
+#### Activate and deactivate
+
+* The first column of My offers is a switch per offer. It shows the state of the store, never the state which a click
+  asked for. A click asks for the other state through `MuSigService.activateOffer` or `MuSigService.deactivateOffer`.
+  While the call runs, the switch is disabled and a second click does nothing, also after My offers opens again. A busy
+  indicator is shown in the place of the marker, so that a running call differs from a switch which is disabled while
+  new trades are not allowed.
+* A refused activation changes nothing and shows one text per cause: rate limit, new trades not allowed, release phase
+  policy, no usable burningman snapshot, no account for any payment method of the offer, an account which cannot go to
+  the peer (see below), and a trigger price which a fresh market price meets (rule 17 of
+  [`trigger-price.md`](trigger-price.md)). A refusal can come at once or through the future of the activation; both
+  give the same text. A banned profile gets no text. `MuSigService.activateOffer` checks the account which cannot go to
+  the peer before it calls `MuSigOfferService.activateOffer`, whose first check is the trigger price: the account
+  reason does not go away, so an offer with both reasons is refused with the account text and the maker is not told to
+  wait for the market price.
+* The switch calls the facade on the JavaFX thread, as the create review does for the publish. The synchronous part of
+  the call is its checks and the flip of the flag in the store, under the locks of the trigger price evaluation and of
+  the store, and, when the data store of the offers exists, the signing and the local add of the publish
+  (`DataService.addAuthenticatedData`), which also notify the listeners of the local store, among them the offerbook.
+  None of it is blocking IO: the write of the store and the broadcast run asynchronously. The store notifies inside its
+  write, so My offers handles a change of the store on the next render frame and never derives its rows under those
+  locks. A change which is handled after My offers was left changes nothing.
+* While new trades are not allowed, the switch of a deactivated offer is disabled and its tooltip says why. An active
+  offer can still be deactivated, as a deactivation reduces exposure. An active offer is withdrawn from the network
+  then and every take of it is refused, while it stays activated (rule 12 of
+  [`activation.md`](../../trade/mu-sig/activation.md)): its marker names this reason and "Go to offer" is hidden.
+  Whether new trades are allowed is read again at every refresh of the rows, so the switch, the marker and "Go to
+  offer" follow a wind-down or a restart of MuSig while My offers is shown.
+* Next to the switch, one marker shows that the offer is not taken or cannot be activated. Its tooltip names every
+  reason, the permanent one first: no payment method of the offer has an account (the activation is refused with
+  `MuSigOfferAccountMissingException` and the maker refuses every take), or else an account which cannot go to the peer,
+  then for an active offer that new trades are not allowed, then a trigger price which a fresh market price meets, or
+  else, for an active offer, a trigger price without a fresh market price. A deactivated offer is not taken and its
+  activation is allowed without a fresh market price (rule 18 of [`trigger-price.md`](trigger-price.md)), so its marker
+  names only the reasons which refuse its activation; the trigger price column still shows the missing market price. The
+  marker stays next to the switch, as the trigger price column is only reached by scrolling at every supported window
+  width. There is one marker per row, so that the fixed Active column never cuts a second one. The trigger price reasons
+  are derived on every market price change and every 30 seconds; the account reasons, which depend on neither the price
+  nor the state of the offer, when an offer is added to the list and every 30 seconds. Both account reasons use the
+  account lookup of the facade (`MuSigService.hasAccountForAnOfferedPaymentMethod` and `canShareAccountsWithPeer`). A
+  failure of the account check marks the offer with a text of its own, as the offer domain does not publish it either. A
+  failure of the account or the trigger price check which repeats at every refresh is logged as a warning once per offer
+  while My offers is shown.
+* The tooltip of the switch of an active offer with a marker does not say that the offer can be taken; it refers to the
+  marker. The tooltip of the switch of a deactivated offer with a marker says that the offer cannot be activated and
+  refers to the marker, without a time frame, as an account reason does not go away. That switch stays enabled: a click
+  shows the refusal text of the activation. The switch carries its tooltip and the reasons of the marker as accessible
+  text, and the marker its reasons, as a tooltip cannot be reached by keyboard or by a screen reader.
+* The trigger price column shows "N/A" for an offer without a trigger price. The CSV export leaves the cell empty.
+  The export builds its rows when it runs, so it holds the state and the trigger price which My offers shows then.
+* The trigger price column sorts by market and then by the value of the trigger price; an offer without one comes last
+  in the ascending order.
+* A deactivated row is dimmed, except its switch, its trigger price and its actions. "Go to offer" is hidden for it,
+  for an active offer with an account which cannot go to the peer and for every offer while new trades are not
+  allowed, as the offerbook holds none of them. It is also hidden for an active offer without an account for any of its
+  payment methods: the offer is still published, but every take of it fails.
+* Limitation: a deactivation removes the offer from the network. A copy which already reached a peer stays there until
+  its TTL ends; the maker refuses every take of it (`MyMuSigOffersService.claimActivatedOffer` accepts activated offers
+  only).
+
+#### Accounts which cannot go to the peer
+
+The maker sends the whole account payload of the taken payment method to the taker. A Monero account which stores the
+private view key of the wallet would show every incoming payment of the wallet to the peer
+(`AccountUtils.canShareWithPeer` is false for it).
+
+* `MuSigOfferService` refuses to publish, to republish and to activate an own offer when an account which one of its
+  account options resolves to cannot go to the peer (`MuSigOfferAccountNotShareableException`). The check runs before
+  anything is added to My offers or broadcast. Every publish of an own offer passes
+  `MuSigOfferService.publishAndAddOffer`: the publish of a new offer, the republish of the facade, the hourly republish
+  and the restore at start.
+* An account option which resolves to no account has nothing to send. It is not refused by this rule; the account checks
+  of the activation and of the take cover it, and My offers marks an offer none of whose options resolves to an
+  account (see the marker above).
+* The create review refuses such an offer before it calls the publish, with the same text as the offer domain. It
+  takes the answer from the offer domain for the offer it built (`MuSigService.canShareAccountsWithPeer`), so the rule
+  exists once; the refusal of the publish stays as the guard against a change between the review and the publish.
+* My offers names this reason in the tooltip of the marker of such an offer. The offer stays in My offers with its
+  state; a refused republish leaves an activated offer activated in the store with nothing broadcast. The maker removes
+  the offer and creates a new one with a new Monero account, which stores no private view key.
+* An activated offer refused at a republish can still be on the network from an earlier publish, for example by a build
+  before this rule. The first republish refused by this rule since the last successful republish of the offer therefore
+  sends a removal of the offer (`MuSigOfferService.republishMyOffers`), so that takers do not see an offer whose takes
+  all fail. A failure of another cause before it, for example a failed broadcast, does not change this. The next
+  refused republishes of the same offer send none once a removal reached at least one peer. A removal which failed or
+  reached no peer, for example at the first republish after a start, before the node has peers, is sent again at the
+  next refused republish. A refused republish after a successful one, or the first one after the next start, sends one
+  again. A republish which fails for another cause sends no removal.
+* The trade service refuses a take of such an offer in both roles as before.
+
+#### Copy and edit (not implemented)
+
+My offers and the offerbook do not offer "copy" or "edit" for an own offer (`MuSigOfferActions`, bisq2#4833,
+bisq2#4133). A future copy or edit must follow these rules:
+
+* A copy or an edit gives the offer a new offer id. The account options of the old offer cannot be reused: the maker
+  finds the account of a take by the salted account id under the offer id
+  (`OfferOptionUtil.findAccountFromSaltedAccountId`), so an option made for another offer id resolves to no account, and
+  every take fails. The account options must be built again with `OfferOptionUtil.createAccountOption` under the new id.
+* The maker accepts a take only for an offer which equals its own activated offer with that id
+  (`MuSigTakeOfferRequestValidator.validateOffer`). An edit therefore publishes a new offer and removes the old one; it
+  does not change a published offer in place.
+* An edit which changes the price to a fixed price clears the trigger price (rule 22 of
+  [`trigger-price.md`](trigger-price.md)).
+* The new options need the account of every payment method which the copy or the edit keeps. When an account of the old
+  offer no longer exists, the copy or the edit does not publish an offer with that payment method: every take of it
+  would fail. The maker chooses another account or drops the payment method first.
+* A copy or an edit publishes through `MuSigService.publishOffer`, the path of a new offer, so that the publish checks
+  of a new offer, among them the account rule above, apply to it.
+* `OfferOptionUtilTest.anAccountOptionResolvesOnlyUnderTheOfferItWasMadeFor` documents the rule of the salted account
+  id. It does not guard a copy or an edit: a copy or an edit must ship its own test that its options resolve under the
+  new id.
