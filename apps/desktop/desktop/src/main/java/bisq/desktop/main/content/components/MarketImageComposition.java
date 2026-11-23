@@ -21,6 +21,7 @@ import bisq.common.asset.FiatCurrencyRepository;
 import bisq.common.market.Market;
 import bisq.desktop.common.utils.ImageUtil;
 import bisq.security.DigestUtil;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.ContentDisplay;
@@ -44,7 +45,14 @@ import java.util.stream.Stream;
 
 @Slf4j
 public class MarketImageComposition {
-    private static final List<String> CRYPTO_MARKETS_WITH_LOGO = List.of("bsq", "btc", "xmr");
+    // A listed code needs a CSS rule for its id (#market-<code>, #<code>-menu) and its files, otherwise its image view
+    // stays blank. BSQ has a market logo but no menu logo, so at menu size it gets the placeholder.
+    @VisibleForTesting
+    static final List<String> CRYPTO_MARKET_LOGO_CODES = List.of("bsq", "btc", "xmr",
+            "dai", "dash", "dcr", "doge", "etc", "eth", "ltc", "pivx", "tusd", "usdc", "usdt", "zec");
+    @VisibleForTesting
+    static final List<String> CRYPTO_MENU_LOGO_CODES = List.of("btc", "xmr",
+            "dai", "dash", "dcr", "doge", "etc", "eth", "ltc", "pivx", "tusd", "usdc", "usdt", "zec");
     private static final Set<String> FIAT_MARKETS_WITH_LOGO = Stream.of("aed", "afn", "all", "amd", "aoa", "ars", "aud",
                     "awg", "azn", "bam", "bbd", "bdt", "bhd", "bif", "bmd", "bnd", "bob", "brl", "bsd", "btn", "bwp",
                     "byn", "bzd", "cad", "chf", "clp", "cny", "cop", "crc", "cup", "cve", "czk", "djf", "dkk", "dop", "dzd",
@@ -165,17 +173,17 @@ public class MarketImageComposition {
     }
 
     public static Node createMarketLogo(String marketCode) {
-        return createLogo(marketCode, "market-%s");
+        return createLogo(marketCode, "market-%s", CRYPTO_MARKET_LOGO_CODES);
     }
 
     public static Node createMarketMenuLogo(String marketCode) {
-        return createLogo(marketCode, "%s-menu");
+        return createLogo(marketCode, "%s-menu", CRYPTO_MENU_LOGO_CODES);
     }
 
-    private static Node createLogo(String marketCode, String iconIdFormat) {
+    private static Node createLogo(String marketCode, String iconIdFormat, List<String> cryptoCodesWithLogo) {
         String market = marketCode.toLowerCase(Locale.ROOT);
         String iconId = String.format(iconIdFormat, market);
-        return FIAT_MARKETS_WITH_LOGO.contains(market) || CRYPTO_MARKETS_WITH_LOGO.contains(market)
+        return FIAT_MARKETS_WITH_LOGO.contains(market) || cryptoCodesWithLogo.contains(market)
                 ? ImageUtil.getImageViewById(iconId)
                 : createMarketLogoPlaceholder(marketCode);
     }

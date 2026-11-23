@@ -1192,6 +1192,54 @@
     -fx-image: url("/images/markets/crypto-logos/market-btc.png");
 }
 
+#market-dai {
+    -fx-image: url("/images/markets/crypto-logos/market-dai.png");
+}
+
+#market-dash {
+    -fx-image: url("/images/markets/crypto-logos/market-dash.png");
+}
+
+#market-dcr {
+    -fx-image: url("/images/markets/crypto-logos/market-dcr.png");
+}
+
+#market-doge {
+    -fx-image: url("/images/markets/crypto-logos/market-doge.png");
+}
+
+#market-etc {
+    -fx-image: url("/images/markets/crypto-logos/market-etc.png");
+}
+
+#market-eth {
+    -fx-image: url("/images/markets/crypto-logos/market-eth.png");
+}
+
+#market-ltc {
+    -fx-image: url("/images/markets/crypto-logos/market-ltc.png");
+}
+
+#market-pivx {
+    -fx-image: url("/images/markets/crypto-logos/market-pivx.png");
+}
+
+#market-tusd {
+    -fx-image: url("/images/markets/crypto-logos/market-tusd.png");
+}
+
+#market-usdc {
+    -fx-image: url("/images/markets/crypto-logos/market-usdc.png");
+}
+
+#market-usdt {
+    -fx-image: url("/images/markets/crypto-logos/market-usdt.png");
+}
+
+#market-zec {
+    -fx-image: url("/images/markets/crypto-logos/market-zec.png");
+}
+
 
 /* ------------------------------------------------------------------------------------ */
 /* Crypto Menu Logos                                                                    */
@@ -1203,4 +1251,52 @@
 
 #xmr-menu {
     -fx-image: url("/images/markets/crypto-menus/xmr-menu.png");
+}
+
+#dai-menu {
+    -fx-image: url("/images/markets/crypto-menus/dai-menu.png");
+}
+
+#dash-menu {
+    -fx-image: url("/images/markets/crypto-menus/dash-menu.png");
+}
+
+#dcr-menu {
+    -fx-image: url("/images/markets/crypto-menus/dcr-menu.png");
+}
+
+#doge-menu {
+    -fx-image: url("/images/markets/crypto-menus/doge-menu.png");
+}
+
+#etc-menu {
+    -fx-image: url("/images/markets/crypto-menus/etc-menu.png");
+}
+
+#eth-menu {
+    -fx-image: url("/images/markets/crypto-menus/eth-menu.png");
+}
+
+#ltc-menu {
+    -fx-image: url("/images/markets/crypto-menus/ltc-menu.png");
+}
+
+#pivx-menu {
+    -fx-image: url("/images/markets/crypto-menus/pivx-menu.png");
+}
+
+#tusd-menu {
+    -fx-image: url("/images/markets/crypto-menus/tusd-menu.png");
+}
+
+#usdc-menu {
+    -fx-image: url("/images/markets/crypto-menus/usdc-menu.png");
+}
+
+#usdt-menu {
+    -fx-image: url("/images/markets/crypto-menus/usdt-menu.png");
+}
+
+#zec-menu {
+    -fx-image: url("/images/markets/crypto-menus/zec-menu.png");
 }
