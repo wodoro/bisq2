@@ -76,6 +76,16 @@ class MuSigTradeStateTest {
         }
     }
 
+    // A stored trade names its state, and the state machine, the Warning path and the closure of the daemon order the
+    // states by the position of their constants. The pinned list is not derived from the enum, so a rename, a removal or
+    // a move of a constant shows here
+    @Test
+    void theStateNamesKeepTheirPinnedOrder() {
+        assertThat(MuSigPersistedForms.currentStateNames())
+                .as("The names and the order of MuSigTradeState. %s", MuSigPersistedForms.REGENERATION)
+                .containsExactlyElementsOf(MuSigPersistedForms.pinnedStateNames());
+    }
+
     // The Fsm takes a transition only to a higher ordinal, and the Warning path edges and MuSigDaemonClosure filter by
     // it (warning-path.md rule 2). So the order of the constants decides which moves of musigd the trade can follow:
     // ConflictingWarning needs the own Warning state below the peer's, ConflictingCustomPayout the own Warning state

@@ -104,9 +104,11 @@ import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
+import bisq.trade.mu_sig.protocol.MuSigBuyerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigStepFailurePolicy;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.trade.protocol.TradeProtocolTables;
 import bisq.trade.protobuf.AbortTradeSetupRequest;
 import bisq.trade.protobuf.AbortTradeSetupResponse;
 import bisq.trade.protobuf.CloseTradeRequest;
@@ -1073,9 +1075,6 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // A stored trade keeps its queued trade messages, and the trade service applies them at startup with the trade
-    // restrictions of the stored alerts (docs/specifications/trade/queued-trade-messages.md). The protocol has a
-    // transition for an error report of the peer from every state.
     // The service replays the processed messages and registers in one step, so that a message which the node processes
     // at the same time is neither lost nor delivered twice (docs/specifications/network/startup-replay.md)
     @Test
@@ -1086,20 +1085,27 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // A stored trade keeps its queued trade messages, and the trade service applies them at startup with the trade
+    // restrictions of the stored alerts (rules 1, 3 and 4 of docs/specifications/trade/queued-trade-messages.md). The
+    // queued message of these tests is the peer's custom payout PSBT, which waited in the queue for the confirmation
+    // of the DepositTx; the trade was stored in DEPOSIT_TX_CONFIRMED before the protocol applied it. Three checks hold
+    // the queue back, one after the other: resumeTrades, runKeptStep, and MuSigProtocol.continueTrade under the
+    // monitor. The startup and lift tests below stop at the first check that applies, so only the test of a halt
+    // which begins while the kept step waits for the protocol reaches the check under the monitor
     @Test
     void queuedTradeMessageOfAStoredTradeIsAppliedAtStartup() throws Exception {
-        MuSigTrade storedTrade = withQueuedErrorReportOfPeer(createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED));
+        MuSigTrade storedTrade = withQueuedPeerPsbtWhichWaitedForTheConfirmation();
         try (MediationFixture ignored = new MediationFixture(storedTrade, true)) {
-            // Past the commit point the report changes no state (INV-0009-29); its error data shows that it was applied
+            // The PSBT changes no state; the stored PSBT of the peer shows that it was applied
             assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
-            assertThat(storedTrade.getPeersErrorMessage()).isEqualTo("error");
+            assertThat(storedTrade.getPeer().getCustomPayoutData()).isPresent();
             assertThat(storedTrade.getEventQueue()).isEmpty();
         }
     }
 
     @Test
     void queuedTradeMessageOfAStoredTradeIsNotAppliedAtStartupDuringAStoredHaltOfTrading() throws Exception {
-        MuSigTrade storedTrade = withQueuedErrorReportOfPeer(createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED));
+        MuSigTrade storedTrade = withQueuedPeerPsbtWhichWaitedForTheConfirmation();
         try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
             fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading());
 
@@ -1108,12 +1114,13 @@ class MuSigTradeServiceTest {
 
             assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
             assertThat(storedTrade.getEventQueue()).hasSize(1);
+            assertThat(storedTrade.getPeer().getCustomPayoutData()).isEmpty();
         }
     }
 
     @Test
     void queuedTradeMessageOfAStoredTradeIsNotAppliedAtStartupBelowAStoredMinimumVersion() throws Exception {
-        MuSigTrade storedTrade = withQueuedErrorReportOfPeer(createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED));
+        MuSigTrade storedTrade = withQueuedPeerPsbtWhichWaitedForTheConfirmation();
         try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
             fixture.service.getAlertService().getAuthorizedAlertDataSet().add(minimumVersionForTrading());
 
@@ -1122,14 +1129,15 @@ class MuSigTradeServiceTest {
 
             assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
             assertThat(storedTrade.getEventQueue()).hasSize(1);
+            assertThat(storedTrade.getPeer().getCustomPayoutData()).isEmpty();
         }
     }
 
-    // A halt at the start holds the resume back but not the chain watch, and the lift of the halt resumes the trade
-    // (stejbac-r2-4, expert-bisq2-java-architecture-r2-4)
+    // A halt at the start holds the resume back but not the chain watch, as the peer can publish the DepositTx of a
+    // committed trade also during a halt. The lift of the halt resumes the trade and applies the queued message
     @Test
     void aStoredHaltOfTradingWatchesTheChainAndTheLiftResumesTheTrade() throws Exception {
-        MuSigTrade storedTrade = withQueuedErrorReportOfPeer(createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED));
+        MuSigTrade storedTrade = withQueuedPeerPsbtWhichWaitedForTheConfirmation();
         try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
             AuthorizedAlertData halt = haltOfTrading();
             fixture.service.getAlertService().getAuthorizedAlertDataSet().add(halt);
@@ -1139,12 +1147,13 @@ class MuSigTradeServiceTest {
 
             assertThat(fixture.rpc.chainStatus.get(5, SECONDS)).isNotNull();
             assertThat(storedTrade.getEventQueue()).hasSize(1);
+            assertThat(storedTrade.getPeer().getCustomPayoutData()).isEmpty();
             assertThat(fixture.rpc.tradeStatusCalls.get()).isZero();
 
             fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(halt);
 
             awaitCondition(() -> storedTrade.getEventQueue().isEmpty());
-            assertThat(storedTrade.getPeersErrorMessage()).isEqualTo("error");
+            assertThat(storedTrade.getPeer().getCustomPayoutData()).isPresent();
             assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
         }
     }
@@ -1153,7 +1162,7 @@ class MuSigTradeServiceTest {
     // docs/specifications/trade/queued-trade-messages.md)
     @Test
     void queuedTradeMessageOfAStoredTradeIsNotAppliedWhileAnotherRestrictionRemains() throws Exception {
-        MuSigTrade storedTrade = withQueuedErrorReportOfPeer(createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED));
+        MuSigTrade storedTrade = withQueuedPeerPsbtWhichWaitedForTheConfirmation();
         try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
             AuthorizedAlertData haltOfTrading = haltOfTrading();
             fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading);
@@ -1165,6 +1174,7 @@ class MuSigTradeServiceTest {
 
             assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
             assertThat(storedTrade.getEventQueue()).hasSize(1);
+            assertThat(storedTrade.getPeer().getCustomPayoutData()).isEmpty();
         }
     }
 
@@ -1173,7 +1183,7 @@ class MuSigTradeServiceTest {
     // docs/specifications/trade/queued-trade-messages.md)
     @Test
     void queuedTradeMessageIsNotAppliedWhenAHaltBeginsWhileTheKeptStepWaitsForTheProtocol() throws Exception {
-        MuSigTrade storedTrade = withQueuedErrorReportOfPeer(createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED));
+        MuSigTrade storedTrade = withQueuedPeerPsbtWhichWaitedForTheConfirmation();
         try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
             AuthorizedAlertData haltOfTrading = haltOfTrading();
             fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading);
@@ -1197,7 +1207,92 @@ class MuSigTradeServiceTest {
             assertThat(keptStep.isAlive()).isFalse();
             assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
             assertThat(storedTrade.getEventQueue()).hasSize(1);
+            assertThat(storedTrade.getPeer().getCustomPayoutData()).isEmpty();
         }
+    }
+
+    // A restart after the second PSBT of the custom payout and before the broadcast leaves the trade in
+    // CUSTOM_PAYOUT_SIGNED with both PSBTs of the same tx. The finalization is a step which the protocol fires itself
+    // and which is not stored, so the resume fires it again (the restart path of
+    // trade/src/main/java/bisq/trade/mu_sig/mediation/specification.md). The trade is committed and the step selects
+    // no wallet coin, so a wallet which still syncs does not hold it back (step-failures.md rule 16)
+    @ParameterizedTest(name = "wallet synced: {0}")
+    @ValueSource(booleans = {true, false})
+    void aStoredTradeInCustomPayoutSignedWithBothPsbtsIsFinalizedAtStartup(boolean walletSynced) throws Exception {
+        MuSigTrade storedTrade = storedInCustomPayoutSigned(true);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false, true, walletSynced)) {
+            fixture.rpc.tradeStatus.set(liveDaemonStatus());
+
+            fixture.service.initialize().get(5, SECONDS);
+            completeClosing(fixture.rpc.closing.get(5, SECONDS));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE);
+            assertThat(fixture.rpc.closingCalls).hasValue(1);
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(1);
+        }
+    }
+
+    // With only its own PSBT the trader waits for the peer's; the resume compares the trade with the daemon's status
+    // and broadcasts nothing
+    @Test
+    void aStoredTradeInCustomPayoutSignedWithOnlyItsOwnPsbtWaitsForThePeersPsbtAtStartup() throws Exception {
+        MuSigTrade storedTrade = storedInCustomPayoutSigned(false);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.tradeStatus.set(liveDaemonStatus());
+
+            fixture.initialize();
+
+            assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+            assertThat(fixture.rpc.closingCalls).hasValue(0);
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(1);
+        }
+    }
+
+    // A stored halt of trading holds the broadcast of the custom payout back, as it holds every step which sends or
+    // broadcasts without a user action; the lift of the halt resumes the trade, which finalizes it then
+    @Test
+    void aStoredHaltOfTradingHoldsTheFinalizationOfAStoredCustomPayoutUntilTheLift() throws Exception {
+        MuSigTrade storedTrade = storedInCustomPayoutSigned(true);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            AuthorizedAlertData halt = haltOfTrading();
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(halt);
+            fixture.rpc.tradeStatus.set(liveDaemonStatus());
+
+            fixture.initialize();
+
+            assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+            assertThat(fixture.rpc.closingCalls).hasValue(0);
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(0);
+
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(halt);
+            completeClosing(fixture.rpc.closing.get(5, SECONDS));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE);
+            assertThat(fixture.rpc.closingCalls).hasValue(1);
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(1);
+        }
+    }
+
+    // The trade as the store reads it after the restart: the trader accepted the mediation result and stored its
+    // own signed PSBT, and optionally the peer's PSBT of the same tx
+    private static MuSigTrade storedInCustomPayoutSigned(boolean withPeersPsbt) throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+        trade.getMyself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(MuSigTestPsbts.psbt(), CUSTOM_PAYOUT_TX_ID,
+                119_900, 79_900));
+        if (withPeersPsbt) {
+            trade.getPeer().setPeersCustomPayoutPsbt(new PeerCustomPayoutPsbt(CUSTOM_PAYOUT_TX_ID,
+                    MuSigTestPsbts.psbtOfOtherSigner()));
+        }
+        MuSigTrade storedTrade = MuSigTrade.fromProto(trade.toProto(false));
+        assertThat(MuSigCustomPayoutEligibility.canFinalize(storedTrade)).isEqualTo(withPeersPsbt);
+        return storedTrade;
+    }
+
+    // An open trade which musigd knows, with no closure and no error, so the resume goes on
+    private static TradeStatus liveDaemonStatus() {
+        return TradeStatus.newBuilder().setStatus("live").setState("Deposit").build();
     }
 
     // BI-24: while the open wallet syncs, the resume runs no step of a setup; the end of the sync resumes it
@@ -2680,6 +2775,24 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // The peer's PSBT arrived while the buyer as maker waited for the confirmation of the DepositTx. That state has
+    // no transition for it, so it waited in the queue; DEPOSIT_TX_CONFIRMED has one. The tables confirm both, as the
+    // startup tests show the startup replay only with a message which really waited
+    private static MuSigTrade withQueuedPeerPsbtWhichWaitedForTheConfirmation() throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        TradeProtocolTables.Table table = TradeProtocolTables.muSig(MuSigBuyerAsMakerProtocol.class);
+        assertThat(table.hasTransitionFrom(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX,
+                MuSigCustomPayoutPsbtMessage.class)).isFalse();
+        assertThat(table.hasTransitionFrom(MuSigTradeState.DEPOSIT_TX_CONFIRMED, MuSigCustomPayoutPsbtMessage.class))
+                .isTrue();
+        assertThat(trade.getPeer().getCustomPayoutData()).isEmpty();
+        return MuSigTrade.fromProto(trade.toProto(false).toBuilder()
+                .addQueuedTradeMessages(createPsbtMessage(trade).toValueProto(false))
+                .build());
+    }
+
+    // The error report of the peer has a transition from every open state, so it never waits. The tests which use it
+    // only need a sign that the resume ran
     private static MuSigTrade withQueuedErrorReportOfPeer(MuSigTrade trade) throws Exception {
         MuSigReportErrorMessage report = new MuSigReportErrorMessage("peer-error", trade.getId(),
                 MuSigProtocol.VERSION, trade.getPeer().getNetworkId(), trade.getMyself().getNetworkId(),

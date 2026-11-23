@@ -274,10 +274,7 @@ Rules for rejecting:
 * If both artifacts were buffered before the mediation result made validation possible, their arrival order does not decide between them. The rejection is processed first as a fail-closed tie-breaker.
 * A `NO_PAYOUT` result cannot be accepted or rejected through this flow.
 
-Settlement messages waiting for a protocol or signed-result context are held only in a live-process per-trade queue. If
-the validation context exists but the current FSM state is too early, the non-persisted FSM event queue may replay the
-message after a later state transition. Neither queue is persisted; any replay after restart depends on the separate
-network delivery layer.
+Settlement messages waiting for a protocol or signed-result context are held in a per-trade buffer of `MuSigMediationCustomPayoutService`, bounded per trade and in the number of trades. That buffer lives only in the running process: a replay of such a message after a restart depends on the network delivery layer (`docs/specifications/network/startup-replay.md`). If the validation context exists but the current FSM state is too early, the message waits in the FSM event queue and is applied after a later state transition. The trade persists that queue (`queuedTradeMessages`, field 33 of the `Trade` message) and its processed event types (field 34), and the trade service applies the queued messages at startup and at the end of a trading restriction (rules 1, 3 and 4 of `docs/specifications/trade/queued-trade-messages.md`).
 
 ---
 
@@ -292,10 +289,9 @@ that the returned transaction is non-empty, stores the response in `MuSigCustomP
 final `CUSTOM_PAYOUT_CLOSED_TRADE` state. musigd sends the transaction in the same `CustomCloseTrade` call and, with a
 chain engine, resubmits it at every block until a spend of the deposit payouts is final.
 
-A thrown `SignCustomPayoutTx` error follows normal FSM error handling and moves the trade to `FAILED`. If the blocking
-RPC never returns, the handler remains blocked. There is no automatic retry, requested-or-unknown checkpoint, or restart
-reconciliation. Because the start of the call is not persisted, a restart before its response can permit another
-acceptance attempt without Java knowing whether the first call changed service-side state.
+The acceptance (`SignCustomPayoutTx`) and the finalization (`CustomCloseTrade`) are daemon steps (`MuSigDaemonStep`): their calls run outside the monitor of the trade, and each call has a deadline (`MusigdCallDeadlines`). A failure follows the step-failure policy (`MuSigStepFailurePolicy`, `docs/specifications/trade/mu-sig/step-failures.md`). The trade is past the commit point, so a failure does not move it to `FAILED`: a retryable failure keeps the step for a retry, an outcome in doubt is reconciled with the daemon, a permanent refusal keeps the state and alerts the user, and a step which failed its checks is dropped (ADR-0009 R2 and R3).
+
+After a restart the trade service resumes every open trade past the commit point, also while the wallet is not synced, and calls `MuSigProtocol.continueTrade`. Its `fireAutomaticStep` fires the finalization in `CUSTOM_PAYOUT_SIGNED` once both stored PSBTs are of the same transaction (`MuSigCustomPayoutEligibility.canFinalize`) and no trading restriction holds it back. A signature which musigd made and whose response the trade did not store, because of a restart or a state change during the call, shows in musigd's trade status; `fireAutomaticStep` then runs the acceptance again (`MuSigCustomPayoutEligibility.hasUnrecordedSignature`), and musigd answers the repeated request from its stored response (ADR-0006 D4). The start of the call is not persisted and the request is not stored: it is rebuilt from the stored mediation result and the agreed prepared tx fee rate, and musigd refuses a repeated request with other content (`CONFLICTING_REPLAY`, the residual of ADR-0009 D4 in `step-failures.md`).
 
 ---
 

@@ -158,7 +158,6 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
 @Slf4j
-@Getter
 public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<MuSigTradeStore> implements Service, ConfidentialMessageService.Listener {
     // musigd is found through the cookie in its data directory, always on 127.0.0.1 (MusigdChannel)
     @Getter
@@ -193,7 +192,9 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     private final ContactListService contactListService;
     private final UserProfileService userProfileService;
 
+    @Getter
     private final MuSigTraderMediationService muSigTraderMediationService;
+    @Getter
     private final MuSigTraderArbitrationService muSigTraderArbitrationService;
     private final MuSigTradeDisputeService muSigTradeDisputeService;
     private final MuSigMediationCustomPayoutService muSigMediationCustomPayoutService;
@@ -205,6 +206,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     private final Persistence<MuSigTradeStore> persistence;
     @Getter
     private final MusigGrpcClient musigGrpcClient;
+    @Getter
     private final MuSigDaemonInfoProvider muSigDaemonInfoProvider;
     private final AppType appType;
 
@@ -213,6 +215,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
 
     // Set by MuSigService from the activation gate. False also while MuSig winds down: open trades run on, but no new
     // offer, take or take request is accepted (ADR-0008 D6). Starts false, so a node never takes before the gate allowed it.
+    @Getter
     private volatile boolean newTradesAllowed;
     // Written from the alert-set observer thread, read from trade calls on other threads
     private volatile boolean haltTrading;
@@ -1550,6 +1553,43 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         if (lanes != null && !lanes.awaitIdle(timeout.toMillis())) {
             throw new IllegalStateException("The trade tasks did not finish within " + timeout);
         }
+    }
+
+    // The service changes its protocols and its buffers only under its locks and the monitors of the protocols, so this
+    // group has no public getter (MuSigTradeServiceApiSurfaceTest). Tests of the package read the members here
+    @VisibleForTesting
+    Map<String, MuSigProtocol> getTradeProtocolById() {
+        return tradeProtocolById;
+    }
+
+    @VisibleForTesting
+    PendingTradeMessages<MuSigTradeMessage> getPendingTradeMessages() {
+        return pendingTradeMessages;
+    }
+
+    @VisibleForTesting
+    Object getPendingMessagesLock() {
+        return pendingMessagesLock;
+    }
+
+    @VisibleForTesting
+    MuSigMediationCustomPayoutService getMuSigMediationCustomPayoutService() {
+        return muSigMediationCustomPayoutService;
+    }
+
+    @VisibleForTesting
+    MuSigTradeDisputeService getMuSigTradeDisputeService() {
+        return muSigTradeDisputeService;
+    }
+
+    @VisibleForTesting
+    ExecutorService getExecutor() {
+        return executor;
+    }
+
+    @VisibleForTesting
+    AlertService getAlertService() {
+        return alertService;
     }
 
     // Only the executor's own queue counts: tasks of other trades which wait for a new submission must not make the

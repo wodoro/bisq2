@@ -1750,6 +1750,43 @@ class MuSigProtocolTest {
         verify(blockingStub, times(1)).signDepositTx(any(DepositTxSignatureRequest.class));
     }
 
+    // Found behavior, characterized and not intended (queued-trade-messages.md, "Kept events of a MuSig trade"): each
+    // copy of message D under another message ID whose step is kept joins the stored queue. Before the marker the end
+    // of the expired setup clears it; from the marker on the SETUP_TTL of bisq2 does not apply. The document names
+    // what ends the trade then
+    @ParameterizedTest(name = "marker written: {0}")
+    @ValueSource(booleans = {false, true})
+    void copiesOfAKeptMessageDAreQueuedEachUntilAnExpiredSetupEndsBeforeTheMarker(boolean markerWritten)
+            throws UnresolvableProtobufException {
+        long takeOfferDate = System.currentTimeMillis();
+        long expiry = takeOfferDate + MuSigStepFailurePolicy.SETUP_TTL.toMillis();
+        MuSigTrade trade = createTakerTradeWaitingForMessageD(takeOfferDate);
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        if (markerWritten) {
+            writeMarkerOnPersist(trade);
+            when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class)))
+                    .thenThrow(MusigdTestFailures.retryable());
+        } else {
+            doAnswer(invocation -> {
+                throw new MuSigTradePersistenceException("write failed", new IOException("disk full"));
+            }).when(tradeService).persistDepositSigningMarker(eq(trade), any());
+        }
+
+        protocol.handle(createSetupTradeMessageD(trade, "first"));
+        protocol.handle(createSetupTradeMessageD(trade, "copy"));
+
+        assertThat(trade.isCommitted()).isEqualTo(markerWritten);
+        assertThat(trade.findDaemonProblem().orElseThrow().getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+        assertThat(MuSigTrade.fromProto(trade.toProto(false)).getEventQueue()).hasSize(2);
+
+        assertThat(MuSigSetupExpiry.endIfExpired(protocol, takeOfferDate, expiry)).isEqualTo(!markerWritten);
+
+        assertThat(trade.getTradeState()).isEqualTo(markerWritten
+                ? TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES
+                : FAILED);
+        assertThat(trade.getEventQueue()).hasSize(markerWritten ? 2 : 0);
+    }
+
     // BI-24: message D while the wallet syncs. The marker step holds the signing back, the protocol keeps the step as
     // one that signed nothing, and the next attempt after the sync signs once
     @Test
@@ -2153,7 +2190,7 @@ class MuSigProtocolTest {
     }
 
     // The payment steps need the peer's account data (deposit-confirmation.md rule 9)
-    private static MuSigTrade withPeersAccountData(MuSigTrade trade) {
+    static MuSigTrade withPeersAccountData(MuSigTrade trade) {
         trade.getPeer().setAccountPayload(new NationalBankAccountPayload("peer-account", "DE", "EUR",
                 Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), "DE902",
                 Optional.empty(), Optional.empty()));
@@ -2785,7 +2822,7 @@ class MuSigProtocolTest {
     }
 
     // A result which the trade may sign: bound to the contract and signed by its mediator
-    private static MuSigMediationResult setCustomPayoutMediationResult(MuSigTrade trade) {
+    static MuSigMediationResult setCustomPayoutMediationResult(MuSigTrade trade) {
         MuSigMediationResult mediationResult = new MuSigMediationResult(
                 ContractService.getContractHash(trade.getContract()),
                 MediationResultReason.OTHER,
@@ -2833,7 +2870,7 @@ class MuSigProtocolTest {
         return createTrade(true, false);
     }
 
-    private static MuSigTrade createTrade(boolean isBuyer, boolean isTaker) {
+    static MuSigTrade createTrade(boolean isBuyer, boolean isTaker) {
         return createTrade(isBuyer, isTaker, STALE_TAKE_OFFER_DATE);
     }
 
@@ -2892,7 +2929,7 @@ class MuSigProtocolTest {
                 makerNetworkId);
     }
 
-    private static MuSigTrade copyTradeWithState(MuSigTrade trade, MuSigTradeState state)
+    static MuSigTrade copyTradeWithState(MuSigTrade trade, MuSigTradeState state)
             throws UnresolvableProtobufException {
         MuSigTrade copy = MuSigTrade.fromProto(trade.toProto(false).toBuilder()
                 .setState(state.name())

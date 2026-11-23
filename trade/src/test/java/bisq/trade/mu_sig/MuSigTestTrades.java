@@ -44,10 +44,12 @@ import bisq.offer.options.OfferOption;
 import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.security.keys.I2PKeyGeneration;
+import bisq.security.keys.I2PKeyPair;
 import bisq.security.keys.KeyBundle;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.security.keys.TorKeyGeneration;
+import bisq.security.keys.TorKeyPair;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 
 import java.security.KeyPair;
@@ -104,8 +106,26 @@ public final class MuSigTestTrades {
     private static MuSigTrade createTrade(long btcAmount, double depositFraction, Direction makersDirection,
                                           boolean isMaker, Market market, PaymentMethod<?> paymentMethod,
                                           boolean withAccountData) {
-        KeyPair makerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
-        KeyPair takerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
+        return createTrade(btcAmount, depositFraction, makersDirection, isMaker, market, paymentMethod,
+                withAccountData, KeyGeneration.generateDefaultEcKeyPair(), KeyGeneration.generateDefaultEcKeyPair(),
+                TorKeyGeneration.generateKeyPair(), I2PKeyGeneration.generateKeyPair());
+    }
+
+    /**
+     * A trade which is the same in every run, with the throwaway keys of {@link MuSigTestKeys}, for stored test data
+     * such as the golden trades.
+     */
+    public static MuSigTrade createTradeWithFixedKeys(Direction makersDirection, boolean isMaker) {
+        return createTrade(100_000, 0.25, makersDirection, isMaker, new Market("BTC", "EUR", "Bitcoin", "Euro"),
+                FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.NATIONAL_BANK), false, MuSigTestKeys.ecKeyPair(1),
+                MuSigTestKeys.ecKeyPair(2), MuSigTestKeys.torKeyPair(isMaker ? 3 : 5),
+                MuSigTestKeys.i2pKeyPair(isMaker ? 7 : 9));
+    }
+
+    private static MuSigTrade createTrade(long btcAmount, double depositFraction, Direction makersDirection,
+                                          boolean isMaker, Market market, PaymentMethod<?> paymentMethod,
+                                          boolean withAccountData, KeyPair makerKeyPair, KeyPair takerKeyPair,
+                                          TorKeyPair myTorKeyPair, I2PKeyPair myI2PKeyPair) {
         NetworkId makerNetworkId = createNetworkId(makerKeyPair, 9997, "maker-key");
         NetworkId takerNetworkId = createNetworkId(takerKeyPair, 9998, "taker-key");
         MarketPriceSpec priceSpec = new MarketPriceSpec();
@@ -147,8 +167,8 @@ public final class MuSigTestTrades {
                 myNetworkId,
                 new KeyBundle("my-key-bundle",
                         myKeyPair,
-                        TorKeyGeneration.generateKeyPair(),
-                        I2PKeyGeneration.generateKeyPair()));
+                        myTorKeyPair,
+                        myI2PKeyPair));
         boolean isBuyer = isMaker ? makersDirection.isBuy() : makersDirection.isSell();
         MuSigTrade trade = new MuSigTrade(contract,
                 isBuyer,

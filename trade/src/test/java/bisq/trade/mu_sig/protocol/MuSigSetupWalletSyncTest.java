@@ -76,6 +76,8 @@ import bisq.user.banned.BannedUserService;
 import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.security.KeyPair;
@@ -206,6 +208,37 @@ class MuSigSetupWalletSyncTest {
         verify(blockingStub, times(1)).getPartialSignatures(any(PartialSignaturesRequest.class));
         verify(blockingStub, times(1)).signDepositTx(any(DepositTxSignatureRequest.class));
         verify(networkService, times(1)).confidentialSend(any(SetupTradeMessage_D.class), any(), any());
+    }
+
+    // Found behavior, characterized and not intended (queued-trade-messages.md, "Kept events of a MuSig trade"): each copy
+    // of message B or C under another message ID whose step is kept joins the stored queue, until the setup ends
+    @ParameterizedTest(name = "taker: {0}")
+    @ValueSource(booleans = {true, false})
+    void copiesOfAHeldSetupMessageAreQueuedEachUntilTheExpiredSetupEnds(boolean isTaker) throws Exception {
+        MuSigTrade trade = createTrade(isTaker);
+        MuSigProtocol protocol = isTaker
+                ? new MuSigBuyerAsTakerProtocol(serviceProvider, trade)
+                : new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+        doThrow(new MuSigWalletNotSyncedException("wallet syncs"))
+                .when(tradeService).verifyWalletSyncedForSetup(trade);
+
+        for (String messageId : List.of("first", "copy")) {
+            protocol.handle(isTaker
+                    ? createSetupTradeMessageB(trade, messageId)
+                    : createSetupTradeMessageC(trade, messageId));
+        }
+
+        assertThat(trade.isCommitted()).isFalse();
+        assertThat(trade.findDaemonProblem().orElseThrow().getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+        assertThat(MuSigTrade.fromProto(trade.toProto(false)).getEventQueue()).hasSize(2);
+
+        long now = System.currentTimeMillis();
+        long expiredStart = now - MuSigStepFailurePolicy.SETUP_TTL.toMillis();
+        assertThat(MuSigSetupExpiry.endIfExpired(protocol, expiredStart, now)).isTrue();
+
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+        assertThat(trade.getEventQueue()).isEmpty();
+        verifyNoInteractions(blockingStub);
     }
 
     // The wallet stopped reporting the sync after the step started: the marker step holds the signing back. The retry
@@ -463,7 +496,11 @@ class MuSigSetupWalletSyncTest {
 
     // The maker's message B with the maker's signature of the contract, which the taker verifies
     private SetupTradeMessage_B createSetupTradeMessageB(MuSigTrade trade) throws Exception {
-        return new SetupTradeMessage_B("message-b",
+        return createSetupTradeMessageB(trade, "message-b");
+    }
+
+    private SetupTradeMessage_B createSetupTradeMessageB(MuSigTrade trade, String messageId) throws Exception {
+        return new SetupTradeMessage_B(messageId,
                 trade.getId(),
                 MuSigProtocol.VERSION,
                 makerNetworkId,
@@ -480,6 +517,10 @@ class MuSigSetupWalletSyncTest {
 
     // The buyer (taker) sends its signatures with the Swap Tx signature redacted
     private SetupTradeMessage_C createSetupTradeMessageC(MuSigTrade trade) throws Exception {
+        return createSetupTradeMessageC(trade, "message-c");
+    }
+
+    private SetupTradeMessage_C createSetupTradeMessageC(MuSigTrade trade, String messageId) throws Exception {
         ByteString scalar = ByteString.copyFrom(MuSigTestKeys.scalar(1));
         PartialSignatures partialSignatures = PartialSignatures.fromProto(bisq.trade.protobuf.PartialSignatures.newBuilder()
                 .setPeersWarningTxBuyerInputPartialSignature(scalar)
@@ -487,7 +528,7 @@ class MuSigSetupWalletSyncTest {
                 .setPeersRedirectTxInputPartialSignature(scalar)
                 .setPeersClaimTxInputPartialSignature(scalar)
                 .build());
-        return new SetupTradeMessage_C("message-c",
+        return new SetupTradeMessage_C(messageId,
                 trade.getId(),
                 MuSigProtocol.VERSION,
                 takerNetworkId,

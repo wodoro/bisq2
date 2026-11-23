@@ -42,6 +42,11 @@ import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
+import bisq.trade.mu_sig.events.warning_path.MuSigWarningPathEvent;
+import bisq.trade.mu_sig.events.warning_path.OwnRedirectClosedEvent;
+import bisq.trade.mu_sig.events.warning_path.OwnWarningTxPostedEvent;
+import bisq.trade.mu_sig.events.warning_path.PeersRedirectClosedEvent;
+import bisq.trade.mu_sig.events.warning_path.PeersWarningTxSeenEvent;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
@@ -527,6 +532,68 @@ class MuSigAccountPayloadExchangeTest {
         assertThat(logMessage.getValue().contains("Maker sends account payload to taker."))
                 .isEqualTo(withOwnAccountData);
         assertThat(sentAccountPayloadMessages()).hasSize(withOwnAccountData ? 1 : 0);
+    }
+
+    // Found behavior, characterized and not intended (deposit-confirmation.md, Residual risks): a maker which followed
+    // the Warning path before the taker's message arrived never applies the message. It waits in the queue, also over a
+    // restart, and the final state clears it. So the maker holds no account data of the taker, which its answer to the
+    // payment details request of the arbitrator needs, and it never sends its own data.
+    // The own Warning state is included as a target of the daemon's status. The maker cannot post its own Warning Tx
+    // before it applied the message (MuSigOwnWarningTxEligibility).
+    @ParameterizedTest(name = "buyer {0}, {1}")
+    @MethodSource("makersWarningStates")
+    void theTakersMessageAfterTheMakerFollowedTheWarningPathIsNeverApplied(boolean isMakerBuyer,
+                                                                           MuSigWarningPathEvent warning)
+            throws UnresolvableProtobufException {
+        Fixture fixture = new Fixture(!isMakerBuyer);
+        MuSigTrade trade = fixture.makersTrade(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+        MuSigProtocol protocol = makersProtocol(trade);
+        protocol.handle(warning);
+        assertThat(trade.getTradeState()).isEqualTo(warning.getTargetState());
+
+        protocol.handle(fixture.takersDepositTxMessage());
+
+        assertThat(trade.getTradeState()).isEqualTo(warning.getTargetState());
+        assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        assertThat(trade.getEventQueue()).singleElement().isInstanceOf(SendAccountPayloadAndDepositTxMessage.class);
+
+        MuSigTrade restored = restore(trade);
+        assertThat(restored.getEventQueue()).hasSize(1);
+        MuSigProtocol restoredProtocol = makersProtocol(withConfirmedSnapshot(restored));
+        restoredProtocol.handleQueuedEvents();
+        assertThat(restored.getPeer().getAccountPayload()).isEmpty();
+        assertThat(restoredProtocol.resendMakersAccountPayload()).isFalse();
+
+        restoredProtocol.handle(new PeersRedirectClosedEvent());
+
+        assertThat(restored.getTradeState()).isEqualTo(MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE);
+        assertThat(restored.getPeer().getAccountPayload()).isEmpty();
+        assertThat(restored.getEventQueue()).isEmpty();
+        assertThat(sentAccountPayloadMessages()).isEmpty();
+    }
+
+    // The same when the trade reaches a closure of the Warning path before the message: a final state takes no message
+    @ParameterizedTest(name = "buyer {0}")
+    @ValueSource(booleans = {true, false})
+    void theTakersMessageAfterTheMakersTradeClosedOnTheWarningPathIsNotStored(boolean isMakerBuyer)
+            throws UnresolvableProtobufException {
+        Fixture fixture = new Fixture(!isMakerBuyer);
+        MuSigTrade trade = fixture.makersTrade(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+        MuSigProtocol protocol = makersProtocol(trade);
+        protocol.handle(new OwnRedirectClosedEvent());
+
+        protocol.handle(fixture.takersDepositTxMessage());
+
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE);
+        assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(sentAccountPayloadMessages()).isEmpty();
+    }
+
+    static Stream<Arguments> makersWarningStates() {
+        return Stream.of(true, false).flatMap(isBuyer -> Stream.of(new OwnWarningTxPostedEvent(),
+                new PeersWarningTxSeenEvent()).map(warning -> Arguments.of(isBuyer, warning)));
     }
 
     // The buyer as maker can start the payment right after its confirmation, so its message E can reach the seller as

@@ -22,15 +22,37 @@ import bisq.trade.mu_sig.events.buyer.BuyersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEvent;
 import bisq.trade.mu_sig.events.seller.SellersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.warning_path.MuSigWarningPathEvent;
+import bisq.trade.mu_sig.protocol.MuSigPersistedForms;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeSet;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MuSigDaemonClosureTest {
+    private static final List<String> OPEN_STATES_PAST_THE_COMMIT_POINT = List.of(
+            "MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX",
+            "TAKER_SIGNED_DEPOSIT_TX",
+            "TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX",
+            "MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX",
+            "TAKER_RECEIVED_ACCOUNT_PAYLOAD",
+            "DEPOSIT_TX_CONFIRMED",
+            "BUYER_INITIATED_PAYMENT",
+            "SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE",
+            "SELLER_CONFIRMED_PAYMENT_RECEIPT",
+            "CUSTOM_PAYOUT_SIGNED",
+            "OWN_WARNING_TX_POSTED",
+            "PEERS_WARNING_TX_SEEN");
+
     @Test
     void aTraderWaitingForTheCooperativeCloseFollowsTheForcedClose() {
         assertThat(closure(MuSigTradeState.BUYER_INITIATED_PAYMENT, true, "TradeClosed:Forced"))
@@ -109,6 +131,46 @@ class MuSigDaemonClosureTest {
                 }
             }
         }
+    }
+
+    // The cases come from the names and not from the flags of the states, so that a state which loses a flag keeps its
+    // cases
+    static Stream<Arguments> openStatesPastTheCommitPointAndWarningPathStates() {
+        List<Arguments> arguments = new ArrayList<>();
+        for (String state : OPEN_STATES_PAST_THE_COMMIT_POINT) {
+            for (boolean isBuyer : new boolean[]{true, false}) {
+                for (String daemonState : new TreeSet<>(MuSigDaemonTradeStatus.WARNING_PATH_STATES)) {
+                    arguments.add(Arguments.of(state, isBuyer, daemonState));
+                }
+            }
+        }
+        return arguments.stream();
+    }
+
+    @Test
+    void theOpenStatesPastTheCommitPointAreTheNamedOnesAndEachHasItsCases() {
+        assertThat(MuSigPersistedForms.pinnedStateNames().stream().map(MuSigTradeState::valueOf)
+                .filter(state -> state.isPastCommitPoint() && !state.isFinalState())
+                .map(Enum::name))
+                .containsExactlyElementsOf(OPEN_STATES_PAST_THE_COMMIT_POINT);
+        // 12 states, the buyer and the seller, 7 Warning path states of the daemon
+        assertThat(openStatesPastTheCommitPointAndWarningPathStates()).hasSize(168);
+    }
+
+    // The closure moves a trade only up in the order of the states, which it takes from the ordinals. The expected
+    // result comes from the pinned order instead, so that a move of a constant shows here
+    @ParameterizedTest(name = "{0} buyer {1} {2}")
+    @MethodSource("openStatesPastTheCommitPointAndWarningPathStates")
+    void theClosureFollowsAWarningPathStateOnlyUpwardsInThePinnedOrder(String state,
+                                                                      boolean isBuyer,
+                                                                      String daemonState) {
+        List<String> pinnedOrder = MuSigPersistedForms.pinnedStateNames();
+        MuSigTradeState target = MuSigDaemonClosure.findWarningPathState(isBuyer, status(daemonState)).orElseThrow();
+        boolean upwards = pinnedOrder.indexOf(target.name()) > pinnedOrder.indexOf(state);
+
+        assertThat(closure(MuSigTradeState.valueOf(state), isBuyer, daemonState).isPresent())
+                .as("Whether %s follows %s to %s. %s", state, daemonState, target, MuSigPersistedForms.REGENERATION)
+                .isEqualTo(upwards);
     }
 
     // ConflictingCustomPayout (ADR-0004 D6): the signed custom payout confirmed instead of the own Warning Tx
