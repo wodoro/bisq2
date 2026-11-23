@@ -17,6 +17,8 @@
 
 package bisq.offer.mu_sig;
 
+import bisq.bonded_roles.market_price.MarketPriceService;
+import bisq.common.observable.collection.CollectionObserver;
 import bisq.network.p2p.services.data.BroadcastResult;
 import bisq.persistence.DbSubDirectory;
 import bisq.persistence.Persistence;
@@ -24,13 +26,21 @@ import bisq.persistence.PersistenceService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -56,7 +66,7 @@ class MuSigOfferServiceTest {
         myOffersService.addOffer(activeOffer);
         myOffersService.addOffer(deactivatedOffer);
         myOffersService.deactivateOffer(deactivatedOffer);
-        service = new MuSigOfferService(offerbookService, myOffersService);
+        service = new MuSigOfferService(offerbookService, myOffersService, mock(MarketPriceService.class));
     }
 
     @Test
@@ -116,6 +126,188 @@ class MuSigOfferServiceTest {
         verify(offerbookService).publishToNetwork(newOffer);
         verify(offerbookService, never()).removeFromNetwork(newOffer);
         assertThat(myOffersService.getActivatedOffers()).contains(newOffer);
+    }
+
+    // BU-20: a failed publish must not leave an activated offer which every hourly republish fails for
+    @Test
+    void anActivationWhosePublishThrowsLeavesTheOfferDeactivated() {
+        when(offerbookService.publishToNetwork(deactivatedOffer)).thenThrow(new IllegalStateException("not connected"));
+
+        CompletableFuture<BroadcastResult> activate = service.activateOffer(deactivatedOffer);
+
+        assertThat(activate).isCompletedExceptionally();
+        assertThat(myOffersService.getActivatedOffers()).containsExactly(activeOffer);
+    }
+
+    @Test
+    void anActivationWhosePublishFailsLaterLeavesTheOfferDeactivated() {
+        CompletableFuture<BroadcastResult> publish = new CompletableFuture<>();
+        when(offerbookService.publishToNetwork(deactivatedOffer)).thenReturn(publish);
+
+        CompletableFuture<BroadcastResult> activate = service.activateOffer(deactivatedOffer);
+        assertThat(myOffersService.getActivatedOffers()).contains(deactivatedOffer);
+        publish.completeExceptionally(new IllegalStateException("No identity found"));
+
+        assertThat(activate).isCompletedExceptionally();
+        assertThat(myOffersService.getActivatedOffers()).containsExactly(activeOffer);
+    }
+
+    // An activation of an offer which is activated already only publishes it again; its failure keeps the offer
+    // activated, as the republish does
+    @Test
+    void aFailedPublishOfAnActivatedOfferKeepsItActivated() {
+        when(offerbookService.publishToNetwork(activeOffer)).thenThrow(new IllegalStateException("not connected"));
+
+        CompletableFuture<BroadcastResult> activate = service.activateOffer(activeOffer);
+
+        assertThat(activate).isCompletedExceptionally();
+        assertThat(myOffersService.getActivatedOffers()).containsExactly(activeOffer);
+    }
+
+    // A removal sent while the publish of the activation is in flight could reach the network before the publish
+    @Test
+    void anOfferRemovedWhileThePublishOfItsActivationIsInFlightIsRemovedAgainAfterThePublish() {
+        CompletableFuture<BroadcastResult> publish = new CompletableFuture<>();
+        when(offerbookService.publishToNetwork(deactivatedOffer)).thenReturn(publish);
+        CompletableFuture<BroadcastResult> activate = service.activateOffer(deactivatedOffer);
+        service.removeOffer(deactivatedOffer).join();
+        clearInvocations(offerbookService);
+
+        publish.complete(mock(BroadcastResult.class));
+
+        assertThat(activate.isCompletedExceptionally()).isFalse();
+        verify(offerbookService).removeFromNetwork(deactivatedOffer);
+        assertThat(myOffersService.getOffers()).containsExactly(activeOffer);
+    }
+
+    // Rule 17: a removal after the first check of the activation and before its flip. The flip must not activate the
+    // removed offer, and nothing may be published, as no removal would follow that publish
+    @Test
+    void anOfferRemovedBeforeTheFlipOfItsActivationIsNotPublished() {
+        MyMuSigOffersService spiedOffers = spy(myOffersService);
+        MuSigOfferService offerService = new MuSigOfferService(offerbookService, spiedOffers,
+                mock(MarketPriceService.class));
+        doAnswer(invocation -> {
+            offerService.removeOffer(deactivatedOffer).join();
+            return invocation.callRealMethod();
+        }).when(spiedOffers).activateOffer(deactivatedOffer);
+
+        CompletableFuture<BroadcastResult> activate = offerService.activateOffer(deactivatedOffer);
+
+        assertThat(activate).isCompletedExceptionally();
+        verify(offerbookService, never()).publishToNetwork(deactivatedOffer);
+        assertThat(spiedOffers.getActivatedOffers()).containsExactly(activeOffer);
+        assertThat(spiedOffers.getOffers()).containsExactly(activeOffer);
+    }
+
+    // Rule 17: the removal again after the publish is decided by "not among the activated offers", not by the id which
+    // a removal also adds to the deactivated ids. The spy hides that id, so only the missing offer can decide
+    @Test
+    void anOfferRemovedWhileThePublishIsInFlightIsRemovedAgainAlsoWithoutItsDeactivatedId() {
+        MyMuSigOffersService spiedOffers = spy(myOffersService);
+        MuSigOfferService offerService = new MuSigOfferService(offerbookService, spiedOffers,
+                mock(MarketPriceService.class));
+        CompletableFuture<BroadcastResult> publish = new CompletableFuture<>();
+        when(offerbookService.publishToNetwork(deactivatedOffer)).thenReturn(publish);
+        CompletableFuture<BroadcastResult> activate = offerService.activateOffer(deactivatedOffer);
+        offerService.removeOffer(deactivatedOffer).join();
+        doReturn(false).when(spiedOffers).isDeactivated(deactivatedOffer);
+        clearInvocations(offerbookService);
+
+        publish.complete(mock(BroadcastResult.class));
+
+        assertThat(activate.isCompletedExceptionally()).isFalse();
+        verify(offerbookService).removeFromNetwork(deactivatedOffer);
+    }
+
+    // A throw of the deactivation then means that no removal was sent (the facade logs it so)
+    @Test
+    void aRemovalWhichThrowsAtOnceFailsTheFutureOfTheDeactivationInsteadOfThrowing() {
+        when(offerbookService.removeFromNetwork(activeOffer)).thenThrow(new IllegalStateException("not connected"));
+
+        CompletableFuture<BroadcastResult> deactivate = service.deactivateOffer(activeOffer);
+
+        assertThat(deactivate).isCompletedExceptionally();
+        assertThat(myOffersService.isDeactivated(activeOffer)).isTrue();
+    }
+
+    // The offer is removed from My offers, so the removal of the own offer must not throw
+    @Test
+    void aNetworkRemovalWhichThrowsAtOnceFailsTheFutureOfTheRemovalOfAnOwnOffer() {
+        when(offerbookService.removeFromNetwork(activeOffer)).thenThrow(new IllegalStateException("not connected"));
+
+        CompletableFuture<BroadcastResult> remove = service.removeOffer(activeOffer);
+
+        assertThat(remove).isCompletedExceptionally();
+        assertThat(myOffersService.getOffers()).containsExactly(deactivatedOffer);
+    }
+
+    @Test
+    void deactivateThenActivateReturnsTheOfferToTheActivatedOffers() {
+        service.deactivateOffer(activeOffer).join();
+        assertThat(myOffersService.getActivatedOffers()).isEmpty();
+        verify(offerbookService).removeFromNetwork(activeOffer);
+
+        service.activateOffer(activeOffer).join();
+
+        assertThat(myOffersService.getActivatedOffers()).containsExactly(activeOffer);
+        verify(offerbookService).publishToNetwork(activeOffer);
+    }
+
+    // The activation gate closed new trades while a deactivated offer was activated
+    @Test
+    void anOfferActivatedWhenNewTradesAreClosedIsRemovedFromTheNetworkAndStaysActivated() {
+        service.activateOffer(deactivatedOffer, () -> false).join();
+
+        verify(offerbookService).publishToNetwork(deactivatedOffer);
+        verify(offerbookService).removeFromNetwork(deactivatedOffer);
+        assertThat(myOffersService.getActivatedOffers()).containsExactlyInAnyOrder(activeOffer, deactivatedOffer);
+    }
+
+    @Test
+    void anOfferActivatedWhileNewTradesAreAllowedStaysOnTheNetwork() {
+        service.activateOffer(deactivatedOffer, () -> true).join();
+
+        verify(offerbookService).publishToNetwork(deactivatedOffer);
+        verify(offerbookService, never()).removeFromNetwork(deactivatedOffer);
+    }
+
+    // The offerbook holds only what is on the network, so a deactivated own offer is found in My offers only
+    @Test
+    void findMyOfferFindsADeactivatedOfferWhichFindOfferDoesNotFind() {
+        when(offerbookService.findOffer(anyString())).thenReturn(Optional.empty());
+
+        assertThat(service.findOffer("deactivated-offer")).isEmpty();
+        assertThat(service.findMyOffer("deactivated-offer")).contains(deactivatedOffer);
+        assertThat(service.findMyOffer("unknown-offer")).isEmpty();
+    }
+
+    @Test
+    void theObservableOfDeactivatedOfferIdsEmitsOnDeactivationAndActivation() {
+        List<String> added = new ArrayList<>();
+        List<String> removed = new ArrayList<>();
+        myOffersService.getObservableDeactivatedOfferIds().addObserver(new CollectionObserver<>() {
+            @Override
+            public void onAdded(String element) {
+                added.add(element);
+            }
+
+            @Override
+            public void onRemoved(Object element) {
+                removed.add((String) element);
+            }
+
+            @Override
+            public void onCleared() {
+            }
+        });
+        assertThat(added).containsExactly("deactivated-offer");
+
+        service.deactivateOffer(activeOffer).join();
+        service.activateOffer(activeOffer).join();
+
+        assertThat(added).containsExactly("deactivated-offer", "active-offer");
+        assertThat(removed).containsExactly("active-offer");
     }
 
     private static MuSigOffer offer(String id) {

@@ -22,6 +22,7 @@ import bisq.account.payment_method.PaymentMethodUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethodSpec;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.asset.FiatCurrencyRepository;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
@@ -139,7 +140,8 @@ class MuSigOfferPaymentMethodCoverageTest {
         when(makerIdentity.getNetworkIdWithKeyPair().getKeyPair()).thenReturn(makerKeyPair);
         when(identityService.findActiveIdentity(makerNetworkId)).thenReturn(Optional.of(makerIdentity));
         myOffersService = createMyOffersService();
-        service = new MuSigOfferService(new MuSigOfferbookService(networkService, identityService), myOffersService);
+        service = new MuSigOfferService(new MuSigOfferbookService(networkService, identityService), myOffersService,
+                mock(MarketPriceService.class));
     }
 
     @AfterEach

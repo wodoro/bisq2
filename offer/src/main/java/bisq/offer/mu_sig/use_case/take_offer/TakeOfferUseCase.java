@@ -21,6 +21,7 @@ import bisq.account.AccountService;
 import bisq.account.accounts.Account;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentRail;
+import bisq.account.payment_method.fiat.FiatAmountStep;
 import bisq.account.protocol_type.TradeProtocolType;
 import bisq.bonded_roles.market_price.MarketPrice;
 import bisq.bonded_roles.market_price.MarketPriceService;
@@ -103,6 +104,8 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
     private final IdentityService identityService;
     @Nullable
     private MuSigOffer muSigOffer;
+    // Whether the selected payment method has an amount step, which makes the fiat amount the input side
+    private boolean amountInputSideLocked;
     // The market price behind the published market price quote; its age decides whether it is still usable
     @Nullable
     private MarketPrice marketPrice;
@@ -241,6 +244,7 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
     // update completes before the state is cleared here.
     private synchronized void resetState() {
         muSigOffer = null;
+        amountInputSideLocked = false;
         marketPrice = null;
         marketService.initialize(null);
         directionService.initialize(null);
@@ -352,6 +356,10 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             return priceBoundViolation;
         }
         if (fixTradeAmount == null || !amountService.isAmountValid() || !hasPositiveSides(fixTradeAmount)) {
+            return Optional.of(Reason.AMOUNT_OUTSIDE_LIMITS);
+        }
+        // Rule 9 of payment-method-amount-step.md: a second gate, independent of how the amount was set
+        if (!isMultipleOfAmountStep(offer, getSelectedPaymentRail(), fixTradeAmount)) {
             return Optional.of(Reason.AMOUNT_OUTSIDE_LIMITS);
         }
         return Optional.empty();
@@ -572,6 +580,7 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
         // restored before any input-side range or slider value is published, as those are
         // denominated in the input side.
         amountService.setUseBaseCurrencyForAmountInput(cookieStore.getUseBaseCurrencyForAmountInput(offer.getMarket()));
+        amountInputSideLocked = false;
         try {
             initializeAmountValidated(offer, resolvedQuote);
         } catch (TakeOfferValidationException e) {
@@ -606,6 +615,7 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
                     offer.getId());
             paymentMethodService.clearSelectedAccountByPaymentMethod();
         }
+        applyAmountInputSideOfTheSelectedMethod(offer);
         AmountConstraints constraints = computeAmountConstraints(offer, resolvedQuote);
         TradeAmountRange effectiveRange = constraints.effectiveRange();
         if (effectiveRange == null) {
@@ -701,6 +711,11 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
                                                        PriceQuote resolvedQuote,
                                                        boolean userInitiated,
                                                        boolean quoteChanged) {
+        if (userInitiated) {
+            // A payment method selection is user-initiated; it can lock or release the input side (rule 8 of
+            // payment-method-amount-step.md)
+            applyAmountInputSideOfTheSelectedMethod(offer);
+        }
         AmountConstraints constraints = computeAmountConstraints(offer, resolvedQuote);
         TradeAmountRange effectiveRange = constraints.effectiveRange();
         if (effectiveRange == null) {
@@ -725,7 +740,8 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             // background updates and for a later payment method selection.
             TradeAmount fixTradeAmount = resolveFixedTradeAmount(offer, resolvedQuote);
             boolean published = publishFixTradeAmount(fixTradeAmount);
-            setConstraintsCauseValid(published && isWithinRangeOnStoredSide(offer, fixTradeAmount, effectiveRange));
+            setConstraintsCauseValid(published && isWithinRangeOnStoredSide(offer, fixTradeAmount, effectiveRange)
+                    && isMultipleOfAmountStep(offer, getSelectedPaymentRail(), fixTradeAmount));
             return;
         }
         TradeAmount current = amountService.getFixTradeAmount();
@@ -741,7 +757,8 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             // which may no longer exist when the collapse removed the amount step.
             boolean publishedSelection = publishFixTradeAmount(rangeCollapsed
                     ? effectiveRange.getMax()
-                    : clampToRangeOnStoredSide(isQuoteSideStored(offer), current, effectiveRange));
+                    : snapToAmountStep(offer, resolvedQuote,
+                    clampToRangeOnStoredSide(isQuoteSideStored(offer), current, effectiveRange), effectiveRange));
             setConstraintsCauseValid(publishedSelection);
             if (publishedSelection) {
                 setUserAmountInputCauseValid(true);
@@ -761,7 +778,8 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
                     : current;
             TradeAmount refreshed = alignToRangeEndpoints(basis, effectiveRange, isQuoteSideStored(offer));
             boolean published = publishFixTradeAmount(refreshed);
-            setConstraintsCauseValid(published && isWithinRangeOnStoredSide(offer, refreshed, effectiveRange));
+            setConstraintsCauseValid(published && isWithinRangeOnStoredSide(offer, refreshed, effectiveRange)
+                    && isMultipleOfAmountStep(offer, getSelectedPaymentRail(), refreshed));
         }
     }
 
@@ -827,6 +845,10 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
         // the range is only rounding-distance wide; such a range is empty rather than
         // published (a collapse could publish a pair below a hard limit).
         TradeAmountRange preUserRange = toOrderedRange(minEndpoint, maxEndpoint);
+        Optional<Long> amountStep = findAmountStepValue(offer, selectedRail);
+        if (preUserRange != null && amountStep.isPresent()) {
+            preUserRange = narrowToAmountStep(preUserRange, amountStep.get(), resolvedQuote);
+        }
         if (preUserRange == null) {
             return new AmountConstraints(null, null, null, userSpecificLimit);
         }
@@ -843,10 +865,115 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             effectiveMaxEndpoint = minOnStoredSide(quoteSideStored, effectiveMaxEndpoint, cap);
         }
         TradeAmountRange effectiveRange = toOrderedRange(minEndpoint, effectiveMaxEndpoint);
+        if (effectiveRange != null && amountStep.isPresent()) {
+            effectiveRange = narrowToAmountStep(effectiveRange, amountStep.get(), resolvedQuote);
+        }
         if (effectiveRange == null) {
             return new AmountConstraints(preUserRange, preUserRangeInUsd, null, userSpecificLimit);
         }
         return new AmountConstraints(preUserRange, preUserRangeInUsd, effectiveRange, userSpecificLimit);
+    }
+
+    /* --------------------------------------------------------------------- */
+    // Amount step (docs/specifications/offer/mu-sig/payment-method-amount-step.md)
+    /* --------------------------------------------------------------------- */
+
+    /**
+     * The amount step of a payment method of the open offer, for the note and for the reason of a method which cannot be
+     * selected (rules 1 and 6). Empty without an offer, outside Bitcoin-Fiat markets and for a method without a step.
+     */
+    public synchronized Optional<Monetary> findAmountStep(PaymentMethod<?> paymentMethod) {
+        MuSigOffer offer = this.muSigOffer;
+        if (offer == null) {
+            return Optional.empty();
+        }
+        return findAmountStepValue(offer, paymentMethod.getPaymentRail())
+                .map(step -> Monetary.from(step, offer.getMarket().getQuoteCurrencyCode()));
+    }
+
+    /**
+     * Whether the fiat amount is the input side because the selected payment method has an amount step (rule 8). The
+     * input side toggle has no effect then.
+     */
+    public synchronized boolean isAmountInputSideLocked() {
+        return amountInputSideLocked;
+    }
+
+    private static Optional<Long> findAmountStepValue(MuSigOffer offer, @Nullable PaymentRail paymentRail) {
+        Market market = offer.getMarket();
+        if (paymentRail == null || !market.isBtcFiatMarket()) {
+            return Optional.empty();
+        }
+        // A rail of another currency is refused by the payment method rule before; its step would be another unit
+        return FiatAmountStep.find(paymentRail)
+                .filter(step -> step.getCode().equals(market.getQuoteCurrencyCode()))
+                .map(Monetary::getValue);
+    }
+
+    private static boolean isMultipleOfAmountStep(MuSigOffer offer,
+                                                  @Nullable PaymentRail paymentRail,
+                                                  TradeAmount tradeAmount) {
+        return findAmountStepValue(offer, paymentRail)
+                .map(step -> FiatAmountStep.isMultiple(tradeAmount.getQuoteSideAmount().getValue(), step))
+                .orElse(true);
+    }
+
+    // Rule 5: each bound becomes the pair of the inner multiple and its Bitcoin amount, clamped to the Bitcoin bounds of
+    // the range. A bound which is a multiple already keeps its pair. Null when the range holds no multiple.
+    @Nullable
+    private static TradeAmountRange narrowToAmountStep(TradeAmountRange range, long step, PriceQuote resolvedQuote) {
+        long minQuote = FiatAmountStep.roundUp(range.getMin().getQuoteSideAmount().getValue(), step);
+        long maxQuote = FiatAmountStep.roundDown(range.getMax().getQuoteSideAmount().getValue(), step);
+        if (minQuote > maxQuote) {
+            return null;
+        }
+        return toOrderedRange(stepEndpoint(range.getMin(), minQuote, range, resolvedQuote),
+                stepEndpoint(range.getMax(), maxQuote, range, resolvedQuote));
+    }
+
+    private static TradeAmount stepEndpoint(TradeAmount endpoint,
+                                            long quoteValue,
+                                            TradeAmountRange range,
+                                            PriceQuote resolvedQuote) {
+        if (endpoint.getQuoteSideAmount().getValue() == quoteValue) {
+            return endpoint;
+        }
+        Monetary quoteSideAmount = Monetary.from(endpoint.getQuoteSideAmount(), quoteValue);
+        Monetary baseSideAmount = resolvedQuote.toBaseSideMonetary(quoteSideAmount);
+        long baseValue = Math.max(range.getMin().getBaseSideAmount().getValue(),
+                Math.min(range.getMax().getBaseSideAmount().getValue(), baseSideAmount.getValue()));
+        return new TradeAmount(Monetary.from(baseSideAmount, baseValue), quoteSideAmount);
+    }
+
+    // Rule 7: the nearest multiple, a half step up, then into the range, whose bounds are multiples
+    private TradeAmount snapToAmountStep(MuSigOffer offer,
+                                         PriceQuote resolvedQuote,
+                                         TradeAmount tradeAmount,
+                                         TradeAmountRange range) {
+        Optional<Long> step = findAmountStepValue(offer, getSelectedPaymentRail());
+        if (step.isEmpty()) {
+            return tradeAmount;
+        }
+        Monetary quoteSideAmount = tradeAmount.getQuoteSideAmount();
+        long snapped = FiatAmountStep.roundToNearest(quoteSideAmount.getValue(), step.get());
+        if (snapped == quoteSideAmount.getValue()) {
+            return tradeAmount;
+        }
+        TradeAmount snappedAmount = TradeAmountConversion.toTradeAmount(offer.getMarket(), resolvedQuote,
+                Monetary.from(quoteSideAmount, snapped));
+        return clampToRangeOnStoredSide(isQuoteSideStored(offer), snappedAmount, range);
+    }
+
+    // Rule 8: the fiat amount is the input side while a stepped method is selected. The stored preference is not
+    // written here, so it applies again once another method is selected.
+    private void applyAmountInputSideOfTheSelectedMethod(MuSigOffer offer) {
+        boolean locked = findAmountStepValue(offer, getSelectedPaymentRail()).isPresent();
+        if (locked == amountInputSideLocked) {
+            return;
+        }
+        amountInputSideLocked = locked;
+        amountService.setUseBaseCurrencyForAmountInput(!locked
+                && cookieStore.getUseBaseCurrencyForAmountInput(offer.getMarket()));
     }
 
     // Collapse test: a point intersection, or bounds indistinguishable at the display precision
@@ -890,7 +1017,10 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             return false;
         }
         if (!offer.hasAmountRange()) {
-            return isWithinRangeOnStoredSide(offer, resolveFixedTradeAmount(offer, resolvedQuote), effectiveRange);
+            TradeAmount fixedAmount = resolveFixedTradeAmount(offer, resolvedQuote);
+            // Rule 9: a fixed amount is never changed, so it must be a multiple already
+            return isWithinRangeOnStoredSide(offer, fixedAmount, effectiveRange)
+                    && isMultipleOfAmountStep(offer, paymentMethod.getPaymentRail(), fixedAmount);
         }
         return true;
     }
@@ -1011,7 +1141,7 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
         return TradeAmountConversion.toTradeAmount(market, resolvedQuote, fixedAmount);
     }
 
-    private static TradeAmount midpointOf(MuSigOffer offer, TradeAmountRange effectiveRange, PriceQuote resolvedQuote) {
+    private TradeAmount midpointOf(MuSigOffer offer, TradeAmountRange effectiveRange, PriceQuote resolvedQuote) {
         Market market = offer.getMarket();
         boolean quoteSideStored = isQuoteSideStored(offer);
         // Bitcoin-Fiat markets default to a whole fiat amount, whichever side the offer stores:
@@ -1030,8 +1160,8 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             Monetary max = storedSideAmount(quoteSideStored, effectiveRange.getMax());
             midpoint = Monetary.from(min, min.getValue() + (max.getValue() - min.getValue()) / 2);
         }
-        return clampToRangeOnStoredSide(quoteSideStored,
-                TradeAmountConversion.toTradeAmount(market, resolvedQuote, midpoint), effectiveRange);
+        return snapToAmountStep(offer, resolvedQuote, clampToRangeOnStoredSide(quoteSideStored,
+                TradeAmountConversion.toTradeAmount(market, resolvedQuote, midpoint), effectiveRange), effectiveRange);
     }
 
     // Publish order: ranges, then the user marker, then amount and slider value
@@ -1115,7 +1245,8 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             log.warn("Blocking an amount input whose conversion overflows: {}", amount);
             return;
         }
-        if (!publishFixTradeAmount(clampToRangeOnStoredSide(isQuoteSideStored(muSigOffer), tradeAmount, effectiveRange))) {
+        if (!publishFixTradeAmount(snapToAmountStep(muSigOffer, resolvedQuote,
+                clampToRangeOnStoredSide(isQuoteSideStored(muSigOffer), tradeAmount, effectiveRange), effectiveRange))) {
             return;
         }
         // A clamp against stale published limits proves nothing; the block stays until the
@@ -1147,7 +1278,8 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
         }
         // The slider spans the pre-user range; the clamp caps the value at the user-specific
         // limit (snapping to the endpoint pair) and the corrected slider value is re-emitted.
-        if (!publishFixTradeAmount(clampToRangeOnStoredSide(isQuoteSideStored(muSigOffer), tradeAmount, effectiveRange))) {
+        if (!publishFixTradeAmount(snapToAmountStep(muSigOffer, resolvedQuote,
+                clampToRangeOnStoredSide(isQuoteSideStored(muSigOffer), tradeAmount, effectiveRange), effectiveRange))) {
             setUserAmountInputCauseValid(false);
             return;
         }
@@ -1185,6 +1317,10 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             return;
         }
         if (amountService.getUseBaseCurrencyForAmountInput() == value) {
+            return;
+        }
+        if (amountInputSideLocked) {
+            // Rule 8 of payment-method-amount-step.md: the fiat side stays the input side
             return;
         }
         amountService.setUseBaseCurrencyForAmountInput(value);

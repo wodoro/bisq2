@@ -22,6 +22,7 @@ import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.bonded_roles.BondedRolesService;
+import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.chat.ChatService;
 import bisq.common.market.Market;
 import bisq.common.network.Address;
@@ -101,7 +102,8 @@ class MuSigServicePublishOfferTest {
         Identity makerIdentity = mock(Identity.class, RETURNS_DEEP_STUBS);
         when(makerIdentity.getNetworkIdWithKeyPair().getKeyPair()).thenReturn(makerKeyPair);
         when(identityService.findActiveIdentity(makerNetworkId)).thenReturn(Optional.of(makerIdentity));
-        muSigOfferService = new MuSigOfferService(createPersistenceService(), networkService, identityService);
+        muSigOfferService = new MuSigOfferService(createPersistenceService(), networkService, identityService,
+                mock(MarketPriceService.class));
 
         OfferService offerService = mock(OfferService.class);
         when(offerService.getMuSigOfferService()).thenReturn(muSigOfferService);

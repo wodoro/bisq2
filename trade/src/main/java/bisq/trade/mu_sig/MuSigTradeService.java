@@ -662,6 +662,10 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                     serviceProvider.getMuSigBurningmanSnapshotService(), message.getContract());
             MuSigOffer claimedOffer = MuSigTakeOfferRequestValidator.validateOffer(
                     serviceProvider.getOfferService().getMuSigOfferService().getMyMuSigOffersService(), message);
+            MuSigTakeOfferRequestValidator.validateTriggerNotMet(
+                    serviceProvider.getBondedRolesService().getMarketPriceService(),
+                    serviceProvider.getOfferService().getMuSigOfferService().getMyMuSigOffersService(),
+                    claimedOffer);
             // BT-55: before any trade, key or daemon call, so that a maker which cannot fund the setup answers at once
             // instead of after UNFUNDED_SETUP_GRACE. After validateOffer, so that the maker computes its commitment from
             // its own offer; the claim does not consume the offer

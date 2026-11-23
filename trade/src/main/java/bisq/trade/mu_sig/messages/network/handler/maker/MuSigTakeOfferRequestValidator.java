@@ -18,6 +18,8 @@
 package bisq.trade.mu_sig.messages.network.handler.maker;
 
 import bisq.account.payment_method.PaymentMethodSpec;
+import bisq.account.payment_method.PaymentRail;
+import bisq.account.payment_method.fiat.FiatAmountStep;
 import bisq.account.protocol_type.TradeProtocolType;
 import bisq.bonded_roles.market_price.MarketPrice;
 import bisq.bonded_roles.market_price.MarketPriceService;
@@ -45,6 +47,7 @@ import bisq.offer.mu_sig.MuSigOfferPolicy;
 import bisq.offer.mu_sig.MuSigTakerFunding;
 import bisq.offer.mu_sig.MuSigTradeAmountLimitsPolicy;
 import bisq.offer.mu_sig.MyMuSigOffersService;
+import bisq.offer.mu_sig.TriggerPrice;
 import bisq.offer.price.PriceUtil;
 import bisq.offer.price.spec.FixPriceSpec;
 import bisq.offer.price.spec.FloatPriceSpec;
@@ -330,6 +333,7 @@ public final class MuSigTakeOfferRequestValidator {
                 || !offer.getQuoteSidePaymentMethodSpecs().contains(contract.getQuoteSidePaymentMethodSpec())) {
             throw reject("The contract payment method specs are not part of the offer");
         }
+        validateAmountStep(contract, market);
         boolean specIsBaseSide = validateAmountSpecMembership(offer, baseSideAmount, quoteSideAmount);
         validatePriceTolerance(marketPriceService, settingsService, offer, specIsBaseSide, baseSideAmount, quoteSideAmount);
         validateUsdLimits(marketPriceService, contract, market, baseSideAmount, quoteSideAmount, phase);
@@ -351,6 +355,54 @@ public final class MuSigTakeOfferRequestValidator {
             throw new TradeProtocolException(
                     "The maker has rejected the take offer request because it is older than the setup time limit.",
                     TradeProtocolFailure.SETUP_EXPIRED);
+        }
+    }
+
+    /**
+     * Rule 15 of offer/mu-sig/trigger-price.md. For an offer with a trigger price, only a fresh market price (at most
+     * 5 minutes old and positive) which does not meet the trigger price lets the take continue. A missing or older
+     * price refuses it, as the evaluator of the trigger price cannot have acted on it. An offer without a trigger price
+     * is not affected. The log names the offer id only, as the trigger price is the private strategy of the maker.
+     */
+    public static void validateTriggerNotMet(MarketPriceService marketPriceService,
+                                             MyMuSigOffersService myMuSigOffersService,
+                                             MuSigOffer offer) {
+        Optional<PriceQuote> triggerPrice = myMuSigOffersService.findTriggerPrice(offer.getId());
+        if (triggerPrice.isEmpty()) {
+            return;
+        }
+        String offerId = StringUtils.sanitizeForLog(offer.getId());
+        Optional<PriceQuote> marketPriceQuote =
+                TriggerPrice.findFreshMarketPriceQuote(marketPriceService.findMarketPrice(offer.getMarket()));
+        if (marketPriceQuote.isEmpty()) {
+            // Repeats for every take while the price feed is down; it is no fault of the taker or the maker
+            throw rejectAtInfo("The offer has a trigger price and no fresh market price. offerId=" + offerId);
+        }
+        boolean met;
+        try {
+            met = TriggerPrice.isMet(offer.getDirection(), offer.getMarket(), marketPriceQuote.get(), triggerPrice.get());
+        } catch (IllegalArgumentException e) {
+            throw reject("The trigger price of the offer cannot be evaluated. offerId=" + offerId);
+        }
+        if (met) {
+            throw reject("The trigger price of the offer is met. offerId=" + offerId);
+        }
+    }
+
+    // Rule 3 of offer/mu-sig/payment-method-amount-step.md. The log names the offer and the amount only.
+    private static void validateAmountStep(MuSigContract contract, Market market) {
+        PaymentRail quoteSideRail = contract.getQuoteSidePaymentMethodSpec().getPaymentMethod().getPaymentRail();
+        Optional<Fiat> step = FiatAmountStep.find(quoteSideRail);
+        if (step.isEmpty()) {
+            return;
+        }
+        long quoteSideAmount = contract.getQuoteSideAmount();
+        // Rule 1 of payment-methods.md has refused a rail of another currency; a step of another currency would be
+        // a different unit
+        if (!step.get().getCode().equals(market.getQuoteCurrencyCode())
+                || !FiatAmountStep.isMultiple(quoteSideAmount, step.get().getValue())) {
+            throw reject("The quote side amount is not a multiple of the amount step of its payment method. offerId="
+                    + StringUtils.sanitizeForLog(contract.getOffer().getId()) + ", quoteSideAmount=" + quoteSideAmount);
         }
     }
 
@@ -602,6 +654,15 @@ public final class MuSigTakeOfferRequestValidator {
 
     private static TradeProtocolException reject(String logMessage) {
         log.warn("Rejecting the MuSig take offer request before trade creation: {}", logMessage);
+        return offerNotAvailable();
+    }
+
+    private static TradeProtocolException rejectAtInfo(String logMessage) {
+        log.info("Rejecting the MuSig take offer request before trade creation: {}", logMessage);
+        return offerNotAvailable();
+    }
+
+    private static TradeProtocolException offerNotAvailable() {
         return new TradeProtocolException(
                 "The maker has rejected the take offer request because the offer is not available anymore.",
                 TradeProtocolFailure.OFFER_NOT_AVAILABLE);

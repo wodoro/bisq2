@@ -130,6 +130,8 @@
 **Required input:** Phone number or withdrawal code
 **Optional data:** None
 
+**Amount rule (MuSig):** The EUR amount of a MuSig trade must be a multiple of 10 EUR, as HalCash withdrawals are made in multiples of 10 EUR. See [payment-method-amount-step.md](specifications/offer/mu-sig/payment-method-amount-step.md).
+
 ---
 
 ## IMPS (India)

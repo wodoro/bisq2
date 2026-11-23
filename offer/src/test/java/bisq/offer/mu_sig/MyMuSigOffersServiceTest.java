@@ -22,7 +22,9 @@ import bisq.persistence.DbSubDirectory;
 import bisq.persistence.Persistence;
 import bisq.persistence.PersistenceService;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -33,6 +35,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class MyMuSigOffersServiceTest {
@@ -59,6 +63,21 @@ class MyMuSigOffersServiceTest {
         assertThat(service.claimActivatedOffer("offer-id")).isEmpty();
     }
 
+    // Rule 17: a removal can come between the first check of an activation and its flip
+    @Test
+    void aRemovedOfferIsNotActivated() {
+        MyMuSigOffersService service = createService();
+        MuSigOffer offer = mock(MuSigOffer.class);
+        when(offer.getId()).thenReturn("offer-id");
+        service.addOffer(offer);
+        service.removeOffer(offer);
+
+        assertThat(service.activateOffer(offer)).isFalse();
+
+        assertThat(service.getActivatedOffers()).isEmpty();
+        assertThat(service.isActivated(offer)).isFalse();
+    }
+
     @Test
     void deactivationThatWinsTheStateLockPreventsClaim() throws Exception {
         MyMuSigOffersService service = createService();
@@ -83,6 +102,81 @@ class MyMuSigOffersServiceTest {
         claimThread.join(TimeUnit.SECONDS.toMillis(5));
         assertThat(claimThread.isAlive()).isFalse();
         assertThat(result.get()).isEmpty();
+    }
+
+    // Rule 9: a deactivation reduces exposure, so it is written at once, also while another write runs. A lost
+    // deactivation would publish the offer again at the next start
+    @Test
+    void aDeactivationIsWrittenAtOnceWhileAnotherWriteRuns() {
+        Persistence<MyMuSigOffersStore> persistence = persistenceWithARunningFirstWrite();
+        MyMuSigOffersService service = createService(persistence);
+        MuSigOffer offer = mock(MuSigOffer.class);
+        when(offer.getId()).thenReturn("offer-id");
+        service.addOffer(offer);
+
+        service.deactivateOffer(offer);
+
+        MyMuSigOffersStore written = lastWrittenCopy(persistence, 2);
+        assertThat(written.getOffers()).containsExactly(offer);
+        assertThat(written.getDeactivatedOfferIds()).containsExactly("offer-id");
+    }
+
+    @Test
+    void aRemovalIsWrittenAtOnceWhileAnotherWriteRuns() {
+        Persistence<MyMuSigOffersStore> persistence = persistenceWithARunningFirstWrite();
+        MyMuSigOffersService service = createService(persistence);
+        MuSigOffer offer = mock(MuSigOffer.class);
+        when(offer.getId()).thenReturn("offer-id");
+        service.addOffer(offer);
+
+        service.removeOffer(offer);
+
+        assertThat(lastWrittenCopy(persistence, 2).getOffers()).isEmpty();
+    }
+
+    // A failed ordered write is handed to the client, which writes the state again. The third write does not end, so
+    // the client stays in a write whether its interval has passed or not
+    @Test
+    void aFailedWriteOfADeactivationIsWrittenAgain() {
+        @SuppressWarnings("unchecked")
+        Persistence<MyMuSigOffersStore> persistence = mock(Persistence.class);
+        when(persistence.persistAsync(any(MyMuSigOffersStore.class)))
+                .thenReturn(CompletableFuture.completedFuture(null),
+                        CompletableFuture.failedFuture(new IllegalStateException("disk full")),
+                        new CompletableFuture<>());
+        MyMuSigOffersService service = createService(persistence);
+        MuSigOffer offer = mock(MuSigOffer.class);
+        when(offer.getId()).thenReturn("offer-id");
+        service.addOffer(offer);
+        assertThat(service.isWritePending()).isFalse();
+
+        service.deactivateOffer(offer);
+
+        assertThat(service.isWritePending()).isTrue();
+    }
+
+    // The first write does not end, so a write which waits for it or is dropped does not reach the persistence
+    private static Persistence<MyMuSigOffersStore> persistenceWithARunningFirstWrite() {
+        @SuppressWarnings("unchecked")
+        Persistence<MyMuSigOffersStore> persistence = mock(Persistence.class);
+        when(persistence.persistAsync(any(MyMuSigOffersStore.class)))
+                .thenReturn(new CompletableFuture<>(), CompletableFuture.completedFuture(null));
+        return persistence;
+    }
+
+    private static MyMuSigOffersStore lastWrittenCopy(Persistence<MyMuSigOffersStore> persistence, int expectedWrites) {
+        ArgumentCaptor<MyMuSigOffersStore> written = ArgumentCaptor.forClass(MyMuSigOffersStore.class);
+        verify(persistence, times(expectedWrites)).persistAsync(written.capture());
+        List<MyMuSigOffersStore> copies = written.getAllValues();
+        return copies.get(copies.size() - 1);
+    }
+
+    private static MyMuSigOffersService createService(Persistence<MyMuSigOffersStore> persistence) {
+        PersistenceService persistenceService = mock(PersistenceService.class);
+        when(persistenceService.getOrCreatePersistence(any(), eq(DbSubDirectory.PRIVATE),
+                any(MyMuSigOffersStore.class)))
+                .thenReturn(persistence);
+        return new MyMuSigOffersService(persistenceService);
     }
 
     private static MyMuSigOffersService createService() {

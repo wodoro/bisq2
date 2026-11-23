@@ -18,19 +18,23 @@
 package bisq.offer.mu_sig;
 
 import bisq.common.application.Service;
+import bisq.common.monetary.PriceQuote;
 import bisq.common.observable.collection.ReadOnlyObservableSet;
 import bisq.persistence.DbSubDirectory;
 import bisq.persistence.Persistence;
 import bisq.persistence.PersistenceService;
-import bisq.persistence.RateLimitedPersistenceClient;
+import bisq.persistence.WriteWithoutDropPersistenceClient;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
+// Without drop, so that no change of the own offers waits for a later change or the shutdown to reach the disk
+// (docs/specifications/persistence/store-write-results.md, "Own MuSig offers store")
 @Slf4j
-public class MyMuSigOffersService extends RateLimitedPersistenceClient<MyMuSigOffersStore> implements Service {
+public class MyMuSigOffersService extends WriteWithoutDropPersistenceClient<MyMuSigOffersStore> implements Service {
     @Getter
     private final MyMuSigOffersStore persistableStore = new MyMuSigOffersStore();
     @Getter
@@ -52,17 +56,47 @@ public class MyMuSigOffersService extends RateLimitedPersistenceClient<MyMuSigOf
 
     public synchronized void removeOffer(MuSigOffer offer) {
         persistableStore.removeOffer(offer);
-        persist();
+        persistAtOnce();
     }
 
-    public synchronized void activateOffer(MuSigOffer offer) {
-        persistableStore.activateOffer(offer);
-        persist();
+    /**
+     * Activates an own offer. Returns false and changes nothing when the offer is not one of the own offers, for
+     * example because it was removed meanwhile.
+     */
+    public synchronized boolean activateOffer(MuSigOffer offer) {
+        boolean activated = persistableStore.activateOffer(offer);
+        if (activated) {
+            persist();
+        }
+        return activated;
     }
 
     public synchronized void deactivateOffer(MuSigOffer offer) {
         persistableStore.deactivateOffer(offer);
-        persist();
+        persistAtOnce();
+    }
+
+    /**
+     * Stores the trigger price of an own offer (trigger-price.md rules 8 to 10). Returns false and stores nothing when
+     * the offer is not one of the own offers, has a fixed price, or the price is of another market or not positive.
+     * The trigger price is never published.
+     */
+    public synchronized boolean setTriggerPrice(MuSigOffer offer, PriceQuote triggerPrice) {
+        boolean stored = persistableStore.setTriggerPrice(offer, triggerPrice);
+        if (stored) {
+            persist();
+        }
+        return stored;
+    }
+
+    public synchronized void clearTriggerPrice(MuSigOffer offer) {
+        if (persistableStore.clearTriggerPrice(offer)) {
+            persist();
+        }
+    }
+
+    public Optional<PriceQuote> findTriggerPrice(String offerId) {
+        return persistableStore.findTriggerPrice(offerId);
     }
 
     public Set<MuSigOffer> getOffers() {
@@ -77,10 +111,48 @@ public class MyMuSigOffersService extends RateLimitedPersistenceClient<MyMuSigOf
         return persistableStore.getOffersAsObservableSet();
     }
 
+    // A removed offer is also added here (MyMuSigOffersStore.removeOffer), so an id without an offer is not a row.
+    // Observers run on the thread which changes the set, under the lock of this service. An activation also holds the
+    // store lock and the lock of the trigger price evaluation, a removal the store lock, and a deactivation by the
+    // trigger price the lock of its evaluation. An observer must not block or call into the activation or the trigger
+    // price; a screen hands off to the UI thread.
+    public ReadOnlyObservableSet<String> getObservableDeactivatedOfferIds() {
+        return persistableStore.getDeactivatedOfferIdsAsObservableSet();
+    }
+
+    public boolean isDeactivated(MuSigOffer offer) {
+        return persistableStore.getDeactivatedOfferIds().contains(offer.getId());
+    }
+
+    // Takes no lock, so that the completion of a publish can call it
+    public boolean isActivated(MuSigOffer offer) {
+        return getOffers().contains(offer) && !isDeactivated(offer);
+    }
+
     public Optional<MuSigOffer> findOffer(String offerId) {
         return getOffers().stream()
                 .filter(offer -> offer.getId().equals(offerId))
                 .findAny();
+    }
+
+    // A deactivation and a removal reduce the exposure of the maker. A lost one would publish the offer again at the
+    // next start (rule 9 of offer/mu-sig/trigger-price.md), so they do not wait for the write interval of persist().
+    // The ordered write keeps them in order with the writes of persist() and the write at shutdown. A failed copy or
+    // write is handed to persist(), which keeps the state as unsaved and logs a failed copy. It does not wait for the
+    // write, as the callers hold the lock of this service and can hold the lock of the trigger price evaluation.
+    private void persistAtOnce() {
+        CompletableFuture<MyMuSigOffersStore> write;
+        try {
+            write = persistOrdered();
+        } catch (RuntimeException e) {
+            persist();
+            return;
+        }
+        write.whenComplete((written, throwable) -> {
+            if (throwable != null) {
+                persist();
+            }
+        });
     }
 
     // A claim authorizes one take without consuming the offer; active MuSig offers support

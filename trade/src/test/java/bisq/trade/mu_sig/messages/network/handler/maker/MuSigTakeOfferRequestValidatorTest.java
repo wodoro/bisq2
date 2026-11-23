@@ -17,6 +17,7 @@
 
 package bisq.trade.mu_sig.messages.network.handler.maker;
 
+import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
@@ -32,6 +33,8 @@ import bisq.common.market.Market;
 import bisq.common.monetary.Coin;
 import bisq.common.monetary.Fiat;
 import bisq.common.monetary.PriceQuote;
+import bisq.common.monetary.TradeAmount;
+import bisq.common.monetary.TradeAmountRange;
 import bisq.common.mu_sig.MuSigDaemonInfo;
 import bisq.common.mu_sig.MuSigReleasePhase;
 import bisq.common.network.AddressByTransportTypeMap;
@@ -49,6 +52,9 @@ import bisq.offer.amount.spec.BaseSideRangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigTakerFunding;
 import bisq.offer.mu_sig.MyMuSigOffersService;
+import bisq.offer.mu_sig.use_case.take_offer.TakeOfferUseCase;
+import bisq.offer.options.AccountOption;
+import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.FixPriceSpec;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
@@ -64,6 +70,7 @@ import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PubKeyShares;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.user.profile.UserProfile;
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -982,6 +989,312 @@ class MuSigTakeOfferRequestValidatorTest {
                 PriceQuote.fromFiatPrice(50_000, "USD"),
                 paymentRail);
         return createContract(offer, 2_000_000L, 10_000_000L, offer.getPriceSpec(),
+                Optional.of(mediatorProfile), Optional.of(arbitratorProfile));
+    }
+
+    // Rule 15 of trigger-price.md. The offer sells Bitcoin in BTC/USD, so its trigger price of 60,000 USD is met below
+    // 60,000 USD.
+    @Test
+    void aTakeIsRefusedWhileAFreshMarketPriceMeetsTheTriggerPrice() {
+        MuSigOffer offer = triggerPriceOffer(new bisq.offer.price.spec.MarketPriceSpec());
+        Logger validatorLogger = (Logger) LoggerFactory.getLogger(MuSigTakeOfferRequestValidator.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        validatorLogger.addAppender(appender);
+        try {
+            assertTriggerRefused(offer, Optional.of(TRIGGER_PRICE), marketPriceMinutesOld(59_999, 0));
+        } finally {
+            validatorLogger.detachAppender(appender);
+            appender.stop();
+        }
+
+        // The offer id only: the trigger price is the private strategy of the maker. A met trigger price stays a warning
+        assertThat(appender.list).singleElement()
+                .satisfies(event -> assertThat(event.getLevel()).isEqualTo(Level.WARN));
+        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                .singleElement()
+                .asString()
+                .contains("trigger price of the offer is met")
+                .contains("offerId=trigger-offer")
+                .doesNotContain("60000")
+                .doesNotContain("59999");
+    }
+
+    @Test
+    void aTakeIsAcceptedWhileAFreshMarketPriceDoesNotMeetTheTriggerPrice() {
+        MuSigOffer offer = triggerPriceOffer(new bisq.offer.price.spec.MarketPriceSpec());
+
+        assertTriggerAccepted(offer, Optional.of(TRIGGER_PRICE), marketPriceMinutesOld(60_000, 0));
+        // After a recovery of the market
+        assertTriggerAccepted(offer, Optional.of(TRIGGER_PRICE), marketPriceMinutesOld(61_000, 4));
+    }
+
+    // Fail closed: the evaluator acts only on a fresh price, so a take is not accepted on an older or missing one. The
+    // refusal repeats for every take while the price feed is down, so it is logged at info, not as a warning
+    @Test
+    void aTakeOfAnOfferWithATriggerPriceIsRefusedWithoutAFreshMarketPrice() {
+        MuSigOffer offer = triggerPriceOffer(new bisq.offer.price.spec.MarketPriceSpec());
+        Logger validatorLogger = (Logger) LoggerFactory.getLogger(MuSigTakeOfferRequestValidator.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        validatorLogger.addAppender(appender);
+        try {
+            assertTriggerRefused(offer, Optional.of(TRIGGER_PRICE), marketPriceMinutesOld(59_000, 60));
+            assertTriggerRefused(offer, Optional.of(TRIGGER_PRICE), marketPriceMinutesOld(61_000, 60));
+            assertTriggerRefused(offer, Optional.of(TRIGGER_PRICE), Optional.empty());
+            assertTriggerRefused(offer, Optional.of(TRIGGER_PRICE), Optional.of(new bisq.bonded_roles.market_price.MarketPrice(
+                    PriceQuote.fromPrice(0, offer.getMarket()), System.currentTimeMillis(),
+                    org.mockito.Mockito.mock(bisq.bonded_roles.market_price.MarketPriceProviderInfo.class))));
+        } finally {
+            validatorLogger.detachAppender(appender);
+            appender.stop();
+        }
+
+        assertThat(appender.list)
+                .hasSize(4)
+                .allSatisfy(event -> {
+                    assertThat(event.getLevel()).isEqualTo(Level.INFO);
+                    assertThat(event.getFormattedMessage()).contains("no fresh market price");
+                });
+    }
+
+    // An offer without a trigger price keeps the 12 hour tolerance of the market price
+    @Test
+    void aTakeOfAnOfferWithoutATriggerPriceIsNotAffected() {
+        MuSigOffer offer = triggerPriceOffer(new bisq.offer.price.spec.MarketPriceSpec());
+
+        assertTriggerAccepted(offer, Optional.empty(), marketPriceMinutesOld(59_000, 60));
+        assertTriggerAccepted(offer, Optional.empty(), Optional.empty());
+    }
+
+    // Rule 3 of trigger-price.md: the raw market price decides, not the price of the offer after its markup
+    @Test
+    void theRawMarketPriceAndNotThePriceAfterTheMarkupDecides() {
+        // At 59,000 USD the offer price is 61,950 USD, above the trigger price; the market price is below it
+        MuSigOffer offer = triggerPriceOffer(new bisq.offer.price.spec.FloatPriceSpec(0.05));
+
+        assertTriggerRefused(offer, Optional.of(TRIGGER_PRICE), marketPriceMinutesOld(59_000, 0));
+    }
+
+    // Rule 4 of trigger-price.md: a quote which the rule refuses is "not decided", never "not met", so the take is
+    // refused (fail closed) and the log names the offer id only
+    @Test
+    void aTakeIsRefusedWhenTheTriggerPriceCannotBeEvaluated() {
+        MuSigOffer offer = triggerPriceOffer(new bisq.offer.price.spec.MarketPriceSpec());
+        Logger validatorLogger = (Logger) LoggerFactory.getLogger(MuSigTakeOfferRequestValidator.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        validatorLogger.addAppender(appender);
+        try {
+            // A trigger price of another market than the offer
+            assertTriggerRefused(offer, Optional.of(PriceQuote.fromFiatPrice(60_000, "EUR")),
+                    marketPriceMinutesOld(61_000, 0));
+            // A market price of another market than the offer
+            assertTriggerRefused(offer, Optional.of(TRIGGER_PRICE), Optional.of(new bisq.bonded_roles.market_price.MarketPrice(
+                    PriceQuote.fromFiatPrice(61_000, "EUR"), System.currentTimeMillis(),
+                    org.mockito.Mockito.mock(bisq.bonded_roles.market_price.MarketPriceProviderInfo.class))));
+        } finally {
+            validatorLogger.detachAppender(appender);
+            appender.stop();
+        }
+
+        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                .hasSize(2)
+                .allSatisfy(message -> assertThat(message)
+                        .contains("trigger price of the offer cannot be evaluated")
+                        .contains("offerId=trigger-offer")
+                        .doesNotContain("60000")
+                        .doesNotContain("61000"));
+    }
+
+    // Rule 1 of trigger-price.md: an offer which buys Bitcoin in BTC/USD is met above its trigger price only
+    @Test
+    void aTakeOfABuyingOfferIsRefusedAboveItsTriggerPriceOnly() {
+        MuSigOffer offer = triggerPriceOffer(Direction.BUY, new bisq.offer.price.spec.MarketPriceSpec());
+
+        assertTriggerRefused(offer, Optional.of(TRIGGER_PRICE), marketPriceMinutesOld(60_001, 0));
+        assertTriggerAccepted(offer, Optional.of(TRIGGER_PRICE), marketPriceMinutesOld(60_000, 0));
+        assertTriggerAccepted(offer, Optional.of(TRIGGER_PRICE), marketPriceMinutesOld(59_000, 0));
+    }
+
+    private static final PriceQuote TRIGGER_PRICE = PriceQuote.fromFiatPrice(60_000, "USD");
+
+    private static MuSigOffer triggerPriceOffer(bisq.offer.price.spec.PriceSpec priceSpec) {
+        return triggerPriceOffer(Direction.SELL, priceSpec);
+    }
+
+    private static MuSigOffer triggerPriceOffer(Direction direction, bisq.offer.price.spec.PriceSpec priceSpec) {
+        return new MuSigOffer("trigger-offer",
+                OFFER_MAKER_NETWORK_ID,
+                direction,
+                new Market("BTC", "USD", "Bitcoin", "US Dollar"),
+                new BaseSideFixedAmountSpec(1_000_000L),
+                priceSpec,
+                List.of(FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE)),
+                List.of(new bisq.offer.options.CollateralOption(0.25, 0.25)),
+                MuSigProtocol.VERSION);
+    }
+
+    private static Optional<bisq.bonded_roles.market_price.MarketPrice> marketPriceMinutesOld(long usd, long minutes) {
+        return Optional.of(new bisq.bonded_roles.market_price.MarketPrice(PriceQuote.fromFiatPrice(usd, "USD"),
+                System.currentTimeMillis() - java.util.concurrent.TimeUnit.MINUTES.toMillis(minutes),
+                org.mockito.Mockito.mock(bisq.bonded_roles.market_price.MarketPriceProviderInfo.class)));
+    }
+
+    private static void assertTriggerRefused(MuSigOffer offer,
+                                             Optional<PriceQuote> triggerPrice,
+                                             Optional<bisq.bonded_roles.market_price.MarketPrice> marketPrice) {
+        assertThatThrownBy(() -> validateTriggerNotMet(offer, triggerPrice, marketPrice))
+                .isInstanceOfSatisfying(TradeProtocolException.class, e -> assertThat(e.getTradeProtocolFailure())
+                        .isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE));
+    }
+
+    private static void assertTriggerAccepted(MuSigOffer offer,
+                                              Optional<PriceQuote> triggerPrice,
+                                              Optional<bisq.bonded_roles.market_price.MarketPrice> marketPrice) {
+        assertThatCode(() -> validateTriggerNotMet(offer, triggerPrice, marketPrice)).doesNotThrowAnyException();
+    }
+
+    private static void validateTriggerNotMet(MuSigOffer offer,
+                                              Optional<PriceQuote> triggerPrice,
+                                              Optional<bisq.bonded_roles.market_price.MarketPrice> marketPrice) {
+        MyMuSigOffersService myOffers = org.mockito.Mockito.mock(MyMuSigOffersService.class);
+        org.mockito.Mockito.when(myOffers.findTriggerPrice(offer.getId())).thenReturn(triggerPrice);
+        bisq.bonded_roles.market_price.MarketPriceService prices =
+                org.mockito.Mockito.mock(bisq.bonded_roles.market_price.MarketPriceService.class);
+        org.mockito.Mockito.when(prices.findMarketPrice(offer.getMarket())).thenReturn(marketPrice);
+        MuSigTakeOfferRequestValidator.validateTriggerNotMet(prices, myOffers, offer);
+    }
+
+    // Rule 3 of payment-method-amount-step.md: the fiat amount of a HalCash trade is a multiple of 10 EUR
+    @Test
+    void aHalCashTakeWhoseEuroAmountIsNotAMultipleOfTenIsRefused() {
+        Logger validatorLogger = (Logger) LoggerFactory.getLogger(MuSigTakeOfferRequestValidator.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        validatorLogger.addAppender(appender);
+        try {
+            assertEconomicsRejected(contractOfEuroOffer(FiatPaymentRail.HAL_CASH, 1015), TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+        } finally {
+            validatorLogger.detachAppender(appender);
+            appender.stop();
+        }
+
+        // The offer id and the amount, no payment data
+        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                .singleElement()
+                .asString()
+                .contains("not a multiple of the amount step")
+                .contains("offerId=euro-offer")
+                .contains("quoteSideAmount=10150000");
+    }
+
+    @Test
+    void aHalCashTakeWhoseEuroAmountIsAMultipleOfTenIsAccepted() {
+        assertEconomicsAccepted(contractOfEuroOffer(FiatPaymentRail.HAL_CASH, 1020));
+        assertEconomicsAccepted(contractOfEuroOffer(FiatPaymentRail.HAL_CASH, 1000));
+    }
+
+    @Test
+    void aSepaTakeNeedsNoMultipleOfTen() {
+        assertEconomicsAccepted(contractOfEuroOffer(FiatPaymentRail.SEPA, 1015));
+    }
+
+    // Rules 4 and 5 of payment-method-amount-step.md: the amounts which the take flow offers for HalCash are accepted
+    // by the maker, also at the narrowed bounds, whose BTC side is derived at a price with a remainder in satoshis
+    @Test
+    void theNarrowedBoundsAndASnappedAmountOfTheTakeFlowPassTheMakerValidation() {
+        boolean wasDevMode = DevMode.isDevMode();
+        DevMode.setDevMode(true);
+        try {
+            Market btcEur = new Market("BTC", "EUR", "Bitcoin", "Euro");
+            PaymentMethod<?> halCash = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.HAL_CASH);
+            PriceQuote fixedPrice = PriceQuote.fromFiatPrice(49_123, "EUR");
+            AccountOption accountOption = new AccountOption(halCash,
+                    OfferOptionUtil.createdSaltedAccountId("halcash-account", "halcash-offer"),
+                    Optional.empty(), List.of(), Optional.empty(), List.of(), new byte[20]);
+            // 0.0003 to 0.0019 BTC is about 14.74 to 93.33 EUR
+            MuSigOffer offer = new MuSigOffer("halcash-offer",
+                    OFFER_MAKER_NETWORK_ID,
+                    Direction.BUY,
+                    btcEur,
+                    new BaseSideRangeAmountSpec(30_000L, 190_000L),
+                    new FixPriceSpec(fixedPrice),
+                    List.of(halCash),
+                    List.of(new bisq.offer.options.CollateralOption(0.25, 0.25), accountOption),
+                    MuSigProtocol.VERSION);
+            TakeOfferUseCase takeOfferUseCase = takeOfferUseCaseWithAnAccountFor(halCash, btcEur, fixedPrice);
+            takeOfferUseCase.initialize(offer);
+
+            TradeAmountRange limits = takeOfferUseCase.getAmountService().getTradeAmountLimits();
+            assertThat(limits.getMin().getQuoteSideAmount()).isEqualTo(Fiat.fromFaceValue(20, "EUR"));
+            assertThat(limits.getMax().getQuoteSideAmount()).isEqualTo(Fiat.fromFaceValue(90, "EUR"));
+            takeOfferUseCase.setFixTradeAmountFromInputAmount(Fiat.fromFaceValue(37, "EUR"));
+            TradeAmount snapped = takeOfferUseCase.getAmountService().getFixTradeAmount();
+            assertThat(snapped.getQuoteSideAmount()).isEqualTo(Fiat.fromFaceValue(40, "EUR"));
+
+            for (TradeAmount tradeAmount : List.of(limits.getMin(), limits.getMax(), snapped)) {
+                assertEconomicsAccepted(createContract(offer,
+                        tradeAmount.getBaseSideAmount().getValue(),
+                        tradeAmount.getQuoteSideAmount().getValue(),
+                        offer.getPriceSpec(),
+                        Optional.of(mediatorProfile),
+                        Optional.of(arbitratorProfile)));
+            }
+        } finally {
+            DevMode.setDevMode(wasDevMode);
+        }
+    }
+
+    // The taker side of the round trip, with its own market prices: 100,000 USD and the fixed price of the offer
+    private static TakeOfferUseCase takeOfferUseCaseWithAnAccountFor(PaymentMethod<?> paymentMethod,
+                                                                     Market market,
+                                                                     PriceQuote marketPriceQuote) {
+        bisq.bonded_roles.market_price.MarketPriceService takerMarketPriceService =
+                org.mockito.Mockito.mock(bisq.bonded_roles.market_price.MarketPriceService.class);
+        stubTakerMarketPrice(takerMarketPriceService, bisq.common.market.MarketRepository.getUSDBitcoinMarket(),
+                PriceQuote.fromFiatPrice(100_000, "USD"));
+        stubTakerMarketPrice(takerMarketPriceService, market, marketPriceQuote);
+        org.mockito.Mockito.when(takerMarketPriceService.getMarketPriceByCurrencyMap())
+                .thenReturn(new bisq.common.observable.map.ObservableHashMap<>());
+        bisq.account.accounts.Account<?, ?> account = org.mockito.Mockito.mock(bisq.account.accounts.Account.class);
+        org.mockito.Mockito.doReturn(paymentMethod).when(account).getPaymentMethod();
+        bisq.account.AccountService accountService = org.mockito.Mockito.mock(bisq.account.AccountService.class);
+        org.mockito.Mockito.doReturn(List.of(account)).when(accountService).findAccountsForMarket(market);
+        return new TakeOfferUseCase(takerMarketPriceService,
+                org.mockito.Mockito.mock(bisq.identity.IdentityService.class),
+                org.mockito.Mockito.mock(bisq.settings.SettingsService.class, org.mockito.Mockito.RETURNS_DEEP_STUBS),
+                accountService);
+    }
+
+    private static void stubTakerMarketPrice(bisq.bonded_roles.market_price.MarketPriceService takerMarketPriceService,
+                                             Market market,
+                                             PriceQuote quote) {
+        bisq.bonded_roles.market_price.MarketPrice marketPrice =
+                org.mockito.Mockito.mock(bisq.bonded_roles.market_price.MarketPrice.class);
+        org.mockito.Mockito.when(marketPrice.isValidDate()).thenReturn(true);
+        org.mockito.Mockito.when(marketPrice.getPriceQuote()).thenReturn(quote);
+        org.mockito.Mockito.when(takerMarketPriceService.findMarketPrice(market)).thenReturn(Optional.of(marketPrice));
+        org.mockito.Mockito.when(takerMarketPriceService.findMarketPriceQuote(market)).thenReturn(Optional.of(quote));
+    }
+
+    // 0.01 to 0.05 BTC at a fixed price of 50,000 EUR; the BTC amount follows the EUR amount at that price
+    private MuSigContract contractOfEuroOffer(FiatPaymentRail paymentRail, long euros) {
+        Market btcEur = new Market("BTC", "EUR", "Bitcoin", "Euro");
+        PaymentMethodSpec<?> spec = PaymentMethodSpecUtil.createPaymentMethodSpec(
+                FiatPaymentMethod.fromPaymentRail(paymentRail), "EUR");
+        MuSigOffer offer = new MuSigOffer("euro-offer",
+                OFFER_MAKER_NETWORK_ID,
+                Direction.BUY,
+                btcEur,
+                new bisq.offer.amount.spec.BaseSideRangeAmountSpec(1_000_000L, 5_000_000L),
+                new FixPriceSpec(PriceQuote.fromFiatPrice(50_000, "EUR")),
+                List.of(spec.getPaymentMethod()),
+                List.of(new bisq.offer.options.CollateralOption(0.25, 0.25)),
+                MuSigProtocol.VERSION);
+        long quoteSideAmount = bisq.common.monetary.Fiat.fromFaceValue(euros, "EUR").getValue();
+        long baseSideAmount = euros * 100_000_000L / 50_000;
+        return createContract(offer, baseSideAmount, quoteSideAmount, offer.getPriceSpec(),
                 Optional.of(mediatorProfile), Optional.of(arbitratorProfile));
     }
 

@@ -175,6 +175,22 @@ Status: decided on the MuSig feature branch (record BT-12), pending upstream rat
 Easy trade service adopts the client in a commit of its own, so that upstream can take or leave it
 separately.
 
+## Own MuSig offers store
+
+`MyMuSigOffersService` writes the own MuSig offers, their activated flags and their trigger prices
+with a client without drop. A deactivation and a removal of an own offer are also written at once
+with an ordered write (rule 5), and a failed ordered write is handed to the client. The service does
+not wait for the write, as the callers hold its lock and can hold the lock of the trigger price
+evaluation.
+
+Reason: a deactivation or a removal which a rate limit skipped and a kill or a crash then lost came
+back at the next start as an activated offer. The start publishes the activated own offers again,
+so takers could take an offer which the maker had deactivated or removed. Both are rare actions of
+the maker or of the trigger price evaluation, so a write for each costs little. The other changes
+of the store can wait for the write interval: a lost activation leaves the offer deactivated. A
+kill or a crash before the persistence thread runs the write still loses the change
+(`offer/mu-sig/trigger-price.md` rule 9).
+
 ## Skipped writes of the settings
 
 The settings write a state which their rate limit skipped one rate period later (one second), also

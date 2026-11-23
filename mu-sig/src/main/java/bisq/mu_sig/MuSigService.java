@@ -38,6 +38,7 @@ import bisq.common.observable.Pin;
 import bisq.common.observable.collection.ReadOnlyObservableSet;
 import bisq.common.threading.ExecutorFactory;
 import bisq.common.util.CompletableFutureUtils;
+import bisq.common.util.ExceptionUtil;
 import bisq.contract.ContractService;
 import bisq.identity.IdentityService;
 import bisq.network.NetworkService;
@@ -51,6 +52,7 @@ import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigOfferPolicyException;
 import bisq.offer.mu_sig.MuSigOfferService;
 import bisq.offer.options.OfferOption;
+import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.PriceSpec;
 import bisq.persistence.PersistenceService;
 import bisq.security.SecurityService;
@@ -285,6 +287,69 @@ public class MuSigService extends LifecycleService {
         checkArgument(isActivated());
         validateUserProfile(muSigOffer.getMakersUserProfileId());
         return muSigOfferService.removeOffer(muSigOffer);
+    }
+
+    /**
+     * Activates a deactivated own offer with the gates of {@link #publishOffer(MuSigOffer)}, all before the store flag
+     * flips, so that a refused activation changes nothing and publishes nothing. An offer none of whose payment
+     * methods resolves to an account is refused too: the maker would refuse every take of it (makerCreatesProtocol).
+     * An offer with an account for one of several methods is allowed, as the maker refuses only the takes of the
+     * other methods. The activation itself and its rollback on a failed publish are those of
+     * MuSigOfferService.activateOffer, which also checks newTradesAllowed again after the publish.
+     * <p>
+     * The argument names the offer by its id only: the gates and the publish use the offer in My offers, so that the
+     * network gets the offer which the maker checks the takes against (validateOffer).
+     * <p>
+     * The refusals below are thrown at once. A failure of the offer message or of the publish, and a removal of the
+     * offer before the flag flips, complete the returned future exceptionally instead.
+     *
+     * @throws IllegalArgumentException            if MuSig is not activated or the offer is not in My offers
+     * @throws UserProfileBannedException          if the maker's profile is banned
+     * @throws RateLimitExceededException          if the maker's profile exceeds the rate limit
+     * @throws bisq.trade.mu_sig.MuSigNewTradesNotAllowedException if MuSig winds down or is not available
+     * @throws MuSigOfferPolicyException           if the release phase does not allow the offer
+     * @throws NoUsableBurningmanSnapshotException if no usable burningman snapshot exists
+     * @throws MuSigOfferAccountMissingException   if no payment method of the offer resolves to an account
+     * @throws bisq.offer.mu_sig.MuSigTriggerPriceMetException if a fresh market price meets the trigger price of the
+     *                                             offer (rule 17 of offer/mu-sig/trigger-price.md)
+     */
+    public CompletableFuture<BroadcastResult> activateOffer(MuSigOffer muSigOffer)
+            throws UserProfileBannedException, RateLimitExceededException {
+        checkArgument(isActivated());
+        MuSigOffer myOffer = findMyOfferOrThrow(muSigOffer);
+        validateUserProfile(myOffer.getMakersUserProfileId());
+        muSigTradeService.verifyOfferCanBePublished(myOffer);
+        if (!hasAccountForAnOfferedPaymentMethod(myOffer)) {
+            throw new MuSigOfferAccountMissingException(myOffer.getId());
+        }
+        return muSigOfferService.activateOffer(myOffer, muSigTradeService::isNewTradesAllowed);
+    }
+
+    /**
+     * Deactivates an own offer. It reduces exposure, so it needs only an activated MuSig: it works while new trades are
+     * closed and when the rate limit is exceeded. A failed removal from the network is logged by MuSigOfferService and
+     * does not fail the returned future: the offer is deactivated, the maker refuses its takes, and the entry expires
+     * with its TTL, as a deactivated offer is not republished. This holds also for a removal which throws before it
+     * returns a future. As for the activation, the argument names the offer by its id only.
+     *
+     * @throws IllegalArgumentException if MuSig is not activated or the offer is not in My offers
+     */
+    public CompletableFuture<Void> deactivateOffer(MuSigOffer muSigOffer) {
+        checkArgument(isActivated());
+        MuSigOffer myOffer = findMyOfferOrThrow(muSigOffer);
+        try {
+            return muSigOfferService.deactivateOffer(myOffer).handle((result, throwable) -> null);
+        } catch (RuntimeException e) {
+            // MuSigOfferService.deactivateOffer turns a throw of the removal into a failed future, which it logs. So a
+            // throw here comes from the flip, and only a throw before the flag flipped is the caller's error
+            if (!muSigOfferService.getMyMuSigOffersService().isDeactivated(myOffer)) {
+                throw e;
+            }
+            log.warn("Deactivating my MuSig offer threw after its flag flipped, so its removal from the network was not "
+                    + "sent. The maker refuses its takes. offerId={}, error={}",
+                    myOffer.getId(), ExceptionUtil.getRootCauseMessage(e));
+            return CompletableFuture.completedFuture(null);
+        }
     }
 
     public void republishMyOffers() {
@@ -542,6 +607,21 @@ public class MuSigService extends LifecycleService {
 
     public ReadOnlyObservableSet<MuSigOffer> getObservableOffers() {
         return muSigOfferService.getMuSigOfferbookService().getObservableOffers();
+    }
+
+    private MuSigOffer findMyOfferOrThrow(MuSigOffer muSigOffer) {
+        return muSigOfferService.findMyOffer(muSigOffer.getId())
+                .orElseThrow(() -> new IllegalArgumentException("The offer is not one of my offers. offerId="
+                        + muSigOffer.getId()));
+    }
+
+    // Same lookup as MuSigTradeService.findMyAccount uses at take time, over all payment methods of the offer
+    private boolean hasAccountForAnOfferedPaymentMethod(MuSigOffer muSigOffer) {
+        return OfferOptionUtil.findAccountOptions(muSigOffer.getOfferOptions()).stream()
+                .anyMatch(accountOption -> OfferOptionUtil.findAccountFromSaltedAccountId(
+                        accountService.getAccounts(accountOption.getPaymentMethod()),
+                        accountOption.getSaltedAccountId(),
+                        muSigOffer.getId()).isPresent());
     }
 
     public void validateUserProfile(String userProfileId) throws UserProfileBannedException, RateLimitExceededException {

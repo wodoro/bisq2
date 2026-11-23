@@ -25,6 +25,9 @@ import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.bonded_roles.BondedRolesService;
+import bisq.bonded_roles.market_price.MarketPrice;
+import bisq.bonded_roles.market_price.MarketPriceProviderInfo;
+import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.bonded_roles.release.AppType;
 import bisq.bonded_roles.security_manager.alert.AlertService;
 import bisq.burningman.BurningmanService;
@@ -37,6 +40,7 @@ import bisq.common.fsm.Event;
 import bisq.common.market.Market;
 import bisq.common.monetary.Coin;
 import bisq.common.monetary.Fiat;
+import bisq.common.monetary.PriceQuote;
 import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
@@ -56,6 +60,7 @@ import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigOfferPolicyException;
 import bisq.offer.mu_sig.MuSigTakerFunding;
+import bisq.offer.mu_sig.MyMuSigOffersService;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.options.OfferOption;
@@ -127,6 +132,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static bisq.trade.StoreWriteWaits.awaitNoWritePending;
 import static java.util.concurrent.TimeUnit.SECONDS;
@@ -1624,6 +1630,168 @@ class MuSigTradeServicePendingMessageHandoffTest {
         }
     }
 
+    // Rule 15 of offer/mu-sig/trigger-price.md: the take is refused at the claim of the offer, also when the evaluator,
+    // which deactivates the offer, has not run yet (it does not run here, so the offer stays activated). No trade and no
+    // protocol exist, the funds of the maker are not checked, and the taker gets one report
+    @Test
+    void aTakeOfAnOfferWhoseTriggerPriceIsMetCreatesNoTrade() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        TakeOfferRequestOfNewTrade request = takeOfferRequestOfNewTrade(1000, peerNetworkId, "trigger-offer");
+        MyMuSigOffersService myOffers = useRealOwnOffers(request.offer());
+        assertThat(myOffers.setTriggerPrice(request.offer(), PriceQuote.fromFiatPrice(60_000, "EUR"))).isTrue();
+        givenMarketPrice(PriceQuote.fromFiatPrice(59_000, "EUR"), 0);
+
+        try (HeldExecutor ignored = holdExecutor()) {
+            handleTakeOfferRequestWithTheRealOfferChecks(request, validator -> validator.verify(() ->
+                    MuSigTakeOfferRequestValidator.validateMakerFunds(any(), any(), any(), any()), never()));
+
+            assertThat(myOffers.claimActivatedOffer(request.offer().getId())).isPresent();
+            assertTakeRefusedWithoutTrade(request);
+        }
+    }
+
+    // Rule 16 of trigger-price.md: at start the own offers are published again before the first fresh market price
+    // arrives. A take of an offer with a trigger price is refused until a fresh price shows that it is not met
+    @Test
+    void aTakeOfAnOfferWithATriggerPriceWaitsForAFreshMarketPrice() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        TakeOfferRequestOfNewTrade beforeThePrice = takeOfferRequestOfNewTrade(1000, peerNetworkId, "trigger-offer");
+        TakeOfferRequestOfNewTrade afterThePrice = takeOfferRequestOfNewTrade(2000, peerNetworkId,
+                beforeThePrice.offer());
+        MyMuSigOffersService myOffers = useRealOwnOffers(beforeThePrice.offer());
+        myOffers.setTriggerPrice(beforeThePrice.offer(), PriceQuote.fromFiatPrice(60_000, "EUR"));
+        // The price of the last run, as the market price service loads it at start
+        givenMarketPrice(PriceQuote.fromFiatPrice(61_000, "EUR"), 120);
+
+        try (HeldExecutor ignored = holdExecutor()) {
+            handleTakeOfferRequestWithTheRealOfferChecks(beforeThePrice);
+            assertTakeRefusedWithoutTrade(beforeThePrice);
+            clearInvocations(networkService);
+
+            givenMarketPrice(PriceQuote.fromFiatPrice(61_000, "EUR"), 0);
+            // The accepted take reaches the funds check, so the never() of the refused take above is not vacuous
+            handleTakeOfferRequestWithTheRealOfferChecks(afterThePrice, validator -> validator.verify(() ->
+                    MuSigTakeOfferRequestValidator.validateMakerFunds(any(), any(), any(), any())));
+
+            assertThat(service.findProtocol(afterThePrice.tradeId())).isPresent();
+            verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+        }
+    }
+
+    // BU-20: a deactivated own offer is not one of the activated offers, so the maker refuses its take before any trade
+    // exists; after its activation it is taken again. Two bisq2 nodes cannot run in the test environment, so the take
+    // of the peer is the take request which the service receives
+    @Test
+    void aDeactivatedOfferIsNotTakenAndItsActivationMakesItTakeableAgain() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        TakeOfferRequestOfNewTrade whileDeactivated = takeOfferRequestOfNewTrade(1000, peerNetworkId, "own-offer");
+        TakeOfferRequestOfNewTrade afterTheActivation = takeOfferRequestOfNewTrade(2000, peerNetworkId,
+                whileDeactivated.offer());
+        MyMuSigOffersService myOffers = useRealOwnOffers(whileDeactivated.offer());
+        myOffers.deactivateOffer(whileDeactivated.offer());
+
+        try (HeldExecutor ignored = holdExecutor()) {
+            handleTakeOfferRequestWithTheRealOfferChecks(whileDeactivated);
+            assertTakeRefusedWithoutTrade(whileDeactivated);
+            clearInvocations(networkService);
+
+            myOffers.activateOffer(whileDeactivated.offer());
+            handleTakeOfferRequestWithTheRealOfferChecks(afterTheActivation);
+
+            assertThat(service.findProtocol(afterTheActivation.tradeId())).isPresent();
+            verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+        }
+    }
+
+    // BT-30: the evaluator of the trigger price deactivates the offer in My offers (MuSigOfferService.deactivateOffer). A
+    // trade which a take of the offer started before keeps its trade and its protocol, and no report is sent.
+    // A regression pin: no trade code reads the deactivated flag after the take, so this case cannot fail today. It
+    // fails once a later change couples a running trade to the deactivation of its offer
+    @Test
+    void aDeactivationOfTheOfferKeepsTheRunningTradeOfTheOffer() throws Exception {
+        service.initialize().get(5, SECONDS);
+        awaitIdleExecutor();
+        TakeOfferRequestOfNewTrade request = takeOfferRequestOfNewTrade(1000, peerNetworkId, "trigger-offer");
+        MyMuSigOffersService myOffers = useRealOwnOffers(request.offer());
+        myOffers.setTriggerPrice(request.offer(), PriceQuote.fromFiatPrice(60_000, "EUR"));
+        givenMarketPrice(PriceQuote.fromFiatPrice(61_000, "EUR"), 0);
+
+        try (HeldExecutor ignored = holdExecutor()) {
+            handleTakeOfferRequestWithTheRealOfferChecks(request);
+            assertThat(service.findProtocol(request.tradeId())).isPresent();
+
+            givenMarketPrice(PriceQuote.fromFiatPrice(59_000, "EUR"), 0);
+            myOffers.deactivateOffer(request.offer());
+
+            assertThat(service.findProtocol(request.tradeId())).isPresent();
+            assertThat(service.findOpenTrade(request.tradeId())).isPresent();
+            verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+        }
+    }
+
+    // As handleAcceptedTakeOfferRequests, but the claim of the offer and the checks after it are the real ones, with
+    // the own offers of the test. The funds of the maker are not part of these tests
+    private void handleTakeOfferRequestWithTheRealOfferChecks(TakeOfferRequestOfNewTrade request) {
+        handleTakeOfferRequestWithTheRealOfferChecks(request, validator -> {
+        });
+    }
+
+    // checks runs with the static mock still open, so that it can verify which checks were called
+    private void handleTakeOfferRequestWithTheRealOfferChecks(TakeOfferRequestOfNewTrade request,
+                                                              Consumer<MockedStatic<MuSigTakeOfferRequestValidator>> checks) {
+        try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
+                     mockStatic(MuSigTakeOfferRequestValidator.class, CALLS_REAL_METHODS)) {
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateProtocolVersion(any())).thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateIdentity(any(), any())).thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateTakerProfileKnown(any(), any()))
+                    .thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateEconomics(any(), any(), any(), any(), any(),
+                    any(), anyLong())).thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateFeeRateRanges(any())).thenAnswer(i -> null);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateBurningmanSnapshot(any(), any()))
+                    .thenReturn(MuSigTestTrades.SNAPSHOT);
+            validator.when(() -> MuSigTakeOfferRequestValidator.validateMakerFunds(any(), any(), any(), any()))
+                    .thenAnswer(i -> null);
+            service.onMessage(request.message());
+            checks.accept(validator);
+        }
+    }
+
+    // The own offers of the maker, with the offer activated, in place of the stubbed offer service
+    private MyMuSigOffersService useRealOwnOffers(MuSigOffer offer) {
+        PersistenceService offersPersistenceService = mock(PersistenceService.class);
+        @SuppressWarnings("rawtypes")
+        Persistence offersPersistence = mock(Persistence.class);
+        doReturn(CompletableFuture.completedFuture(null)).when(offersPersistence).persistAsync(any());
+        doReturn(offersPersistence).when(offersPersistenceService).getOrCreatePersistence(any(), any(), any());
+        MyMuSigOffersService myOffers = new MyMuSigOffersService(offersPersistenceService);
+        myOffers.addOffer(offer);
+        OfferService offerService = mock(OfferService.class, RETURNS_DEEP_STUBS);
+        when(offerService.getMuSigOfferService().getMyMuSigOffersService()).thenReturn(myOffers);
+        when(serviceProvider.getOfferService()).thenReturn(offerService);
+        return myOffers;
+    }
+
+    private void givenMarketPrice(PriceQuote quote, long minutesOld) {
+        MarketPriceService marketPriceService = mock(MarketPriceService.class);
+        when(marketPriceService.findMarketPrice(quote.getMarket())).thenReturn(Optional.of(new MarketPrice(quote,
+                System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(minutesOld), mock(MarketPriceProviderInfo.class))));
+        when(serviceProvider.getBondedRolesService().getMarketPriceService()).thenReturn(marketPriceService);
+    }
+
+    private void assertTakeRefusedWithoutTrade(TakeOfferRequestOfNewTrade request) {
+        assertThat(service.findProtocol(request.tradeId())).isEmpty();
+        assertThat(service.findOpenTrade(request.tradeId())).isEmpty();
+        assertThat(service.wasTradeIdUsed(request.tradeId())).isFalse();
+        ArgumentCaptor<MuSigReportErrorMessage> report = ArgumentCaptor.forClass(MuSigReportErrorMessage.class);
+        verify(networkService, times(1)).confidentialSend(report.capture(), any(), any());
+        assertThat(report.getValue().getTradeId()).isEqualTo(request.tradeId());
+        assertThat(report.getValue().getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE);
+    }
+
     // A static mock applies only in the thread which creates it, so each delivering thread has its own
     private void handleTakeOfferRequestInThisThread(TakeOfferRequestOfNewTrade request, Runnable duringValidation) {
         try (MockedStatic<MuSigTakeOfferRequestValidator> validator =
@@ -2242,6 +2410,14 @@ class MuSigTradeServicePendingMessageHandoffTest {
                 List.of(),
                 new byte[20]);
         MuSigOffer offer = createOffer(offerId, List.of(new CollateralOption(0.25, 0.25), accountOption));
+        return takeOfferRequestOfNewTrade(takeOfferDateOffset, taker, offer);
+    }
+
+    // A further request for the same offer instance; a new instance would have another date and so differ from it
+    private TakeOfferRequestOfNewTrade takeOfferRequestOfNewTrade(long takeOfferDateOffset,
+                                                                  NetworkId taker,
+                                                                  MuSigOffer offer) {
+        String accountId = "my-account";
         MuSigTrade requestedTrade = createSellerAsMakerTrade(offer,
                 trade.getContract().getTakeOfferDate() + takeOfferDateOffset, taker);
         stubTheMakerOfTheOffer(accountId);

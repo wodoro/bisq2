@@ -149,9 +149,16 @@ message BisqEasyOffer {
 message MuSigOffer {
 }
 
+// A local setting of the maker, never published (docs/specifications/offer/mu-sig/trigger-price.md)
+message MuSigOfferTriggerPrice {
+  string offerId = 1;
+  common.PriceQuote triggerPrice = 2;
+}
+
 message MyMuSigOffersStore {
   repeated Offer offers = 1;
   repeated string deactivatedOfferIds = 2;
+  repeated MuSigOfferTriggerPrice triggerPrices = 3;
 }
 
 message MuSigOfferMessage {

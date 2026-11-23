@@ -137,7 +137,8 @@ public class ApiApplicationService extends JavaSeApplicationService {
                 bondedRolesService.getMobileNotificationRelayClient(),
                 findSystemNotificationDelegate());
 
-        offerService = new OfferService(networkService, identityService, persistenceService);
+        offerService = new OfferService(networkService, identityService, persistenceService,
+                bondedRolesService.getMarketPriceService());
 
         chatService = new ChatService(persistenceService,
                 networkService,

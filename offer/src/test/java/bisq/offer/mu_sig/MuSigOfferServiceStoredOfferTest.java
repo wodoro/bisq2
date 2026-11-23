@@ -20,6 +20,7 @@ package bisq.offer.mu_sig;
 import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.market.Market;
 import bisq.common.monetary.Coin;
 import bisq.common.monetary.Fiat;
@@ -131,7 +132,7 @@ class MuSigOfferServiceStoredOfferTest {
         when(identityService.findActiveIdentity(makerNetworkId)).thenReturn(Optional.of(makerIdentity));
         offerbookService = new MuSigOfferbookService(networkService, identityService);
         myOffersService = createMyOffersService();
-        service = new MuSigOfferService(offerbookService, myOffersService);
+        service = new MuSigOfferService(offerbookService, myOffersService, mock(MarketPriceService.class));
     }
 
     @AfterEach
