@@ -84,6 +84,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -143,17 +144,43 @@ class WalletGrpcClientTest {
         assertEquals(WalletException.Reason.CALL_TIMED_OUT, walletException.getReason());
     }
 
+    // musigd records a send within 60 s of its arrival or never (bisq-musig 0a07b80, SendToAddress), and the
+    // broadcast follows the record. A deadline below that would end a send which the daemon still makes cleanly, or
+    // turn its clean refusal at the wait limit into an unknown outcome.
     @Test
-    void aSendHasNoDeadline() throws InterruptedException {
+    void aSendHasItsOwnDeadlineAboveTheWaitLimitOfTheDaemonPlusABroadcast() throws Exception {
+        AtomicReference<Long> remainingSeconds = new AtomicReference<>();
+        doAnswer(invocation -> {
+            io.grpc.Deadline deadline = Context.current().getDeadline();
+            remainingSeconds.set(deadline == null ? null : deadline.timeRemaining(TimeUnit.SECONDS));
+            StreamObserver<SendToAddressResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onNext(SendToAddressResponse.newBuilder().setTxId("tx").build());
+            responseObserver.onCompleted();
+            return null;
+        }).when(serviceImpl).sendToAddress(any(), any());
+
+        client.sendToAddress(SendToAddressRequest.newBuilder().build()).get(5, TimeUnit.SECONDS);
+
+        assertEquals(Duration.ofSeconds(90), WalletGrpcClient.SEND_DEADLINE);
+        assertTrue(remainingSeconds.get() != null && remainingSeconds.get() > 85 && remainingSeconds.get() <= 90,
+                "remaining deadline of the send at the daemon: " + remainingSeconds.get() + " s");
+    }
+
+    // A send which outlasts its deadline may still have paid: CALL_TIMED_OUT, no stated outcome
+    @Test
+    void aSendWhichOutlastsItsDeadlineFailsAsTimedOutWithoutAKnownOutcome() {
         doAnswer(invocation -> null).when(serviceImpl).sendToAddress(any(), any());
-        WalletGrpcClient shortDeadlineClient = new WalletGrpcClient(createChannel(serverName), Duration.ofMillis(200));
+        WalletGrpcClient shortDeadlineClient = new WalletGrpcClient(createChannel(serverName), Duration.ofSeconds(60),
+                Duration.ofMillis(200));
         shortDeadlineClient.initialize();
 
         CompletableFuture<SendToAddressResponse> future = shortDeadlineClient.sendToAddress(SendToAddressRequest.newBuilder().build());
-        Thread.sleep(1_000);
+        ExecutionException exception = assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
 
-        assertFalse(future.isDone());
-        future.cancel(true);
+        WalletException walletException = assertInstanceOf(WalletException.class, exception.getCause());
+        assertEquals(WalletException.Reason.CALL_TIMED_OUT, walletException.getReason());
+        assertEquals(Optional.empty(), walletException.getDaemonOutcome());
+        assertTrue(WalletCallOutcome.isUnknown(walletException));
     }
 
     @Test
@@ -225,6 +252,52 @@ class WalletGrpcClientTest {
         var result = client.listTransactions().get();
         assertEquals(1, result.getTransactionsList().size());
         assertEquals("tx1", result.getTransactions(0).getTxId());
+    }
+
+    // Each answer can have the size of the message limit, so no two are read at the same time
+    @Test
+    void oneTransactionListIsReadAtATime() throws Exception {
+        List<StreamObserver<ListTransactionsResponse>> calls = holdTransactionLists();
+        CompletableFuture<ListTransactionsResponse> first = client.listTransactions();
+        CompletableFuture<ListTransactionsResponse> second = client.listTransactions();
+        CompletableFuture<ListTransactionsResponse> third = client.listTransactions(Duration.ofSeconds(45));
+        assertEquals(1, calls.size());
+
+        answer(calls.get(0), "tx1");
+
+        assertEquals("tx1", first.get(5, TimeUnit.SECONDS).getTransactions(0).getTxId());
+        assertEquals(2, calls.size(), "the others share one list, which is read after their request");
+        answer(calls.get(1), "tx2");
+        assertEquals("tx2", second.get(5, TimeUnit.SECONDS).getTransactions(0).getTxId());
+        assertEquals("tx2", third.get(5, TimeUnit.SECONDS).getTransactions(0).getTxId());
+        assertEquals(2, calls.size());
+    }
+
+    @Test
+    void aTransactionListWhichWaitsForAnotherOneTimesOutAtItsOwnDeadline() throws Exception {
+        List<StreamObserver<ListTransactionsResponse>> calls = holdTransactionLists();
+        client.listTransactions();
+
+        CompletableFuture<ListTransactionsResponse> waiting = client.listTransactions(Duration.ofMillis(20));
+
+        WalletException exception = getWalletException(waiting);
+        assertEquals(WalletException.Reason.CALL_TIMED_OUT, exception.getReason());
+        assertEquals(1, calls.size());
+    }
+
+    private List<StreamObserver<ListTransactionsResponse>> holdTransactionLists() {
+        List<StreamObserver<ListTransactionsResponse>> calls = new CopyOnWriteArrayList<>();
+        doAnswer(invocation -> {
+            calls.add(invocation.getArgument(1));
+            return null;
+        }).when(serviceImpl).listTransactions(any(ListTransactionsRequest.class), any());
+        return calls;
+    }
+
+    private static void answer(StreamObserver<ListTransactionsResponse> call, String txId) {
+        call.onNext(ListTransactionsResponse.newBuilder()
+                .addTransactions(Transaction.newBuilder().setTxId(txId)).build());
+        call.onCompleted();
     }
 
     @Test

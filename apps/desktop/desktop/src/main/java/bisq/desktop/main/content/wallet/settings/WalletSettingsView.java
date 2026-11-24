@@ -97,6 +97,8 @@ public class WalletSettingsView extends View<VBox, WalletSettingsModel, WalletSe
         Label passwordHeadline = new Label(Res.get("wallet.settings.password.headline"));
         passwordHeadline.getStyleClass().add("large-thin-headline");
         Label passwordIntroLabel = wrappedLabel(Res.get("wallet.settings.password.intro"));
+        Label passwordOpenTradeLabel = wrappedLabel(Res.get("wallet.settings.password.openTrade"));
+        passwordOpenTradeLabel.getStyleClass().add("bisq-text-6");
         passwordNotVerifiedLabel = wrappedLabel(Res.get("wallet.settings.password.notVerified"));
         passwordNotVerifiedLabel.getStyleClass().add("bisq-text-yellow");
         currentPasswordField = passwordField("wallet.settings.password.current");
@@ -119,7 +121,8 @@ public class WalletSettingsView extends View<VBox, WalletSettingsModel, WalletSe
                 wrappedLabel(Res.get("wallet.settings.password.running")));
         passwordRunningBox.setAlignment(Pos.CENTER_LEFT);
 
-        passwordBox = new VBox(20, passwordHeadline, passwordIntroLabel, passwordNotVerifiedLabel,
+        passwordBox = new VBox(20, passwordHeadline, passwordIntroLabel, passwordOpenTradeLabel,
+                passwordNotVerifiedLabel,
                 currentPasswordField, newPasswordField, confirmPasswordField, passwordFormHintLabel,
                 passwordWaitForSyncLabel, changePasswordButton, passwordRunningBox, passwordStatusLabel);
         passwordBox.getStyleClass().add("bisq-common-bg");

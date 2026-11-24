@@ -35,6 +35,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -263,6 +264,134 @@ class WalletServiceTest {
         assertEquals(Optional.of(MusigdReason.CHAIN_BACKEND_UNAVAILABLE), refusal.getDaemonReason());
         assertTrue(refusal.getDetail().orElseThrow().endsWith("was refused by the node and not recorded: Loading block index..."));
         assertTrue(refusal.getUnbroadcastTxId().isEmpty());
+    }
+
+    // musigd 0a07b80's refusal of a send at its wait limit, as WalletGrpcClient reports it
+    @Test
+    void aBusyMockReportsTheWaitLimitOfTheDaemon() {
+        WalletException refusal = sendRefusal(WalletService.Config.MockSendRefusal.BUSY);
+
+        assertEquals(WalletException.Reason.DAEMON_UNAVAILABLE, refusal.getReason());
+        assertEquals(Optional.of(MusigdOutcome.NOT_APPLIED_RETRYABLE), refusal.getDaemonOutcome());
+        assertEquals(Optional.of(MusigdReason.DAEMON_NOT_READY), refusal.getDaemonReason());
+        assertFalse(WalletCallOutcome.isUnknown(refusal));
+    }
+
+    @Test
+    void aMockWhichCannotListTheTransactionsDoesNotSend() {
+        WalletException refusal = sendRefusal(WalletService.Config.MockSendRefusal.NOT_STARTED);
+
+        assertEquals(WalletException.Reason.SEND_NOT_STARTED, refusal.getReason());
+        assertEquals(Optional.of(WalletException.Reason.CALL_TIMED_OUT),
+                WalletCallOutcome.findWalletException(refusal.getCause()).map(WalletException::getReason));
+        assertFalse(WalletCallOutcome.isUnknown(refusal));
+    }
+
+    // The fixtures of a send of unknown outcome run the check of WalletService against the mock, for the captures of
+    // each answer (wallet-state.md, Broadcast failure of a send rule 8)
+    @Test
+    void eachFixtureOfASendOfUnknownOutcomeEndsTheCheckOfTheWalletServiceInItsPhase() throws Exception {
+        assertPhase(WalletService.Config.MockSendUnknown.SENT, UnknownOutcomeSend.Phase.SENT);
+        assertPhase(WalletService.Config.MockSendUnknown.CONFIRMED, UnknownOutcomeSend.Phase.CONFIRMED);
+        assertPhase(WalletService.Config.MockSendUnknown.RECORDED, UnknownOutcomeSend.Phase.RECORDED);
+        assertPhase(WalletService.Config.MockSendUnknown.NOT_SENT, UnknownOutcomeSend.Phase.NOT_SENT);
+        assertPhase(WalletService.Config.MockSendUnknown.LISTED_AGAIN, UnknownOutcomeSend.Phase.NOT_SENT);
+        assertPhase(WalletService.Config.MockSendUnknown.NO_LONGER_TRACKED, UnknownOutcomeSend.Phase.NO_LONGER_TRACKED);
+        assertPhase(WalletService.Config.MockSendUnknown.UNKNOWN_REASON, UnknownOutcomeSend.Phase.CHECK_FAILED);
+        assertPhase(WalletService.Config.MockSendUnknown.SEVERAL, UnknownOutcomeSend.Phase.SEVERAL_CANDIDATES);
+        assertPhase(WalletService.Config.MockSendUnknown.SEVERAL_CONFIRMED, UnknownOutcomeSend.Phase.SEVERAL_CANDIDATES);
+        assertPhase(WalletService.Config.MockSendUnknown.CHECK_FAILED, UnknownOutcomeSend.Phase.CHECK_FAILED);
+        assertPhase(WalletService.Config.MockSendUnknown.CHECK_LOCKED, UnknownOutcomeSend.Phase.CHECK_FAILED);
+        assertPhase(WalletService.Config.MockSendUnknown.LONG_REASON, UnknownOutcomeSend.Phase.CHECK_FAILED);
+        assertPhase(WalletService.Config.MockSendUnknown.ONE_LEFT, UnknownOutcomeSend.Phase.SEVERAL_CANDIDATES);
+        assertPhase(WalletService.Config.MockSendUnknown.WAITING, UnknownOutcomeSend.Phase.WAITING_FOR_WAIT_LIMIT);
+    }
+
+    @Test
+    void theMockWhoseSecondCandidateIsGoneNamesItBesideTheResult() throws Exception {
+        MockWalletService mock = openMockWithSendUnknown(WalletService.Config.MockSendUnknown.ONE_LEFT);
+        assertThrows(ExecutionException.class, () -> mock.sendToAddress(Optional.of("Mock-Pa55word!"),
+                "bcrt1qaddress", 10_000L, OptionalLong.empty()).get());
+
+        mock.checkUnknownOutcomeSendAgain();
+
+        UnknownOutcomeSend sent = mock.getUnknownOutcomeSend().get();
+        assertEquals(UnknownOutcomeSend.Phase.SENT, sent.phase());
+        assertEquals(1, sent.otherTxIds().size());
+    }
+
+    @Test
+    void theMockWhichListsThePaymentAgainRefusesTheRetryWhichWasConfirmedBefore() throws Exception {
+        MockWalletService mock = openMockWithSendUnknown(WalletService.Config.MockSendUnknown.LISTED_AGAIN);
+        assertThrows(ExecutionException.class, () -> mock.sendToAddress(Optional.of("Mock-Pa55word!"),
+                "bcrt1qaddress", 10_000L, OptionalLong.empty()).get());
+        UnknownOutcomeSend held = mock.getUnknownOutcomeSend().get();
+
+        ExecutionException refused = assertThrows(ExecutionException.class, () -> mock.sendToAddressAfterConfirmation(
+                Optional.of("Mock-Pa55word!"), "bcrt1qaddress", 10_000L, held.id()).get());
+
+        assertEquals(WalletException.Reason.SEND_UNRESOLVED,
+                assertInstanceOf(WalletException.class, refused.getCause()).getReason());
+        assertEquals(UnknownOutcomeSend.Phase.OUTCOME_UNKNOWN, mock.getUnknownOutcomeSend().get().phase());
+    }
+
+    @Test
+    void aMockWhoseBroadcastFailedReportsTheRecordedPayment() {
+        WalletException failure = sendRefusal(WalletService.Config.MockSendRefusal.BROADCAST_FAILED);
+
+        assertEquals(WalletException.Reason.BROADCAST_FAILED, failure.getReason());
+        assertEquals(Optional.of(MockWalletService.MOCK_SENT_TX_ID), failure.getUnbroadcastTxId());
+    }
+
+    // Only the first send is of unknown outcome; once the check no longer blocks, a confirmed one is sent
+    @Test
+    void theMockSendsAgainAfterTheCheckOfItsFirstSend() throws Exception {
+        MockWalletService mock = openMockWithSendUnknown(WalletService.Config.MockSendUnknown.NOT_SENT);
+        assertThrows(ExecutionException.class, () -> mock.sendToAddress(Optional.of("Mock-Pa55word!"),
+                "bcrt1qaddress", 10_000L, OptionalLong.empty()).get());
+
+        assertEquals(MockWalletService.MOCK_SENT_TX_ID, mock.sendToAddressAfterConfirmation(
+                Optional.of("Mock-Pa55word!"), "bcrt1qaddress", 10_000L, mock.getUnknownOutcomeSend().get().id()).get());
+    }
+
+    @Test
+    void theShutdownOfTheMockCancelsACheckWhichWaits() {
+        AtomicInteger waitingChecks = new AtomicInteger();
+        MockWalletService mock = new MockWalletService(WalletService.Config.builder().enabled(true).mock(true)
+                .mockSendUnknown(WalletService.Config.MockSendUnknown.WAITING).build(), persistenceService,
+                (delay, task) -> {
+                    waitingChecks.incrementAndGet();
+                    return waitingChecks::decrementAndGet;
+                });
+        mock.openOrCreateWallet("Mock-Pa55word!").join();
+        assertThrows(ExecutionException.class, () -> mock.sendToAddress(Optional.of("Mock-Pa55word!"),
+                "bcrt1qaddress", 10_000L, OptionalLong.empty()).get());
+        assertEquals(1, waitingChecks.get());
+
+        mock.shutdown().join();
+
+        assertEquals(0, waitingChecks.get());
+    }
+
+    private void assertPhase(WalletService.Config.MockSendUnknown fixture,
+                             UnknownOutcomeSend.Phase expected) throws Exception {
+        MockWalletService mock = openMockWithSendUnknown(fixture);
+
+        ExecutionException failure = assertThrows(ExecutionException.class, () -> mock.sendToAddress(
+                Optional.of("Mock-Pa55word!"), "bcrt1qaddress", 10_000L, OptionalLong.empty()).get());
+
+        assertTrue(WalletCallOutcome.isUnknown(failure.getCause()), fixture.name());
+        UnknownOutcomeSend held = mock.getUnknownOutcomeSend().get();
+        assertEquals(expected, held.phase(), fixture.name());
+        assertEquals("bcrt1qaddress", held.address());
+        assertEquals(10_000L, held.amount());
+    }
+
+    private MockWalletService openMockWithSendUnknown(WalletService.Config.MockSendUnknown fixture) throws Exception {
+        MockWalletService mock = new MockWalletService(WalletService.Config.builder().enabled(true).mock(true)
+                .mockSendUnknown(fixture).build(), persistenceService);
+        mock.openOrCreateWallet("Mock-Pa55word!").get();
+        return mock;
     }
 
     private WalletException sendRefusal(WalletService.Config.MockSendRefusal refusal) {

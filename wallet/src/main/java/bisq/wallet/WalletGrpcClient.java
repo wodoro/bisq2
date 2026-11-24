@@ -69,6 +69,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -86,20 +87,32 @@ public class WalletGrpcClient implements Service {
     private static final Metadata.Key<String> BROADCAST_FAILED_TXID =
             Metadata.Key.of("x-broadcast-failed-txid", Metadata.ASCII_STRING_MARSHALLER);
     private static final Pattern TX_ID = Pattern.compile("[0-9a-f]{64}");
+    // musigd records a send within 60 s of its arrival or never, and then broadcasts it (bisq-musig 0a07b80,
+    // SendToAddress). The deadline is above both, so it does not end a send which the daemon still makes, and the
+    // daemon's own refusal at its wait limit arrives as a stated not-applied outcome, not as a timeout.
+    static final Duration SEND_DEADLINE = Duration.ofSeconds(90);
+    // Whoever pays the wallet decides how large its transactions are, and ListTransactions returns each in full, the
+    // witness as hex. With the gRPC default of 4 MiB a few payments could make the list unreadable, and a send needs it.
+    // For this call only: GetInfo, which goes to a process that is not checked yet, keeps the default. One list is read
+    // at a time.
+    static final int MAX_TRANSACTION_LIST_SIZE = 64 * 1024 * 1024;
 
     // The cookie channel in production; a test channel otherwise
     @Nullable
     private Channel channel;
+    private final SharedRead<ListTransactionsResponse> transactionLists = new SharedRead<>(this::readTransactionList);
     private WalletGrpc.WalletFutureStub futureStub;
     @Nullable
     private WalletGrpc.WalletStub asyncStub;
     @Nullable
     private final Path cookieFile;
     private final Duration callDeadline;
+    private final Duration sendDeadline;
 
     public WalletGrpcClient(Path cookieFile) {
         this.cookieFile = cookieFile;
         this.callDeadline = DEFAULT_CALL_DEADLINE;
+        this.sendDeadline = SEND_DEADLINE;
     }
 
     @VisibleForTesting
@@ -109,9 +122,15 @@ public class WalletGrpcClient implements Service {
 
     @VisibleForTesting
     WalletGrpcClient(ManagedChannel managedChannel, Duration callDeadline) {
+        this(managedChannel, callDeadline, SEND_DEADLINE);
+    }
+
+    @VisibleForTesting
+    WalletGrpcClient(ManagedChannel managedChannel, Duration callDeadline, Duration sendDeadline) {
         this.channel = managedChannel;
         this.cookieFile = null;
         this.callDeadline = callDeadline;
+        this.sendDeadline = sendDeadline;
     }
 
 
@@ -154,7 +173,7 @@ public class WalletGrpcClient implements Service {
 
     public CompletableFuture<OpenOrCreateWalletResponse> openOrCreateWallet(String password) {
         var request = OpenOrCreateWalletRequest.newBuilder().setPassword(password).build();
-        return call("OpenOrCreateWallet", stub -> stub.openOrCreateWallet(request), true, true);
+        return call("OpenOrCreateWallet", stub -> stub.openOrCreateWallet(request), callDeadline, true);
     }
 
     // The request holds the seed words and the password; neither is logged here or by musigd (redacted serializers)
@@ -163,7 +182,7 @@ public class WalletGrpcClient implements Service {
                 .addAllSeedWords(seedWords)
                 .setPassword(password)
                 .build();
-        return call("RestoreWallet", stub -> stub.restoreWallet(request), true, true);
+        return call("RestoreWallet", stub -> stub.restoreWallet(request), callDeadline, true);
     }
 
     public CompletableFuture<ChangePasswordResponse> changePassword(String oldPassword, String newPassword) {
@@ -171,7 +190,7 @@ public class WalletGrpcClient implements Service {
                 .setOldPassword(oldPassword)
                 .setNewPassword(newPassword)
                 .build();
-        return call("ChangePassword", stub -> stub.changePassword(request), true, true);
+        return call("ChangePassword", stub -> stub.changePassword(request), callDeadline, true);
     }
 
     public CompletableFuture<GetSeedWordsResponse> getSeedWords(String password) {
@@ -195,8 +214,28 @@ public class WalletGrpcClient implements Service {
     }
 
     public CompletableFuture<ListTransactionsResponse> listTransactions() {
+        return listTransactions(callDeadline);
+    }
+
+    /**
+     * A list which is read after this call. While another one is read, the call waits and shares the next one with the
+     * other waiting calls. The deadline counts from the call.
+     */
+    public CompletableFuture<ListTransactionsResponse> listTransactions(Duration deadline) {
+        return transactionLists.request(deadline).exceptionallyCompose(failure -> CompletableFuture.failedFuture(
+                failure instanceof TimeoutException ? timedOutWhileWaiting(failure) : failure));
+    }
+
+    private static WalletException timedOutWhileWaiting(Throwable cause) {
+        return new WalletException(WalletException.Reason.CALL_TIMED_OUT,
+                "ListTransactions timed out while another one was read", Optional.empty(), cause);
+    }
+
+    private CompletableFuture<ListTransactionsResponse> readTransactionList(Duration deadline) {
         var request = ListTransactionsRequest.newBuilder().build();
-        return call("ListTransactions", stub -> stub.listTransactions(request));
+        return call("ListTransactions",
+                stub -> stub.withMaxInboundMessageSize(MAX_TRANSACTION_LIST_SIZE).listTransactions(request),
+                deadline, false);
     }
 
     public CompletableFuture<ListUtxosResponse> listUtxos() {
@@ -204,12 +243,13 @@ public class WalletGrpcClient implements Service {
         return call("ListUtxos", stub -> stub.listUtxos(request));
     }
 
-    // No deadline: once the daemon holds the lock it builds and broadcasts the transaction without a cancellation point,
-    // so a send which timed out on the client may still have paid, and a retry would pay twice.
+    // Once the daemon holds the lock it builds and broadcasts the transaction without a cancellation point, so a send
+    // which timed out on the client may still have paid: a timeout is an unknown outcome, which WalletService checks
+    // before it offers another send.
     // Its description is kept, as the app shows it as the reason of a refused payment, unless it quotes the passphrase
     public CompletableFuture<SendToAddressResponse> sendToAddress(SendToAddressRequest request) {
         String passphrase = request.getPassphrase();
-        return call("SendToAddress", stub -> stub.sendToAddress(request), false, true,
+        return call("SendToAddress", stub -> stub.sendToAddress(request), sendDeadline, true,
                 description -> !passphrase.isEmpty() && description.contains(passphrase));
     }
 
@@ -289,28 +329,26 @@ public class WalletGrpcClient implements Service {
 
     private <T> CompletableFuture<T> call(String rpcName,
                                           Function<WalletGrpc.WalletFutureStub, ListenableFuture<T>> invocation) {
-        return call(rpcName, invocation, true, false);
+        return call(rpcName, invocation, callDeadline, false);
     }
 
     private <T> CompletableFuture<T> call(String rpcName,
                                           Function<WalletGrpc.WalletFutureStub, ListenableFuture<T>> invocation,
-                                          boolean withDeadline,
+                                          Duration deadline,
                                           boolean changesState) {
-        return call(rpcName, invocation, withDeadline, changesState, description -> false);
+        return call(rpcName, invocation, deadline, changesState, description -> false);
     }
 
     private <T> CompletableFuture<T> call(String rpcName,
                                           Function<WalletGrpc.WalletFutureStub, ListenableFuture<T>> invocation,
-                                          boolean withDeadline,
+                                          Duration deadline,
                                           boolean changesState,
                                           Predicate<String> quotesSecret) {
         WalletGrpc.WalletFutureStub stub = futureStub;
         if (stub == null) {
             return CompletableFuture.failedFuture(clientNotReady(rpcName));
         }
-        if (withDeadline) {
-            stub = stub.withDeadlineAfter(callDeadline.toMillis(), TimeUnit.MILLISECONDS);
-        }
+        stub = stub.withDeadlineAfter(deadline.toMillis(), TimeUnit.MILLISECONDS);
         CompletableFuture<T> source;
         try {
             source = toCompletableFuture(invocation.apply(stub));

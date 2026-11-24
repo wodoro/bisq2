@@ -19,17 +19,17 @@ package bisq.desktop.main.content.wallet;
 
 import bisq.common.mu_sig.MusigdReason;
 import bisq.i18n.Res;
+import bisq.wallet.WalletCallOutcome;
 import bisq.wallet.WalletException;
 
 import java.util.Optional;
-import java.util.concurrent.CompletionException;
 
 public class WalletOpenErrors {
     private WalletOpenErrors() {
     }
 
     public static String toMessage(Throwable throwable) {
-        Optional<WalletException> walletException = findWalletException(throwable);
+        Optional<WalletException> walletException = WalletCallOutcome.findWalletException(throwable);
         if (walletException.isPresent()) {
             return switch (walletException.get().getReason()) {
                 case WRONG_PASSWORD -> Res.get("wallet.protectWallet.error.wrongPassword");
@@ -49,12 +49,5 @@ public class WalletOpenErrors {
             };
         }
         return Res.get("wallet.protectWallet.error.daemonError");
-    }
-
-    static Optional<WalletException> findWalletException(Throwable throwable) {
-        Throwable cause = throwable instanceof CompletionException && throwable.getCause() != null
-                ? throwable.getCause()
-                : throwable;
-        return cause instanceof WalletException walletException ? Optional.of(walletException) : Optional.empty();
     }
 }

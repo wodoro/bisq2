@@ -78,6 +78,11 @@ tasks.withType<Test>().configureEach {
     }
 }
 
+// The default heap of 512 MB is nearly used up: the pixel buffers of the software renderer take most of it.
+tasks.named<Test>("test") {
+    maxHeapSize = "1g"
+}
+
 // Headless (Monocle) by default, so the robot only acts on a virtual screen.
 // Use -PuiTest.native=true to run on the real desktop, for example to watch a test.
 val uiTestNative = providers.gradleProperty("uiTest.native").map { it.toBoolean() }.orElse(false)

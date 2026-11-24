@@ -18,6 +18,7 @@
 package bisq.desktop.main.content.wallet;
 
 import bisq.i18n.Res;
+import bisq.wallet.WalletCallOutcome;
 import bisq.wallet.WalletException;
 import bisq.wallet.WalletPasswordValidation;
 import bisq.wallet.WalletSeedWords;
@@ -72,7 +73,7 @@ public final class WalletRestoreForm {
      * not keep it for RestoreWallet (it could quote a seed word).
      */
     public static String toErrorMessage(Throwable throwable) {
-        Optional<WalletException> walletException = WalletOpenErrors.findWalletException(throwable);
+        Optional<WalletException> walletException = WalletCallOutcome.findWalletException(throwable);
         if (walletException.isPresent()) {
             switch (walletException.get().getReason()) {
                 case WALLET_ALREADY_EXISTS:
@@ -105,11 +106,11 @@ public final class WalletRestoreForm {
 
     // A refusal and an existing wallet are definite answers of the daemon
     private static boolean isOutcomeUnknown(Throwable throwable) {
-        Optional<WalletException.Reason> reason = WalletOpenErrors.findWalletException(throwable)
+        Optional<WalletException.Reason> reason = WalletCallOutcome.findWalletException(throwable)
                 .map(WalletException::getReason);
         boolean definite = reason.filter(value -> value == WalletException.Reason.WALLET_ALREADY_EXISTS
                 || value == WalletException.Reason.INVALID_REQUEST).isPresent();
-        return !definite && WalletSendErrors.isOutcomeUnknown(throwable);
+        return !definite && WalletCallOutcome.isUnknown(throwable);
     }
 
     public static String toSuccessMessage(boolean importedKeysRestored) {

@@ -124,6 +124,33 @@ class WalletServiceConfigTest {
                 .getMockFirstProbeDelay());
     }
 
+    @Test
+    void theMockCanDelayTheCheckOfASendInDevModeOnly() {
+        String fixture = "mockSendCheckDelay=8s";
+        assertEquals(Duration.ofSeconds(8), WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, " + fixture), true).getMockSendCheckDelay());
+        assertEquals(Duration.ZERO, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, " + fixture), true).getMockSendCheckDelay());
+        assertEquals(Duration.ZERO, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, " + fixture), false).getMockSendCheckDelay());
+        assertEquals(Duration.ZERO, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendCheckDelay=-1s"), true).getMockSendCheckDelay());
+        assertEquals(Duration.ZERO, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendCheckDelay=abc"), true).getMockSendCheckDelay());
+    }
+
+    @Test
+    void theMockCanDelayASendInDevModeOnly() {
+        assertEquals(Duration.ofSeconds(8), WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendDelay=8s"), true).getMockSendDelay());
+        assertEquals(Duration.ZERO, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mockSendDelay=8s"), true).getMockSendDelay());
+        assertEquals(Duration.ZERO, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendDelay=8s"), false).getMockSendDelay());
+        assertEquals(Duration.ZERO, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendDelay=-1s"), true).getMockSendDelay());
+    }
+
     // A typo in a dev-mode fixture must not stop the app, as an unknown value of the other fixtures does not
     @Test
     void aMalformedFirstProbeDelayGivesAnAnswerAtOnce() {
@@ -178,6 +205,28 @@ class WalletServiceConfigTest {
                 ConfigFactory.parseString("enabled=true, mockCoins=none"), true).getMockCoins());
         assertEquals(WalletService.Config.MockCoins.DEFAULT, WalletService.Config.from(
                 ConfigFactory.parseString("enabled=true, mock=true, mockCoins=none"), false).getMockCoins());
+    }
+
+    @Test
+    void theMockSendsUnlessAnUnknownOutcomeIsChosen() {
+        assertEquals(WalletService.Config.MockSendUnknown.NONE, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true"), true).getMockSendUnknown());
+        assertEquals(WalletService.Config.MockSendUnknown.NO_LONGER_TRACKED, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendUnknown=no_longer_tracked"), true)
+                .getMockSendUnknown());
+        assertEquals(WalletService.Config.MockSendUnknown.NONE, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendUnknown=sometimes"), true)
+                .getMockSendUnknown());
+        assertEquals(WalletService.Config.MockSendUnknown.NONE, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendUnknown=sent"), false)
+                .getMockSendUnknown(), "ignored outside dev mode");
+        assertEquals(WalletService.Config.MockSendRefusal.BUSY, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendRefusal=busy"), true).getMockSendRefusal());
+        assertEquals(WalletService.Config.MockSendRefusal.NOT_STARTED, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendRefusal=not_started"), true).getMockSendRefusal());
+        assertEquals(WalletService.Config.MockSendRefusal.BROADCAST_FAILED, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockSendRefusal=broadcast_failed"), true)
+                .getMockSendRefusal());
     }
 
     @Test

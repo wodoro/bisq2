@@ -244,7 +244,7 @@ Release criteria to enter BETA (ADR-0008 D5). All must hold:
       `mu-sig-pending-setups.md` rule 5), and its coins are released by that call, or musigd aborts the setup at
       `SETUP_TTL` (ADR-0004 D5).
 
-    The pin of this build, bisq-musig `c6b980a`, has both daemon parts: the call `AbortTradeSetup`, which aborts an uncommitted setup and unlocks its coins, and an abort at `SETUP_TTL` (24 h after the setup's `InitTrade` on the daemon's clock) and at a restart (`musigd-client.md` rule 1). bisq2 makes that call for every setup which ends before the commit point (`mu-sig-pending-setups.md` rule 8), so a setup which ends early, by a report of the taker for example, releases its coins at its end, and the sweep's end of a silent setup at `SETUP_TTL` releases them too.
+    The pin of this build, bisq-musig `0a07b80`, has both daemon parts, which came with `c6b980a`: the call `AbortTradeSetup`, which aborts an uncommitted setup and unlocks its coins, and an abort at `SETUP_TTL` (24 h after the setup's `InitTrade` on the daemon's clock) and at a restart (`musigd-client.md` rule 1). bisq2 makes that call for every setup which ends before the commit point (`mu-sig-pending-setups.md` rule 8), so a setup which ends early, by a report of the taker for example, releases its coins at its end, and the sweep's end of a silent setup at `SETUP_TTL` releases them too.
 
     The bound of pending setups (`mu-sig-pending-setups.md` rule 4) holds per offer and taker profile only. Several
     offers of the maker, or several user profiles of the taker, which cost nothing, multiply the setups and so the

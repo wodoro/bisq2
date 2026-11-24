@@ -272,6 +272,13 @@ class WalletSettingsPasswordChangeTest {
         assertThat(popupMessages()).contains(unknown);
     }
 
+    // The change can have closed the wallet, and the unlock screen then does not say which password to try
+    @Test
+    void theTextOfAnUnknownOutcomeSaysWhichPasswordToTryFirst() {
+        assertThat(Res.get("wallet.settings.password.error.outcomeUnknown"))
+                .contains("The wallet may now be locked. Unlock it with the new password first");
+    }
+
     @Test
     void aStatedMaybeAppliedOutcomeOfAWrongPasswordIsAnUnknownOutcome() {
         fill(CURRENT, NEW, NEW);

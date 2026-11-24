@@ -18,6 +18,7 @@
 package bisq.wallet;
 
 import bisq.common.monetary.Coin;
+import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.observable.Pin;
 import bisq.musigd.protobuf.Outcome;
 import bisq.musigd.protobuf.Reason;
@@ -72,6 +73,8 @@ import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 
@@ -87,6 +90,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
@@ -338,6 +342,57 @@ class WalletServiceGrpcTest {
         }
     }
 
+    // When neither key of a failed re-key proves, musigd 0a07b80 closes the wallet and fails with STORE_FAILURE,
+    // maybe applied. The app must not keep showing an open wallet: it asks the daemon at once, shows the unlock, and the
+    // wallet opens with the password which the file is on, the old or the new one (password-protection.md, Change of
+    // the wallet password).
+    @ParameterizedTest
+    @ValueSource(strings = {"Wallet-Pa55!", "Wallet-Pa55!new"})
+    void aPasswordChangeWhichClosedTheWalletLeadsToTheUnlockWhichOpensWithEitherPassword(String password)
+            throws Exception {
+        daemon.reportsWalletDirectory = true;
+        openWallet();
+        daemon.changePasswordFailure = MusigdTestErrors.failure(Status.Code.INTERNAL, "the wallet could not be stored",
+                Reason.REASON_STORE_FAILURE, Outcome.OUTCOME_MAYBE_APPLIED);
+        daemon.changePasswordFailureClosesTheWallet = true;
+        daemon.openingPasswords = Set.of("Wallet-Pa55!", "Wallet-Pa55!new");
+
+        ExecutionException thrown = assertThrows(ExecutionException.class,
+                () -> walletService.changePassword("Wallet-Pa55!", "Wallet-Pa55!new").get());
+
+        WalletException walletException = assertInstanceOf(WalletException.class, thrown.getCause());
+        assertEquals(Optional.of(MusigdOutcome.MAYBE_APPLIED), walletException.getDaemonOutcome());
+        awaitState(WalletService.State.LOCKED);
+        // The user tries what they know; a third password changes nothing
+        assertThrows(ExecutionException.class,
+                () -> walletService.openOrCreateWallet("Wallet-Pa55!other").get(5, TimeUnit.SECONDS));
+        assertEquals(WalletService.State.LOCKED, walletService.getState().get());
+
+        walletService.openOrCreateWallet(password).get(5, TimeUnit.SECONDS);
+
+        assertEquals(WalletService.State.OPEN, walletService.getState().get());
+    }
+
+    // The old key proved: musigd reopened the wallet with it, so the probe finds it open
+    @Test
+    void aPasswordChangeWhoseOldKeyProvedKeepsTheWalletOpenAfterTheProbe() throws Exception {
+        daemon.reportsWalletDirectory = true;
+        openWallet();
+        daemon.changePasswordFailure = MusigdTestErrors.failure(Status.Code.INTERNAL, "the wallet could not be stored",
+                Reason.REASON_STORE_FAILURE, Outcome.OUTCOME_MAYBE_APPLIED);
+        requests.clear();
+        List<WalletService.State> states = new CopyOnWriteArrayList<>();
+        Pin pin = walletService.getState().addObserver(states::add);
+
+        assertThrows(ExecutionException.class,
+                () -> walletService.changePassword("Wallet-Pa55!", "Wallet-Pa55!new").get());
+
+        awaitRequest(IsWalletReadyRequest.class);
+        walletService.refreshState().get(5, TimeUnit.SECONDS);
+        pin.unbind();
+        assertEquals(Set.of(WalletService.State.OPEN), Set.copyOf(states), "never shown as locked");
+    }
+
     // musigd answers a refusal with an error; a success flag of false must not read as a changed password
     @Test
     void aPasswordChangeAnsweredWithoutSuccessHasAnUnknownOutcome() throws Exception {
@@ -441,7 +496,9 @@ class WalletServiceGrpcTest {
     void sendToAddressWrapsTheAddressAndSendsThePassphrase() throws ExecutionException, InterruptedException {
         String txId = walletService.sendToAddress(Optional.of("Wallet-Pa55!"), "bcrt1qreceiver", 1234L).get();
 
-        SendToAddressRequest request = (SendToAddressRequest) requests.get(0);
+        // The transactions are listed first, for the check of a send of unknown outcome
+        assertInstanceOf(ListTransactionsRequest.class, requests.get(0));
+        SendToAddressRequest request = firstRequest(SendToAddressRequest.class);
         assertEquals("Wallet-Pa55!", request.getPassphrase());
         assertEquals("bcrt1qreceiver", request.getAddress().getAddress());
         assertEquals(1234L, request.getAmount());
@@ -500,7 +557,7 @@ class WalletServiceGrpcTest {
     void anAbsentPassphraseIsSentEmpty() throws ExecutionException, InterruptedException {
         walletService.sendToAddress(Optional.empty(), "bcrt1qreceiver", 1234L).get();
 
-        assertEquals("", ((SendToAddressRequest) requests.get(0)).getPassphrase());
+        assertEquals("", firstRequest(SendToAddressRequest.class).getPassphrase());
     }
 
     @Test
@@ -2184,6 +2241,10 @@ class WalletServiceGrpcTest {
         requests.clear();
     }
 
+    private <T> T firstRequest(Class<T> requestType) {
+        return requests.stream().filter(requestType::isInstance).map(requestType::cast).findFirst().orElseThrow();
+    }
+
     private void awaitRequest(Class<?> requestType) throws InterruptedException {
         long deadline = System.currentTimeMillis() + 5_000;
         while (requests.stream().noneMatch(requestType::isInstance) && System.currentTimeMillis() < deadline) {
@@ -2265,6 +2326,10 @@ class WalletServiceGrpcTest {
         private volatile StreamObserver<IsWalletReadyResponse> heldWalletReadyReply;
         private volatile StatusRuntimeException changePasswordFailure;
         private volatile boolean changePasswordUnsuccessful;
+        // musigd 0a07b80 closes the wallet when neither key of a failed re-key proves
+        private volatile boolean changePasswordFailureClosesTheWallet;
+        // The passwords which open a closed wallet; after such a failure either one can be the one the file is on
+        private volatile Set<String> openingPasswords = Set.of("Wallet-Pa55!");
 
         @Override
         public void openOrCreateWallet(OpenOrCreateWalletRequest request, StreamObserver<OpenOrCreateWalletResponse> responseObserver) {
@@ -2278,7 +2343,7 @@ class WalletServiceGrpcTest {
                 walletOpen = true;
             }
             if (!walletOpen) {
-                if (!request.getPassword().equals("Wallet-Pa55!")) {
+                if (!openingPasswords.contains(request.getPassword())) {
                     responseObserver.onError(Status.PERMISSION_DENIED.asRuntimeException());
                     return;
                 }
@@ -2303,6 +2368,9 @@ class WalletServiceGrpcTest {
         public void changePassword(ChangePasswordRequest request, StreamObserver<ChangePasswordResponse> responseObserver) {
             requests.add(request);
             if (changePasswordFailure != null) {
+                if (changePasswordFailureClosesTheWallet) {
+                    walletOpen = false;
+                }
                 responseObserver.onError(changePasswordFailure);
                 return;
             }

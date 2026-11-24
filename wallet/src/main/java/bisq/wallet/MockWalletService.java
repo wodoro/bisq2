@@ -29,21 +29,28 @@ import bisq.wallet.vo.Transaction;
 import bisq.wallet.vo.TransactionInput;
 import bisq.wallet.vo.TransactionOutput;
 import bisq.wallet.vo.Utxo;
+import bisq.wallet.protobuf.SendToAddressRequest;
 import com.google.common.annotations.VisibleForTesting;
 
+import javax.annotation.Nullable;
+import java.util.Date;
 import java.util.List;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 public class MockWalletService extends WalletService {
     // The wallet password of a mock which opened without a password, for example with devModeWalletSetup
     public static final String MOCK_DEFAULT_PASSWORD = "Mock-Pa55word!";
     static final String MOCK_SENT_TX_ID = "69111c8de670d7a12b8c4db85c67485889b30335cdd3fd7f18924104e88e9fc3";
     static final String MOCK_REFUSED_TX_ID = "4f1c2a9d8b7e6f5a4c3b2a1908f7e6d5c4b3a29180f7e6d5c4b3a2918f7e6d5c";
+    // The payment of a send of unknown outcome as the mock lists it (Config.mockSendUnknown), and a second one
+    static final String MOCK_UNKNOWN_OUTCOME_TX_ID = "b8e1f04c7d2a93e65f1c0b4d8a7e2f6c3d9b05a1e4f7c2d8b6a3e0f9c5d1b7a2";
+    static final String MOCK_SECOND_CANDIDATE_TX_ID = "1d7c3b9a5e2f8d4c0b6a1e7f3d9c5b2a8e4f0d6c1b7a3e9f5d2c8b4a0e6f1d3c";
 
     // The mock keeps its wallet in memory and never touches the persisted flag of the real service. A delayed first
     // answer (Config.mockFirstProbeDelay) reads it on another thread.
@@ -51,13 +58,33 @@ public class MockWalletService extends WalletService {
     // Until then the mock gives no answer, as a daemon which still starts (Config.mockFirstProbeDelay)
     private volatile long firstAnswerAtMillis;
     // The password of the last successful open or restore, which a password change checks and replaces
+    private static final String LONG_DAEMON_TEXT = "a description of the daemon which is longer than any place where "
+            + "Bisq shows it, " + "with one more detail of the wallet database, ".repeat(50);
+
     private String password = MOCK_DEFAULT_PASSWORD;
+    // The password which opens the wallet besides `password`, after a change which closed it (MockPasswordChange.CLOSED)
+    private Optional<String> otherOpeningPassword = Optional.empty();
+    private volatile boolean walletClosed;
     // The time of a slow password change (Config.mockPasswordChange), long enough to capture the running change
     @VisibleForTesting
     long passwordChangeDelayMillis = 8000;
+    // The request of the first send while Config.mockSendUnknown is set, without its passphrase; null before it
+    @Nullable
+    private volatile UnknownRequest unknownOutcomeRequest;
+
+    // Started checks of that send
+    private final AtomicInteger sendChecks = new AtomicInteger();
+
+    private record UnknownRequest(String address, long amount) {
+    }
 
     public MockWalletService(Config config, PersistenceService persistenceService) {
         super(config, persistenceService);
+    }
+
+    @VisibleForTesting
+    MockWalletService(Config config, PersistenceService persistenceService, WalletEventStream.Timer sendCheckTimer) {
+        super(config, persistenceService, sendCheckTimer);
     }
 
     @Override
@@ -72,6 +99,7 @@ public class MockWalletService extends WalletService {
 
     @Override
     public CompletableFuture<Boolean> shutdown() {
+        stopWaitingSendCheck();
         return CompletableFuture.completedFuture(true);
     }
 
@@ -95,13 +123,22 @@ public class MockWalletService extends WalletService {
     }
 
     private void applyMockState() {
-        applyState(walletExists ? State.OPEN : State.NOT_SET_UP);
+        applyState(!walletExists ? State.NOT_SET_UP : walletClosed ? State.LOCKED : State.OPEN);
     }
 
+    // After a change which closed the wallet, the old and the new password open it, as the daemon's load tries both
+    // salts; any other password is wrong. Otherwise the mock opens with any password and keeps it.
     @Override
     public CompletableFuture<Void> openOrCreateWallet(String password) {
         synchronized (this) {
+            if (walletClosed && !this.password.equals(password)
+                    && !otherOpeningPassword.filter(password::equals).isPresent()) {
+                return CompletableFuture.failedFuture(new WalletException(WalletException.Reason.WRONG_PASSWORD,
+                        "OpenOrCreateWallet refused by the mock: wrong password", Optional.empty(), null));
+            }
             this.password = password;
+            otherOpeningPassword = Optional.empty();
+            walletClosed = false;
         }
         walletExists = true;
         applyState(State.OPEN);
@@ -156,6 +193,14 @@ public class MockWalletService extends WalletService {
                 throw new WalletException(WalletException.Reason.CALL_TIMED_OUT,
                         "ChangePassword refused by the mock: the call timed out", Optional.empty(), null);
             }, afterTheDelay);
+            // As WalletService does after a change of unknown outcome, the mock then reports its state: LOCKED
+            case CLOSED -> CompletableFuture.<Void>supplyAsync(() -> {
+                closeAfterFailedChange(newPassword);
+                throw new WalletException(WalletException.Reason.DAEMON_ERROR,
+                        "ChangePassword failed with INTERNAL (STORE_FAILURE, MAYBE_APPLIED)", Optional.empty(), null,
+                        Optional.empty(), Optional.of(MusigdOutcome.MAYBE_APPLIED),
+                        Optional.of(MusigdReason.STORE_FAILURE));
+            }, afterTheDelay).whenComplete((nothing, failure) -> refreshState());
         };
     }
 
@@ -163,6 +208,11 @@ public class MockWalletService extends WalletService {
         if (password.equals(oldPassword)) {
             password = newPassword;
         }
+    }
+
+    private synchronized void closeAfterFailedChange(String newPassword) {
+        otherOpeningPassword = Optional.of(newPassword);
+        walletClosed = true;
     }
 
     @Override
@@ -193,6 +243,54 @@ public class MockWalletService extends WalletService {
     @Override
     public CompletableFuture<List<Transaction>> listTransactions() {
         return CompletableFuture.completedFuture(List.of());
+    }
+
+    @Override
+    protected CompletableFuture<List<Transaction>> listTransactionsBeforeSend() {
+        if (config.getMockSendRefusal() == Config.MockSendRefusal.NOT_STARTED) {
+            return CompletableFuture.failedFuture(listTimedOut());
+        }
+        UnknownRequest request = unknownOutcomeRequest;
+        return CompletableFuture.completedFuture(
+                request != null && config.getMockSendUnknown() == Config.MockSendUnknown.LISTED_AGAIN
+                        ? List.of(payment(MOCK_UNKNOWN_OUTCOME_TX_ID, request, 0))
+                        : List.of());
+    }
+
+    private static WalletException listTimedOut() {
+        return new WalletException(WalletException.Reason.CALL_TIMED_OUT,
+                "ListTransactions failed with DEADLINE_EXCEEDED", Optional.empty(), null);
+    }
+
+    // After a send of unknown outcome the list holds what Config.mockSendUnknown says the daemon recorded
+    @Override
+    protected CompletableFuture<List<Transaction>> listTransactionsForSendCheck() {
+        UnknownRequest request = unknownOutcomeRequest;
+        if (request == null) {
+            return CompletableFuture.completedFuture(List.of());
+        }
+        return switch (config.getMockSendUnknown()) {
+            case NONE, WAITING -> CompletableFuture.completedFuture(List.of());
+            case CHECK_FAILED -> CompletableFuture.failedFuture(listTimedOut());
+            case CHECK_LOCKED -> CompletableFuture.failedFuture(new WalletException(
+                    WalletException.Reason.WALLET_NOT_OPEN, "ListTransactions failed with FAILED_PRECONDITION",
+                    Optional.empty(), null));
+            case ONE_LEFT -> CompletableFuture.completedFuture(sendChecks.getAndIncrement() > 0
+                    ? List.of(payment(MOCK_UNKNOWN_OUTCOME_TX_ID, request, 0))
+                    : List.of(payment(MOCK_UNKNOWN_OUTCOME_TX_ID, request, 0),
+                    payment(MOCK_SECOND_CANDIDATE_TX_ID, request, 0)));
+            case SEVERAL -> CompletableFuture.completedFuture(List.of(payment(MOCK_UNKNOWN_OUTCOME_TX_ID, request, 0),
+                    payment(MOCK_SECOND_CANDIDATE_TX_ID, request, 0)));
+            case SEVERAL_CONFIRMED -> CompletableFuture.completedFuture(List.of(
+                    payment(MOCK_UNKNOWN_OUTCOME_TX_ID, request, 1), payment(MOCK_SECOND_CANDIDATE_TX_ID, request, 1)));
+            default -> CompletableFuture.completedFuture(List.of(payment(MOCK_UNKNOWN_OUTCOME_TX_ID, request, 0)));
+        };
+    }
+
+    private static Transaction payment(String txId, UnknownRequest request, int numConfirmations) {
+        return new Transaction(txId, List.of(),
+                List.of(new TransactionOutput(request.amount(), request.address(), new byte[0], false)),
+                0, 0, new Date(), numConfirmations, request.amount() + 141, false);
     }
 
     @Override
@@ -247,20 +345,64 @@ public class MockWalletService extends WalletService {
         return receiveAddressEntry;
     }
 
+    // Replaces the daemon call only, so the gate of WalletService for a send of unknown outcome runs against the mock
     @Override
-    public CompletableFuture<String> sendToAddress(Optional<String> passphrase,
-                                                   String address,
-                                                   long amount,
-                                                   OptionalLong feeRatePerKwu) {
+    protected CompletableFuture<String> submitSend(SendToAddressRequest request) {
+        long delayMillis = config.getMockSendDelay().toMillis();
+        if (delayMillis == 0) {
+            return answerSend(request);
+        }
+        Executor delayed = CompletableFuture.delayedExecutor(delayMillis, TimeUnit.MILLISECONDS);
+        return CompletableFuture.supplyAsync(() -> answerSend(request), delayed).thenCompose(Function.identity());
+    }
+
+    private CompletableFuture<String> answerSend(SendToAddressRequest request) {
+        if (config.getMockSendUnknown() != Config.MockSendUnknown.NONE && unknownOutcomeRequest == null) {
+            unknownOutcomeRequest = new UnknownRequest(request.getAddress().getAddress(), request.getAmount());
+            return CompletableFuture.failedFuture(daemonError(WalletException.Reason.DAEMON_ERROR, "SendToAddress",
+                    "INTERNAL", MusigdReason.STORE_FAILURE, MusigdOutcome.MAYBE_APPLIED,
+                    config.getMockSendUnknown() == Config.MockSendUnknown.LONG_REASON
+                            ? LONG_DAEMON_TEXT
+                            : "the payment could not be stored", Optional.empty()));
+        }
         return switch (config.getMockSendRefusal()) {
-            case NONE -> CompletableFuture.completedFuture(MOCK_SENT_TX_ID);
+            case NONE, NOT_STARTED -> CompletableFuture.completedFuture(MOCK_SENT_TX_ID);
             case REJECTED -> CompletableFuture.failedFuture(nodeRefusal(WalletException.Reason.DAEMON_ERROR,
                     "FAILED_PRECONDITION", MusigdReason.BROADCAST_REJECTED, MusigdOutcome.NOT_APPLIED_PERMANENT,
                     "min relay fee not met, 110 < 141"));
             case WARMUP -> CompletableFuture.failedFuture(nodeRefusal(WalletException.Reason.DAEMON_UNAVAILABLE,
                     "UNAVAILABLE", MusigdReason.CHAIN_BACKEND_UNAVAILABLE, MusigdOutcome.NOT_APPLIED_RETRYABLE,
                     "Loading block index..."));
+            case BUSY -> CompletableFuture.failedFuture(daemonError(WalletException.Reason.DAEMON_UNAVAILABLE,
+                    "SendToAddress", "UNAVAILABLE", MusigdReason.DAEMON_NOT_READY, MusigdOutcome.NOT_APPLIED_RETRYABLE,
+                    "the wallet stayed busy with another operation for 60 s; the payment was not made",
+                    Optional.empty()));
+            case BROADCAST_FAILED -> CompletableFuture.failedFuture(daemonError(WalletException.Reason.BROADCAST_FAILED,
+                    "SendToAddress", "INTERNAL", MusigdReason.BROADCAST_FAILED, MusigdOutcome.MAYBE_APPLIED,
+                    "the Bitcoin node is not reachable", Optional.of(MOCK_SENT_TX_ID)));
         };
+    }
+
+    // The WalletException which WalletGrpcClient makes of a musigd error with a detail
+    private static WalletException daemonError(WalletException.Reason reason,
+                                               String rpcName,
+                                               String statusCode,
+                                               MusigdReason daemonReason,
+                                               MusigdOutcome outcome,
+                                               String description,
+                                               Optional<String> unbroadcastTxId) {
+        return new WalletException(reason,
+                rpcName + " failed with " + statusCode + " (" + daemonReason + ", " + outcome + "): " + description,
+                Optional.of(description), null, unbroadcastTxId, Optional.of(outcome), Optional.of(daemonReason));
+    }
+
+    @Override
+    protected CompletableFuture<Boolean> requestWalletSynced() {
+        long delayMillis = config.getMockSendCheckDelay().toMillis();
+        return delayMillis == 0
+                ? CompletableFuture.completedFuture(Boolean.TRUE.equals(walletSynced.get()))
+                : CompletableFuture.supplyAsync(() -> Boolean.TRUE.equals(walletSynced.get()),
+                CompletableFuture.delayedExecutor(delayMillis, TimeUnit.MILLISECONDS));
     }
 
     // The WalletException which WalletGrpcClient makes of musigd's error for a payment the node refused
@@ -277,9 +419,41 @@ public class MockWalletService extends WalletService {
                 Optional.of(description), null, Optional.empty(), Optional.of(outcome), Optional.of(daemonReason));
     }
 
+    // The one rebroadcast of the check of a send of unknown outcome ends as Config.mockSendUnknown says
     @Override
     public CompletableFuture<List<String>> rebroadcastTransaction(String txId) {
-        return CompletableFuture.completedFuture(List.of(txId));
+        if (!MOCK_UNKNOWN_OUTCOME_TX_ID.equals(txId)) {
+            return CompletableFuture.completedFuture(List.of(txId));
+        }
+        return switch (config.getMockSendUnknown()) {
+            case CONFIRMED -> CompletableFuture.failedFuture(rebroadcastError(WalletException.Reason.DAEMON_ERROR,
+                    "FAILED_PRECONDITION", MusigdReason.TX_ALREADY_CONFIRMED, "the transaction is already confirmed",
+                    Optional.empty()));
+            case RECORDED -> CompletableFuture.failedFuture(rebroadcastError(WalletException.Reason.BROADCAST_FAILED,
+                    "INTERNAL", MusigdReason.BROADCAST_FAILED, "the Bitcoin node is not reachable", Optional.of(txId)));
+            case NOT_SENT, LISTED_AGAIN -> CompletableFuture.failedFuture(rebroadcastError(WalletException.Reason.DAEMON_ERROR,
+                    "NOT_FOUND", MusigdReason.TX_NOT_FOUND, "transaction not found", Optional.empty()));
+            case NO_LONGER_TRACKED -> CompletableFuture.failedFuture(rebroadcastError(WalletException.Reason.DAEMON_ERROR,
+                    "FAILED_PRECONDITION", MusigdReason.ILLEGAL_STATE, "the transaction is not pending",
+                    Optional.empty()));
+            case LONG_REASON -> CompletableFuture.failedFuture(rebroadcastError(WalletException.Reason.DAEMON_ERROR,
+                    "FAILED_PRECONDITION", MusigdReason.UNKNOWN, LONG_DAEMON_TEXT, Optional.empty()));
+            case UNKNOWN_REASON -> CompletableFuture.failedFuture(rebroadcastError(WalletException.Reason.DAEMON_ERROR,
+                    "FAILED_PRECONDITION", MusigdReason.UNKNOWN, "a reason of a newer daemon", Optional.empty()));
+            default -> CompletableFuture.completedFuture(List.of(txId));
+        };
+    }
+
+    private static WalletException rebroadcastError(WalletException.Reason reason,
+                                                    String statusCode,
+                                                    MusigdReason daemonReason,
+                                                    String description,
+                                                    Optional<String> unbroadcastTxId) {
+        MusigdOutcome outcome = daemonReason == MusigdReason.BROADCAST_FAILED
+                ? MusigdOutcome.MAYBE_APPLIED
+                : MusigdOutcome.NOT_APPLIED_PERMANENT;
+        return daemonError(reason, "RebroadcastTransaction", statusCode, daemonReason, outcome, description,
+                unbroadcastTxId);
     }
 
     @Override

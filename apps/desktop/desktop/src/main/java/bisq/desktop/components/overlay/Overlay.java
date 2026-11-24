@@ -180,6 +180,7 @@ public abstract class Overlay<T extends Overlay<T>> {
     protected boolean showReportErrorButtons;
     private boolean showBusyAnimation;
     protected boolean hideCloseButton;
+    private boolean useCloseButtonAsDefault;
     protected boolean isDisplayed;
     protected boolean useBgEffect = true;
     @Getter
@@ -543,6 +544,12 @@ public abstract class Overlay<T extends Overlay<T>> {
 
     public T useIUnderstandButton() {
         this.closeButtonText = Res.get("action.iUnderstand");
+        return cast();
+    }
+
+    // For an action which must not be run by mistake
+    public T useCloseButtonAsDefault() {
+        useCloseButtonAsDefault = true;
         return cast();
     }
 
@@ -1126,7 +1133,7 @@ public abstract class Overlay<T extends Overlay<T>> {
             actionButton = new Button(actionButtonText == null ? Res.get("confirmation.ok") : actionButtonText);
 
             HBox.setHgrow(actionButton, Priority.SOMETIMES);
-            actionButton.setDefaultButton(true);
+            actionButton.setDefaultButton(!useCloseButtonAsDefault);
 
             actionButton.setOnAction(event -> {
                 if (doCloseOnAction) {
@@ -1145,7 +1152,8 @@ public abstract class Overlay<T extends Overlay<T>> {
                 secondaryActionHandlerOptional.ifPresent(Runnable::run);
             });
         }
-        if (!useActionButton && !useSecondaryActionButton && !hideCloseButton) {
+        boolean useAnyAction = useActionButton || useSecondaryActionButton;
+        if (!hideCloseButton && (useCloseButtonAsDefault || !useAnyAction)) {
             closeButton.setDefaultButton(true);
         }
 

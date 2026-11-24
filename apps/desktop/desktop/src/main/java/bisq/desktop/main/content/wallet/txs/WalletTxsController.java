@@ -134,10 +134,14 @@ public class WalletTxsController implements Controller {
         walletService.rebroadcastTransaction(txId)
                 .whenComplete((broadcastTxIds, throwable) -> UIThread.run(() -> {
                     rebroadcastsInFlight.remove(txId);
-                    Popup popup = throwable == null
-                            ? new Popup().feedback(Res.get("wallet.send.rebroadcast.success", txId))
-                            : new Popup().warning(Res.get("wallet.send.rebroadcast.failed", txId,
-                            WalletSendErrors.toMessage(throwable)));
+                    Popup popup;
+                    if (throwable == null) {
+                        popup = new Popup().feedback(Res.get("wallet.send.rebroadcast.success", txId));
+                    } else if (WalletSendErrors.isAlreadyConfirmed(throwable)) {
+                        popup = new Popup().feedback(Res.get("wallet.send.rebroadcast.alreadyConfirmed", txId));
+                    } else {
+                        popup = new Popup().warning(WalletSendErrors.toRebroadcastFailureMessage(txId, throwable));
+                    }
                     // A root outside the scene keeps the popup from showing
                     if (activated) {
                         popup.owner(view.getRoot());

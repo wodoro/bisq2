@@ -17,6 +17,8 @@
 
 package bisq.desktop.main.content.wallet.txs;
 
+import bisq.common.mu_sig.MusigdOutcome;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.common.observable.Observable;
 import bisq.common.observable.collection.ObservableSet;
 import bisq.desktop.ServiceProvider;
@@ -143,8 +145,21 @@ class WalletTxsControllerTest {
                 "failed", Optional.of("node not reachable"), null)));
 
         assertThat(Window.getWindows()).hasSize(windowsBefore + 1);
-        assertThat(popupMessages()).contains(Res.get("wallet.send.rebroadcast.failed", TX_ID,
-                Res.get("wallet.send.error.failed", "node not reachable")));
+        assertThat(popupMessages()).hasSize(1);
+        assertThat(popupMessages().get(0)).startsWith("Bisq does not know whether the transaction reached the Bitcoin network")
+                .contains(TX_ID).endsWith("Details from the wallet daemon: node not reachable");
+    }
+
+    @Test
+    void aRebroadcastOfAConfirmedTransactionSaysSo() throws Exception {
+        onFx(() -> controller.onRebroadcast(unconfirmedSend(TX_ID)));
+
+        onFx(() -> rebroadcastResult.completeExceptionally(new WalletException(WalletException.Reason.DAEMON_ERROR,
+                "confirmed", Optional.of("the transaction is already confirmed"), null, Optional.empty(),
+                Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT), Optional.of(MusigdReason.TX_ALREADY_CONFIRMED))));
+
+        assertThat(popupMessages()).containsExactly("The transaction is already confirmed, so there is nothing to "
+                + "broadcast again.\n\nTransaction ID:\n" + TX_ID);
     }
 
     // The user left the transaction list while the daemon worked; the result still has to reach them

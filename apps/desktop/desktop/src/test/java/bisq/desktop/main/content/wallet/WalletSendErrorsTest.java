@@ -20,9 +20,12 @@ package bisq.desktop.main.content.wallet;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.i18n.Res;
+import bisq.wallet.WalletCallOutcome;
 import bisq.wallet.WalletException;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.Optional;
 import java.util.concurrent.CompletionException;
@@ -114,10 +117,34 @@ class WalletSendErrorsTest {
                 WalletSendErrors.toSendFailureMessage(unavailable));
         assertEquals(Res.get("wallet.send.error.outcomeUnknown", Res.get("wallet.protectWallet.error.daemonError")),
                 WalletSendErrors.toSendFailureMessage(new CompletionException(undescribed)));
-        assertEquals(Res.get("wallet.send.error.outcomeUnknown", Res.get("wallet.send.error.failed", "Insufficient funds")),
+        assertEquals(Res.get("wallet.send.error.outcomeUnknown", "Details from the wallet daemon: Insufficient funds"),
                 WalletSendErrors.toSendFailureMessage(described));
         assertEquals(Res.get("wallet.send.error.outcomeUnknown", Res.get("wallet.protectWallet.error.daemonError")),
                 WalletSendErrors.toSendFailureMessage(new RuntimeException("boom")));
+    }
+
+    // A popup cuts a long message at its end
+    @Test
+    void theConsequenceOfAnUnknownOutcomeComesBeforeTheBoundedTextOfTheDaemon() {
+        WalletException described = new WalletException(WalletException.Reason.DAEMON_ERROR, "internal",
+                Optional.of("x".repeat(5_000) + "\n\u202E"), null);
+
+        String text = WalletSendErrors.toSendFailureMessage(described);
+
+        assertTrue(text.startsWith("The payment may have been sent."));
+        assertTrue(text.length() < 1_000, "length " + text.length());
+        assertTrue(WalletSendErrors.toSendFailureMessage(new WalletException(WalletException.Reason.CALL_TIMED_OUT,
+                "deadline", Optional.empty(), null)).endsWith("The wallet daemon did not answer in time."));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = WalletException.Reason.class, names = {"INVALID_REQUEST", "DAEMON_ERROR"})
+    void theTextOfTheDaemonIsBoundedInEveryMessage(WalletException.Reason reason) {
+        WalletException described = new WalletException(reason, "internal",
+                Optional.of("a\nb" + "x".repeat(5_000)), null);
+
+        assertTrue(WalletSendErrors.toMessage(described).length() < 1_000);
+        assertTrue(WalletSendErrors.toMessage(described).contains("a b"));
     }
 
     @Test
@@ -176,6 +203,41 @@ class WalletSendErrorsTest {
         assertTrue(WalletSendErrors.findUnbroadcastTxId(takenBack).isEmpty(), "no recorded transaction to rebroadcast");
     }
 
+    // A send which outlasted its deadline: the text of a timeout must not ask to try again, as the payment may be made
+    @Test
+    void aTimedOutSendSaysThatItMayStillHaveBeenSentWithoutAskingToTryAgain() {
+        WalletException timedOut = new WalletException(WalletException.Reason.CALL_TIMED_OUT, "deadline",
+                Optional.empty(), null);
+
+        String message = WalletSendErrors.toSendFailureMessage(timedOut);
+
+        assertEquals(Res.get("wallet.send.error.outcomeUnknown", Res.get("wallet.send.error.timedOut")), message);
+        assertFalse(message.toLowerCase().contains("try again"), message);
+    }
+
+    // The wallet service refused a send while an earlier one of unknown outcome is checked: nothing was sent
+    @Test
+    void aSendRefusedForAnUnresolvedEarlierSendSaysSo() {
+        WalletException refused = new WalletException(WalletException.Reason.SEND_UNRESOLVED, "unresolved",
+                Optional.empty(), null);
+
+        assertEquals(Res.get("wallet.send.error.sendUnresolved"), WalletSendErrors.toSendFailureMessage(refused));
+    }
+
+    // musigd refuses a send which waited 60 s for the locks of other wallet operations (bisq-musig 0a07b80,
+    // SendToAddress): DAEMON_NOT_READY, not applied. The daemon was busy, not unreachable, and nothing was sent.
+    @Test
+    void aSendRefusedAtTheWaitLimitSaysThatTheWalletWasBusyAndNothingWasSent() {
+        String detail = "the wallet stayed busy with another operation for 60 s; the payment was not made";
+        WalletException busy = new WalletException(WalletException.Reason.DAEMON_UNAVAILABLE,
+                "SendToAddress failed with UNAVAILABLE (DAEMON_NOT_READY, NOT_APPLIED_RETRYABLE): " + detail,
+                Optional.of(detail), null, Optional.empty(), Optional.of(MusigdOutcome.NOT_APPLIED_RETRYABLE),
+                Optional.of(MusigdReason.DAEMON_NOT_READY));
+
+        assertEquals(Res.get("wallet.send.error.notSent.walletBusy"), WalletSendErrors.toSendFailureMessage(busy));
+        assertFalse(WalletCallOutcome.isUnknown(busy));
+    }
+
     // Without musigd's reason the stated outcome alone still says that nothing was sent, without naming the node
     @Test
     void aStatedNotAppliedOutcomeWithoutADaemonReasonSaysThatNothingWasSent() {
@@ -231,5 +293,34 @@ class WalletSendErrorsTest {
                 Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT), Optional.of(MusigdReason.BROADCAST_REJECTED));
 
         assertEquals(Res.get("wallet.send.error.failed", "transaction rejected"), WalletSendErrors.toMessage(refused));
+    }
+
+    // The list before a send failed: nothing left the app, so "try again" is safe and nothing may still have been sent
+    @Test
+    void aSendWhichNeverLeftSaysThatNothingWasSentAndWhy() {
+        WalletException timedOut = new WalletException(WalletException.Reason.SEND_NOT_STARTED, "not listed",
+                Optional.empty(), new WalletException(WalletException.Reason.CALL_TIMED_OUT, "deadline", Optional.empty(), null));
+        WalletException daemonError = new WalletException(WalletException.Reason.SEND_NOT_STARTED, "not listed",
+                Optional.empty(), new WalletException(WalletException.Reason.DAEMON_ERROR, "internal",
+                Optional.of("raw text of the daemon"), null));
+
+        assertEquals(Res.get("wallet.send.error.notStarted", Res.get("wallet.send.error.notStarted.timedOut")),
+                WalletSendErrors.toSendFailureMessage(timedOut));
+        assertEquals(Res.get("wallet.send.error.notStarted", Res.get("wallet.protectWallet.error.daemonError")),
+                WalletSendErrors.toSendFailureMessage(daemonError));
+        assertFalse(WalletCallOutcome.isUnknown(timedOut));
+    }
+
+    // A send which a restore of the wallet overtook is held without a check
+    @Test
+    void anUnknownOutcomeDoesNotPromiseTheResultOfACheck() {
+        assertTrue(Res.get("wallet.send.error.outcomeUnknown", "reason").contains("the send screen shows what is known"));
+    }
+
+    // The outcome of the broadcast can be unknown to the daemon as well
+    @Test
+    void theTextOfARecordedSendDoesNotSayThatItWasNotBroadcast() {
+        assertTrue(Res.get("wallet.send.error.broadcastFailed", "txid")
+                .contains("Bisq does not know whether it reached the Bitcoin network"));
     }
 }

@@ -41,9 +41,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * docs/specifications/trade/mu-sig/musigd-client.md.
  */
 class MusigdProtoSyncTest {
-    // bisq-network/bisq-musig feat/musig-completion, merge of H2a (AbortTradeSetup, the reason TRADE_COMMITTED and the
-    // daemon's SETUP_TTL abort) on top of 9678f94
-    static final String MUSIG_COMMIT = "c6b980ab817107f6937b8a9a1b3fdb0d2e81b897";
+    // bisq-network/bisq-musig feat/musig-completion, merge of MM09 (the proof of a password re-key, the send wait limit
+    // and the end of the event stream when a password change closes the wallet) on top of c6b980a
+    static final String MUSIG_COMMIT = "0a07b80bc918bfee2d3f85bc1a5d40917f25c6f6";
 
     private static final String LICENSE_HEADER = """
             /*
@@ -94,7 +94,7 @@ class MusigdProtoSyncTest {
     @Test
     void walletProtoIsTheUpstreamBmpWalletProtoOfThePinnedCommit() throws IOException {
         assertThat(upstreamHash(Path.of("../wallet/src/main/proto/wallet.proto"), WALLET_PROTO_EDITS))
-                .isEqualTo("4b9bba13335bd5ec3787bb2600121d03c85c53a31249fc28531bd5b20aa8796c");
+                .isEqualTo("35ed4900c9dcad4c636fe58e327b2c09fbdd0aa35b1b4632ac1d2fff5214adac");
     }
 
     @Test

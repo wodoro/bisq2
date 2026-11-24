@@ -25,12 +25,14 @@ import javafx.scene.control.Button;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
  * Any {@link Overlay} window which no more specific window binder took, such as a confirmation or a warning popup.
  * Its window is recognized by the overlay's root container (style class {@value #ROOT_STYLE_CLASS}). The default
- * button is the action button, or the close button of an overlay without action. The texts are not used, because
+ * button is the action button, or the close button of an overlay without action or with an action which must not be
+ * run by mistake. The other buttons of its row are numbered from the left, from 1. The texts are not used, because
  * they depend on the locale.
  */
 public final class OverlayAutomationBinder implements DesktopAutomationWindowBinder {
@@ -51,6 +53,11 @@ public final class OverlayAutomationBinder implements DesktopAutomationWindowBin
 
         DesktopAutomationMetadata.setScope(sceneRoot, SCOPE);
         DesktopAutomationMetadata.setId(defaultButton.get(), "default-button");
+        List<Node> otherButtons = defaultButton.get().getParent().getChildrenUnmodifiable().stream()
+                .filter(node -> node instanceof Button && node != defaultButton.get())
+                .toList();
+        IntStream.range(0, otherButtons.size())
+                .forEach(i -> DesktopAutomationMetadata.setId(otherButtons.get(i), "other-button-" + (i + 1)));
         return true;
     }
 

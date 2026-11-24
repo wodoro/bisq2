@@ -18,6 +18,7 @@
 package bisq.desktop.main.content.wallet;
 
 import bisq.i18n.Res;
+import bisq.wallet.WalletCallOutcome;
 
 public class WalletSeedWordsErrors {
     private WalletSeedWordsErrors() {
@@ -26,7 +27,7 @@ public class WalletSeedWordsErrors {
     // The daemon returns the seed words only for the wallet password. In the wallet settings the password is typed
     // just before, so a wrong one is the most likely cause.
     public static String toLoadFailureMessage(Throwable throwable) {
-        return WalletOpenErrors.findWalletException(throwable)
+        return WalletCallOutcome.findWalletException(throwable)
                 .map(walletException -> switch (walletException.getReason()) {
                     case WRONG_PASSWORD -> Res.get("wallet.backupSeeds.error.wrongPassword");
                     case DAEMON_UNAVAILABLE, CLIENT_NOT_READY -> Res.get("wallet.protectWallet.error.daemonUnavailable");

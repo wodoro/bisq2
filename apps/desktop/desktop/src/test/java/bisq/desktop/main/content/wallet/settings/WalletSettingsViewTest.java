@@ -292,6 +292,16 @@ class WalletSettingsViewTest {
         assertThat(view.changePasswordAction().getStyleClass()).doesNotContain("default-button");
     }
 
+    // A warning about funds, so it does not end a longer paragraph in the muted color
+    @Test
+    void theWarningAboutOpenTradesIsAParagraphOfItsOwn() {
+        show(TAB_SIZES[0]);
+
+        assertThat(view.passwordCard().lookupAll(".bisq-text-6")).singleElement()
+                .satisfies(node -> assertThat(((Labeled) node).getText()).contains("while a trade is open"));
+        assertThat(Res.get("wallet.settings.password.intro")).doesNotContain("while a trade is open");
+    }
+
     // The longest state of the card: the hint of a missing backup, a form hint and the text of an unknown outcome
     @Test
     void bothCardsFitTheTabWidthAndTheCardIsReachedByScrolling() {

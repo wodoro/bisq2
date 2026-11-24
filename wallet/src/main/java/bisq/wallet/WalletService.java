@@ -19,6 +19,7 @@ package bisq.wallet;
 
 import bisq.common.application.DevMode;
 import bisq.common.application.Service;
+import bisq.common.mu_sig.MusigdReason;
 import bisq.common.monetary.Coin;
 import bisq.common.observable.Observable;
 import bisq.common.observable.Pin;
@@ -33,6 +34,7 @@ import bisq.wallet.musigd.MusigdCookie;
 import bisq.wallet.protobuf.GetBalanceResponse;
 import bisq.wallet.protobuf.GetSeedWordsResponse;
 import bisq.wallet.protobuf.IsWalletReadyResponse;
+import bisq.wallet.protobuf.ListTransactionsResponse;
 import bisq.wallet.protobuf.PubAddressInfo;
 import bisq.wallet.protobuf.RestoreWalletResponse;
 import bisq.wallet.protobuf.SendToAddressRequest;
@@ -53,6 +55,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import javax.annotation.Nullable;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -62,13 +65,25 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Slf4j
 public class WalletService implements Service {
     private static final Duration DEFAULT_REFRESH_INTERVAL = Duration.ofSeconds(30);
+    // musigd records a send within 60 s of its arrival or never (bisq-musig 0a07b80, SendToAddress). The 5 s more cover
+    // the way of the request to the daemon, on a new connection with the check of it. Until then a check which finds no
+    // candidate cannot say that nothing was sent.
+    static final Duration SEND_WAIT_LIMIT = Duration.ofSeconds(65);
+    // The list before a send waits for the same wallet lock as the send. A shorter deadline than the one of the other
+    // calls, as the user waits for it before anything is sent, and a refused send can be repeated. Longer than the
+    // daemon holds that lock for a password change (20 to 30 s).
+    static final Duration LIST_BEFORE_SEND_DEADLINE = Duration.ofSeconds(45);
     static final Duration FULL_POLL_WHILE_RECEIVING = Duration.ofMinutes(1);
 
     private final WalletGrpcClient client;
@@ -111,6 +126,22 @@ public class WalletService implements Service {
     @Nullable
     private volatile CompletableFuture<?> pollInFlight;
     private final WalletEventStream eventStream;
+    private final WalletEventStream.Timer sendCheckTimer;
+    private final Observable<UnknownOutcomeSend> unknownOutcomeSend = new Observable<>();
+    private final AtomicLong unknownOutcomeSendIds = new AtomicLong();
+    // Settled sends whose place another payment took, at most one per payment. Guarded by this
+    private final List<UnknownOutcomeSend> replacedSettledSends = new ArrayList<>();
+    // Guarded by this
+    private boolean sendInFlight;
+    // Another wallet may be open after a restore. Guarded by this
+    private int restoreGeneration;
+    // The generation at the start of the send in flight. Guarded by this
+    private int restoreGenerationOfSend;
+    // Guarded by this
+    private Runnable cancelWaitingSendCheck = () -> {
+    };
+    // Guarded by this
+    private boolean waitingSendCheckStopped;
     @Nullable
     private Pin walletOpenPin;
 
@@ -137,6 +168,12 @@ public class WalletService implements Service {
         private final MockCoins mockCoins;
         // How the mock answers a send
         private final MockSendRefusal mockSendRefusal;
+        // The mock answers a send only after this time, so the running send can be shown
+        private final Duration mockSendDelay;
+        // A first send of unknown outcome, and what the check of it finds
+        private final MockSendUnknown mockSendUnknown;
+        // The mock answers each check of that send only after this time, so the running check can be shown
+        private final Duration mockSendCheckDelay;
         // How the mock answers a password change with the right current password
         private final MockPasswordChange mockPasswordChange;
         // A mock wallet of devModeWalletSetup records no verified backup of its seed words
@@ -148,7 +185,7 @@ public class WalletService implements Service {
 
         public Config(boolean enabled, boolean mock, boolean mockSyncing) {
             this(enabled, mock, mockSyncing, Duration.ZERO, MockCoins.DEFAULT, MockSendRefusal.NONE,
-                    MockPasswordChange.CHECK, false);
+                    Duration.ZERO, MockSendUnknown.NONE, Duration.ZERO, MockPasswordChange.CHECK, false);
         }
 
         // Every fixture is ignored without the mock
@@ -159,11 +196,17 @@ public class WalletService implements Service {
                        Duration mockFirstProbeDelay,
                        MockCoins mockCoins,
                        MockSendRefusal mockSendRefusal,
+                       Duration mockSendDelay,
+                       MockSendUnknown mockSendUnknown,
+                       Duration mockSendCheckDelay,
                        MockPasswordChange mockPasswordChange,
                        boolean mockSeedBackupUnverified) {
             Objects.requireNonNull(mockFirstProbeDelay, "mockFirstProbeDelay");
             Objects.requireNonNull(mockCoins, "mockCoins");
             Objects.requireNonNull(mockSendRefusal, "mockSendRefusal");
+            Objects.requireNonNull(mockSendDelay, "mockSendDelay");
+            Objects.requireNonNull(mockSendUnknown, "mockSendUnknown");
+            Objects.requireNonNull(mockSendCheckDelay, "mockSendCheckDelay");
             Objects.requireNonNull(mockPasswordChange, "mockPasswordChange");
             this.enabled = enabled;
             this.mock = mock;
@@ -171,6 +214,9 @@ public class WalletService implements Service {
             this.mockFirstProbeDelay = mock && !mockFirstProbeDelay.isNegative() ? mockFirstProbeDelay : Duration.ZERO;
             this.mockCoins = mock ? mockCoins : MockCoins.DEFAULT;
             this.mockSendRefusal = mock ? mockSendRefusal : MockSendRefusal.NONE;
+            this.mockSendDelay = mock && !mockSendDelay.isNegative() ? mockSendDelay : Duration.ZERO;
+            this.mockSendUnknown = mock ? mockSendUnknown : MockSendUnknown.NONE;
+            this.mockSendCheckDelay = mock && !mockSendCheckDelay.isNegative() ? mockSendCheckDelay : Duration.ZERO;
             this.mockPasswordChange = mock ? mockPasswordChange : MockPasswordChange.CHECK;
             this.mockSeedBackupUnverified = mock && mockSeedBackupUnverified;
         }
@@ -180,6 +226,9 @@ public class WalletService implements Service {
             private Duration mockFirstProbeDelay = Duration.ZERO;
             private MockCoins mockCoins = MockCoins.DEFAULT;
             private MockSendRefusal mockSendRefusal = MockSendRefusal.NONE;
+            private Duration mockSendDelay = Duration.ZERO;
+            private MockSendUnknown mockSendUnknown = MockSendUnknown.NONE;
+            private Duration mockSendCheckDelay = Duration.ZERO;
             private MockPasswordChange mockPasswordChange = MockPasswordChange.CHECK;
         }
 
@@ -209,7 +258,13 @@ public class WalletService implements Service {
             // BROADCAST_REJECTED, not applied, with the node's reject reason
             REJECTED,
             // CHAIN_BACKEND_UNAVAILABLE, not applied, for a node which answers -28 (RPC_IN_WARMUP)
-            WARMUP;
+            WARMUP,
+            // DAEMON_NOT_READY, not applied: the send waited 60 s for the locks of other wallet operations
+            BUSY,
+            // The list of the transactions before the send timed out, so it was not sent
+            NOT_STARTED,
+            // BROADCAST_FAILED with the txid: the wallet recorded the payment
+            BROADCAST_FAILED;
 
             static MockSendRefusal from(String name) {
                 for (MockSendRefusal value : values()) {
@@ -218,6 +273,51 @@ public class WalletService implements Service {
                     }
                 }
                 log.warn("Unknown value of the config key wallet.mockSendRefusal; the mock sends");
+                return NONE;
+            }
+        }
+
+        // The first send of the mock fails without a known outcome (STORE_FAILURE, maybe applied, no txid), so the
+        // check of WalletService runs against the mock: what the wallet then lists and how the one rebroadcast of the
+        // candidate ends. Later sends succeed.
+        public enum MockSendUnknown {
+            NONE,
+            // The list shows the payment and its rebroadcast succeeds
+            SENT,
+            // TX_ALREADY_CONFIRMED
+            CONFIRMED,
+            // BROADCAST_FAILED with the txid
+            RECORDED,
+            // TX_NOT_FOUND
+            NOT_SENT,
+            // TX_NOT_FOUND, then the list before the next send shows the payment
+            LISTED_AGAIN,
+            // ILLEGAL_STATE
+            NO_LONGER_TRACKED,
+            // A reason number which the client does not know
+            UNKNOWN_REASON,
+            // Two listed transactions pay the amount to the address
+            SEVERAL,
+            // As SEVERAL at the first check, then only one of the two is listed and its rebroadcast succeeds
+            ONE_LEFT,
+            // As SEVERAL, and both are confirmed, which ends the check once the daemon's wait limit has passed
+            SEVERAL_CONFIRMED,
+            // The list times out (CALL_TIMED_OUT)
+            CHECK_FAILED,
+            // The list is refused, as the wallet was locked (WALLET_NOT_OPEN)
+            CHECK_LOCKED,
+            // As UNKNOWN_REASON, and the daemon's texts of the send and of the check are long
+            LONG_REASON,
+            // The list does not show the payment: the check waits for the daemon's wait limit, then says not sent
+            WAITING;
+
+            static MockSendUnknown from(String name) {
+                for (MockSendUnknown value : values()) {
+                    if (value.name().equalsIgnoreCase(name)) {
+                        return value;
+                    }
+                }
+                log.warn("Unknown value of the config key wallet.mockSendUnknown; the mock sends");
                 return NONE;
             }
         }
@@ -232,7 +332,10 @@ public class WalletService implements Service {
             // WEAK_PASSWORD, not applied, as musigd refuses a weak new password
             REFUSED,
             // CALL_TIMED_OUT after the delay, without an outcome: the app cannot tell which password is in force
-            UNKNOWN;
+            UNKNOWN,
+            // STORE_FAILURE, maybe applied, after the delay, with the wallet closed, as musigd 0a07b80 answers a
+            // re-key whose new and old key both fail to prove. The wallet then opens with the old or the new password.
+            CLOSED;
 
             static MockPasswordChange from(String name) {
                 for (MockPasswordChange value : values()) {
@@ -268,10 +371,14 @@ public class WalletService implements Service {
             // Without the mock the fixtures are not read, so no value of theirs can stop the start
             if (mock) {
                 builder.mockSyncing(mockFlag(config, "mockSyncing"))
-                        .mockFirstProbeDelay(mockFirstProbeDelay(config))
+                        .mockFirstProbeDelay(mockDelay(config, "mockFirstProbeDelay"))
                         .mockCoins(mockFixture(config, "mockCoins", MockCoins::from, MockCoins.DEFAULT))
                         .mockSendRefusal(mockFixture(config, "mockSendRefusal", MockSendRefusal::from,
                                 MockSendRefusal.NONE))
+                        .mockSendDelay(mockDelay(config, "mockSendDelay"))
+                        .mockSendUnknown(mockFixture(config, "mockSendUnknown", MockSendUnknown::from,
+                                MockSendUnknown.NONE))
+                        .mockSendCheckDelay(mockDelay(config, "mockSendCheckDelay"))
                         .mockPasswordChange(mockFixture(config, "mockPasswordChange", MockPasswordChange::from,
                                 MockPasswordChange.CHECK))
                         .mockSeedBackupUnverified(mockFlag(config, "mockSeedBackupUnverified"));
@@ -307,14 +414,14 @@ public class WalletService implements Service {
             }
         }
 
-        private static Duration mockFirstProbeDelay(com.typesafe.config.Config config) {
-            if (!config.hasPath("mockFirstProbeDelay")) {
+        private static Duration mockDelay(com.typesafe.config.Config config, String key) {
+            if (!config.hasPath(key)) {
                 return Duration.ZERO;
             }
             try {
-                return config.getDuration("mockFirstProbeDelay");
+                return config.getDuration(key);
             } catch (ConfigException e) {
-                log.warn("Malformed value of the config key wallet.mockFirstProbeDelay; the mock answers at once");
+                log.warn("Malformed value of the config key wallet.{}; the mock answers at once", key);
                 return Duration.ZERO;
             }
         }
@@ -324,6 +431,13 @@ public class WalletService implements Service {
                          PersistenceService persistenceService) {
         this(config, persistenceService,
                 new WalletGrpcClient(MusigdCookie.defaultFile(persistenceService.getAppDataDirPath())));
+    }
+
+    @VisibleForTesting
+    WalletService(Config config, PersistenceService persistenceService, WalletEventStream.Timer sendCheckTimer) {
+        this(config, persistenceService,
+                new WalletGrpcClient(MusigdCookie.defaultFile(persistenceService.getAppDataDirPath())),
+                DEFAULT_REFRESH_INTERVAL, WalletService::scheduleReconnect, System::nanoTime, sendCheckTimer);
     }
 
     WalletService(Config config,
@@ -354,7 +468,20 @@ public class WalletService implements Service {
                   Duration refreshInterval,
                   WalletEventStream.Timer reconnectTimer,
                   LongSupplier nanoClock) {
+        this(config, persistenceService, client, refreshInterval, reconnectTimer, nanoClock,
+                WalletService::scheduleSendCheck);
+    }
+
+    @VisibleForTesting
+    WalletService(Config config,
+                  PersistenceService persistenceService,
+                  WalletGrpcClient client,
+                  Duration refreshInterval,
+                  WalletEventStream.Timer reconnectTimer,
+                  LongSupplier nanoClock,
+                  WalletEventStream.Timer sendCheckTimer) {
         this.nanoClock = nanoClock;
+        this.sendCheckTimer = sendCheckTimer;
         this.lastFullPollNanos = nanoClock.getAsLong();
         this.eventStream = new WalletEventStream(client::subscribeWalletEvents, reconnectTimer, this::applyWalletEvent,
                 this::onWalletEventStreamLost);
@@ -363,6 +490,11 @@ public class WalletService implements Service {
         this.refreshInterval = refreshInterval;
         this.receiveAddressService = new ReceiveAddressService(persistenceService);
         this.walletStoreService = new WalletStoreService(persistenceService);
+        walletSynced.addObserver(synced -> {
+            if (Boolean.TRUE.equals(synced)) {
+                onWalletSynced();
+            }
+        });
     }
 
     @Override
@@ -379,7 +511,21 @@ public class WalletService implements Service {
     @Override
     public CompletableFuture<Boolean> shutdown() {
         stopPolling();
+        stopWaitingSendCheck();
         return walletStoreService.persistIfUnsaved().thenCompose(saved -> client.shutdown());
+    }
+
+    // A check which still runs then schedules no further one
+    protected synchronized void stopWaitingSendCheck() {
+        waitingSendCheckStopped = true;
+        cancelWaitingSendCheck.run();
+    }
+
+    private synchronized void scheduleWaitingSendCheck(UnknownOutcomeSend send) {
+        if (!waitingSendCheckStopped) {
+            cancelWaitingSendCheck = sendCheckTimer.schedule(getWaitLimitRemaining(send),
+                    () -> startCheck(send.id(), send.phase()));
+        }
     }
 
     // The periodic poll and the wallet event stream run only while started; the desktop starts them with the MuSig
@@ -731,12 +877,16 @@ public class WalletService implements Service {
         CompletableFuture<RestoreWalletResponse> call;
         try {
             call = client.restoreWallet(words, password);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
             restoreRunning.set(false);
             throw e;
         }
         return call
                 .whenComplete((response, throwable) -> {
+                    if (throwable == null || WalletCallOutcome.isUnknown(throwable)) {
+                        stopTrackingUnknownOutcomeSend();
+                    }
+                    // Until here no check may say what became of a payment
                     restoreRunning.set(false);
                     if (throwable == null) {
                         walletStoreService.setWalletExists();
@@ -760,9 +910,11 @@ public class WalletService implements Service {
     }
 
     // Replaces the wallet password (password-protection.md, Change of the wallet password). The state, the wallet record
-    // and the seed backup flag stay as they are: the wallet stays open, and its seed does not change.
+    // and the seed backup flag stay as they are: the wallet stays open, and its seed does not change. A failed change of
+    // unknown outcome may have closed the wallet: musigd 0a07b80 closes it when neither the new nor the old key proves
+    // after the re-key, so the state is asked from the daemon, which then shows the unlock.
     public CompletableFuture<Void> changePassword(String oldPassword, String newPassword) {
-        return tracked(client.changePassword(oldPassword, newPassword).thenApply(response -> {
+        return tracked(client.changePassword(oldPassword, newPassword).<Void>thenApply(response -> {
             // musigd answers a refusal with an error. A success flag of false says nothing about which password is in
             // force, so it is an unknown outcome, never a success.
             if (!response.getSuccess()) {
@@ -770,7 +922,12 @@ public class WalletService implements Service {
                         "ChangePassword answered without success", Optional.empty(), null);
             }
             return null;
-        }));
+        })).whenComplete((nothing, throwable) -> {
+            // tracked has already asked for a failure which names a state
+            if (throwable != null && WalletCallOutcome.isUnknown(throwable) && findState(throwable).isEmpty()) {
+                refreshState();
+            }
+        });
     }
 
     public CompletableFuture<ReceiveAddressEntry> getUnusedAddress() {
@@ -802,13 +959,30 @@ public class WalletService implements Service {
                             Set<String> ownAddresses = addressesResponse.getAddressesList().stream()
                                     .map(PubAddressInfo::getAddress)
                                     .collect(Collectors.toSet());
-                            try {
-                                return ProtobufUtils.fromProtoStream(response.getTransactionsList(),
-                                        tx -> Transaction.fromProto(tx, ownAddresses)).toList();
-                            } catch (UnresolvableProtobufException e) {
-                                throw new CompletionException(e);
-                            }
+                            return toTransactions(response, ownAddresses);
                         }));
+    }
+
+    // The check of a send reads no ownership, so it asks for no addresses, whose call could delay or fail the list. The
+    // mock answers from its fixture.
+    protected CompletableFuture<List<Transaction>> listTransactionsForSendCheck() {
+        return tracked(client.listTransactions().thenApply(response -> toTransactions(response, Set.of())));
+    }
+
+    // A fresh list, not the held one: a transaction which the event stream has not reported yet must not count as the
+    // payment
+    protected CompletableFuture<List<Transaction>> listTransactionsBeforeSend() {
+        return tracked(client.listTransactions(LIST_BEFORE_SEND_DEADLINE)
+                .thenApply(response -> toTransactions(response, Set.of())));
+    }
+
+    private static List<Transaction> toTransactions(ListTransactionsResponse response, Set<String> ownAddresses) {
+        try {
+            return ProtobufUtils.fromProtoStream(response.getTransactionsList(),
+                    tx -> Transaction.fromProto(tx, ownAddresses)).toList();
+        } catch (UnresolvableProtobufException e) {
+            throw new CompletionException(e);
+        }
     }
 
     public CompletableFuture<List<Utxo>> listUtxos() {
@@ -878,27 +1052,449 @@ public class WalletService implements Service {
         return sendToAddress(passphrase, address, amount, OptionalLong.empty());
     }
 
-    // Without a fee rate the daemon applies its default rate.
+    /**
+     * Sends after the user confirmed that the settled send of the given id (findSendToConfirm) may have paid as well.
+     * Fails with SEND_UNRESOLVED if that send is no longer the one to confirm, as the user then confirmed something else.
+     * That can also be because the list before the send shows a transaction of it.
+     */
+    public CompletableFuture<String> sendToAddressAfterConfirmation(Optional<String> passphrase,
+                                                                    String address,
+                                                                    long amount,
+                                                                    long confirmedSendId) {
+        return sendToAddress(passphrase, address, amount, OptionalLong.empty(), OptionalLong.of(confirmedSendId));
+    }
+
+    /**
+     * Without a fee rate the daemon applies its default rate. A send of unknown outcome is held as UnknownOutcomeSend
+     * and checked (wallet-state.md, Broadcast failure of a send rule 8); one which the daemon recorded but could not
+     * broadcast is held without a check (rule 3). While a check blocks, a send fails with
+     * SEND_UNRESOLVED and never reaches the daemon; so does one while another is in flight, and one which needs
+     * sendToAddressAfterConfirmation. The address must be the canonical one, as the check compares it with the
+     * addresses which the daemon lists. The returned future fails after the unknown outcome is held, so a caller which
+     * sees the failure finds it in getUnknownOutcomeSend.
+     */
     public CompletableFuture<String> sendToAddress(Optional<String> passphrase,
                                                    String address,
                                                    long amount,
                                                    OptionalLong feeRatePerKwu) {
+        return sendToAddress(passphrase, address, amount, feeRatePerKwu, OptionalLong.empty());
+    }
+
+    private CompletableFuture<String> sendToAddress(Optional<String> passphrase,
+                                                    String address,
+                                                    long amount,
+                                                    OptionalLong feeRatePerKwu,
+                                                    OptionalLong confirmedSendId) {
         // The daemon requires the passphrase; an absent one is sent empty and refused as a wrong password.
         var request = SendToAddressRequest.newBuilder()
                 .setPassphrase(passphrase.orElse(""))
                 .setAddress(PubAddressInfo.newBuilder().setAddress(address))
                 .setAmount(amount);
         feeRatePerKwu.ifPresent(request::setFeeRatePerKwu);
+        SendToAddressRequest sendRequest = request.build();
 
-        return tracked(client.sendToAddress(request.build())
-                .thenApply(SendToAddressResponse::getTxId)
+        Optional<WalletException> blocked = startSend(address, amount, confirmedSendId);
+        if (blocked.isPresent()) {
+            return CompletableFuture.failedFuture(blocked.get());
+        }
+        CompletableFuture<String> result = new CompletableFuture<>();
+        startCall(this::listTransactionsBeforeSend).thenApply(this::toTxIdsBefore).whenComplete((txIdsBefore, listFailure) -> {
+            if (listFailure != null) {
+                endSend();
+                result.completeExceptionally(toSendNotStarted(listFailure));
+                return;
+            }
+            Optional<WalletException> notConfirmed = endSendIfNotConfirmed(address, amount, confirmedSendId);
+            if (notConfirmed.isPresent()) {
+                result.completeExceptionally(notConfirmed.get());
+                return;
+            }
+            long startNanos = nanoClock.getAsLong();
+            startCall(() -> submitSend(sendRequest)).whenComplete((txId, failure) -> {
+                if (failure == null) {
+                    endAcceptedSend(address, amount);
+                    result.complete(txId);
+                } else if (isUnknownWithoutRecord(failure)) {
+                    UnknownOutcomeSend held = holdUnknownOutcomeSend(UnknownOutcomeSend.startCheck(
+                            unknownOutcomeSendIds.incrementAndGet(), address, amount, startNanos, txIdsBefore));
+                    result.completeExceptionally(failure);
+                    if (held.phase() == UnknownOutcomeSend.Phase.CHECKING) {
+                        runCheck(held);
+                    }
+                } else {
+                    findRecord(failure).ifPresentOrElse(recordedTxId -> endRecordedSend(UnknownOutcomeSend.recorded(
+                                    unknownOutcomeSendIds.incrementAndGet(), address, amount, startNanos, txIdsBefore,
+                                    recordedTxId), recordedTxId),
+                            this::endSend);
+                    result.completeExceptionally(failure);
+                }
+            });
+        });
+
+        return tracked(result
                 .whenComplete((txId, throwable) -> {
                     // Balance and transactions change after a sent payment, and after a failed broadcast, which leaves
-                    // the transaction recorded with its inputs spent. After any other failure the payment may still have
-                    // been sent, and the user is asked to check the transaction list, so it must be current as well.
+                    // the transaction recorded with its inputs spent. After a send of unknown outcome the check reads
+                    // them, and the user may look at them.
                     requestBalance();
                     requestTransactions();
                 }));
+    }
+
+    // A call which throws before it returns its future, also an Error, must still end the send, or the check
+    private static <T> CompletableFuture<T> startCall(Supplier<CompletableFuture<T>> call) {
+        try {
+            return call.get();
+        } catch (Throwable e) {
+            log.error("A call of a send or of its check threw", e);
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    // Without the list, an earlier identical payment could not be told from this one after an unknown outcome, so the
+    // request does not leave. A locked wallet keeps its own reason, which the user can act on.
+    private static Throwable toSendNotStarted(Throwable failure) {
+        boolean locked = WalletCallOutcome.findWalletException(failure)
+                .filter(walletException -> walletException.getReason() == WalletException.Reason.WALLET_NOT_OPEN)
+                .isPresent();
+        return locked ? failure : new WalletException(WalletException.Reason.SEND_NOT_STARTED,
+                "The transactions could not be listed before a send, so it was not sent", Optional.empty(), failure);
+    }
+
+    // A failed broadcast which names its recorded transaction has a known outcome (Broadcast failure of a send rule 3),
+    // although the daemon states it as maybe applied, so there is nothing to check
+    private static boolean isUnknownWithoutRecord(Throwable failure) {
+        return WalletCallOutcome.isUnknown(failure) && findRecord(failure).isEmpty();
+    }
+
+    private static Optional<String> findRecord(Throwable failure) {
+        return WalletCallOutcome.findWalletException(failure).flatMap(WalletException::getUnbroadcastTxId);
+    }
+
+    // The mock replaces the daemon call
+    protected CompletableFuture<String> submitSend(SendToAddressRequest request) {
+        return client.sendToAddress(request).thenApply(SendToAddressResponse::getTxId);
+    }
+
+    /**
+     * The latest send of unknown outcome of this session and where its check stands, or the latest which the daemon
+     * recorded but could not broadcast; the value is null if there is none.
+     * A resolved one stays until dismissUnknownOutcomeSend or the next send which took effect, so a screen opened after
+     * the check shows its result. A settled one stays until a later send of another payment took effect, which takes
+     * its place, or until one of the same payment was accepted. An app restart loses it.
+     */
+    public ReadOnlyObservable<UnknownOutcomeSend> getUnknownOutcomeSend() {
+        return unknownOutcomeSend;
+    }
+
+    // "Check again": only an answered check which still blocks runs again
+    public void checkUnknownOutcomeSendAgain() {
+        Optional.ofNullable(unknownOutcomeSend.get())
+                .filter(send -> send.phase().isCheckable())
+                .ifPresent(send -> startCheck(send.id(), send.phase()));
+    }
+
+    /**
+     * The user no longer waits for the check of this send, which they confirmed with what they saw of it. The send is
+     * settled then, with every transaction which a check found and without a claim what became of it: other payments go
+     * out after one confirmation, and a repeated one keeps its own. Returns false and changes nothing if the check went
+     * on since, or while the daemon can still record the send (getWaitLimitRemaining).
+     */
+    public synchronized boolean stopWaitingForUnknownOutcomeSend(UnknownOutcomeSend seen) {
+        UnknownOutcomeSend current = unknownOutcomeSend.get();
+        if (!seen.equals(current) || !current.phase().canStopWaiting() || !getWaitLimitRemaining(current).isZero()) {
+            return false;
+        }
+        unknownOutcomeSend.set(current.waitStopped());
+        log.info("The user stopped waiting for the check of a send of unknown outcome in {}", current.phase());
+        return true;
+    }
+
+    // Until then the daemon can still record the send, so a check which finds nothing cannot say that it was not sent,
+    // and the wait for it cannot be stopped
+    public Duration getWaitLimitRemaining(UnknownOutcomeSend send) {
+        Duration remaining = SEND_WAIT_LIMIT.minusNanos(nanoClock.getAsLong() - send.startNanos());
+        return remaining.isNegative() ? Duration.ZERO : remaining;
+    }
+
+    // The user has seen that the payment was made. A send which still blocks, or whose retry needs a confirmation, stays.
+    public synchronized void dismissUnknownOutcomeSend(long id) {
+        UnknownOutcomeSend current = unknownOutcomeSend.get();
+        if (current != null && current.id() == id && current.phase().isResolved()) {
+            unknownOutcomeSend.set(null);
+        }
+    }
+
+    /**
+     * The settled send which a send of this payment has to confirm (sendToAddressAfterConfirmation): an earlier one of
+     * the same payment, or of any amount to the same address, also after another payment took its place, otherwise the
+     * held one.
+     */
+    public synchronized Optional<UnknownOutcomeSend> findSendToConfirm(String address, long amount) {
+        Optional<UnknownOutcomeSend> held = Optional.ofNullable(unknownOutcomeSend.get())
+                .filter(UnknownOutcomeSend::needsConfirmation);
+        return findSettledSend(held, send -> send.isPaymentOf(address, amount))
+                .or(() -> findSettledSend(held, send -> send.isPaymentTo(address)))
+                .or(() -> held);
+    }
+
+    /**
+     * The other settled sends to this address, the latest last. The one to confirm is the nearest to the new payment,
+     * but each of them may still be made.
+     */
+    public synchronized List<UnknownOutcomeSend> findOtherSettledSendsTo(String address, UnknownOutcomeSend toConfirm) {
+        return Stream.concat(replacedSettledSends.stream(),
+                        Stream.ofNullable(unknownOutcomeSend.get()).filter(UnknownOutcomeSend::needsConfirmation))
+                .filter(send -> send.isPaymentTo(address) && send.id() != toConfirm.id())
+                .toList();
+    }
+
+    // The held one, else the latest of those whose place another payment took
+    private Optional<UnknownOutcomeSend> findSettledSend(Optional<UnknownOutcomeSend> held,
+                                                         Predicate<UnknownOutcomeSend> condition) {
+        return held.filter(condition)
+                .or(() -> replacedSettledSends.stream().filter(condition).reduce((earlier, later) -> later));
+    }
+
+    private Optional<WalletException> findSendBlock(String address, long amount, OptionalLong confirmedSendId) {
+        UnknownOutcomeSend held = unknownOutcomeSend.get();
+        OptionalLong sendIdToConfirm = findSendToConfirm(address, amount)
+                .map(send -> OptionalLong.of(send.id()))
+                .orElse(OptionalLong.empty());
+        String message;
+        if (sendInFlight) {
+            message = "Another send is in flight";
+        } else if (held != null && held.blocksSend()) {
+            message = "An earlier send of unknown outcome is not resolved";
+        } else if (!confirmedSendId.equals(sendIdToConfirm)) {
+            message = "The earlier send of unknown outcome was not confirmed";
+        } else {
+            return Optional.empty();
+        }
+        return Optional.of(new WalletException(WalletException.Reason.SEND_UNRESOLVED, message, Optional.empty(), null));
+    }
+
+    // One send at a time: of two in flight, both can end without a known outcome, and only one is held and checked
+    private synchronized Optional<WalletException> startSend(String address, long amount, OptionalLong confirmedSendId) {
+        Optional<WalletException> blocked = findSendBlock(address, amount, confirmedSendId);
+        if (blocked.isEmpty()) {
+            sendInFlight = true;
+            restoreGenerationOfSend = restoreGeneration;
+        }
+        return blocked;
+    }
+
+    // The list before the send can show the earlier payment, which the user who confirmed did not know
+    private synchronized Optional<WalletException> endSendIfNotConfirmed(String address,
+                                                                         long amount,
+                                                                         OptionalLong confirmedSendId) {
+        sendInFlight = false;
+        Optional<WalletException> blocked = findSendBlock(address, amount, confirmedSendId);
+        sendInFlight = blocked.isEmpty();
+        return blocked;
+    }
+
+    // A refused send has no effect, so the next one needs the confirmation of the settled one again
+    private synchronized void endSend() {
+        sendInFlight = false;
+    }
+
+    // Only a repeated payment ends the earlier one. Another payment takes its place, but the user confirmed the risk of
+    // that payment, not of a retry of the earlier one.
+    private synchronized void endAcceptedSend(String address, long amount) {
+        sendInFlight = false;
+        replaceHeldSend(address, amount);
+        unknownOutcomeSend.set(null);
+    }
+
+    // The wallet holds the payment whose broadcast failed, and it may still confirm, so a repeated one is asked for. As
+    // a retry it does not end the earlier send of the same payment: a third one could pay a third time.
+    private synchronized void endRecordedSend(UnknownOutcomeSend recorded, String txId) {
+        sendInFlight = false;
+        unknownOutcomeSend.set(replaceHeldSend(recorded.address(), recorded.amount())
+                .map(earlier -> earlier.withRecordedRetry(recorded.id(), txId))
+                .orElse(recorded));
+    }
+
+    // The hold starts under the lock which ends the send, so no other send starts in between
+    private synchronized UnknownOutcomeSend holdUnknownOutcomeSend(UnknownOutcomeSend send) {
+        sendInFlight = false;
+        UnknownOutcomeSend linked = replaceHeldSend(send.address(), send.amount()).map(send::after).orElse(send);
+        UnknownOutcomeSend held = restoreGenerationOfSend == restoreGeneration ? linked : linked.outcomeUnknown();
+        unknownOutcomeSend.set(held);
+        log.warn("A send ended without a known outcome; the wallet is checked before another send");
+        return held;
+    }
+
+    // A transaction which the daemon recorded after the last check of a settled send is listed before a later send, so
+    // it is no candidate of that one. Without this no question would name it.
+    private synchronized Set<String> toTxIdsBefore(List<Transaction> listed) {
+        replacedSettledSends.replaceAll(send -> addListed(send, listed));
+        Optional.ofNullable(unknownOutcomeSend.get())
+                .filter(UnknownOutcomeSend::needsConfirmation)
+                .ifPresent(held -> unknownOutcomeSend.set(addListed(held, listed)));
+        return listed.stream().map(Transaction::getTxId).collect(Collectors.toUnmodifiableSet());
+    }
+
+    private UnknownOutcomeSend addListed(UnknownOutcomeSend settled, List<Transaction> listed) {
+        // No text of a payment not sent names what its check found
+        List<String> known = settled.phase() == UnknownOutcomeSend.Phase.NOT_SENT ? List.of() : settled.knownTxIds();
+        List<String> added = settled.findCandidates(listed).stream()
+                .map(Transaction::getTxId)
+                .filter(txId -> !known.contains(txId))
+                .toList();
+        return added.isEmpty() ? settled : settled.withListed(unknownOutcomeSendIds.incrementAndGet(), added);
+    }
+
+    // Returns the settled send of the same payment, which the new one ends
+    private Optional<UnknownOutcomeSend> replaceHeldSend(String address, long amount) {
+        Optional.ofNullable(unknownOutcomeSend.get())
+                .filter(UnknownOutcomeSend::needsConfirmation)
+                .ifPresent(replacedSettledSends::add);
+        Optional<UnknownOutcomeSend> samePayment = replacedSettledSends.stream()
+                .filter(send -> send.isPaymentOf(address, amount))
+                .findFirst();
+        samePayment.ifPresent(replacedSettledSends::remove);
+        return samePayment;
+    }
+
+    // A restored wallet does not hold the records of the lost one. A check against it could call a payment not sent which
+    // the lost wallet made. That goes for a send which is in flight as well.
+    private synchronized void stopTrackingUnknownOutcomeSend() {
+        restoreGeneration++;
+        Optional.ofNullable(unknownOutcomeSend.get())
+                .filter(UnknownOutcomeSend::blocksSend)
+                .ifPresent(send -> unknownOutcomeSend.set(send.outcomeUnknown()));
+    }
+
+    private void onWalletSynced() {
+        Optional.ofNullable(unknownOutcomeSend.get())
+                .filter(UnknownOutcomeSend::checksAgainAfterSync)
+                .ifPresent(send -> sendCheckTimer.schedule(Duration.ZERO, () -> startCheck(send.id(), send.phase())));
+    }
+
+    // Starts a check of the held send if it is still in the given phase, so two triggers never run two checks
+    private void startCheck(long id, UnknownOutcomeSend.Phase expected) {
+        UnknownOutcomeSend checking;
+        synchronized (this) {
+            UnknownOutcomeSend current = unknownOutcomeSend.get();
+            if (current == null || current.id() != id || current.phase() != expected) {
+                return;
+            }
+            checking = current.with(UnknownOutcomeSend.Phase.CHECKING, Optional.empty());
+            unknownOutcomeSend.set(checking);
+        }
+        runCheck(checking);
+    }
+
+    /**
+     * The check of a send of unknown outcome (wallet-state.md, Broadcast failure of a send rule 8). It runs once the
+     * wallet reports that it is synced, as ListTransactions waits for the wallet lock which a sync holds. A listed
+     * transaction is only a candidate: one RebroadcastTransaction of it decides, by the daemon's reason, never by its
+     * description. A failed call fails closed.
+     */
+    private void runCheck(UnknownOutcomeSend send) {
+        startCall(this::requestWalletSynced)
+                .thenCompose(synced -> {
+                    if (!synced) {
+                        return CompletableFuture.completedFuture(send.with(
+                                UnknownOutcomeSend.Phase.WAITING_FOR_SYNC, Optional.empty()));
+                    }
+                    // Read before the list is asked for: the daemon can record the payment between a list which it took
+                    // before its wait limit and the answer which arrives after it
+                    boolean waitLimitPassed = getWaitLimitRemaining(send).isZero();
+                    return listTransactionsForSendCheck()
+                            .thenCompose(listed -> decide(send, send.findCandidates(listed), waitLimitPassed));
+                })
+                .exceptionally(failure -> send.with(UnknownOutcomeSend.Phase.CHECK_FAILED, Optional.of(failure)))
+                .thenAccept(this::applyCheck);
+    }
+
+    private CompletableFuture<UnknownOutcomeSend> decide(UnknownOutcomeSend send,
+                                                         List<Transaction> listedCandidates,
+                                                         boolean waitLimitPassed) {
+        List<String> candidates = listedCandidates.stream().map(Transaction::getTxId).toList();
+        keepFound(send, candidates);
+        // Until the wait limit the daemon can still record this send. A candidate can then be the transaction of an
+        // earlier send of the same payment which the wallet lists again, and the second payment would go unnoticed.
+        if (!waitLimitPassed && (candidates.isEmpty() || send.earlier().isPresent())) {
+            return CompletableFuture.completedFuture(send.with(UnknownOutcomeSend.Phase.WAITING_FOR_WAIT_LIMIT,
+                    candidates, Optional.empty()));
+        }
+        if (candidates.isEmpty()) {
+            return CompletableFuture.completedFuture(send.notHeld(candidates));
+        }
+        if (candidates.size() > 1) {
+            // Which of them is this send cannot be told. Once all are confirmed nothing is left to wait for: none will
+            // leave the list, and the daemon records no further one.
+            boolean allConfirmed = waitLimitPassed
+                    && listedCandidates.stream().allMatch(transaction -> transaction.getNumConfirmations() > 0);
+            return CompletableFuture.completedFuture(send.with(allConfirmed
+                    ? UnknownOutcomeSend.Phase.CONFIRMED
+                    : UnknownOutcomeSend.Phase.SEVERAL_CANDIDATES, candidates, Optional.empty()));
+        }
+        return startCall(() -> rebroadcastTransaction(candidates.get(0))).handle((broadcastTxIds, failure) -> failure == null
+                ? send.with(UnknownOutcomeSend.Phase.SENT, candidates, Optional.empty())
+                : afterFailedRebroadcast(send, candidates, failure));
+    }
+
+    // Another event can end the check before its answer, and what it found may be the payment
+    private synchronized void keepFound(UnknownOutcomeSend checking, List<String> candidates) {
+        if (!candidates.isEmpty() && checking.equals(unknownOutcomeSend.get())) {
+            unknownOutcomeSend.set(checking.with(checking.phase(), candidates, Optional.empty()));
+        }
+    }
+
+    private static UnknownOutcomeSend afterFailedRebroadcast(UnknownOutcomeSend send,
+                                                             List<String> candidates,
+                                                             Throwable failure) {
+        UnknownOutcomeSend checkFailed = send.with(UnknownOutcomeSend.Phase.CHECK_FAILED, candidates,
+                Optional.of(failure));
+        return WalletCallOutcome.findWalletException(failure)
+                .flatMap(WalletException::getDaemonReason)
+                .map(reason -> switch (reason) {
+                    case TX_ALREADY_CONFIRMED ->
+                            send.with(UnknownOutcomeSend.Phase.CONFIRMED, candidates, Optional.empty());
+                    case BROADCAST_FAILED ->
+                            send.with(UnknownOutcomeSend.Phase.RECORDED, candidates, Optional.of(failure));
+                    // A record which lived in memory only and is gone, for example after a restart of the daemon
+                    case TX_NOT_FOUND -> send.notHeld(candidates);
+                    // TransactionNotPending among other states: taken back, abandoned or replaced. It may still confirm.
+                    case ILLEGAL_STATE -> send.noLongerTracked(candidates);
+                    default -> checkFailed;
+                })
+                .orElse(checkFailed);
+    }
+
+    // An answer for a send which is no longer held, or which another check replaced, is dropped
+    private void applyCheck(UnknownOutcomeSend result) {
+        boolean recheck;
+        UnknownOutcomeSend checked;
+        synchronized (this) {
+            // While a restore runs the daemon may already hold the restored wallet, which proves nothing: it can list
+            // an older payment like this one which the lost wallet did not list
+            checked = !result.blocksSend() && restoreRunning.get()
+                    ? result.outcomeUnknown()
+                    : result;
+            UnknownOutcomeSend current = unknownOutcomeSend.get();
+            if (current == null || current.id() != checked.id() || current.phase() != UnknownOutcomeSend.Phase.CHECKING) {
+                return;
+            }
+            unknownOutcomeSend.set(checked);
+            // The report which this check read may be older than one which arrived meanwhile and said synced
+            recheck = checked.phase() == UnknownOutcomeSend.Phase.WAITING_FOR_SYNC && Boolean.TRUE.equals(walletSynced.get());
+        }
+        log.info("The check of a send of unknown outcome ended in {}", checked.phase());
+        if (checked.phase() == UnknownOutcomeSend.Phase.WAITING_FOR_WAIT_LIMIT) {
+            scheduleWaitingSendCheck(checked);
+        } else if (recheck) {
+            sendCheckTimer.schedule(Duration.ZERO, () -> startCheck(checked.id(), checked.phase()));
+        }
+    }
+
+    // A fresh report: the check runs only after a call of the channel succeeded. The mock answers from its state.
+    protected CompletableFuture<Boolean> requestWalletSynced() {
+        return fetchWalletReport().thenApply(WalletService::isWalletSynced);
     }
 
     // For a send whose broadcast failed: the daemon broadcasts the recorded transaction and its unconfirmed parents
@@ -938,6 +1534,14 @@ public class WalletService implements Service {
         if (event.getUtxosChanged() || event.getTransactionsChanged() || tipOnly) {
             requestUtxos();
         }
+    }
+
+    private static Runnable scheduleSendCheck(Duration delay, Runnable task) {
+        Scheduler scheduler = Scheduler.run(task)
+                .host(WalletService.class)
+                .runnableName("checkUnknownOutcomeSend")
+                .after(delay.toMillis());
+        return scheduler::stop;
     }
 
     private static Runnable scheduleReconnect(Duration delay, Runnable task) {
@@ -1029,19 +1633,14 @@ public class WalletService implements Service {
     }
 
     private static Optional<State> findState(Throwable throwable) {
-        Throwable cause = throwable instanceof CompletionException && throwable.getCause() != null
-                ? throwable.getCause()
-                : throwable;
-        if (cause instanceof WalletException walletException) {
-            return switch (walletException.getReason()) {
-                case WALLET_NOT_OPEN -> Optional.of(State.LOCKED);
-                case WALLET_MISSING -> Optional.of(State.MISSING);
-                case DAEMON_UNAVAILABLE, UNSUPPORTED_CALL, CLIENT_NOT_READY -> Optional.of(State.UNAVAILABLE);
-                // A timeout says nothing about the wallet, the daemon may hold its lock for a sync
-                default -> Optional.empty();
-            };
-        }
-        return Optional.empty();
+        return WalletCallOutcome.findWalletException(throwable)
+                .flatMap(walletException -> switch (walletException.getReason()) {
+                    case WALLET_NOT_OPEN -> Optional.of(State.LOCKED);
+                    case WALLET_MISSING -> Optional.of(State.MISSING);
+                    case DAEMON_UNAVAILABLE, UNSUPPORTED_CALL, CLIENT_NOT_READY -> Optional.of(State.UNAVAILABLE);
+                    // A timeout says nothing about the wallet, the daemon may hold its lock for a sync
+                    default -> Optional.empty();
+                });
     }
 
     // A direct write and every new probe invalidate the probes still in flight, so only the newest answer counts.

@@ -33,5 +33,9 @@ public final class WalletSendAutomationBinder extends AbstractDesktopAutomationV
         id(view.passwordInput(), "password");
         id(view.sendAction(), "send");
         id(view.closeAction(), "close");
+        id(view.checkAgainAction(), "check-again");
+        id(view.stopWaitingAction(), "stop-waiting");
+        id(view.checkStatus(), "check-status");
+        id(view.checkTransactions(), "check-transactions");
     }
 }

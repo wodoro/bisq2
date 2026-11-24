@@ -42,7 +42,12 @@ public class WalletException extends RuntimeException {
         UNSUPPORTED_CALL,
         CLIENT_NOT_READY,
         CALL_TIMED_OUT,
-        DAEMON_ERROR
+        DAEMON_ERROR,
+        // Another send is in flight, or an earlier one of unknown outcome is not resolved (UnknownOutcomeSend); this one
+        // was not sent
+        SEND_UNRESOLVED,
+        // The transactions could not be listed before a send, so it never left the app. The cause says why.
+        SEND_NOT_STARTED
     }
 
     private final Reason reason;

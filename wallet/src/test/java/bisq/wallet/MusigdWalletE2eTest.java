@@ -17,8 +17,10 @@
 
 package bisq.wallet;
 
+import bisq.common.mu_sig.MusigdReason;
 import bisq.persistence.PersistenceService;
 import bisq.wallet.protobuf.IsWalletReadyResponse;
+import bisq.wallet.protobuf.SendToAddressRequest;
 import bisq.wallet.vo.Transaction;
 import bisq.wallet.vo.TransactionOutput;
 import lombok.extern.slf4j.Slf4j;
@@ -58,6 +60,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -70,8 +74,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The wallet of bisq2's {@link WalletService} against a real musigd on regtest: setup, seed words, the BIP86
- * address of the words, a send, restart, a change of the password, a lost wallet directory, restore, the event stream
- * and the cookie path of the public constructor, and the refusals of a wrong password (open, send, password change),
+ * address of the words, a send, two sends whose answer to the app is lost, restart, a change of the password, a lost
+ * wallet directory, restore, the event stream and the cookie path of the public constructor, and the refusals of a wrong password (open, send, password change),
  * of a weak new password and of seed words with a bad checksum.
  * It runs only inside the toolchain script {@code e2e-java-musigd.sh}, which starts the node and sets
  * {@value #DIR_VARIABLE}; the script runs Gradle with {@code --rerun} and fails a run in which this class was
@@ -93,11 +97,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 // Per stage, above the bounded waits of the longest stage, so that a slow stage fails with the message of its own
-// wait: stage 6 waits up to 680 s (six calls of 60 s, a call of 30 s, the shutdown, restart and connect of 140 s and
+// wait: stage 5 waits up to 810 s (the shutdown, connect and refresh of 90 s, six calls of 60 s and four waits of
+// 90 s); stage 7 waits up to 680 s (six calls of 60 s, a call of 30 s, the shutdown, restart and connect of 140 s and
 // two waits of 90 s); stage 4 waits up to 510 s (30 s, four waits of 90 s, a refused send of 60 s and the send of
 // 60 s), plus nine btc-cli calls of up to 70 s each, which a normal run answers at once. The script's E2E_TIMEOUT (900 s) bounds the
 // whole run; either bound fails the run, neither can pass it.
-@Timeout(value = 12, unit = TimeUnit.MINUTES)
+@Timeout(value = 15, unit = TimeUnit.MINUTES)
 class MusigdWalletE2eTest {
     static final String DIR_VARIABLE = "BISQ_MUSIGD_E2E_DIR";
     static final String NEEDLES_VARIABLE = "BISQ_E2E_NEEDLES";
@@ -256,8 +261,120 @@ class MusigdWalletE2eTest {
         });
     }
 
+    // wallet-state.md, Broadcast failure of a send rule 8, against the daemon's own list and rebroadcast: the daemon
+    // makes each payment, and only the answer to the app is lost
     @Test
     @Order(5)
+    void aSendWhoseAnswerIsLostIsFoundInTheWalletAndPaidOnce() throws Exception {
+        stage("send without an answer", () -> {
+            String minerAddress = btcCli("getnewaddress").trim();
+            assertEquals("[]", btcCli("getrawmempool").replaceAll("\\s", ""), "mempool before the sends");
+            AtomicReference<LostAnswerWalletService> created = new AtomicReference<>();
+            replaceWalletService(persistenceService -> {
+                created.set(new LostAnswerWalletService(persistenceService, client));
+                return created.get();
+            });
+            LostAnswerWalletService service = created.get();
+            service.refreshState().get(30, TimeUnit.SECONDS);
+
+            // In the mempool, not confirmed
+            String recipient = btcCli("getnewaddress").trim();
+            CompletableFuture<String> first = service.sendToAddress(Optional.of(password), recipient, SEND_AMOUNT);
+            String firstTxId = service.awaitMadePayment();
+            long fees = mempoolFee(firstTxId);
+            assertEquals(Optional.of(WalletException.Reason.SEND_UNRESOLVED),
+                    failureReason(service.sendToAddress(Optional.of(password), recipient, SEND_AMOUNT)),
+                    "a second send while the first is in flight");
+            service.loseAnswer();
+            assertEquals(Optional.of(WalletException.Reason.DAEMON_UNAVAILABLE), failureReason(first));
+            assertChecked(service, UnknownOutcomeSend.Phase.SENT, firstTxId);
+            assertPaidOnce(recipient);
+
+            // Confirmed before the check
+            recipient = btcCli("getnewaddress").trim();
+            CompletableFuture<String> second = service.sendToAddress(Optional.of(password), recipient, SEND_AMOUNT);
+            String secondTxId = service.awaitMadePayment();
+            fees += mempoolFee(secondTxId);
+            btcCli("generatetoaddress", "1", minerAddress);
+            await("the second payment as confirmed", WAIT, () -> {
+                service.requestTransactions().join();
+                return service.getTransactions().stream()
+                        .filter(tx -> tx.getTxId().equals(secondTxId) && tx.getNumConfirmations() >= 1)
+                        .findFirst();
+            });
+            service.loseAnswer();
+            assertEquals(Optional.of(WalletException.Reason.DAEMON_UNAVAILABLE), failureReason(second));
+            assertChecked(service, UnknownOutcomeSend.Phase.CONFIRMED, secondTxId);
+            assertPaidOnce(recipient);
+
+            assertEquals(Optional.of(MusigdReason.TX_NOT_FOUND),
+                    failure(service.rebroadcastTransaction("f".repeat(64))).flatMap(WalletException::getDaemonReason),
+                    "the reason of a transaction which the wallet does not hold");
+
+            balanceAfterSend -= 2 * SEND_AMOUNT + fees;
+            awaitConfirmedBalance(balanceAfterSend);
+        });
+    }
+
+    private void assertChecked(WalletService service, UnknownOutcomeSend.Phase expected, String txId) {
+        UnknownOutcomeSend checked = await("an answer of the check", WAIT,
+                () -> Optional.ofNullable(service.getUnknownOutcomeSend().get()).filter(send -> send.phase().isAnswered()));
+        assertEquals(expected, checked.phase());
+        assertEquals(List.of(txId), checked.candidateTxIds(), "the candidate is the payment of the daemon");
+        service.dismissUnknownOutcomeSend(checked.id());
+    }
+
+    private void assertPaidOnce(String recipient) throws Exception {
+        assertEquals(0, BigDecimal.valueOf(SEND_AMOUNT, 8)
+                        .compareTo(new BigDecimal(btcCli("getreceivedbyaddress", recipient, "0").trim())),
+                "the recipient is paid once");
+    }
+
+    private long mempoolFee(String txId) throws Exception {
+        return new BigDecimal(jsonNumber(btcCli("getmempoolentry", txId), "base")).movePointRight(8).longValueExact();
+    }
+
+    // The daemon makes the payment; the app loses its answer when the test says so
+    private static class LostAnswerWalletService extends WalletService {
+        private volatile CompletableFuture<String> madePayment = new CompletableFuture<>();
+        private volatile CompletableFuture<Void> answerLost = new CompletableFuture<>();
+
+        private LostAnswerWalletService(PersistenceService persistenceService, WalletGrpcClient client) {
+            super(new Config(true, false), persistenceService, client, Duration.ofSeconds(30));
+        }
+
+        @Override
+        protected CompletableFuture<String> submitSend(SendToAddressRequest request) {
+            CompletableFuture<Void> lost = answerLost;
+            CompletableFuture<String> made = madePayment;
+            return super.submitSend(request)
+                    .whenComplete((txId, failure) -> {
+                        if (failure == null) {
+                            made.complete(txId);
+                        } else {
+                            made.completeExceptionally(failure);
+                        }
+                    })
+                    .thenCombine(lost, (txId, nothing) -> {
+                        throw new WalletException(WalletException.Reason.DAEMON_UNAVAILABLE, "the answer was lost",
+                                Optional.empty(), null);
+                    });
+        }
+
+        private String awaitMadePayment() throws Exception {
+            return madePayment.get(60, TimeUnit.SECONDS);
+        }
+
+        private void loseAnswer() {
+            CompletableFuture<Void> lost = answerLost;
+            madePayment = new CompletableFuture<>();
+            answerLost = new CompletableFuture<>();
+            lost.complete(null);
+        }
+    }
+
+    @Test
+    @Order(6)
     void aRestartedDaemonGivesALockedWalletWhichOpensWithItsBalance() throws Exception {
         stage("restart", () -> {
             shutDownWalletService();
@@ -279,7 +396,7 @@ class MusigdWalletE2eTest {
     // the new one before it changes anything, and after a change only the new password opens the wallet, also in a new
     // daemon process
     @Test
-    @Order(6)
+    @Order(7)
     void aPasswordChangeLeavesOnlyTheNewPasswordInForceAlsoAfterARestart() throws Exception {
         stage("password change", () -> {
             String oldPassword = password;
@@ -317,7 +434,7 @@ class MusigdWalletE2eTest {
     }
 
     @Test
-    @Order(7)
+    @Order(8)
     void aMovedWalletDirectoryGivesMissingAndNoNewWallet() throws Exception {
         stage("moved wallet directory", () -> {
             shutDownWalletService();
@@ -340,7 +457,7 @@ class MusigdWalletE2eTest {
     }
 
     @Test
-    @Order(8)
+    @Order(9)
     void aRestoreFromTheSeedWordsBringsBackTheAddressAndTheBalance() throws Exception {
         stage("restore", () -> {
             walletService.restoreWallet(seedWords, password).get(120, TimeUnit.SECONDS);
@@ -359,7 +476,7 @@ class MusigdWalletE2eTest {
     }
 
     @Test
-    @Order(9)
+    @Order(10)
     void theEventStreamDeliversAConfirmedTransactionWithoutAPoll() throws Exception {
         stage("event stream", () -> {
             shutDownWalletService();
@@ -382,7 +499,7 @@ class MusigdWalletE2eTest {
     }
 
     @Test
-    @Order(10)
+    @Order(11)
     void thePublicConstructorFindsTheDaemonThroughTheCookie() throws Exception {
         stage("public constructor", () -> {
             shutDownWalletService();
@@ -402,7 +519,7 @@ class MusigdWalletE2eTest {
     }
 
     @Test
-    @Order(11)
+    @Order(12)
     void theDaemonLogsHoldNoPasswordAndNoSeedWords() throws Exception {
         stage("daemon log scan", () -> {
             daemon.stop();
@@ -439,11 +556,15 @@ class MusigdWalletE2eTest {
     // Every service gets a shut-down predecessor and a fresh persistence service which read the stores, as at an app
     // start
     private void replaceWalletService(Duration refreshInterval) throws Exception {
+        replaceWalletService(persistenceService -> new WalletService(new WalletService.Config(true, false),
+                persistenceService, client, refreshInterval));
+    }
+
+    private void replaceWalletService(Function<PersistenceService, WalletService> factory) throws Exception {
         shutDownWalletService();
         PersistenceService persistenceService = new PersistenceService(appDataDir);
         client = new WalletGrpcClient(daemon.cookieFile());
-        walletService = new WalletService(new WalletService.Config(true, false), persistenceService, client,
-                refreshInterval);
+        walletService = factory.apply(persistenceService);
         persistenceService.readAllPersisted().join();
         assertTrue(walletService.initialize().get(30, TimeUnit.SECONDS), "the client connects");
     }
@@ -503,13 +624,17 @@ class MusigdWalletE2eTest {
 
     private static Optional<WalletException.Reason> failureReason(CompletableFuture<?> future)
             throws InterruptedException {
+        return failure(future).map(WalletException::getReason);
+    }
+
+    private static Optional<WalletException> failure(CompletableFuture<?> future) throws InterruptedException {
         try {
             future.get(60, TimeUnit.SECONDS);
             return Optional.empty();
         } catch (ExecutionException e) {
             for (Throwable cause = e; cause != null; cause = cause.getCause()) {
                 if (cause instanceof WalletException walletException) {
-                    return Optional.of(walletException.getReason());
+                    return Optional.of(walletException);
                 }
             }
             throw new AssertionError("The call failed without a WalletException: " + e.getCause().getClass(), e);

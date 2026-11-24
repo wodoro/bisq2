@@ -157,6 +157,27 @@ class MockWalletServiceTest {
         assertEquals(Optional.empty(), walletException.getDaemonOutcome());
     }
 
+    // A change of unknown outcome which closed the wallet shows the unlock, which opens with either password
+    @Test
+    void aClosingChangeLocksTheWalletWhichThenOpensWithTheOldOrTheNewPassword() throws Exception {
+        for (String opening : List.of(MockWalletService.MOCK_DEFAULT_PASSWORD, "New-Pa55!")) {
+            MockWalletService closing = mockWith(WalletService.Config.MockPasswordChange.CLOSED);
+            closing.passwordChangeDelayMillis = 200;
+            closing.openOrCreateWallet(MockWalletService.MOCK_DEFAULT_PASSWORD).get();
+
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> closing
+                    .changePassword(MockWalletService.MOCK_DEFAULT_PASSWORD, "New-Pa55!").get(10, TimeUnit.SECONDS));
+
+            WalletException walletException = assertInstanceOf(WalletException.class, failure.getCause());
+            assertEquals(Optional.of(MusigdOutcome.MAYBE_APPLIED), walletException.getDaemonOutcome());
+            assertEquals(WalletService.State.LOCKED, closing.getState().get());
+            assertEquals(WalletException.Reason.WRONG_PASSWORD,
+                    reasonOf(() -> closing.openOrCreateWallet("Other-Pa55!").get()));
+            closing.openOrCreateWallet(opening).get();
+            assertEquals(WalletService.State.OPEN, closing.getState().get(), opening);
+        }
+    }
+
     // Every fixture checks the current password first, at once, as the daemon does
     @Test
     void aWrongCurrentPasswordIsRefusedAtOnceWhateverTheFixture() {

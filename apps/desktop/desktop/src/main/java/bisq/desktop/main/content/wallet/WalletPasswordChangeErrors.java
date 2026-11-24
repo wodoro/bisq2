@@ -18,6 +18,7 @@
 package bisq.desktop.main.content.wallet;
 
 import bisq.i18n.Res;
+import bisq.wallet.WalletCallOutcome;
 import bisq.wallet.WalletException;
 
 // The texts of a failed change of the wallet password (password-protection.md, Change of the wallet password, rules
@@ -28,11 +29,11 @@ public class WalletPasswordChangeErrors {
 
     // One of the two passwords is in force, and only the next unlock tells which
     public static boolean isOutcomeUnknown(Throwable throwable) {
-        return WalletSendErrors.isOutcomeUnknown(throwable);
+        return WalletCallOutcome.isUnknown(throwable);
     }
 
     public static boolean isWrongPassword(Throwable throwable) {
-        return !isOutcomeUnknown(throwable) && WalletOpenErrors.findWalletException(throwable)
+        return !isOutcomeUnknown(throwable) && WalletCallOutcome.findWalletException(throwable)
                 .map(walletException -> walletException.getReason() == WalletException.Reason.WRONG_PASSWORD)
                 .orElse(false);
     }
@@ -42,7 +43,7 @@ public class WalletPasswordChangeErrors {
         if (isOutcomeUnknown(throwable)) {
             return Res.get("wallet.settings.password.error.outcomeUnknown");
         }
-        return WalletOpenErrors.findWalletException(throwable)
+        return WalletCallOutcome.findWalletException(throwable)
                 .map(walletException -> switch (walletException.getReason()) {
                     case WRONG_PASSWORD -> Res.get("wallet.settings.password.error.wrongPassword");
                     case INVALID_REQUEST -> Res.get("wallet.settings.password.error.invalid");

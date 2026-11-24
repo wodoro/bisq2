@@ -28,11 +28,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class OverlayAutomationBinderTest extends DesktopAutomationBinderTestSupport {
     @Test
-    void bindsTheDefaultButtonOfAnOverlay() {
+    void bindsTheButtonsOfAnOverlay() {
         Button cancel = new Button("Cancel");
+        Button copy = new Button("Copy");
         Button action = new Button("Reject");
         action.setDefaultButton(true);
-        VBox overlay = new VBox(new Label("Reject the suggestion?"), new HBox(cancel, action));
+        VBox overlay = new VBox(new Label("Reject the suggestion?"), new HBox(cancel, copy, action));
         overlay.getStyleClass().add(OverlayAutomationBinder.ROOT_STYLE_CLASS);
         VBox root = new VBox(overlay);
 
@@ -40,7 +41,8 @@ class OverlayAutomationBinderTest extends DesktopAutomationBinderTestSupport {
 
         assertScope(root, "popup");
         assertId(action, "default-button");
-        assertNoId(cancel);
+        assertId(cancel, "other-button-1");
+        assertId(copy, "other-button-2");
     }
 
     @Test
