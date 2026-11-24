@@ -119,6 +119,18 @@ public class MuSigAmountTextInputView extends View<HBox, MuSigAmountTextInputMod
         }
     }
 
+    TextField amountInput() {
+        return textField;
+    }
+
+    boolean isFixedAmount() {
+        return model.isFixedAmount();
+    }
+
+    boolean isLeftSideRangeAmount() {
+        return model.isLeftSideRangeAmount();
+    }
+
     @Override
     protected void onViewDetached() {
         subscriptions.forEach(Subscription::unsubscribe);

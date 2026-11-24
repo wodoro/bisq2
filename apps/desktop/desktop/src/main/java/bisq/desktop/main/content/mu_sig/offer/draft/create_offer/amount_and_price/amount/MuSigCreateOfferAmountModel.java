@@ -40,6 +40,9 @@ public class MuSigCreateOfferAmountModel implements Model {
     private String amountLimitInfoLink;
     @Setter
     private String linkToWikiText;
+    // Empty without a selected payment method with an amount step
+    private final StringProperty amountStepInfo = new SimpleStringProperty("");
+    private final BooleanProperty isAmountStepViolated = new SimpleBooleanProperty();
     private final BooleanProperty isOverlayVisible = new SimpleBooleanProperty();
     private final StringProperty priceTooltip = new SimpleStringProperty();
     private final StringProperty errorMessage = new SimpleStringProperty();

@@ -23,6 +23,7 @@ import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.crypto.CryptoPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
 import bisq.common.monetary.PriceQuote;
 import bisq.common.network.Address;
@@ -40,6 +41,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -116,6 +118,47 @@ class MuSigOfferFixtureTest {
                 new MuSigOfferFixture.Request(Direction.SELL, 100, false, 0, MuSigOfferFixture.MarketChoice.USD, true));
 
         assertThat(offer.getAmountSpec()).isEqualTo(new QuoteSideRangeAmountSpec(500_000, 1_000_000));
+    }
+
+    // The amount step screens need a EUR offer with a chosen range and a HalCash method
+    @Test
+    void aEurRangeWithChosenMethodsAndMinimum() {
+        MuSigOfferFixture.Request request = MuSigOfferFixture.fromProperties(Map.of(
+                MuSigOfferFixture.DIRECTION_PROPERTY, "SELL",
+                MuSigOfferFixture.MARKET_PROPERTY, "EUR",
+                MuSigOfferFixture.RANGE_PROPERTY, "true",
+                MuSigOfferFixture.RANGE_MIN_PROPERTY, "15",
+                MuSigOfferFixture.USD_AMOUNT_PROPERTY, "95",
+                MuSigOfferFixture.METHODS_PROPERTY, "HAL_CASH, SEPA")::get).orElseThrow();
+
+        MuSigOffer offer = MuSigOfferFixture.createOffer(MuSigOfferFixture.createMakerNetworkId(), request);
+
+        assertThat(offer.getMarket()).isEqualTo(new Market("BTC", "EUR", "Bitcoin", "Euro"));
+        assertThat(offer.getAmountSpec()).isEqualTo(new QuoteSideRangeAmountSpec(150_000, 950_000));
+        assertThat(offer.getQuoteSidePaymentMethodSpecs())
+                .extracting(spec -> spec.getPaymentMethod().getPaymentRail().name())
+                .containsExactlyInAnyOrder("HAL_CASH", "SEPA");
+        assertThat(offer.getOfferOptions()).filteredOn(AccountOption.class::isInstance).hasSize(2);
+    }
+
+    @Test
+    void aRangeOrMethodsWhichDoNotFitStopTheStart() {
+        for (Map<String, String> properties : List.of(
+                Map.of(MuSigOfferFixture.RANGE_MIN_PROPERTY, "15"),
+                Map.of(MuSigOfferFixture.RANGE_PROPERTY, "true", MuSigOfferFixture.RANGE_MIN_PROPERTY, "0"),
+                Map.of(MuSigOfferFixture.RANGE_PROPERTY, "true", MuSigOfferFixture.RANGE_MIN_PROPERTY, "ten"),
+                Map.of(MuSigOfferFixture.RANGE_PROPERTY, "true", MuSigOfferFixture.RANGE_MIN_PROPERTY, "100",
+                        MuSigOfferFixture.USD_AMOUNT_PROPERTY, "100"),
+                Map.of(MuSigOfferFixture.METHODS_PROPERTY, "NO_RAIL"),
+                Map.of(MuSigOfferFixture.OWN_PROPERTY, "true", MuSigOfferFixture.MARKET_PROPERTY, "EUR"),
+                Map.of(MuSigOfferFixture.OWN_PROPERTY, "true", MuSigOfferFixture.METHODS_PROPERTY, "WISE"),
+                Map.of(MuSigOfferFixture.MARKET_PROPERTY, "XMR", MuSigOfferFixture.METHODS_PROPERTY, "SEPA"))) {
+            Map<String, String> all = new HashMap<>(properties);
+            all.put(MuSigOfferFixture.DIRECTION_PROPERTY, "SELL");
+            assertThatThrownBy(() -> MuSigOfferFixture.fromProperties(all::get))
+                    .as(properties.toString())
+                    .isInstanceOf(IllegalStateException.class);
+        }
     }
 
     @Test

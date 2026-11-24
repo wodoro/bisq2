@@ -70,9 +70,10 @@ public final class ViewSnapshots {
                 && bounds.getMaxX() <= scene.getWidth() && bounds.getMaxY() <= scene.getHeight();
     }
 
-    // A label which does not fit shows its text cut with an ellipsis in its text node
+    // A label which does not fit shows its text cut with an ellipsis in its text node. The graphic can have one as well.
     public static boolean isShownInFull(Labeled labeled) {
-        return labeled.lookup(".text") instanceof Text text && text.getText().equals(labeled.getText());
+        return labeled.getChildrenUnmodifiable().stream()
+                .anyMatch(node -> node instanceof Text text && text.getText().equals(labeled.getText()));
     }
 
     // A popup window of a test has no style sheets, as the app adds them to the primary scene only

@@ -31,5 +31,6 @@ public final class MuSigCreateOfferAmountAutomationBinder extends AbstractDeskto
         id(view.learnMoreAction(), "learn-more");
         id(view.fixedAmountAction(), "fixed-amount");
         id(view.rangeAmountAction(), "range-amount");
+        id(view.amountStepInfo(), "amount-step-info");
     }
 }

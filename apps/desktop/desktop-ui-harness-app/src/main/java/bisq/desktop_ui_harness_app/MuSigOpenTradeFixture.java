@@ -355,6 +355,9 @@ final class MuSigOpenTradeFixture {
         } catch (IllegalArgumentException e) {
             throw new IllegalStateException("Invalid system property: " + MARKET_PROPERTY + " (USD or XMR)", e);
         }
+        if (parsedMarket == MuSigOfferFixture.MarketChoice.EUR) {
+            throw new IllegalStateException("Invalid system property: " + MARKET_PROPERTY + " (USD or XMR)");
+        }
         return Optional.of(new Request(parsedStage, hasPeerAccountData, alertReason, parsedDaemonStatus,
                 parsedAcceptance, parseOwnWarningTxOutcome(propertyReader.apply(OWN_WARNING_TX_OUTCOME_PROPERTY)),
                 parsedMarket));

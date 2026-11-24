@@ -40,6 +40,8 @@ public class MuSigTakeOfferAmountModel implements Model {
     private String amountLimitInfoLink;
     @Setter
     private String linkToWikiText;
+    // The note of the selected payment method with an amount step; empty without one
+    private final StringProperty amountStepNote = new SimpleStringProperty("");
     private final BooleanProperty isOverlayVisible = new SimpleBooleanProperty();
     private final StringProperty priceTooltip = new SimpleStringProperty();
     private final StringProperty errorMessage = new SimpleStringProperty();
@@ -55,6 +57,7 @@ public class MuSigTakeOfferAmountModel implements Model {
         learnMoreVisible.set(false);
         amountLimitInfoLink = null;
         linkToWikiText = null;
+        amountStepNote.set("");
         isOverlayVisible.set(false);
         priceTooltip.set(null);
         errorMessage.set(null);

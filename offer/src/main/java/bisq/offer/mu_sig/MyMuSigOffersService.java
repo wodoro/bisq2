@@ -54,6 +54,16 @@ public class MyMuSigOffersService extends WriteWithoutDropPersistenceClient<MyMu
         persist();
     }
 
+    /**
+     * Adds an own offer together with its trigger price, so that the offer is never in My offers without it.
+     *
+     * @throws IllegalArgumentException if the trigger price is not one of rule 9 of trigger-price.md. Nothing is added.
+     */
+    public synchronized void addOffer(MuSigOffer offer, PriceQuote triggerPrice) {
+        persistableStore.addOffer(offer, triggerPrice);
+        persist();
+    }
+
     public synchronized void removeOffer(MuSigOffer offer) {
         persistableStore.removeOffer(offer);
         persistAtOnce();
@@ -107,15 +117,16 @@ public class MyMuSigOffersService extends WriteWithoutDropPersistenceClient<MyMu
         return persistableStore.getActivatedOffers();
     }
 
+    // The observers of both sets run on the thread which changes the set, under the lock of this service. An activation
+    // and the add of an offer with a trigger price also hold the store lock and the lock of the trigger price evaluation,
+    // a removal the store lock, and a deactivation by the trigger price the lock of its evaluation. An observer must not
+    // block or call into the activation or the trigger price; a screen hands off to the UI thread.
+    // The load of the persisted store changes the sets under the store lock only, before anything observes them.
     public ReadOnlyObservableSet<MuSigOffer> getObservableOffers() {
         return persistableStore.getOffersAsObservableSet();
     }
 
     // A removed offer is also added here (MyMuSigOffersStore.removeOffer), so an id without an offer is not a row.
-    // Observers run on the thread which changes the set, under the lock of this service. An activation also holds the
-    // store lock and the lock of the trigger price evaluation, a removal the store lock, and a deactivation by the
-    // trigger price the lock of its evaluation. An observer must not block or call into the activation or the trigger
-    // price; a screen hands off to the UI thread.
     public ReadOnlyObservableSet<String> getObservableDeactivatedOfferIds() {
         return persistableStore.getDeactivatedOfferIdsAsObservableSet();
     }

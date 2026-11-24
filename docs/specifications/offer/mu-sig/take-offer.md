@@ -4,12 +4,13 @@ Status: the following rules were added by the MuSig completion work. They are Pr
 ratification):
 
 * under [Offer as root input](#offer-as-root-input): the release phase policy among the checks of the offer, the payment method rule among the checks of the offer and of the maker validator, and the used trade IDs of the trade store
+* under [Payment method](#payment-method) and [Amount](#amount): the links to the amount step of a payment method
 * under [Price](#price): the reason of a rejection for a missing market price, the age limit of a usable market price, the price bound (its envelope, the refusal at initialization, the block at hand-off) and the offerbook rule which hides the offers of other users outside the bound
 * under [Shared offer policy](#shared-offer-policy): the one-way dependency of the take offer package on the create offer package
 * under [User-specific trade amount limit](#user-specific-trade-amount-limit): the value and the residual of the limit, the factors of higher tiers, the inputs which no limit or rule uses, and the role of the maker's profile
 * under [Wallet affordability check](#wallet-affordability-check): the whole check
 * under [Review](#review): the trade fee and the two outcome rules
-* under [Handoff to the trade protocol](#handoff-to-the-trade-protocol): the burningman snapshot and trade fee checks
+* under [Handoff to the trade protocol](#handoff-to-the-trade-protocol): the burningman snapshot and trade fee checks; the link to the trigger price
 
 ### Offer as root input
 
@@ -212,7 +213,9 @@ offers, the effective maximum is bounded by the rail limit of the **selected** m
 A payment method is selectable only if choosing it yields a non-empty effective amount
 range (for fixed amount offers: only if it admits the fixed amount). Methods failing
 this are shown disabled with the reason. Only if no offered method qualifies is the
-offer untakeable (see Amount limits).
+offer untakeable (see Amount limits). A method with an amount step (HalCash) whose step
+admits no amount of the offer is disabled in the same way. Proposed (needs maintainer
+ratification), see [`payment-method-amount-step.md`](payment-method-amount-step.md).
 
 The selection is constrained to the offer's payment method specifications. Downstream,
 contract creation accepts the spec as passed and the peer verification only compares
@@ -321,6 +324,10 @@ either because the intersection with the limits squeezes it to a point, or becau
 minimum and maximum become indistinguishable at display precision (compared on the
 rounded non-Bitcoin side value in Bitcoin-Fiat markets) — there is nothing to select:
 the amount is treated as fixed at that value and the amount step is skipped.
+
+While the selected payment method has an amount step (HalCash), the trade amount is a
+multiple of it on the non-Bitcoin side. Proposed (needs maintainer ratification), see
+[`payment-method-amount-step.md`](payment-method-amount-step.md).
 
 #### Dependencies / update triggers
 
@@ -435,7 +442,8 @@ UI behavior:
   collapses to one amount skip the amount step. The review step then shows the amount
   but no user-specific limit. If the amount is outside the effective limits, the
   confirmation is blocked with the validation warning of the amount limits (see
-  Amount limits).
+  Amount limits), and with the one of the amount step for a fixed amount which is no
+  multiple of it (rule 9 of [`payment-method-amount-step.md`](payment-method-amount-step.md)).
 
 Value: without an attested account age the limit is the new-user tier, 10% of the GA
 rail cap of the selected payment rail; without a selected rail it is the tier of the most
@@ -676,6 +684,12 @@ on both sides before any trade exists:
 The rule applies when a trade is created. A trade which an earlier development build
 created with such a payload, and which has not yet sent its account payload, still sends
 it. MuSig has not been released, so no released build can hold such a trade.
+
+The maker also refuses a take request for an offer with a trigger price while a fresh
+market price meets it, or while no fresh market price exists, with the same generic
+answer (`OFFER_NOT_AVAILABLE`). The trigger price is a local setting of the maker, so the
+take process cannot check it. Proposed (needs maintainer ratification), see rule 15 of
+[`trigger-price.md`](trigger-price.md).
 
 These guarantees are established at the use-case boundary; the trade protocol and the
 musigd backend are outside the scope of the take-offer process and must not need to

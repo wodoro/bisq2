@@ -52,6 +52,7 @@ import bisq.offer.amount.spec.BaseSideRangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigTakerFunding;
 import bisq.offer.mu_sig.MyMuSigOffersService;
+import bisq.offer.mu_sig.use_case.create_offer.amount.AmountStepViolation;
 import bisq.offer.mu_sig.use_case.take_offer.TakeOfferUseCase;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.OfferOptionUtil;
@@ -1117,6 +1118,27 @@ class MuSigTakeOfferRequestValidatorTest {
         assertTriggerAccepted(offer, Optional.of(TRIGGER_PRICE), marketPriceMinutesOld(59_000, 0));
     }
 
+    // Rule 1 of trigger-price.md: the stored direction decides, which is the one of the Bitcoin side. An offer which sells
+    // Bitcoin in XMR/BTC shows buying XMR and is met above its trigger price only.
+    @Test
+    void aTakeInXmrBtcIsRefusedOnTheBitcoinSide() {
+        Market xmrBtc = new Market("XMR", "BTC", "Monero", "Bitcoin");
+        MuSigOffer offer = new MuSigOffer("trigger-offer",
+                OFFER_MAKER_NETWORK_ID,
+                Direction.SELL,
+                xmrBtc,
+                new BaseSideFixedAmountSpec(1_000_000L),
+                new bisq.offer.price.spec.MarketPriceSpec(),
+                List.of(bisq.account.payment_method.crypto.CryptoPaymentMethod.fromCustomName("XMR", "XMR")),
+                List.of(new bisq.offer.options.CollateralOption(0.25, 0.25)),
+                MuSigProtocol.VERSION);
+        Optional<PriceQuote> trigger = Optional.of(PriceQuote.fromAltCoinPrice(0.003, "XMR"));
+
+        assertTriggerRefused(offer, trigger, marketPrice(PriceQuote.fromAltCoinPrice(0.0031, "XMR"), 0));
+        assertTriggerAccepted(offer, trigger, marketPrice(PriceQuote.fromAltCoinPrice(0.003, "XMR"), 0));
+        assertTriggerAccepted(offer, trigger, marketPrice(PriceQuote.fromAltCoinPrice(0.0029, "XMR"), 0));
+    }
+
     private static final PriceQuote TRIGGER_PRICE = PriceQuote.fromFiatPrice(60_000, "USD");
 
     private static MuSigOffer triggerPriceOffer(bisq.offer.price.spec.PriceSpec priceSpec) {
@@ -1136,7 +1158,11 @@ class MuSigTakeOfferRequestValidatorTest {
     }
 
     private static Optional<bisq.bonded_roles.market_price.MarketPrice> marketPriceMinutesOld(long usd, long minutes) {
-        return Optional.of(new bisq.bonded_roles.market_price.MarketPrice(PriceQuote.fromFiatPrice(usd, "USD"),
+        return marketPrice(PriceQuote.fromFiatPrice(usd, "USD"), minutes);
+    }
+
+    private static Optional<bisq.bonded_roles.market_price.MarketPrice> marketPrice(PriceQuote quote, long minutes) {
+        return Optional.of(new bisq.bonded_roles.market_price.MarketPrice(quote,
                 System.currentTimeMillis() - java.util.concurrent.TimeUnit.MINUTES.toMillis(minutes),
                 org.mockito.Mockito.mock(bisq.bonded_roles.market_price.MarketPriceProviderInfo.class)));
     }
@@ -1244,6 +1270,55 @@ class MuSigTakeOfferRequestValidatorTest {
         } finally {
             DevMode.setDevMode(wasDevMode);
         }
+    }
+
+    // Rules 3 and 10 of payment-method-amount-step.md: the range is the narrowest one of the create flow at a price at
+    // which 10 EUR are no whole satoshis, about 22.11 to 32.11 EUR, and it holds one multiple
+    @Test
+    void theMultipleOfTheNarrowestRangeOfTheCreateFlowPassesTheMakerValidation() {
+        boolean wasDevMode = DevMode.isDevMode();
+        DevMode.setDevMode(true);
+        try {
+            Market btcEur = new Market("BTC", "EUR", "Bitcoin", "Euro");
+            PaymentMethod<?> halCash = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.HAL_CASH);
+            PriceQuote fixedPrice = PriceQuote.fromFiatPrice(49_123, "EUR");
+            FixPriceSpec priceSpec = new FixPriceSpec(fixedPrice);
+            assertThat(findStepViolation(btcEur, new BaseSideRangeAmountSpec(45_000L, 65_356L), priceSpec)).isPresent();
+            BaseSideRangeAmountSpec amountSpec = new BaseSideRangeAmountSpec(45_000L, 65_357L);
+            assertThat(findStepViolation(btcEur, amountSpec, priceSpec)).isEmpty();
+            AccountOption accountOption = new AccountOption(halCash,
+                    OfferOptionUtil.createdSaltedAccountId("halcash-account", "halcash-offer"),
+                    Optional.empty(), List.of(), Optional.empty(), List.of(), new byte[20]);
+            MuSigOffer offer = new MuSigOffer("halcash-offer",
+                    OFFER_MAKER_NETWORK_ID,
+                    Direction.BUY,
+                    btcEur,
+                    amountSpec,
+                    priceSpec,
+                    List.of(halCash),
+                    List.of(new bisq.offer.options.CollateralOption(0.25, 0.25), accountOption),
+                    MuSigProtocol.VERSION);
+            TakeOfferUseCase takeOfferUseCase = takeOfferUseCaseWithAnAccountFor(halCash, btcEur, fixedPrice);
+            takeOfferUseCase.initialize(offer);
+
+            TradeAmount tradeAmount = takeOfferUseCase.getAmountService().getFixTradeAmount();
+            assertThat(tradeAmount.getQuoteSideAmount()).isEqualTo(Fiat.fromFaceValue(30, "EUR"));
+            assertEconomicsAccepted(createContract(offer,
+                    tradeAmount.getBaseSideAmount().getValue(),
+                    tradeAmount.getQuoteSideAmount().getValue(),
+                    priceSpec,
+                    Optional.of(mediatorProfile),
+                    Optional.of(arbitratorProfile)));
+        } finally {
+            DevMode.setDevMode(wasDevMode);
+        }
+    }
+
+    private static Optional<AmountStepViolation> findStepViolation(Market market,
+                                                                   BaseSideRangeAmountSpec amountSpec,
+                                                                   FixPriceSpec priceSpec) {
+        return AmountStepViolation.find(market, amountSpec, priceSpec, Optional.empty(),
+                List.of(FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.HAL_CASH)));
     }
 
     // The taker side of the round trip, with its own market prices: 100,000 USD and the fixed price of the offer

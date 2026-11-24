@@ -116,6 +116,22 @@ public class PriceUtil {
                 .orElseThrow(() -> new NoSuchElementException("No price quote found for market " + market + " and priceSpec " + priceSpec));
     }
 
+    /**
+     * The price at which an offer with this price specification is valued at the given market price: the fixed price,
+     * the market price with the markup, or the market price.
+     */
+    public static PriceQuote resolvePriceQuote(PriceSpec priceSpec, PriceQuote marketPriceQuote) {
+        if (priceSpec instanceof FixPriceSpec fixPriceSpec) {
+            return fixPriceSpec.getPriceQuote();
+        } else if (priceSpec instanceof FloatPriceSpec floatPriceSpec) {
+            return fromMarketPriceMarkup(marketPriceQuote, floatPriceSpec.getPercentage());
+        } else if (priceSpec instanceof MarketPriceSpec) {
+            return marketPriceQuote;
+        } else {
+            throw new IllegalStateException("Not supported priceSpec. priceSpec=" + priceSpec);
+        }
+    }
+
     public static PriceQuote getFixPriceQuote(FixPriceSpec fixPriceSpec) {
         return fixPriceSpec.getPriceQuote();
     }

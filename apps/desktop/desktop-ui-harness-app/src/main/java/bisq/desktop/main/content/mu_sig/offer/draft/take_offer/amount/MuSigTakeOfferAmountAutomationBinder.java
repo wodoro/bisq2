@@ -29,6 +29,7 @@ public final class MuSigTakeOfferAmountAutomationBinder extends AbstractDesktopA
     @Override
     public void bind(MuSigTakeOfferAmountView view) {
         scope(view.getRoot(), "mu-sig-take-offer-amount");
+        id(view.amountStepNote(), "amount-step-note");
         id(view.learnMoreAction(), "learn-more");
         id(view.getOverlay(), "limit-overlay");
         id(view.closeOverlayButton(), "overlay-close");

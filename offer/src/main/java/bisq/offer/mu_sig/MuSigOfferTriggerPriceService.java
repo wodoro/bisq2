@@ -100,23 +100,24 @@ public class MuSigOfferTriggerPriceService implements Service {
      */
     public void setTriggerPrice(MuSigOffer offer, PriceQuote triggerPrice) {
         MuSigOffer myOffer = myMuSigOffersService.findOffer(offer.getId())
-                .orElseThrow(() -> refusal(MuSigTriggerPriceException.Reason.UNKNOWN_OFFER, offer));
-        if (!TriggerPrice.isAllowedFor(myOffer.getPriceSpec())) {
-            throw refusal(MuSigTriggerPriceException.Reason.FIXED_PRICE_OFFER, myOffer);
-        }
-        if (!myOffer.getMarket().equals(triggerPrice.getMarket())) {
-            throw refusal(MuSigTriggerPriceException.Reason.OTHER_MARKET, myOffer);
-        }
-        if (triggerPrice.getValue() <= 0) {
-            throw refusal(MuSigTriggerPriceException.Reason.NOT_POSITIVE, myOffer);
-        }
-        if (isMetByFreshMarketPrice(myOffer, triggerPrice)) {
-            throw refusal(MuSigTriggerPriceException.Reason.ALREADY_MET, myOffer);
-        }
+                .orElseThrow(() -> unknownOffer(offer));
+        verifyTriggerPriceCanBeSet(myOffer, triggerPrice);
         // The store checks again under its lock, so a removal of the offer in between leaves no trigger price
         if (!myMuSigOffersService.setTriggerPrice(myOffer, triggerPrice)) {
-            throw refusal(MuSigTriggerPriceException.Reason.UNKNOWN_OFFER, myOffer);
+            throw unknownOffer(myOffer);
         }
+    }
+
+    /**
+     * Adds a new own offer with its trigger price in one change of My offers. Under the lock of the evaluation, so that
+     * a market price which meets the trigger price is either seen by the check, which refuses, or evaluated after the
+     * offer was added.
+     *
+     * @throws MuSigTriggerPriceException if the trigger price cannot be set (rule 11). The offer is not added.
+     */
+    synchronized void addOffer(MuSigOffer offer, PriceQuote triggerPrice) {
+        verifyTriggerPriceCanBeSet(offer, triggerPrice);
+        myMuSigOffersService.addOffer(offer, triggerPrice);
     }
 
     public void clearTriggerPrice(MuSigOffer offer) {
@@ -218,6 +219,13 @@ public class MuSigOfferTriggerPriceService implements Service {
         }
     }
 
+    private void verifyTriggerPriceCanBeSet(MuSigOffer offer, PriceQuote triggerPrice) {
+        TriggerPrice.findRefusal(offer, triggerPrice, marketPriceService.findMarketPrice(offer.getMarket()))
+                .ifPresent(refusal -> {
+                    throw new MuSigTriggerPriceException(refusal, offer.getId());
+                });
+    }
+
     private boolean isMetByFreshMarketPrice(MuSigOffer offer, PriceQuote triggerPrice) {
         return TriggerPrice.isMetByFreshMarketPrice(offer, triggerPrice,
                 marketPriceService.findMarketPrice(offer.getMarket()));
@@ -233,7 +241,8 @@ public class MuSigOfferTriggerPriceService implements Service {
         });
     }
 
-    private static MuSigTriggerPriceException refusal(MuSigTriggerPriceException.Reason reason, MuSigOffer offer) {
-        return new MuSigTriggerPriceException(reason, offer.getId());
+    private static MuSigTriggerPriceException unknownOffer(MuSigOffer offer) {
+        return new MuSigTriggerPriceException(
+                TriggerPriceRefusal.of(MuSigTriggerPriceException.Reason.UNKNOWN_OFFER), offer.getId());
     }
 }

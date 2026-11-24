@@ -22,6 +22,7 @@ import bisq.desktop.common.Browser;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.KeyHandlerUtil;
 import bisq.desktop.common.view.Controller;
+import bisq.desktop.main.content.mu_sig.offer.draft.MuSigAmountStepFormatter;
 import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.amount.container.MuSigAmountContainerController;
 import bisq.i18n.Res;
 import bisq.offer.Direction;
@@ -86,6 +87,9 @@ public class MuSigTakeOfferAmountController implements Controller {
         pins.add(takeOfferAmountService.useBaseCurrencyForAmountInputObservable().addObserver(value -> {
             UIThread.run(this::applyAmountLimitInfo);
         }));
+        // Also fires when the payment method changes
+        pins.add(takeOfferAmountService.constraintsRecomputeRevisionObservable().addObserver(revision ->
+                UIThread.run(this::applyAmountStepNote)));
     }
 
     @Override
@@ -136,6 +140,14 @@ public class MuSigTakeOfferAmountController implements Controller {
 
     void onOpenWiki(String url) {
         Browser.open(url);
+    }
+
+    private void applyAmountStepNote() {
+        model.getAmountStepNote().set(takeOfferService.findSelectedAmountStep()
+                .map(amountStep -> Res.get("muSig.offer.taker.amount.amountStep.note",
+                        amountStep.paymentMethod().getShortDisplayString(),
+                        MuSigAmountStepFormatter.format(amountStep.step())))
+                .orElse(""));
     }
 
     private void applyAmountLimitInfo() {

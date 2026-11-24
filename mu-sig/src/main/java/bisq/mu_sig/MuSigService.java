@@ -291,11 +291,31 @@ public class MuSigService extends LifecycleService {
      *                                             trade peer (AccountUtils.canShareWithPeer)
      */
     public CompletableFuture<BroadcastResult> publishOffer(MuSigOffer muSigOffer) throws UserProfileBannedException, RateLimitExceededException {
+        verifyOfferCanBePublished(muSigOffer);
+        return muSigOfferService.publishAndAddOffer(muSigOffer, muSigTradeService::isNewTradesAllowed);
+    }
+
+    /**
+     * As {@link #publishOffer(MuSigOffer)}, with a trigger price which is stored in My offers together with the offer.
+     * It is not published.
+     *
+     * @throws bisq.offer.mu_sig.MuSigTriggerPriceException if the trigger price cannot be set, for example because a
+     *                                             fresh market price meets it already (rule 11 of
+     *                                             offer/mu-sig/trigger-price.md)
+     */
+    public CompletableFuture<BroadcastResult> publishOffer(MuSigOffer muSigOffer, PriceQuote triggerPrice)
+            throws UserProfileBannedException, RateLimitExceededException {
+        verifyOfferCanBePublished(muSigOffer);
+        return muSigOfferService.publishAndAddOffer(muSigOffer, triggerPrice, muSigTradeService::isNewTradesAllowed);
+    }
+
+    // The create review calls the publish on the JavaFX thread. These checks read only local data; the publish with a
+    // trigger price also waits for a running evaluation of the trigger prices, which does no blocking IO.
+    private void verifyOfferCanBePublished(MuSigOffer muSigOffer)
+            throws UserProfileBannedException, RateLimitExceededException {
         checkArgument(isActivated());
         validateUserProfile(muSigOffer.getMakersUserProfileId());
-        // The create review calls this on the JavaFX thread; the checks read only local data.
         muSigTradeService.verifyOfferCanBePublished(muSigOffer);
-        return muSigOfferService.publishAndAddOffer(muSigOffer, muSigTradeService::isNewTradesAllowed);
     }
 
     public CompletableFuture<BroadcastResult> removeOffer(MuSigOffer muSigOffer) throws UserProfileBannedException, RateLimitExceededException {
@@ -382,7 +402,8 @@ public class MuSigService extends LifecycleService {
     }
 
     /**
-     * The own offers, the activated and the deactivated ones. The offerbook holds only the published ones.
+     * The own offers, the activated and the deactivated ones. The offerbook holds only the published ones. Observers
+     * run under the lock of the own offers, so an observer hands off to its own thread and never blocks.
      */
     public ReadOnlyObservableSet<MuSigOffer> getObservableMyOffers() {
         return muSigOfferService.getMyMuSigOffersService().getObservableOffers();

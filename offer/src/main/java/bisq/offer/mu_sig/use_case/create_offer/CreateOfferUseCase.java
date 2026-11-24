@@ -22,17 +22,21 @@ import bisq.account.payment_method.PaymentMethod;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.market.Market;
 import bisq.common.monetary.Fiat;
+import bisq.common.monetary.PriceQuote;
 import bisq.common.observable.Observable;
 import bisq.common.util.StringUtils;
 import bisq.offer.Direction;
 import bisq.offer.amount.spec.AmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.PaymentMethodAmountStep;
 import bisq.offer.mu_sig.use_case.DraftOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.amount.AmountSelection;
+import bisq.offer.mu_sig.use_case.create_offer.amount.AmountStepViolation;
 import bisq.offer.mu_sig.use_case.create_offer.direction.DirectionSelection;
 import bisq.offer.mu_sig.use_case.create_offer.market.MarketSelection;
 import bisq.offer.mu_sig.use_case.create_offer.payment_method.PaymentMethodSelection;
 import bisq.offer.mu_sig.use_case.create_offer.price.PriceSelection;
+import bisq.offer.mu_sig.use_case.create_offer.price.TriggerPriceSelection;
 import bisq.offer.mu_sig.use_case.dependencies.AccountsProvider;
 import bisq.offer.mu_sig.use_case.dependencies.CreateOfferDraftCookieStore;
 import bisq.offer.mu_sig.use_case.dependencies.DefaultAccountsProvider;
@@ -65,6 +69,7 @@ public class CreateOfferUseCase extends DraftOfferUseCase {
     private final DirectionSelection directionSelection;
     private final PaymentMethodSelection paymentMethodSelection;
     private final PriceSelection priceSelection;
+    private final TriggerPriceSelection triggerPriceSelection;
     private final AmountSelection amountSelection;
 
     private final Observable<Boolean> initialized = new Observable<>(false);
@@ -89,6 +94,11 @@ public class CreateOfferUseCase extends DraftOfferUseCase {
         directionSelection = new DirectionSelection(cookieStore, draftLock);
         paymentMethodSelection = new PaymentMethodSelection(marketSelection, accountsProvider, draftLock);
         priceSelection = new PriceSelection(marketPriceService, marketSelection, cookieStore, draftLock);
+        triggerPriceSelection = new TriggerPriceSelection(marketPriceService,
+                marketSelection,
+                directionSelection,
+                priceSelection,
+                draftLock);
         amountSelection = new AmountSelection(marketPriceService,
                 marketSelection,
                 directionSelection,
@@ -110,6 +120,7 @@ public class CreateOfferUseCase extends DraftOfferUseCase {
             directionSelection.initialize();
             paymentMethodSelection.initialize();
             priceSelection.initialize();
+            triggerPriceSelection.initialize();
             amountSelection.initialize();
 
             addDisposable(amountSelection.initializedObservable().addObserver(initialized -> {
@@ -129,6 +140,7 @@ public class CreateOfferUseCase extends DraftOfferUseCase {
             directionSelection.dispose();
             paymentMethodSelection.dispose();
             priceSelection.dispose();
+            triggerPriceSelection.dispose();
             amountSelection.dispose();
         }
     }
@@ -221,6 +233,39 @@ public class CreateOfferUseCase extends DraftOfferUseCase {
                     Optional.ofNullable(priceSelection.getPriceQuote()),
                     priceSelection.getObservedMarketPriceQuote(),
                     priceSelection.getPricePercentage());
+        }
+    }
+
+
+    /**
+     * The reason that the amount of the draft does not fit the amount step of a selected payment method. Empty for a
+     * draft without amounts or a price, which does not reach the review.
+     * <p>
+     * Not for a caller inside of a transition of the draft, such as one of its observers: the snapshot needs a draft
+     * which holds together, and a transition sets for example the ends of a range one after the other.
+     */
+    public Optional<AmountStepViolation> findAmountStepViolation() {
+        synchronized (draftLock) {
+            return isDraftReadyForReview() && findSelectedAmountStep().isPresent()
+                    ? captureDraftSnapshot().findAmountStepViolation()
+                    : Optional.empty();
+        }
+    }
+
+    // Not part of the handoff, which describes the offer: the trigger price stays with the maker
+    public Optional<PriceQuote> getTriggerPrice() {
+        return triggerPriceSelection.getTriggerPrice();
+    }
+
+    // A selected payment method whose trade amounts are multiples of a step
+    public Optional<PaymentMethodAmountStep> findSelectedAmountStep() {
+        synchronized (draftLock) {
+            Market market = marketSelection.getMarket();
+            return market == null
+                    ? Optional.empty()
+                    : paymentMethodSelection.getAccountByPaymentMethod().keySet().stream()
+                    .flatMap(paymentMethod -> PaymentMethodAmountStep.find(paymentMethod, market).stream())
+                    .findFirst();
         }
     }
 

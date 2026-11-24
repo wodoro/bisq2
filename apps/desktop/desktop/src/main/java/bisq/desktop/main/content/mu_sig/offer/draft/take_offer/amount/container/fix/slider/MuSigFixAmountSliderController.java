@@ -28,6 +28,8 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.HashSet;
 import java.util.Set;
 
+import static bisq.desktop.main.content.mu_sig.offer.draft.take_offer.amount.container.fix.slider.MuSigFixAmountSliderModel.DEFAULT_KEYBOARD_DISTANCE;
+
 @Slf4j
 public class MuSigFixAmountSliderController implements Controller {
     private final MuSigFixAmountSliderModel model;
@@ -60,6 +62,11 @@ public class MuSigFixAmountSliderController implements Controller {
                         model.getGetSliderValue().set(domainValue);
                     }
                 })));
+
+        // The input limits change with the payment method and with the price
+        pins.add(takeOfferAmountService.inputAmountLimitsObservable().addObserver(ignored ->
+                UIThread.run(() -> model.getKeyboardDistance().set(
+                        takeOfferService.findAmountStepAsSliderDistance().orElse(DEFAULT_KEYBOARD_DISTANCE)))));
     }
 
     @Override

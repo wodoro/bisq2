@@ -10,6 +10,8 @@ ratification):
 * under [Direction](#direction): the roles paragraph (Bitcoin-side buyer and seller on every market)
 * under [Market](#market): the section [Markets and release phases](#markets-and-release-phases) and its exit criteria, including the payment method rule of Bitcoin-Fiat offers and the market lists of the offer screens. Its subsection [UX shape options for non-fiat markets](#ux-shape-options-for-non-fiat-markets) lists options and sets no rule
 * under [Amount](#amount): the section [Amount display precision](#amount-display-precision)
+* under [Price](#price): the link to the trigger price
+* under [Amount](#amount): the link to the amount step of a payment method
 * the section [Own offers in My offers](#own-offers-in-my-offers): the activation and the deactivation in My offers,
   the accounts which cannot go to the peer, and the rules for a future copy or edit of an offer
 
@@ -178,9 +180,13 @@ The entered amount is treated as the **stable value**, while price changes are a
 
 For a market whose market price may be a street rate (`StreetPriceMarkets`, currently only BTC/ARS: the Bisq price
 node usually converts the ARS price to the blue dollar rate, and falls back to the official rate when the blue dollar
-gap is unavailable), the price column shows a notice under the price input that the market price may be based on the
-street rate and can differ from the official rate. The notice is information
+gap is unavailable), the amount and price step shows a notice under its headline that the market price may be based on
+the street rate and can differ from the official rate. The notice is information
 only: it changes no price, limit or check. It is set again each time the step is shown, so it follows a market change.
+
+For a market-based price (the second and third price specification) the maker can set an optional trigger price, which
+deactivates the offer when the market price crosses it. Proposed (needs maintainer ratification), see
+[`trigger-price.md`](trigger-price.md), rule 19 for the screens of the create offer process.
 
 #### Dependencies / update triggers
 
@@ -196,6 +202,8 @@ Price limits are a sub-aspect of the price use case.
 * The floating-price percentage is clamped to **-10% to +50%**.
 * The allowed price-quote range is derived from the selected market and its current market price.
 * Percentage input and quote input are synchronized and both are clamped through the same price-limit rules.
+* A fixed price must be a plain number: ASCII digits with at most one decimal point or comma, and spaces around them. Every typed or pasted character stays in the field, and a text which is no plain number (such as `66k`, `6e4`, `$66000` or digits of another script), or whose separator can be a thousands separator in a market with Bitcoin as the base currency (such as `66,000`), or which is too long for a price, or whose price is not above 0, is refused with its reason and is not handed to the draft. A dropped character would leave the rest as another price, and a thousands separator taken as a decimal separator would mean 66; the price limits would change both without a message to a price they allow. The price step keeps the text and cannot be left until it is corrected or cleared, which shows the price of the draft again, or the market-based price is chosen. The rule is the one of the trigger price (rule 19 of [trigger-price.md](trigger-price.md)), so `66k` is not read as 66000 in either field (`MuSigPriceText`).
+* A locale whose digits or decimal separator the field does not take shows the fixed price in the US format. The same holds for the percentage, also for a locale whose minus sign is not the hyphen. The percentage field reads its text independent of the language of the system.
 
 ##### Dependencies / update triggers
 
@@ -222,6 +230,9 @@ Constraints:
 
 * Minimum and maximum allowed amounts are determined by the payment method with the **highest chargeback risk**
 * An optional **user-specific trade amount limit** may further reduce the maximum
+* A selected payment method may allow only amounts which are a multiple of a fixed step (HalCash). Proposed (needs
+  maintainer ratification), see [`payment-method-amount-step.md`](payment-method-amount-step.md), rule 10 for the
+  amounts which the create offer process then refuses.
 
 #### Dependencies / update triggers
 
@@ -357,6 +368,11 @@ the offerbook but stays in My offers until the maker removes it.
   None of it is blocking IO: the write of the store and the broadcast run asynchronously. The store notifies inside its
   write, so My offers handles a change of the store on the next render frame and never derives its rows under those
   locks. A change which is handled after My offers was left changes nothing.
+* A new offer is in My offers while its publish is in flight. If it is deactivated or removed then, the removal from the
+  network can be sent before the publish reaches it, so the offer is removed from the network again once the publish is
+  done. The same holds for a successful activation, and for a publish or a successful activation which ends while new
+  trades are not allowed. A failed activation of a deactivated offer puts it back to
+  deactivated and sends no removal.
 * While new trades are not allowed, the switch of a deactivated offer is disabled and its tooltip says why. An active
   offer can still be deactivated, as a deactivation reduces exposure. An active offer is withdrawn from the network
   then and every take of it is refused, while it stays activated (rule 12 of
@@ -403,9 +419,9 @@ private view key of the wallet would show every incoming payment of the wallet t
 
 * `MuSigOfferService` refuses to publish, to republish and to activate an own offer when an account which one of its
   account options resolves to cannot go to the peer (`MuSigOfferAccountNotShareableException`). The check runs before
-  anything is added to My offers or broadcast. Every publish of an own offer passes
-  `MuSigOfferService.publishAndAddOffer`: the publish of a new offer, the republish of the facade, the hourly republish
-  and the restore at start.
+  anything is added to My offers or broadcast. Every publish of an own offer except the activation passes
+  `MuSigOfferService.publishAndAddOffer`: the publish of a new offer, also of one with a trigger price, the republish of
+  the facade, the hourly republish and the restore at start. The activation checks the rule itself.
 * An account option which resolves to no account has nothing to send. It is not refused by this rule; the account checks
   of the activation and of the take cover it, and My offers marks an offer none of whose options resolves to an
   account (see the marker above).

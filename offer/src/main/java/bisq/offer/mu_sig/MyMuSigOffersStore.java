@@ -167,9 +167,7 @@ final class MyMuSigOffersStore implements PersistableStore<MyMuSigOffersStore> {
     }
 
     private static boolean isValidTriggerPrice(MuSigOffer offer, PriceQuote triggerPrice) {
-        return TriggerPrice.isAllowedFor(offer.getPriceSpec())
-                && offer.getMarket().equals(triggerPrice.getMarket())
-                && triggerPrice.getValue() > 0;
+        return TriggerPrice.findRefusal(offer, triggerPrice, Optional.empty()).isEmpty();
     }
 
     private Optional<MuSigOffer> findOffer(String offerId) {
@@ -177,6 +175,15 @@ final class MyMuSigOffersStore implements PersistableStore<MyMuSigOffersStore> {
     }
 
     void addOffer(MuSigOffer offer) {
+        offers.add(offer);
+    }
+
+    // The trigger price first, as the observers of the offers read it. Under the lock of getBuilder, so that no written
+    // store holds one without the other
+    synchronized void addOffer(MuSigOffer offer, PriceQuote triggerPrice) {
+        checkArgument(isValidTriggerPrice(offer, triggerPrice),
+                "The trigger price is not valid for the offer. offerId=%s", offer.getId());
+        triggerPrices.put(offer.getId(), triggerPrice);
         offers.add(offer);
     }
 

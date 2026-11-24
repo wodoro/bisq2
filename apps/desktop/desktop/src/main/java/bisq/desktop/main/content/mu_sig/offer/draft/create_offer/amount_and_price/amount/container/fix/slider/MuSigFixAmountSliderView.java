@@ -53,6 +53,8 @@ public class MuSigFixAmountSliderView extends View<VBox, MuSigFixAmountSliderMod
         super(new VBox(10), model, controller);
 
         slider = new Slider(0, 1, 0);
+        // The distance of an arrow key. The default of 10 is the whole range.
+        slider.setBlockIncrement(0.1);
         slider.getStyleClass().add("fixed-amount-slider");
         slider.setMinWidth(MuSigAmountLayoutConstants.WIDTH);
         slider.setMaxWidth(MuSigAmountLayoutConstants.WIDTH);
@@ -82,6 +84,10 @@ public class MuSigFixAmountSliderView extends View<VBox, MuSigFixAmountSliderMod
         subscriptions.forEach(Subscription::unsubscribe);
         subscriptions.clear();
         slider.valueProperty().removeListener(userGestureListener);
+    }
+
+    Slider slider() {
+        return slider;
     }
 
     private void applySliderValueFromModel(double value) {

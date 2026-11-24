@@ -132,7 +132,7 @@ public class MuSigTakeOfferController extends NavigationController implements In
             log.warn("Offer {} failed take-offer validation: {}", muSigOffer.getId(), e.getMessage());
             // The overlay is still being constructed at this point; the rejection is surfaced
             // in onActivate once the view is attached.
-            model.setTakeOfferValidationFailure(e.getReason());
+            model.setTakeOfferValidationFailure(e);
             model.suppressChildNavigation();
             return;
         }
@@ -174,9 +174,10 @@ public class MuSigTakeOfferController extends NavigationController implements In
         warnedAboutPriceDeviation = false;
         activationGeneration++;
 
-        TakeOfferValidationException.Reason validationFailure = model.getTakeOfferValidationFailure();
+        TakeOfferValidationException validationFailure = model.getTakeOfferValidationFailure();
         if (validationFailure != null) {
-            new Popup().warning(MuSigTakeOfferWarnings.validationWarning(validationFailure)).show();
+            new Popup().warning(MuSigTakeOfferWarnings.validationWarning(validationFailure.getReason(),
+                    validationFailure.getAmountStep())).show();
             onClose();
             return;
         }

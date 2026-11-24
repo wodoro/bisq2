@@ -28,15 +28,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.description;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -104,6 +108,34 @@ class MuSigOfferServiceTest {
         verify(offerbookService).publishToNetwork(newOffer);
         verify(offerbookService).removeFromNetwork(newOffer);
         assertThat(myOffersService.getActivatedOffers()).contains(newOffer);
+    }
+
+    // The removal of the deactivation or of the offer can reach the network before the publish. A part of a failed publish
+    // can reach it too.
+    @Test
+    void aNewOfferWhichIsDeactivatedOrRemovedWhileItsPublishIsInFlightIsRemovedAgainAfterThePublish() {
+        Map<String, Consumer<MuSigOffer>> actions = new LinkedHashMap<>();
+        actions.put("deactivated", offer -> service.deactivateOffer(offer).join());
+        actions.put("removed", offer -> service.removeOffer(offer).join());
+        Map<String, Consumer<CompletableFuture<BroadcastResult>>> outcomes = new LinkedHashMap<>();
+        outcomes.put("published", publishing -> publishing.complete(mock(BroadcastResult.class)));
+        outcomes.put("failed", publishing -> publishing.completeExceptionally(new IllegalStateException("not connected")));
+        actions.forEach((actionName, action) -> outcomes.forEach((outcomeName, outcome) -> {
+            String name = actionName + " and " + outcomeName;
+            MuSigOffer newOffer = offer(actionName + "-" + outcomeName + "-new-offer");
+            CompletableFuture<BroadcastResult> publishing = new CompletableFuture<>();
+            when(offerbookService.publishToNetwork(newOffer)).thenReturn(publishing);
+            CompletableFuture<BroadcastResult> publish = service.publishAndAddOffer(newOffer, () -> true);
+            action.accept(newOffer);
+            clearInvocations(offerbookService);
+
+            outcome.accept(publishing);
+
+            assertThat(publish).as(name).isDone();
+            assertThat(publish.isCompletedExceptionally()).as(name).isEqualTo(outcomeName.equals("failed"));
+            verify(offerbookService, description(name)).removeFromNetwork(newOffer);
+            assertThat(myOffersService.getActivatedOffers()).as(name).containsExactly(activeOffer);
+        }));
     }
 
     // The offer is in My offers then, so the create review must take the failure as a failed broadcast, not as a

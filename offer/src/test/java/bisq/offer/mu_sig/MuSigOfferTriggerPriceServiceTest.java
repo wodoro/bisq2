@@ -19,12 +19,14 @@ package bisq.offer.mu_sig;
 
 import bisq.account.AccountService;
 import bisq.account.payment_method.PaymentMethod;
+import bisq.account.payment_method.crypto.CryptoPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.bonded_roles.market_price.MarketPrice;
 import bisq.bonded_roles.market_price.MarketPriceProviderInfo;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.market.Market;
+import bisq.common.market.MarketRepository;
 import bisq.common.monetary.PriceQuote;
 import bisq.common.network.Address;
 import bisq.common.network.AddressByTransportTypeMap;
@@ -48,6 +50,7 @@ import bisq.security.keys.PubKey;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -81,6 +84,7 @@ import static org.mockito.Mockito.when;
 // with the trigger price 60,000 USD is met below 60,000 USD.
 class MuSigOfferTriggerPriceServiceTest {
     private static final Market BTC_USD = new Market("BTC", "USD", "Bitcoin", "US Dollar");
+    private static final Market XMR_BTC = MarketRepository.getXmrBtcMarket();
     private static final Market BTC_EUR = new Market("BTC", "EUR", "Bitcoin", "Euro");
     private static final PriceQuote TRIGGER = PriceQuote.fromFiatPrice(60_000, "USD");
     private static final NetworkId MAKER_NETWORK_ID = new NetworkId(new AddressByTransportTypeMap(
@@ -112,6 +116,38 @@ class MuSigOfferTriggerPriceServiceTest {
         service.addTriggerPriceMetListener(offer -> metOfferIds.add(offer.getId()));
         sellOffer = offer("sell-offer", Direction.SELL, new MarketPriceSpec());
         myOffersService.addOffer(sellOffer);
+    }
+
+    // Rule 1: the stored direction decides, which is the one of the Bitcoin side. The offer shows buying XMR, and a rising
+    // price of XMR in BTC means that Bitcoin is cheap.
+    @Test
+    void anOfferWhichSellsBitcoinInXmrBtcIsDeactivatedByARisingPrice() {
+        service.initialize();
+        MuSigOffer xmrOffer = new MuSigOffer("xmr-offer",
+                MAKER_NETWORK_ID,
+                Direction.SELL,
+                XMR_BTC,
+                new BaseSideFixedAmountSpec(1_000_000),
+                new MarketPriceSpec(),
+                List.of(new CryptoPaymentMethod("XMR")),
+                List.of(new CollateralOption(0.25, 0.25)),
+                "1.0.0");
+        assertThat(xmrOffer.getDisplayDirection()).isEqualTo(Direction.BUY);
+        myOffersService.addOffer(xmrOffer);
+        PriceQuote trigger = PriceQuote.fromAltCoinPrice(0.003, "XMR");
+        setPrice(PriceQuote.fromAltCoinPrice(0.0031, "XMR"), 0);
+        assertRefused(xmrOffer, trigger, MuSigTriggerPriceException.Reason.ALREADY_MET);
+
+        setPrice(PriceQuote.fromAltCoinPrice(0.0029, "XMR"), 0);
+        service.setTriggerPrice(xmrOffer, trigger);
+        assertThat(service.isTriggerPriceMet(xmrOffer)).isFalse();
+        setPrice(trigger, 0);
+        assertThat(myOffersService.isDeactivated(xmrOffer)).isFalse();
+
+        setPrice(PriceQuote.fromAltCoinPrice(0.0031, "XMR"), 0);
+        assertThat(service.isTriggerPriceMet(xmrOffer)).isTrue();
+        assertThat(myOffersService.isDeactivated(xmrOffer)).isTrue();
+        assertThat(metOfferIds).containsExactly(xmrOffer.getId());
     }
 
     // Rule 14
@@ -497,6 +533,140 @@ class MuSigOfferTriggerPriceServiceTest {
         assertRefused(notMine, TRIGGER, MuSigTriggerPriceException.Reason.UNKNOWN_OFFER);
     }
 
+    // A new offer with a trigger price. The observers of My offers see the offer with it, and the offer which is
+    // published does not hold it
+    @Test
+    void aNewOfferIsAddedTogetherWithItsTriggerPriceAndPublished() {
+        MuSigOffer newOffer = offer("new-offer", Direction.SELL, new MarketPriceSpec());
+        byte[] bytes = newOffer.toProto(true).toByteArray();
+        List<Optional<PriceQuote>> seenByObserver = new ArrayList<>();
+        myOffersService.getObservableOffers().addObserver(() -> {
+            if (myOffersService.getOffers().contains(newOffer)) {
+                seenByObserver.add(service.findTriggerPrice(newOffer.getId()));
+            }
+        });
+        setPrice(usd(61_000), 0);
+
+        muSigOfferService.publishAndAddOffer(newOffer, TRIGGER, () -> true).join();
+
+        assertThat(myOffersService.getActivatedOffers()).contains(newOffer);
+        assertThat(service.findTriggerPrice(newOffer.getId())).contains(TRIGGER);
+        assertThat(seenByObserver).isNotEmpty().containsOnly(Optional.of(TRIGGER));
+        verify(offerbookService).publishToNetwork(newOffer);
+        verify(offerbookService, never()).removeFromNetwork(newOffer);
+        assertThat(newOffer.toProto(true).toByteArray()).isEqualTo(bytes);
+    }
+
+    // Rule 11 applies to a new offer too, and nothing is added or published then
+    @Test
+    void aNewOfferWhoseTriggerPriceIsRefusedIsNeitherAddedNorPublished() {
+        MuSigOffer newOffer = offer("new-offer", Direction.SELL, new MarketPriceSpec());
+        MuSigOffer fixedPriceOffer = offer("fixed-offer", Direction.SELL, new FixPriceSpec(usd(61_000)));
+        setPrice(usd(59_000), 0);
+
+        assertThatThrownBy(() -> muSigOfferService.publishAndAddOffer(newOffer, TRIGGER, () -> true))
+                .isInstanceOfSatisfying(MuSigTriggerPriceException.class, e ->
+                        assertThat(e.getReason()).isEqualTo(MuSigTriggerPriceException.Reason.ALREADY_MET))
+                .hasMessageNotContaining("60000")
+                .hasMessageNotContaining("60,000");
+        assertThatThrownBy(() -> muSigOfferService.publishAndAddOffer(fixedPriceOffer, TRIGGER, () -> true))
+                .isInstanceOfSatisfying(MuSigTriggerPriceException.class, e ->
+                        assertThat(e.getReason()).isEqualTo(MuSigTriggerPriceException.Reason.FIXED_PRICE_OFFER));
+
+        assertThat(myOffersService.getOffers()).containsExactly(sellOffer);
+        assertThat(service.findTriggerPrice(newOffer.getId())).isEmpty();
+        verify(offerbookService, never()).publishToNetwork(any());
+    }
+
+    // The check and the add run under the lock of the evaluation, so no price update runs between them
+    @Test
+    void aNewOfferIsAddedUnderTheLockOfTheEvaluation() {
+        MyMuSigOffersService spiedOffers = spy(createMyOffersService());
+        MuSigOfferService offerService = new MuSigOfferService(offerbookService, spiedOffers, marketPriceService,
+                mock(AccountService.class));
+        List<Boolean> lockHeld = new ArrayList<>();
+        doAnswer(invocation -> {
+            lockHeld.add(Thread.holdsLock(offerService.getTriggerPriceService()));
+            return invocation.callRealMethod();
+        }).when(spiedOffers).addOffer(sellOffer, TRIGGER);
+
+        offerService.publishAndAddOffer(sellOffer, TRIGGER, () -> true).join();
+
+        assertThat(lockHeld).containsExactly(true);
+    }
+
+    // The removal of the deactivation could reach the network before the publish
+    @Test
+    void aNewOfferDeactivatedWhileItsPublishIsInFlightIsRemovedAgainAfterThePublish() {
+        service.initialize();
+        MuSigOffer newOffer = offer("new-offer", Direction.SELL, new MarketPriceSpec());
+        CompletableFuture<BroadcastResult> publishing = new CompletableFuture<>();
+        when(offerbookService.publishToNetwork(newOffer)).thenReturn(publishing);
+        CompletableFuture<BroadcastResult> publish = muSigOfferService.publishAndAddOffer(newOffer, TRIGGER, () -> true);
+        setPrice(usd(59_000), 0);
+        assertThat(myOffersService.isDeactivated(newOffer)).isTrue();
+        assertThat(metOfferIds).containsExactly(newOffer.getId());
+        clearInvocations(offerbookService);
+
+        publishing.complete(mock(BroadcastResult.class));
+
+        assertThat(publish).isCompleted();
+        verify(offerbookService).removeFromNetwork(newOffer);
+    }
+
+    // As for a new offer without a trigger price
+    @Test
+    void aNewOfferPublishedWhenNewTradesAreClosedIsRemovedFromTheNetworkAndStaysActivated() {
+        MuSigOffer newOffer = offer("new-offer", Direction.SELL, new MarketPriceSpec());
+
+        muSigOfferService.publishAndAddOffer(newOffer, TRIGGER, () -> false).join();
+
+        verify(offerbookService).removeFromNetwork(newOffer);
+        assertThat(myOffersService.getActivatedOffers()).contains(newOffer);
+    }
+
+    // It is private to the maker, so no path of the publish logs it
+    @Test
+    void noPublishOfANewOfferLogsItsTriggerPrice() {
+        service.initialize();
+        List<String> messages = messagesOf(() -> {
+            MuSigOffer published = offer("published-offer", Direction.SELL, new MarketPriceSpec());
+            muSigOfferService.publishAndAddOffer(published, TRIGGER, () -> true).join();
+
+            MuSigOffer failing = offer("failing-offer", Direction.SELL, new MarketPriceSpec());
+            when(offerbookService.publishToNetwork(failing)).thenThrow(new IllegalStateException("not connected"));
+            assertThat(muSigOfferService.publishAndAddOffer(failing, TRIGGER, () -> true)).isCompletedExceptionally();
+
+            MuSigOffer deactivated = offer("deactivated-offer", Direction.SELL, new MarketPriceSpec());
+            CompletableFuture<BroadcastResult> publishing = new CompletableFuture<>();
+            when(offerbookService.publishToNetwork(deactivated)).thenReturn(publishing);
+            when(offerbookService.removeFromNetwork(deactivated)).thenThrow(new IllegalStateException("not connected"));
+            CompletableFuture<BroadcastResult> publish = muSigOfferService.publishAndAddOffer(deactivated, TRIGGER, () -> true);
+            setPrice(usd(59_000), 0);
+            assertThat(myOffersService.isDeactivated(deactivated)).isTrue();
+            publishing.complete(mock(BroadcastResult.class));
+            assertThat(publish).isCompleted();
+
+            MuSigOffer refused = offer("refused-offer", Direction.SELL, new MarketPriceSpec());
+            assertThatThrownBy(() -> muSigOfferService.publishAndAddOffer(refused, TRIGGER, () -> true))
+                    .isInstanceOf(MuSigTriggerPriceException.class);
+        });
+
+        assertThat(messages).anyMatch(message -> message.contains("deactivated-offer"))
+                .noneMatch(message -> message.contains("60000") || message.contains("60,000"));
+    }
+
+    @Test
+    void aBroadcastOfANewOfferWhichThrowsFailsTheFutureAndKeepsTheTriggerPrice() {
+        MuSigOffer newOffer = offer("new-offer", Direction.SELL, new MarketPriceSpec());
+        when(offerbookService.publishToNetwork(newOffer)).thenThrow(new IllegalStateException("not connected"));
+
+        assertThat(muSigOfferService.publishAndAddOffer(newOffer, TRIGGER, () -> true)).isCompletedExceptionally();
+
+        assertThat(myOffersService.getActivatedOffers()).contains(newOffer);
+        assertThat(service.findTriggerPrice(newOffer.getId())).contains(TRIGGER);
+    }
+
     // Rule 13
     @Test
     void aClearedTriggerPriceNoLongerDeactivates() {
@@ -650,6 +820,28 @@ class MuSigOfferTriggerPriceServiceTest {
                 .filter(event -> event.getLevel() == Level.WARN
                         && event.getFormattedMessage().contains("Evaluating the trigger price")
                         && event.getFormattedMessage().contains("offerId=" + sellOffer.getId()))
+                .toList();
+    }
+
+    // Every message of the offer domain at any level, with its throwable
+    private static List<String> messagesOf(Runnable action) {
+        Logger offerLogger = (Logger) LoggerFactory.getLogger("bisq.offer");
+        Level previousLevel = offerLogger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        offerLogger.setLevel(Level.ALL);
+        offerLogger.addAppender(appender);
+        try {
+            action.run();
+        } finally {
+            offerLogger.detachAppender(appender);
+            offerLogger.setLevel(previousLevel);
+            appender.stop();
+        }
+        return appender.list.stream()
+                .map(event -> event.getFormattedMessage() + " " + (event.getThrowableProxy() == null
+                        ? ""
+                        : ThrowableProxyUtil.asString(event.getThrowableProxy())))
                 .toList();
     }
 

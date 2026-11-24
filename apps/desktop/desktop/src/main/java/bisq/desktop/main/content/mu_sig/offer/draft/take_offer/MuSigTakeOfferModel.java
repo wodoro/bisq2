@@ -43,7 +43,7 @@ import java.util.List;
 public class MuSigTakeOfferModel extends NavigationModel {
     @Setter
     @Nullable
-    private TakeOfferValidationException.Reason takeOfferValidationFailure;
+    private TakeOfferValidationException takeOfferValidationFailure;
 
     // Prevents onActivateInternal from queueing the deferred default-child navigation,
     // which could re-enter the closed wizard when a rejected offer aborts the flow.

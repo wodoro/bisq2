@@ -17,10 +17,13 @@
 
 package bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price;
 
+import bisq.desktop.common.Icons;
 import bisq.desktop.common.ManagedDuration;
 import bisq.desktop.common.Transitions;
 import bisq.desktop.common.view.View;
+import de.jensd.fx.fontawesome.AwesomeIcon;
 import javafx.event.EventHandler;
+import javafx.geometry.Pos;
 import javafx.scene.control.Label;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
@@ -36,7 +39,11 @@ import java.util.Set;
 
 @Slf4j
 public class MuSigCreateOfferAmountAndPriceView extends View<VBox, MuSigCreateOfferAmountAndPriceModel, MuSigCreateOfferAmountAndPriceController> {
-    private final Label headline;
+    private static final double COLUMNS_WIDTH = 760;
+    private static final double HEADLINE_GAP = 20;
+
+    private final Label headline, streetPriceNoticeLabel;
+    private final HBox streetPriceNotice;
     private final VBox priceOverlay, content, amountOverlay;
     private final Set<Subscription> subscriptions = new HashSet<>();
     // Routed at the step root rather than on the overlays: the overlays are siblings of the
@@ -69,17 +76,35 @@ public class MuSigCreateOfferAmountAndPriceView extends View<VBox, MuSigCreateOf
         HBox amountAndPriceHBox = new HBox(20, amountSelection, amountAtPriceSymbol, priceSelection);
         amountAndPriceHBox.getStyleClass().add("amount-and-price-box");
 
-        content = new VBox(20, headline, amountAndPriceHBox);
+        // The notice about the market price, which both columns use, takes the gap between the headline and the columns,
+        // so it moves neither of them
+        Label streetPriceWarningIcon = new Label();
+        streetPriceWarningIcon.getStyleClass().add("text-fill-grey-dimmed");
+        streetPriceWarningIcon.setMinWidth(Label.USE_PREF_SIZE);
+        Icons.getIconForLabel(AwesomeIcon.WARNING_SIGN, streetPriceWarningIcon, "1em");
+        streetPriceNoticeLabel = new Label();
+        streetPriceNoticeLabel.getStyleClass().add("trade-wizard-amount-limit-info");
+        streetPriceNotice = new HBox(5, streetPriceWarningIcon, streetPriceNoticeLabel);
+        streetPriceNotice.setAlignment(Pos.CENTER);
+        streetPriceNotice.setMaxWidth(COLUMNS_WIDTH);
+        HBox streetPriceNoticeBox = new HBox(streetPriceNotice);
+        streetPriceNoticeBox.setAlignment(Pos.BOTTOM_CENTER);
+        streetPriceNoticeBox.setMinHeight(HEADLINE_GAP);
+
+        content = new VBox(headline, streetPriceNoticeBox, amountAndPriceHBox);
         content.getStyleClass().add("content-box");
 
         StackPane layeredContent = new StackPane(content, amountOverlay, priceOverlay);
         root.getChildren().addAll(layeredContent);
-        root.getStyleClass().add("amount-and-price-step");
+        root.getStyleClass().addAll("amount-and-price-step", "mu-sig-amount-and-price-step");
     }
 
     @Override
     protected void onViewAttached() {
         headline.setText(model.getHeadline());
+        streetPriceNoticeLabel.setText(model.getStreetPriceNotice().orElse(""));
+        streetPriceNotice.setVisible(model.getStreetPriceNotice().isPresent());
+        streetPriceNotice.setManaged(model.getStreetPriceNotice().isPresent());
         root.addEventFilter(KeyEvent.KEY_PRESSED, overlayEscapeFilter);
         root.addEventHandler(KeyEvent.KEY_PRESSED, overlayKeyHandler);
 
@@ -130,5 +155,13 @@ public class MuSigCreateOfferAmountAndPriceView extends View<VBox, MuSigCreateOf
         root.removeEventHandler(KeyEvent.KEY_PRESSED, overlayKeyHandler);
         subscriptions.forEach(Subscription::unsubscribe);
         subscriptions.clear();
+    }
+
+    HBox streetPriceNotice() {
+        return streetPriceNotice;
+    }
+
+    Label streetPriceNoticeLabel() {
+        return streetPriceNoticeLabel;
     }
 }

@@ -17,7 +17,10 @@
 
 package bisq.offer.mu_sig.use_case.take_offer;
 
+import bisq.offer.mu_sig.PaymentMethodAmountStep;
 import lombok.Getter;
+
+import java.util.Optional;
 
 /**
  * Thrown when an offer fails the take-offer trust-boundary validation
@@ -37,6 +40,10 @@ public class TakeOfferValidationException extends RuntimeException {
         MARKET_NOT_SUPPORTED,
         SECURITY_DEPOSIT_NOT_SUPPORTED,
         AMOUNT_OUTSIDE_LIMITS,
+        // The amount steps of the payment methods exclude the amount (payment-method-amount-step.md, rules 6 and 9)
+        NO_MULTIPLE_OF_AMOUNT_STEP,
+        // The amount steps exclude some payment methods and the amount limits exclude the others
+        NO_PAYMENT_METHOD_FOR_AMOUNT,
         // The fixed price is outside the price bound of the current market price (take-offer.md, "Price")
         FIXED_PRICE_OUT_OF_BOUNDS,
         PAYMENT_METHOD_NOT_SUPPORTED,
@@ -46,9 +53,16 @@ public class TakeOfferValidationException extends RuntimeException {
     }
 
     private final Reason reason;
+    // Only with NO_MULTIPLE_OF_AMOUNT_STEP
+    private final Optional<PaymentMethodAmountStep> amountStep;
 
     public TakeOfferValidationException(Reason reason, String message) {
+        this(reason, Optional.empty(), message);
+    }
+
+    public TakeOfferValidationException(Reason reason, Optional<PaymentMethodAmountStep> amountStep, String message) {
         super(message);
         this.reason = reason;
+        this.amountStep = amountStep;
     }
 }

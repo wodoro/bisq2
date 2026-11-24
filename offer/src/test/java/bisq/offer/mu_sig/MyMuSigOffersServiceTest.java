@@ -17,7 +17,10 @@
 
 package bisq.offer.mu_sig;
 
+import bisq.common.monetary.PriceQuote;
+import bisq.offer.Direction;
 import bisq.offer.LockWaits;
+import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.persistence.DbSubDirectory;
 import bisq.persistence.Persistence;
 import bisq.persistence.PersistenceService;
@@ -119,6 +122,25 @@ class MyMuSigOffersServiceTest {
         MyMuSigOffersStore written = lastWrittenCopy(persistence, 2);
         assertThat(written.getOffers()).containsExactly(offer);
         assertThat(written.getDeactivatedOfferIds()).containsExactly("offer-id");
+    }
+
+    // After a crash there is no offer without its trigger price
+    @Test
+    void anOfferAddedWithATriggerPriceIsWrittenTogetherWithIt() {
+        Persistence<MyMuSigOffersStore> persistence = persistenceWithARunningFirstWrite();
+        MyMuSigOffersService service = createService(persistence);
+        MuSigOffer offer = mock(MuSigOffer.class);
+        PriceQuote triggerPrice = PriceQuote.fromFiatPrice(60_000, "USD");
+        when(offer.getId()).thenReturn("offer-id");
+        when(offer.getDirection()).thenReturn(Direction.SELL);
+        when(offer.getMarket()).thenReturn(triggerPrice.getMarket());
+        when(offer.getPriceSpec()).thenReturn(new MarketPriceSpec());
+
+        service.addOffer(offer, triggerPrice);
+
+        MyMuSigOffersStore written = lastWrittenCopy(persistence, 1);
+        assertThat(written.getOffers()).containsExactly(offer);
+        assertThat(written.findTriggerPrice("offer-id")).contains(triggerPrice);
     }
 
     @Test

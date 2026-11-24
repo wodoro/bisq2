@@ -31,6 +31,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
@@ -69,6 +70,12 @@ public class DesktopUiHarnessApp {
         HarnessDesktopExecutable executable = new HarnessDesktopExecutable(args);
         MuSigOfferFixture.fromProperties(System::getProperty).ifPresent(request ->
                 injectWhenInitialized(executable.applicationService(), request));
+        List<PaymentAccountFixture.AccountChoice> accounts = PaymentAccountFixture.fromProperties(System::getProperty);
+        if (!accounts.isEmpty()) {
+            runOnceWhenInitialized(executable.applicationService().getState(), () -> addAccountsInDevModeOnly(
+                    DevMode::isDevMode, () -> PaymentAccountFixture.addAccounts(
+                            executable.applicationService().getServiceProvider().getAccountService(), accounts)));
+        }
         MarketPriceFixture.fromProperties(System::getProperty).ifPresent(request ->
                 runOnceWhenInitialized(executable.applicationService().getState(), () -> applyInDevModeOnly(
                         DevMode::isDevMode, () -> MarketPriceFixture.apply(
@@ -162,6 +169,19 @@ public class DesktopUiHarnessApp {
             apply.run();
         } catch (RuntimeException e) {
             log.error("Harness fixture: the market price could not be set", e);
+        }
+    }
+
+    // The made-up accounts are for dev-mode scenarios only, like the offer
+    static void addAccountsInDevModeOnly(BooleanSupplier isDevMode, Runnable addAccounts) {
+        if (!isDevMode.getAsBoolean()) {
+            log.warn("Harness fixture: the payment accounts need application.devMode=true and are not added");
+            return;
+        }
+        try {
+            addAccounts.run();
+        } catch (RuntimeException e) {
+            log.error("Harness fixture: the payment accounts could not be added", e);
         }
     }
 

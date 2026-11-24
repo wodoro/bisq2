@@ -51,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 // Rules 8 to 10 of docs/specifications/offer/mu-sig/trigger-price.md
 class MyMuSigOffersStoreTriggerPriceTest {
@@ -127,6 +128,30 @@ class MyMuSigOffersStoreTriggerPriceTest {
         store.deactivateOffer(marketOffer);
 
         assertThat(store.findTriggerPrice(marketOffer.getId())).contains(TRIGGER);
+    }
+
+    @Test
+    void anOfferAddedWithATriggerPriceSurvivesARoundTripWithIt() throws Exception {
+        MyMuSigOffersStore store = storeWith(floatOffer);
+
+        store.addOffer(marketOffer, TRIGGER);
+
+        MyMuSigOffersStore loaded = load(store.toProto(false));
+        assertThat(loaded.getActivatedOffers()).containsExactlyInAnyOrder(floatOffer, marketOffer);
+        assertThat(loaded.findTriggerPrice(marketOffer.getId())).contains(TRIGGER);
+        assertThat(loaded.findTriggerPrice(floatOffer.getId())).isEmpty();
+    }
+
+    @Test
+    void anOfferAddedWithAnInvalidTriggerPriceIsNotAdded() {
+        MyMuSigOffersStore store = storeWith(marketOffer);
+
+        assertThatThrownBy(() -> store.addOffer(fixedOffer, TRIGGER)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> store.addOffer(floatOffer, PriceQuote.fromPrice(0, BTC_USD)))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(store.getOffers()).containsExactly(marketOffer);
+        assertThat(store.toProto(false).getTriggerPricesList()).isEmpty();
     }
 
     @Test

@@ -39,10 +39,8 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 @Getter
 public class MuSigTakeOfferPaymentModel implements Model {
@@ -69,9 +67,12 @@ public class MuSigTakeOfferPaymentModel implements Model {
     private final ObjectProperty<PaymentMethod<?>> paymentMethodWithMultipleAccounts = new SimpleObjectProperty<>();
 
     private final Map<PaymentMethod<?>, List<Account<?, ?>>> accountsByPaymentMethod = new HashMap<>();
-    // Methods whose rail limit cannot cover the offer amount; disabled with a reason in the view.
-    private final Set<PaymentMethod<?>> inadmissiblePaymentMethods = new HashSet<>();
-    // Bumped when the inadmissible set was recomputed so the view re-applies the chip states.
+    // Methods whose rail limit or amount step cannot cover the offer amount, with the reason which the view shows for
+    // the disabled method.
+    private final Map<PaymentMethod<?>, String> inadmissibleReasonByPaymentMethod = new HashMap<>();
+    // The reasons of the methods which only their amount step excludes; empty without one.
+    private final StringProperty amountStepReason = new SimpleStringProperty("");
+    // Bumped when the inadmissible methods were recomputed so the view re-applies the chip states.
     private final IntegerProperty paymentMethodAdmissibilityVersion = new SimpleIntegerProperty();
     private final ObjectProperty<Account<?, ?>> selectedAccount = new SimpleObjectProperty<>();
     private final ObservableList<Account<? extends PaymentMethod<?>, ?>> accountsForPaymentMethod = FXCollections.observableArrayList();
@@ -101,7 +102,8 @@ public class MuSigTakeOfferPaymentModel implements Model {
         paymentMethodWithoutAccount.set(null);
         paymentMethodWithMultipleAccounts.set(null);
         accountsByPaymentMethod.clear();
-        inadmissiblePaymentMethods.clear();
+        inadmissibleReasonByPaymentMethod.clear();
+        amountStepReason.set("");
         paymentMethodAdmissibilityVersion.set(0);
         selectedAccount.set(null);
         accountsForPaymentMethod.clear();

@@ -50,8 +50,6 @@ public class MuSigCreateOfferPriceModel implements Model {
     private final BooleanProperty isOverlayVisible = new SimpleBooleanProperty();
     private final BooleanProperty shouldShowFeedback = new SimpleBooleanProperty();
     private final BooleanProperty shouldShowWarningIcon = new SimpleBooleanProperty();
-    // Set while the market price of the market may be a street rate (MuSigStreetPriceNotice)
-    private final StringProperty streetPriceNotice = new SimpleStringProperty();
     @Setter
     private boolean isFocused;
     private final DoubleProperty priceSliderValue = new SimpleDoubleProperty();
@@ -67,7 +65,6 @@ public class MuSigCreateOfferPriceModel implements Model {
         feedbackSentence.set(null);
         isOverlayVisible.set(false);
         shouldShowFeedback.set(false);
-        streetPriceNotice.set(null);
         isFocused = false;
         priceSliderValue.set(0d);
         sliderFocus.set(false);

@@ -33,6 +33,7 @@ public class MuSigFixAmountModel implements Model {
     private final BooleanProperty isTextInputFocused = new SimpleBooleanProperty();
     private final IntegerProperty sumOfNumChars = new SimpleIntegerProperty();
     private final StringProperty amountInputText = new SimpleStringProperty();
+    private final BooleanProperty inputModeToggleVisible = new SimpleBooleanProperty(true);
     private final DoubleProperty amountInputFieldWidth = new SimpleDoubleProperty();
 
 }

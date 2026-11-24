@@ -58,6 +58,7 @@ class MuSigTakeOfferAmountAutomationBinderTest extends DesktopAutomationBinderTe
         new MuSigTakeOfferAmountAutomationBinder().bind(view);
 
         assertScope(view.getRoot(), "mu-sig-take-offer-amount");
+        assertId(view.amountStepNote(), "amount-step-note");
         assertId(view.learnMoreAction(), "learn-more");
         assertId(view.getOverlay(), "limit-overlay");
         assertId(view.closeOverlayButton(), "overlay-close");

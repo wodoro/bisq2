@@ -23,12 +23,14 @@ import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.common.locale.CountryRepository;
 import bisq.common.market.Market;
+import bisq.common.monetary.Monetary;
 import bisq.common.observable.Pin;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.KeyHandlerUtil;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.Navigation;
+import bisq.desktop.main.content.mu_sig.offer.draft.MuSigAmountStepFormatter;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.desktop.overlay.OverlayController;
 import bisq.i18n.Res;
@@ -45,11 +47,14 @@ import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static com.google.common.base.Preconditions.checkArgument;
@@ -115,8 +120,8 @@ public class MuSigTakeOfferPaymentController implements Controller {
                 .map(spec -> (PaymentMethod<?>) spec.getPaymentMethod())
                 .collect(Collectors.toList());
         model.getOfferedPaymentMethods().setAll(offeredPaymentMethods);
-        // Methods whose rail limit cannot cover the offer amount are shown disabled with a
-        // reason and cannot be selected (take-offer.md, "Amount limits").
+        // Methods whose rail limit or amount step cannot cover the offer amount are shown disabled
+        // with a reason and cannot be selected (take-offer.md, "Amount limits").
         refreshInadmissiblePaymentMethods();
 
         // Seed the preselection applied by the use case (exactly one eligible account in total).
@@ -354,16 +359,32 @@ public class MuSigTakeOfferPaymentController implements Controller {
     // restrictions; explain the first mismatch so the prompt is actionable. Deterministic
     // pick: alphabetically first account name, country mismatch before bank.
     private boolean refreshInadmissiblePaymentMethods() {
-        Set<PaymentMethod<?>> inadmissible = model.getOfferedPaymentMethods().stream()
+        Map<PaymentMethod<?>, Optional<Monetary>> blockingAmountSteps = model.getOfferedPaymentMethods().stream()
                 .filter(method -> !takeOfferService.isPaymentMethodAdmissible(method))
-                .collect(Collectors.toSet());
-        if (inadmissible.equals(model.getInadmissiblePaymentMethods())) {
+                .collect(Collectors.toMap(Function.identity(), takeOfferService::findBlockingAmountStep));
+        Map<PaymentMethod<?>, String> reasons = new HashMap<>();
+        blockingAmountSteps.forEach((method, step) -> reasons.put(method, getInadmissibleReason(method, step)));
+        if (reasons.equals(model.getInadmissibleReasonByPaymentMethod())) {
             return false;
         }
-        model.getInadmissiblePaymentMethods().clear();
-        model.getInadmissiblePaymentMethods().addAll(inadmissible);
+        model.getInadmissibleReasonByPaymentMethod().clear();
+        model.getInadmissibleReasonByPaymentMethod().putAll(reasons);
+        // A method without an account is disabled for that reason, so its step is not told
+        model.getAmountStepReason().set(model.getSortedPaymentMethods().stream()
+                .filter(method -> model.getAccountsByPaymentMethod().containsKey(method))
+                .filter(method -> blockingAmountSteps.getOrDefault(method, Optional.empty()).isPresent())
+                .map(reasons::get)
+                .collect(Collectors.joining("\n")));
         model.getPaymentMethodAdmissibilityVersion().set(model.getPaymentMethodAdmissibilityVersion().get() + 1);
         return true;
+    }
+
+    private static String getInadmissibleReason(PaymentMethod<?> paymentMethod, Optional<Monetary> blockingAmountStep) {
+        String methodName = paymentMethod.getShortDisplayString();
+        return blockingAmountStep
+                .map(step -> Res.get("muSig.offer.taker.payment.methodNotAdmissible.amountStep",
+                        methodName, MuSigAmountStepFormatter.format(step)))
+                .orElseGet(() -> Res.get("muSig.offer.taker.payment.methodNotAdmissible", methodName));
     }
 
     // Called when a selection attempt reaches the controller through a stale projection:

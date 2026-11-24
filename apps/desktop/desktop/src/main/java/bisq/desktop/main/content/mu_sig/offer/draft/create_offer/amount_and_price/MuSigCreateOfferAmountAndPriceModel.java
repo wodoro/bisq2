@@ -24,16 +24,21 @@ import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.Optional;
+
 @Setter
 @Slf4j
 @Getter
 public class MuSigCreateOfferAmountAndPriceModel implements Model {
     private String headline;
+    // Set while the market price of the market may be a street rate (MuSigStreetPriceNotice)
+    private Optional<String> streetPriceNotice = Optional.empty();
     private final BooleanProperty isAmountOverlayVisible = new SimpleBooleanProperty();
     private final BooleanProperty isPriceOverlayVisible = new SimpleBooleanProperty();
 
     void reset() {
         headline = "";
+        streetPriceNotice = Optional.empty();
         isAmountOverlayVisible.set(false);
         isPriceOverlayVisible.set(false);
     }

@@ -21,6 +21,7 @@ import bisq.account.AccountService;
 import bisq.account.accounts.util.AccountUtils;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.application.Service;
+import bisq.common.monetary.PriceQuote;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.timer.Scheduler;
 import bisq.common.util.CompletableFutureUtils;
@@ -121,18 +122,8 @@ public class MuSigOfferService implements Service {
                 .orElseGet(() -> CompletableFuture.failedFuture(new RuntimeException("Offer not found. OfferID=" + offerId)));
     }
 
-    // Once the offer is in My offers, a failure of the broadcast is reported only through the future, so that a caller
-    // can tell "nothing added" (an exception) from "added, not published" (a failed future).
-    // Every publish of an own offer passes here, also the republish of the scheduler and of the start, so the account
-    // rule is checked here first: such an offer is neither added nor broadcast.
     public CompletableFuture<BroadcastResult> publishAndAddOffer(MuSigOffer offer) {
-        verifyAccountsCanBeSharedWithPeer(offer);
-        myMuSigOffersService.addOffer(offer);
-        try {
-            return muSigOfferbookService.publishToNetwork(offer);
-        } catch (RuntimeException e) {
-            return CompletableFuture.failedFuture(e);
-        }
+        return addAndPublish(offer, () -> myMuSigOffersService.addOffer(offer));
     }
 
     /**
@@ -140,18 +131,28 @@ public class MuSigOfferService implements Service {
      * wind down after the caller's check, and its withdraw of the activated offers may have run before this publish.
      * In that case the offer is removed from the network again but stays activated, as the withdrawn offers do
      * (ADR-0008 D6). If the wind-down starts after this check, its withdraw finds the offer among the activated ones.
+     * <p>
+     * The offer is in My offers while the publish is in flight. If it is deactivated or removed then, that removal from
+     * the network can be sent before the publish reaches it, so the offer is removed again once the publish is done.
      */
     public CompletableFuture<BroadcastResult> publishAndAddOffer(MuSigOffer offer, BooleanSupplier newTradesAllowed) {
-        return publishAndAddOffer(offer).whenComplete((result, throwable) -> {
-            if (!newTradesAllowed.getAsBoolean()) {
-                muSigOfferbookService.removeFromNetwork(offer).whenComplete((removeResult, removeThrowable) -> {
-                    if (removeThrowable != null) {
-                        log.warn("Removing a MuSig offer published during a wind-down failed. offerId={}",
-                                offer.getId(), removeThrowable);
-                    }
-                });
-            }
-        });
+        return removeAgainIfNotOffered(offer, publishAndAddOffer(offer), newTradesAllowed);
+    }
+
+    /**
+     * As {@link #publishAndAddOffer(MuSigOffer, BooleanSupplier)} for an offer with a trigger price, which is stored
+     * together with the offer and never published. A trigger price which is met while the publish is in flight
+     * deactivates the offer.
+     *
+     * @throws MuSigTriggerPriceException if the trigger price cannot be set (rule 11 of trigger-price.md). Nothing is
+     *                                    added or published.
+     */
+    public CompletableFuture<BroadcastResult> publishAndAddOffer(MuSigOffer offer,
+                                                                 PriceQuote triggerPrice,
+                                                                 BooleanSupplier newTradesAllowed) {
+        return removeAgainIfNotOffered(offer,
+                addAndPublish(offer, () -> triggerPriceService.addOffer(offer, triggerPrice)),
+                newTradesAllowed);
     }
 
     // Publish offer to network after it had been deactivated. A stored offer can break a rule of the offer message
@@ -190,13 +191,7 @@ public class MuSigOfferService implements Service {
             return CompletableFuture.failedFuture(
                     new IllegalStateException("Offer not in My offers. OfferID=" + offer.getId()));
         }
-        CompletableFuture<BroadcastResult> publish;
-        try {
-            publish = muSigOfferbookService.publishToNetwork(offer);
-        } catch (RuntimeException e) {
-            publish = CompletableFuture.failedFuture(e);
-        }
-        return publish.whenComplete((result, throwable) -> {
+        return publishToNetwork(offer).whenComplete((result, throwable) -> {
             if (throwable != null && wasDeactivated) {
                 myMuSigOffersService.deactivateOffer(offer);
                 log.warn("Activating my MuSig offer failed, it stays deactivated. offerId={}, error={}",
@@ -335,6 +330,17 @@ public class MuSigOfferService implements Service {
     // Private
     /* --------------------------------------------------------------------- */
 
+    // Once the offer is in My offers, a failure of the broadcast is reported only through the future, so that a caller
+    // can tell "nothing added" (an exception) from "added, not published" (a failed future).
+    // Every publish of an own offer except the activation passes here, also the republish of the scheduler and of the
+    // start, so the account rule is checked here first: such an offer is neither added nor broadcast. The activation
+    // checks the rule itself.
+    private CompletableFuture<BroadcastResult> addAndPublish(MuSigOffer offer, Runnable addOffer) {
+        verifyAccountsCanBeSharedWithPeer(offer);
+        addOffer.run();
+        return publishToNetwork(offer);
+    }
+
     private void verifyAccountsCanBeSharedWithPeer(MuSigOffer offer) {
         if (!canShareAccountsWithPeer(offer)) {
             throw new MuSigOfferAccountNotShareableException(offer.getId());
@@ -382,6 +388,26 @@ public class MuSigOfferService implements Service {
             if (throwable != null) {
                 log.warn("Removing my MuSig offer from the network failed. offerId={}, error={}",
                         offer.getId(), ExceptionUtil.getRootCauseMessage(throwable));
+            }
+        });
+    }
+
+    // A publish can throw before it returns a future. It then gives a failed future, as the step before it, which added
+    // or activated the offer, happened
+    private CompletableFuture<BroadcastResult> publishToNetwork(MuSigOffer offer) {
+        try {
+            return muSigOfferbookService.publishToNetwork(offer);
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    private CompletableFuture<BroadcastResult> removeAgainIfNotOffered(MuSigOffer offer,
+                                                                       CompletableFuture<BroadcastResult> publish,
+                                                                       BooleanSupplier newTradesAllowed) {
+        return publish.whenComplete((result, throwable) -> {
+            if (!newTradesAllowed.getAsBoolean() || !myMuSigOffersService.isActivated(offer)) {
+                removeFromNetworkAndLogFailure(offer);
             }
         });
     }

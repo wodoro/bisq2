@@ -1199,11 +1199,9 @@ public abstract class Overlay<T extends Overlay<T>> {
 
     protected abstract T cast();
 
+    // Can be logged, so it has no message, which can hold private data
     @Override
     public String toString() {
-        return "Popup{" +
-                "headline='" + headline + '\'' +
-                ", message='" + message + '\'' +
-                '}';
+        return getClass().getSimpleName() + "{headline='" + headline + "'}";
     }
 }

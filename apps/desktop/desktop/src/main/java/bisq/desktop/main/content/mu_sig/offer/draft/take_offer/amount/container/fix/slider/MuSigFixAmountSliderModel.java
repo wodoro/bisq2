@@ -27,7 +27,12 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @Getter(AccessLevel.PACKAGE)
 public class MuSigFixAmountSliderModel implements Model {
+    static final double DEFAULT_KEYBOARD_DISTANCE = 0.1;
+
     private final DoubleProperty maxAllowedValue = new SimpleDoubleProperty(1);
+
+    // The distance which an arrow key moves the slider
+    private final DoubleProperty keyboardDistance = new SimpleDoubleProperty(DEFAULT_KEYBOARD_DISTANCE);
 
     // Domain-projected only: the controller writes the domain's slider value here and the view
     // applies it to the thumb. Nothing in the UI layer clamps this value - after a background

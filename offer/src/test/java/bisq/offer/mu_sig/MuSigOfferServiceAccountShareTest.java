@@ -27,6 +27,7 @@ import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.market.MarketRepository;
+import bisq.common.monetary.PriceQuote;
 import bisq.common.network.Address;
 import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.TransportType;
@@ -83,6 +84,7 @@ class MuSigOfferServiceAccountShareTest {
             new PubKey(KeyGeneration.generateDefaultEcKeyPair().getPublic(), "maker"));
     private static final String KEY_ACCOUNT_ID = "monero-account-with-key";
     private static final String PLAIN_ACCOUNT_ID = "monero-account";
+    private static final PriceQuote TRIGGER_PRICE = PriceQuote.fromAltCoinPrice(0.003, "XMR");
 
     private final MuSigOfferbookService offerbookService = mock(MuSigOfferbookService.class);
     private final AccountService accountService = mock(AccountService.class);
@@ -114,6 +116,24 @@ class MuSigOfferServiceAccountShareTest {
 
         assertThat(myOffersService.getOffers()).isEmpty();
         verify(offerbookService, never()).publishToNetwork(any());
+    }
+
+    @Test
+    void aPublishOfAnOfferWithATriggerPriceAndAnAccountWhichCannotBeSharedIsRefusedBeforeItIsAdded() {
+        MuSigOffer offer = offer("offer-1", KEY_ACCOUNT_ID);
+
+        assertThatThrownBy(() -> service.publishAndAddOffer(offer, TRIGGER_PRICE, () -> true))
+                .isInstanceOf(MuSigOfferAccountNotShareableException.class)
+                .hasMessageContaining("offer-1");
+
+        assertThat(myOffersService.getOffers()).isEmpty();
+        verify(offerbookService, never()).publishToNetwork(any());
+
+        // The trigger price itself is no reason for a refusal
+        MuSigOffer plain = offer("offer-2", PLAIN_ACCOUNT_ID);
+        service.publishAndAddOffer(plain, TRIGGER_PRICE, () -> true).join();
+        assertThat(myOffersService.getActivatedOffers()).containsExactly(plain);
+        verify(offerbookService).publishToNetwork(plain);
     }
 
     @Test

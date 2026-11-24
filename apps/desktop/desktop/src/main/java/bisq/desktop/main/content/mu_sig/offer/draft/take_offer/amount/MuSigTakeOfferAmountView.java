@@ -45,7 +45,7 @@ import java.util.Set;
 public class MuSigTakeOfferAmountView extends View<StackPane, MuSigTakeOfferAmountModel, MuSigTakeOfferAmountController> {
     private static final String SELECTED_MODEL_STYLE_CLASS = "selected-model";
 
-    private final Label headlineLabel, amountLimitInfo, amountLimitInfoOverlayInfo, linkToWikiText, warningIcon;
+    private final Label headlineLabel, amountStepNote, amountLimitInfo, amountLimitInfoOverlayInfo, linkToWikiText, warningIcon;
     private final Hyperlink learnMore, linkToWiki;
     @Getter
     private final WizardOverlay overlay;
@@ -72,6 +72,10 @@ public class MuSigTakeOfferAmountView extends View<StackPane, MuSigTakeOfferAmou
         HBox amountBox = new HBox(0, amountComponents);
         amountBox.getStyleClass().add("amount-box");
         amountBox.setAlignment(Pos.TOP_CENTER);
+
+        // Amount step of the payment method
+        amountStepNote = new Label();
+        amountStepNote.getStyleClass().add("trade-wizard-amount-limit-info");
 
         // Amount limit info
         warningIcon = new Label();
@@ -112,7 +116,7 @@ public class MuSigTakeOfferAmountView extends View<StackPane, MuSigTakeOfferAmou
 
 
         VBox.setMargin(headlineLabel, new Insets(-10, 0, 40, 0));
-        content.getChildren().addAll(Spacer.fillVBox(), headlineLabel, amountBox, amountLimitInfoHBox, Spacer.fillVBox());
+        content.getChildren().addAll(Spacer.fillVBox(), headlineLabel, amountBox, amountStepNote, amountLimitInfoHBox, Spacer.fillVBox());
 
         root.getChildren().addAll(content, overlay);
     }
@@ -124,6 +128,9 @@ public class MuSigTakeOfferAmountView extends View<StackPane, MuSigTakeOfferAmou
         learnMore.setText(model.getAmountLimitInfoLink());
         linkToWikiText.setText(model.getLinkToWikiText());
 
+        amountStepNote.textProperty().bind(model.getAmountStepNote());
+        amountStepNote.visibleProperty().bind(model.getAmountStepNote().isNotEmpty());
+        amountStepNote.managedProperty().bind(amountStepNote.visibleProperty());
         amountLimitInfo.textProperty().bind(model.getAmountLimitInfo());
         amountLimitInfoOverlayInfo.textProperty().bind(model.getAmountLimitInfoOverlayInfo());
         amountLimitInfoHBox.visibleProperty().bind(model.getShouldShowAmountLimitInfo());
@@ -155,6 +162,9 @@ public class MuSigTakeOfferAmountView extends View<StackPane, MuSigTakeOfferAmou
         subscriptions.forEach(Subscription::unsubscribe);
         subscriptions.clear();
 
+        amountStepNote.textProperty().unbind();
+        amountStepNote.visibleProperty().unbind();
+        amountStepNote.managedProperty().unbind();
         amountLimitInfo.textProperty().unbind();
         amountLimitInfoOverlayInfo.textProperty().unbind();
         learnMore.visibleProperty().unbind();
@@ -180,6 +190,10 @@ public class MuSigTakeOfferAmountView extends View<StackPane, MuSigTakeOfferAmou
 
     Hyperlink learnMoreAction() {
         return learnMore;
+    }
+
+    Label amountStepNote() {
+        return amountStepNote;
     }
 
     Label amountLimitInfo() {

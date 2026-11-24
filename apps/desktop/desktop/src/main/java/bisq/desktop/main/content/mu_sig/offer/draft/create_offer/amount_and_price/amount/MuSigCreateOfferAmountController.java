@@ -25,12 +25,16 @@ import bisq.desktop.common.utils.KeyHandlerUtil;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.amount.container.MuSigAmountContainerController;
 import bisq.desktop.navigation.NavigationTarget;
+import bisq.desktop.main.content.mu_sig.offer.draft.MuSigAmountStepFormatter;
 import bisq.i18n.Res;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.amount.AmountSelection;
+import bisq.offer.mu_sig.use_case.create_offer.amount.AmountStepViolation;
+import bisq.offer.mu_sig.use_case.create_offer.price.PriceSelection;
 import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.offer.price.spec.PriceSpec;
 import bisq.presentation.formatters.AmountFormatter;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.Region;
@@ -41,6 +45,7 @@ import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 @Slf4j
 public class MuSigCreateOfferAmountController implements Controller {
@@ -52,13 +57,16 @@ public class MuSigCreateOfferAmountController implements Controller {
     private final Region owner;
     private final Consumer<Boolean> navigationButtonsVisibleHandler;
     private final Consumer<NavigationTarget> closeAndNavigateToHandler;
+    private final CreateOfferUseCase createOfferUseCase;
     private final AmountSelection amountSelection;
     private final Set<Pin> pins = new HashSet<>();
+    private boolean amountStepInfoUpdatePending;
 
     public MuSigCreateOfferAmountController(CreateOfferUseCase createOfferUseCase,
                                             Region owner,
                                             Consumer<Boolean> navigationButtonsVisibleHandler,
                                             Consumer<NavigationTarget> closeAndNavigateToHandler) {
+        this.createOfferUseCase = createOfferUseCase;
         this.owner = owner;
         this.navigationButtonsVisibleHandler = navigationButtonsVisibleHandler;
         this.closeAndNavigateToHandler = closeAndNavigateToHandler;
@@ -95,6 +103,17 @@ public class MuSigCreateOfferAmountController implements Controller {
                 UIThread.run(() -> applyUserSpecificTradeAmountLimitInfo(userSpecificTradeAmountLimit));
             }
         }));
+
+        applyAmountStepInfo();
+        // The inputs of the amount step check which can change while the step is shown
+        PriceSelection priceSelection = createOfferUseCase.getPriceSelection();
+        Stream.of(amountSelection.useRangeAmountObservable(),
+                        amountSelection.fixTradeAmountObservable(),
+                        amountSelection.minTradeAmountObservable(),
+                        amountSelection.maxTradeAmountObservable(),
+                        priceSelection.useFixPriceObservable(),
+                        priceSelection.priceQuoteObservable())
+                .forEach(observable -> pins.add(observable.addObserver(ignored -> UIThread.run(this::scheduleAmountStepInfoUpdate))));
     }
 
     @Override
@@ -109,6 +128,11 @@ public class MuSigCreateOfferAmountController implements Controller {
     /* --------------------------------------------------------------------- */
     // Public API
     /* --------------------------------------------------------------------- */
+
+    @VisibleForTesting
+    MuSigCreateOfferAmountModel getModel() {
+        return model;
+    }
 
     public ReadOnlyBooleanProperty getIsOverlayVisible() {
         return model.getIsOverlayVisible();
@@ -149,6 +173,31 @@ public class MuSigCreateOfferAmountController implements Controller {
 
     void onOpenWiki(String url) {
         Browser.open(url);
+    }
+
+    // The observers are called inside a transition of the draft, whose amounts and price may not yet fit together, so
+    // the check waits until the transition is done
+    private void scheduleAmountStepInfoUpdate() {
+        if (amountStepInfoUpdatePending) {
+            return;
+        }
+        amountStepInfoUpdatePending = true;
+        UIThread.runOnNextRenderFrame(() -> {
+            amountStepInfoUpdatePending = false;
+            boolean isActive = !pins.isEmpty();
+            if (isActive) {
+                applyAmountStepInfo();
+            }
+        });
+    }
+
+    private void applyAmountStepInfo() {
+        Optional<AmountStepViolation> violation = createOfferUseCase.findAmountStepViolation();
+        model.getIsAmountStepViolated().set(violation.isPresent());
+        model.getAmountStepInfo().set(violation
+                .map(MuSigAmountStepFormatter::formatViolation)
+                .or(() -> createOfferUseCase.findSelectedAmountStep().map(MuSigAmountStepFormatter::formatMakerNote))
+                .orElse(""));
     }
 
     private void applyUserSpecificTradeAmountLimitInfo(Optional<TradeAmount> userSpecificTradeAmountLimit) {

@@ -46,12 +46,18 @@ import bisq.offer.amount.spec.BaseSideRangeAmountSpec;
 import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
 import bisq.offer.amount.spec.QuoteSideRangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.PaymentMethodAmountStep;
+import bisq.offer.mu_sig.use_case.create_offer.amount.AmountStepViolation;
 import bisq.offer.mu_sig.use_case.dependencies.TakeOfferDraftCookieStore;
 import bisq.offer.mu_sig.use_case.take_offer.TakeOfferValidationException.Reason;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.options.OfferOption;
+import bisq.offer.price.PriceUtil;
+import bisq.offer.price.spec.FixPriceSpec;
+import bisq.offer.price.spec.FloatPriceSpec;
 import bisq.offer.price.spec.MarketPriceSpec;
+import bisq.offer.price.spec.PriceSpec;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -60,6 +66,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -189,7 +196,31 @@ public class TakeOfferUseCaseAmountStepTest {
 
         TakeOfferValidationException exception = assertThrows(TakeOfferValidationException.class,
                 () -> useCase.initialize(offer(quoteSideRange(11, 19), halCash)));
+        assertEquals(Reason.NO_MULTIPLE_OF_AMOUNT_STEP, exception.getReason());
+        assertEquals(Optional.of(new PaymentMethodAmountStep(halCash, eur(10))), exception.getAmountStep());
+    }
+
+    // At 1,000 USD per BTC the floor of 10 USD is 500 EUR
+    @Test
+    void anOfferWhichTheLimitsExcludeIsNotRefusedForTheStep() {
+        TakeOfferUseCase useCase = createUseCase(halCash);
+        stubMarketPrice(BTC_USD, PriceQuote.fromFiatPrice(1_000, "USD"));
+
+        TakeOfferValidationException exception = assertThrows(TakeOfferValidationException.class,
+                () -> useCase.initialize(offer(quoteSideRange(11, 19), halCash)));
         assertEquals(Reason.AMOUNT_OUTSIDE_LIMITS, exception.getReason());
+        assertEquals(Optional.empty(), exception.getAmountStep());
+    }
+
+    // A taker who buys Bitcoin is limited to 250 EUR with Wise and to 400 EUR with HalCash
+    @Test
+    void anOfferWhoseMethodsAreExcludedByAStepAndByALimitNamesNeither() {
+        TakeOfferUseCase useCase = createUseCase(halCash, wise);
+
+        TakeOfferValidationException exception = assertThrows(TakeOfferValidationException.class,
+                () -> useCase.initialize(offer(new QuoteSideFixedAmountSpec(eur(305).getValue()), halCash, wise)));
+        assertEquals(Reason.NO_PAYMENT_METHOD_FOR_AMOUNT, exception.getReason());
+        assertEquals(Optional.empty(), exception.getAmountStep());
     }
 
     // Rule 6: one multiple is a collapsed range
@@ -230,7 +261,7 @@ public class TakeOfferUseCaseAmountStepTest {
 
         // 20.40 EUR: the narrowed range is empty, so the amount is invalid
         assertFalse(useCase.getAmountService().isAmountValid());
-        assertEquals(Optional.of(Reason.AMOUNT_OUTSIDE_LIMITS), useCase.getHandoffBlockReason());
+        assertEquals(Optional.of(Reason.NO_MULTIPLE_OF_AMOUNT_STEP), useCase.getHandoffBlockReason());
         assertFalse(useCase.isPaymentMethodAdmissible(halCash));
     }
 
@@ -246,7 +277,7 @@ public class TakeOfferUseCaseAmountStepTest {
         useCase.getAmountService().setFixTradeAmount(new TradeAmount(Coin.asBtcFromValue(74_000), eur(37)));
 
         assertTrue(useCase.getAmountService().isAmountValid());
-        assertEquals(Optional.of(Reason.AMOUNT_OUTSIDE_LIMITS), useCase.getHandoffBlockReason());
+        assertEquals(Optional.of(Reason.NO_MULTIPLE_OF_AMOUNT_STEP), useCase.getHandoffBlockReason());
         assertTrue(useCase.getHandoff().isEmpty());
     }
 
@@ -307,6 +338,72 @@ public class TakeOfferUseCaseAmountStepTest {
         assertEquals(Optional.empty(), useCase.getHandoffBlockReason());
     }
 
+    // Rule 6: the reason which the screen shows
+    @Test
+    void theStepIsTheReasonOfAMethodWhoseRangeHoldsNoMultiple() {
+        TakeOfferUseCase useCase = createUseCase(halCash, wise);
+        useCase.initialize(offer(quoteSideRange(11, 19), halCash, wise));
+
+        assertEquals(Optional.of(eur(10)), useCase.findBlockingAmountStep(halCash));
+        assertEquals(Optional.empty(), useCase.findBlockingAmountStep(wise));
+    }
+
+    // Rules 6 and 9
+    @Test
+    void theStepIsTheReasonOfAMethodWhoseFixedAmountIsNoMultiple() {
+        TakeOfferUseCase notAMultiple = createUseCase(halCash, wise);
+        notAMultiple.initialize(offer(new QuoteSideFixedAmountSpec(eur(25).getValue()), halCash, wise));
+        assertEquals(Optional.of(eur(10)), notAMultiple.findBlockingAmountStep(halCash));
+
+        TakeOfferUseCase aMultiple = createUseCase(halCash);
+        aMultiple.initialize(offer(new QuoteSideFixedAmountSpec(eur(30).getValue()), halCash));
+        assertEquals(Optional.empty(), aMultiple.findBlockingAmountStep(halCash));
+    }
+
+    // At 1,000 USD per BTC the floor of 10 USD is 500 EUR, so the limits exclude the offer and not the step
+    @Test
+    void theStepIsNotTheReasonOfAMethodWhichTheLimitsExclude() {
+        TakeOfferUseCase useCase = createUseCase(halCash, wise);
+        useCase.initialize(offer(quoteSideRange(15, 95), halCash, wise));
+        assertEquals(Optional.empty(), useCase.findBlockingAmountStep(halCash));
+
+        firePriceUpdate(BTC_USD, PriceQuote.fromFiatPrice(1_000, "USD"));
+
+        assertFalse(useCase.isPaymentMethodAdmissible(halCash));
+        assertEquals(Optional.empty(), useCase.findBlockingAmountStep(halCash));
+    }
+
+    // Rule 7: the slider moves by one step with the arrow keys. The narrowed range is 20 to 90 EUR.
+    @Test
+    void oneStepOfTheSelectedMethodAsADistanceOfTheSlider() {
+        TakeOfferUseCase useCase = createUseCase(halCash, wise);
+        useCase.initialize(offer(quoteSideRange(15, 95), halCash, wise));
+
+        useCase.getPaymentMethodService().onPaymentMethodSelected(wise);
+        assertEquals(Optional.empty(), useCase.findAmountStepAsSliderDistance());
+
+        useCase.getPaymentMethodService().onPaymentMethodSelected(halCash);
+        double distance = useCase.findAmountStepAsSliderDistance().orElseThrow();
+        assertEquals(10d / 70, distance, 1e-9);
+
+        useCase.setFixTradeAmountFromInputAmount(eur(40));
+        useCase.setFixTradeAmountFromSliderValue(useCase.getAmountService().getFixAmountSliderValue() + distance);
+        assertEquals(eur(50), quoteSideOfSelection(useCase));
+    }
+
+    @Test
+    void theSelectedMethodWithItsStepIsFoundForTheNote() {
+        TakeOfferUseCase useCase = createUseCase(halCash, wise);
+        useCase.initialize(offer(quoteSideRange(15, 95), halCash, wise));
+        assertEquals(Optional.empty(), useCase.findSelectedAmountStep());
+
+        useCase.getPaymentMethodService().onPaymentMethodSelected(halCash);
+        assertEquals(Optional.of(new PaymentMethodAmountStep(halCash, eur(10))), useCase.findSelectedAmountStep());
+
+        useCase.getPaymentMethodService().onPaymentMethodSelected(wise);
+        assertEquals(Optional.empty(), useCase.findSelectedAmountStep());
+    }
+
     // Rule 1: the step of a method, for the screen
     @Test
     void theStepOfAMethodIsTheStepOfItsRail() {
@@ -315,6 +412,63 @@ public class TakeOfferUseCaseAmountStepTest {
 
         assertEquals(Optional.of(eur(10)), useCase.findAmountStep(halCash));
         assertEquals(Optional.empty(), useCase.findAmountStep(wise));
+    }
+
+    // Rule 10: the narrowest range which the create flow accepts can be taken with the stepped method. The range starts
+    // just above a multiple, so it holds only one. 10 EUR are whole satoshis at each of the prices.
+    @Test
+    void aRangeWhichTheCreateFlowAcceptsCanBeTaken() {
+        for (PriceSpec priceSpec : List.of(new MarketPriceSpec(),
+                new FloatPriceSpec(0.25),
+                new FixPriceSpec(PriceQuote.fromFiatPrice(48_828.125, "EUR")))) {
+            PriceQuote price = PriceUtil.resolvePriceQuote(priceSpec, PriceQuote.fromFiatPrice(50_000, "EUR"));
+            long step = price.toBaseSideMonetary(eur(10)).getValue();
+            AmountSpec amountSpec = new BaseSideRangeAmountSpec(2 * step + 1, 3 * step + 1);
+            assertEquals(Optional.empty(), AmountStepViolation.find(BTC_EUR, amountSpec, priceSpec,
+                    Optional.of(PriceQuote.fromFiatPrice(50_000, "EUR")), List.of(halCash)));
+            TakeOfferUseCase useCase = createUseCase(halCash, wise);
+            MuSigOffer offer = offer(amountSpec, halCash, wise);
+            when(offer.getPriceSpec()).thenReturn(priceSpec);
+
+            useCase.initialize(offer);
+            useCase.getPaymentMethodService().onPaymentMethodSelected(halCash);
+
+            assertTrue(useCase.isPaymentMethodAdmissible(halCash), priceSpec::toString);
+            assertEquals(eur(30), quoteSideOfSelection(useCase));
+            assertEquals(Optional.empty(), useCase.getHandoffBlockReason());
+        }
+    }
+
+    // Rule 10 at prices whose satoshis are not whole cents, with stored ranges of about one step
+    @Test
+    void aRangeWhichTheCreateFlowAcceptsCanBeTakenAtAnyPrice() {
+        Random random = new Random(4711);
+        int accepted = 0;
+        int cases = 300;
+        for (int i = 0; i < cases; i++) {
+            PriceQuote price = PriceQuote.fromPrice(random.nextLong(200_000_000, 1_000_000_000), BTC_EUR);
+            long step = price.toBaseSideMonetary(eur(10)).getValue();
+            long min = random.nextLong(20_000, 350_000);
+            long max = min + step + random.nextLong(-step / 10, step / 10);
+            String description = "price=" + price.getValue() + ", min=" + min + ", max=" + max;
+            stubMarketPrice(BTC_EUR, price);
+            AmountSpec amountSpec = new BaseSideRangeAmountSpec(min, max);
+            if (AmountStepViolation.find(BTC_EUR, amountSpec, new MarketPriceSpec(), Optional.of(price), List.of(halCash)).isPresent()) {
+                continue;
+            }
+            accepted++;
+            TakeOfferUseCase useCase = createUseCase(halCash, wise);
+            useCase.initialize(offer(amountSpec, halCash, wise));
+            useCase.getPaymentMethodService().onPaymentMethodSelected(halCash);
+
+            assertTrue(useCase.isPaymentMethodAdmissible(halCash), description);
+            assertEquals(Optional.empty(), useCase.getHandoffBlockReason(), description);
+            TradeAmount selection = useCase.getAmountService().getFixTradeAmount();
+            assertMultipleOfTen(selection);
+            long baseSideAmount = selection.getBaseSideAmount().getValue();
+            assertTrue(min <= baseSideAmount && baseSideAmount <= max, description);
+        }
+        assertTrue(accepted > cases / 4 && accepted < cases * 3 / 4, "accepted=" + accepted);
     }
 
     private TakeOfferUseCase createUseCase(PaymentMethod<?>... methodsWithAccount) {

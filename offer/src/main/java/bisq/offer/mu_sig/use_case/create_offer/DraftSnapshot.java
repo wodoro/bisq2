@@ -23,6 +23,7 @@ import bisq.common.market.Market;
 import bisq.common.monetary.PriceQuote;
 import bisq.offer.Direction;
 import bisq.offer.amount.spec.AmountSpec;
+import bisq.offer.mu_sig.use_case.create_offer.amount.AmountStepViolation;
 import bisq.offer.price.spec.PriceSpec;
 import com.google.common.collect.ImmutableMap;
 
@@ -51,5 +52,9 @@ public record DraftSnapshot(Market market,
         checkNotNull(accountByPaymentMethod, "accountByPaymentMethod must not be null");
         checkNotNull(resolvedPriceQuote, "resolvedPriceQuote must not be null");
         checkNotNull(marketPriceQuote, "marketPriceQuote must not be null");
+    }
+
+    public Optional<AmountStepViolation> findAmountStepViolation() {
+        return AmountStepViolation.find(market, amountSpec, priceSpec, marketPriceQuote, accountByPaymentMethod.keySet());
     }
 }

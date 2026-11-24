@@ -18,7 +18,9 @@
 package bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.price;
 
 import bisq.desktop_ui_harness_app.DesktopAutomationBinderTestSupport;
+import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
+import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
 import org.junit.jupiter.api.Test;
 
@@ -30,7 +32,10 @@ class MuSigCreateOfferPriceAutomationBinderTest extends DesktopAutomationBinderT
         MuSigCreateOfferPriceView view = new MuSigCreateOfferPriceView(new MuSigCreateOfferPriceModel(),
                 mock(MuSigCreateOfferPriceController.class),
                 new StackPane(),
-                new TextField());
+                new TextField(),
+                new HBox(),
+                new TextField(),
+                new Label());
 
         assertNoScope(view.getRoot());
         assertNoId(view.percentageInput());
@@ -43,6 +48,7 @@ class MuSigCreateOfferPriceAutomationBinderTest extends DesktopAutomationBinderT
         assertId(view.fixedPriceModeAction(), "fixed-mode");
         assertId(view.priceSlider(), "slider");
         assertId(view.fixedPriceInput(), "fixed-input");
-        assertId(view.streetPriceNotice(), "street-price-notice");
+        assertId(view.triggerPriceInput(), "trigger-price-input");
+        assertId(view.triggerPriceInfo(), "trigger-price-info");
     }
 }

@@ -20,18 +20,13 @@ package bisq.desktop.main.content.mu_sig.offer.draft.components;
 import bisq.common.market.Market;
 import bisq.common.monetary.PriceQuote;
 import bisq.common.observable.Pin;
-import bisq.common.util.MathUtils;
 import bisq.desktop.common.threading.UIThread;
-import bisq.desktop.components.controls.validator.NumberValidator;
-import bisq.desktop.main.content.bisq_easy.BisqEasyViewUtils;
+import bisq.desktop.components.controls.validator.ValidatorBase;
 import bisq.i18n.Res;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.price.PriceSelection;
 import bisq.offer.mu_sig.use_case.DraftOfferUseCase;
-import bisq.presentation.formatters.PriceFormatter;
-import bisq.presentation.parser.PriceParser;
 import javafx.beans.property.BooleanProperty;
-import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.ReadOnlyStringProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleStringProperty;
@@ -47,8 +42,6 @@ import org.fxmisc.easybind.Subscription;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
-
-import static com.google.common.base.Preconditions.checkArgument;
 
 @Slf4j
 public class MuSigPriceInput {
@@ -105,18 +98,12 @@ public class MuSigPriceInput {
     public void deactivate() {
         controller.view.textInput.deselect();
         controller.view.textInput.setEditable(false);
-        // Reset validation; an inactive field is not invalid and must not block navigation.
-        controller.model.doResetValidation.set(true);
-        controller.model.doResetValidation.set(false);
-        controller.model.isPriceValid.set(true);
+        controller.resetValidation();
     }
 
-    public ReadOnlyBooleanProperty isPriceValid() {
-        return controller.model.isPriceValid;
-    }
-
-    public String getErrorMessage() {
-        return controller.validator.getMessage();
+    // Null for a price which is used
+    public ReadOnlyStringProperty errorMessageProperty() {
+        return controller.model.errorMessage;
     }
 
     private static class Controller implements bisq.desktop.common.view.Controller {
@@ -125,7 +112,6 @@ public class MuSigPriceInput {
         private final View view;
         private final DraftOfferUseCase draftOfferUseCase;
         private final Optional<PriceSelection> priceUseCase;
-        private final NumberValidator validator = new NumberValidator(Res.get("muSig.offer.create.price.warn.invalidPrice.numberFormatException"));
         private final Set<Subscription> subscriptions = new HashSet<>();
         private boolean applyingDomainValue;
         private final Set<Pin> pins = new HashSet<>();
@@ -138,7 +124,14 @@ public class MuSigPriceInput {
                 priceUseCase = Optional.empty();
             }
             model = new Model();
-            view = new View(model, this, validator);
+            view = new View(model, this, new ValidatorBase("") {
+                @Override
+                protected void eval() {
+                    Optional<String> reason = findReason(((TextInputControl) getSrcControl()).getText());
+                    setMessage(reason.orElse(""));
+                    hasErrors.set(reason.isPresent());
+                }
+            });
         }
 
         private void renderQuote(PriceQuote priceQuote) {
@@ -148,10 +141,18 @@ public class MuSigPriceInput {
             // Guarded so the priceString subscription cannot mistake this projection for input.
             applyingDomainValue = true;
             try {
-                model.priceString.set(priceQuote == null ? "" : PriceFormatter.format(priceQuote));
+                model.priceString.set(priceQuote == null ? "" : MuSigPriceText.format(priceQuote));
             } finally {
                 applyingDomainValue = false;
             }
+            resetValidation();
+        }
+
+        // The price of the draft and an inactive field are not invalid and must not block navigation
+        private void resetValidation() {
+            model.doResetValidation.set(true);
+            model.doResetValidation.set(false);
+            model.errorMessage.set(null);
         }
 
         public void setPercentage(String percentage) {
@@ -170,7 +171,7 @@ public class MuSigPriceInput {
         public void onActivate() {
             model.reset();
             updateDescription();
-            model.isPriceValid.set(true);
+            model.errorMessage.set(null);
 
             subscriptions.add(EasyBind.subscribe(model.priceString, this::onPriceInput));
 
@@ -194,27 +195,68 @@ public class MuSigPriceInput {
         private void onPriceInput(String price) {
             // Origin separation: only a genuine user commit reaches the domain. Programmatic
             // projections run under the guard and must not be converted back into input.
-            if (applyingDomainValue || model.isFocused || price == null || price.isEmpty()) {
+            if (applyingDomainValue || model.isFocused || price == null) {
                 return;
             }
 
-            boolean isValid = MathUtils.isValidDouble(price);
-            model.isPriceValid.set(isValid);
-            if (!isValid) {
+            // A cleared field is an aborted edit, as of the percentage, and must not keep the error of an earlier text
+            if (price.isEmpty()) {
+                renderAuthoritativeQuote();
+                return;
+            }
+            // The field keeps the text. The price limits would change 66 to the lowest price which they allow.
+            Optional<String> warning = findWarning(price);
+            if (warning.isPresent()) {
+                model.errorMessage.set(warning.get());
                 return;
             }
 
             try {
-                PriceQuote priceQuote = PriceParser.parse(price, draftOfferUseCase.getMarket());
-                checkArgument(priceQuote.getValue() > 0);
-                priceUseCase.ifPresent(priceSelection -> priceSelection.onSetFixedPriceQuote(priceQuote));
+                parse(price).ifPresent(priceQuote ->
+                        priceUseCase.ifPresent(priceSelection -> priceSelection.onSetFixedPriceQuote(priceQuote)));
             } catch (RuntimeException e) {
-                // Unparseable input falls through to the authoritative re-render below
-                log.debug("The price input {} is not used: {}", price, e.toString());
+                log.warn("The price is not used", e);
+                model.errorMessage.set(Res.get("muSig.offer.create.price.warn.invalidPrice.numberFormatException"));
+                return;
             }
             // Re-render the authoritative domain value: a clamped or ignored input can leave the
             // stored quote unchanged, in which case no observable event repaints the field.
             renderAuthoritativeQuote();
+        }
+
+        // Why the text is not used, at the field
+        private Optional<String> findReason(String price) {
+            return findRefusal(price)
+                    .map(refusal -> MuSigPriceText.formatRefusal(refusal, draftOfferUseCase.getMarket()))
+                    .or(() -> isNotPositive(price)
+                            ? Optional.of(Res.get("muSig.offer.create.price.notPositive"))
+                            : Optional.empty());
+        }
+
+        // Why the text is not used, for the popup
+        private Optional<String> findWarning(String price) {
+            return findRefusal(price)
+                    .map(refusal -> switch (refusal) {
+                        case AMBIGUOUS -> Res.get("muSig.offer.create.price.ambiguous.warning");
+                        case NO_NUMBER -> Res.get("muSig.offer.create.price.noNumber.warning",
+                                MuSigPriceText.getExample(draftOfferUseCase.getMarket()));
+                        case TOO_LONG -> Res.get("muSig.offer.create.price.tooLong.warning");
+                    })
+                    .or(() -> isNotPositive(price)
+                            ? Optional.of(Res.get("muSig.offer.create.price.notPositive.warning"))
+                            : Optional.empty());
+        }
+
+        private Optional<MuSigPriceText.Refusal> findRefusal(String price) {
+            return MuSigPriceText.findRefusal(price, draftOfferUseCase.getMarket());
+        }
+
+        private boolean isNotPositive(String price) {
+            return parse(price).filter(priceQuote -> priceQuote.getValue() <= 0).isPresent();
+        }
+
+        private Optional<PriceQuote> parse(String price) {
+            return MuSigPriceText.parse(price, draftOfferUseCase.getMarket());
         }
 
         private void renderAuthoritativeQuote() {
@@ -237,7 +279,7 @@ public class MuSigPriceInput {
         private final StringProperty description = new SimpleStringProperty();
         private final StringProperty textInputCurrencyCodes = new SimpleStringProperty();
         private final StringProperty percentagePriceString = new SimpleStringProperty();
-        private final BooleanProperty isPriceValid = new SimpleBooleanProperty();
+        private final StringProperty errorMessage = new SimpleStringProperty();
         private final BooleanProperty doResetValidation = new SimpleBooleanProperty();
 
         private Model() {
@@ -254,17 +296,20 @@ public class MuSigPriceInput {
 
     public static class View extends bisq.desktop.common.view.View<Pane, Model, Controller> {
         private final static int WIDTH = 250;
+        // The text is refused with its reason, not filtered
+        private static final String ANY_TEXT_REGEX = "(?s).*";
 
         private final MuSigPriceInputBox textInput;
         private Subscription focusedPin, doResetValidationPin;
 
-        private View(Model model, Controller controller, NumberValidator validator) {
+        private View(Model model, Controller controller, ValidatorBase... validators) {
             super(new VBox(), model, controller);
 
             textInput = new MuSigPriceInputBox(model.description.get(), Res.get("component.priceInput.prompt"),
-                    BisqEasyViewUtils.POSITIVE_NUMERIC_WITH_DECIMAL_REGEX);
+                    ANY_TEXT_REGEX, MuSigPriceText.MAX_LENGTH + 1);
+            textInput.getTextInputControl().setTextFormatter(MuSigPriceText.createTextFormatter());
             textInput.setPrefWidth(WIDTH);
-            textInput.setValidator(validator);
+            textInput.setValidators(validators);
             textInput.conversionPriceSymbolTextProperty().set("%");
 
             root.getChildren().add(textInput);

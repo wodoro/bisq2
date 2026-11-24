@@ -17,6 +17,7 @@
 
 package bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.price;
 
+import bisq.common.util.MathUtils;
 import bisq.desktop.common.Icons;
 import bisq.desktop.common.threading.UIScheduler;
 import bisq.desktop.common.utils.ImageUtil;
@@ -24,8 +25,8 @@ import bisq.desktop.common.view.View;
 import bisq.desktop.components.containers.Spacer;
 import bisq.desktop.components.containers.WizardOverlay;
 import bisq.desktop.components.controls.UnorderedList;
-import bisq.desktop.components.controls.validator.PercentageValidator;
-import bisq.desktop.main.content.bisq_easy.BisqEasyViewUtils;
+import bisq.desktop.components.controls.validator.ValidatorBase;
+import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigPercentageText;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigPriceInputBox;
 import bisq.i18n.Res;
 import de.jensd.fx.fontawesome.AwesomeIcon;
@@ -40,8 +41,6 @@ import javafx.scene.control.TextInputControl;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Pane;
-import javafx.scene.layout.Priority;
-import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -62,10 +61,12 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
     private final VBox overlay;
     private final Pane priceInputBox;
     private final TextInputControl fixedPriceTextInputControl;
+    private final Pane triggerPriceBox;
+    private final TextInputControl triggerPriceTextInputControl;
+    private final Label triggerPriceInfoLabel;
     private final Button percentagePriceButton, fixedPriceButton, closeOverlayButton;
     private final Label warningIcon, feedbackSentence, minSliderValue, maxSliderValue;
-    private final HBox feedbackBox, streetPriceNotice;
-    private final Label streetPriceNoticeLabel;
+    private final HBox feedbackBox;
     private final Slider slider;
     private final Hyperlink showLearnWhyButton;
     private final ImageView percentagePriceIconGreen, percentagePriceIconGrey, fixedPriceIconGreen, fixedPriceIconGrey;
@@ -75,11 +76,17 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
     public MuSigCreateOfferPriceView(MuSigCreateOfferPriceModel model,
                                      MuSigCreateOfferPriceController controller,
                                      Pane priceInputBox,
-                                     TextInputControl fixedPriceTextInputControl) {
+                                     TextInputControl fixedPriceTextInputControl,
+                                     Pane triggerPriceBox,
+                                     TextInputControl triggerPriceTextInputControl,
+                                     Label triggerPriceInfoLabel) {
         super(new VBox(10), model, controller);
 
         this.priceInputBox = priceInputBox;
         this.fixedPriceTextInputControl = fixedPriceTextInputControl;
+        this.triggerPriceBox = triggerPriceBox;
+        this.triggerPriceTextInputControl = triggerPriceTextInputControl;
+        this.triggerPriceInfoLabel = triggerPriceInfoLabel;
 
         // Pricing model selection
         percentagePriceButton = new Button(Res.get("muSig.offer.create.price.percentage.title"));
@@ -106,8 +113,13 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
 
         // Input box
         percentageInputBox = new MuSigPriceInputBox(Res.get("muSig.offer.create.price.percentage.inputBoxText"),
-                BisqEasyViewUtils.NUMERIC_WITH_DECIMAL_REGEX);
-        percentageInputBox.setValidator(new PercentageValidator());
+                MuSigPercentageText.REGEX);
+        percentageInputBox.setValidator(new ValidatorBase(Res.get("validation.invalidPercentage")) {
+            @Override
+            protected void eval() {
+                hasErrors.set(!MathUtils.isValidDouble(((TextInputControl) getSrcControl()).getText()));
+            }
+        });
         percentageInputBox.textInputSymbolTextProperty().set("%");
         VBox fieldsBox = new VBox(20, priceInputBox, percentageInputBox);
         fieldsBox.setAlignment(Pos.TOP_CENTER);
@@ -119,6 +131,9 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
         slider = new Slider();
         slider.setMin(model.getSliderMin());
         slider.setMax(model.getSliderMax());
+        // One percent point for an arrow key. The default increment is larger than the range of the slider.
+        slider.setBlockIncrement(0.01 * (model.getSliderMax() - model.getSliderMin())
+                / (model.getMaxPercentage() - model.getMinPercentage()));
         slider.getStyleClass().add("price-slider");
 
         minSliderValue = new Label();
@@ -149,21 +164,6 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
         feedbackBox = new HBox(2.5, warningIcon, feedbackSentence, showLearnWhyButton);
         feedbackBox.setAlignment(Pos.CENTER);
 
-        // Street price notice, wrapped within the price column
-        Label streetPriceWarningIcon = new Label();
-        streetPriceWarningIcon.getStyleClass().add("text-fill-grey-dimmed");
-        streetPriceWarningIcon.setPadding(new Insets(0, 2.5, 0, 0));
-        streetPriceWarningIcon.setMinWidth(Label.USE_PREF_SIZE);
-        Icons.getIconForLabel(AwesomeIcon.WARNING_SIGN, streetPriceWarningIcon, "1em");
-        streetPriceNoticeLabel = new Label();
-        streetPriceNoticeLabel.getStyleClass().add("trade-wizard-amount-limit-info");
-        streetPriceNoticeLabel.setWrapText(true);
-        streetPriceNoticeLabel.setMinHeight(Region.USE_PREF_SIZE);
-        HBox.setHgrow(streetPriceNoticeLabel, Priority.ALWAYS);
-        streetPriceNotice = new HBox(2.5, streetPriceWarningIcon, streetPriceNoticeLabel);
-        streetPriceNotice.setAlignment(Pos.TOP_LEFT);
-        streetPriceNotice.setMaxWidth(340);
-
         // Overlay
         Label learnWhyIntroLabel = new Label(Res.get("muSig.offer.create.price.feedback.learnWhySection.description.intro"));
         learnWhyIntroLabel.getStyleClass().addAll("learn-why-text", "wrap-text");
@@ -181,7 +181,7 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
 
         VBox.setMargin(sliderBox, new Insets(22.5, 0, 0, 0));
         root.setAlignment(Pos.TOP_CENTER);
-        root.getChildren().addAll(pricingModels, fieldsBox, sliderBox, feedbackBox, streetPriceNotice);
+        root.getChildren().addAll(pricingModels, fieldsBox, sliderBox, triggerPriceBox, feedbackBox);
         root.getStyleClass().add("bisq-easy-trade-wizard-price-step");
     }
 
@@ -193,6 +193,8 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
         priceInputBox.managedProperty().bind(model.getUseFixPrice());
         percentageInputBox.visibleProperty().bind(model.getUseFixPrice().not());
         percentageInputBox.managedProperty().bind(model.getUseFixPrice().not());
+        triggerPriceBox.visibleProperty().bind(model.getUseFixPrice().not());
+        triggerPriceBox.managedProperty().bind(model.getUseFixPrice().not());
         percentageInputBox.textProperty().bindBidirectional(model.getPercentageInput());
         percentageInputBox.conversionPriceTextProperty().bind(model.getPriceAsString());
         percentageInputBox.conversionPriceSymbolTextProperty().set(model.getMarketCodes().get());
@@ -202,9 +204,6 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
         warningIcon.managedProperty().bind(model.getShouldShowWarningIcon());
         feedbackBox.visibleProperty().bind(model.getShouldShowFeedback());
         feedbackBox.managedProperty().bind(model.getShouldShowFeedback());
-        streetPriceNoticeLabel.textProperty().bind(model.getStreetPriceNotice());
-        streetPriceNotice.visibleProperty().bind(model.getStreetPriceNotice().isNotEmpty());
-        streetPriceNotice.managedProperty().bind(model.getStreetPriceNotice().isNotEmpty());
         slider.valueProperty().bindBidirectional(model.getPriceSliderValue());
         // The percentage slider expresses a floating deviation; while the fixed price is
         // authoritative it is disabled.
@@ -242,15 +241,14 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
         priceInputBox.managedProperty().unbind();
         percentageInputBox.visibleProperty().unbind();
         percentageInputBox.managedProperty().unbind();
+        triggerPriceBox.visibleProperty().unbind();
+        triggerPriceBox.managedProperty().unbind();
         percentageInputBox.textProperty().unbindBidirectional(model.getPercentageInput());
         percentageInputBox.conversionPriceTextProperty().unbind();
         percentageInputBox.dispose();
         feedbackSentence.textProperty().unbind();
         feedbackBox.visibleProperty().unbind();
         feedbackBox.managedProperty().unbind();
-        streetPriceNoticeLabel.textProperty().unbind();
-        streetPriceNotice.visibleProperty().unbind();
-        streetPriceNotice.managedProperty().unbind();
         warningIcon.visibleProperty().unbind();
         warningIcon.managedProperty().unbind();
         slider.valueProperty().unbindBidirectional(model.getPriceSliderValue());
@@ -306,14 +304,6 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
         }
     }
 
-    HBox streetPriceNotice() {
-        return streetPriceNotice;
-    }
-
-    Label streetPriceNoticeLabel() {
-        return streetPriceNoticeLabel;
-    }
-
     TextInputControl percentageInput() {
         return percentageInputBox.getTextInputControl();
     }
@@ -328,6 +318,14 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
 
     Slider priceSlider() {
         return slider;
+    }
+
+    TextInputControl triggerPriceInput() {
+        return triggerPriceTextInputControl;
+    }
+
+    Label triggerPriceInfo() {
+        return triggerPriceInfoLabel;
     }
 
     TextInputControl fixedPriceInput() {

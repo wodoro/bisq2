@@ -19,8 +19,10 @@ package bisq.desktop.main.content.mu_sig.offer.draft.create_offer.review;
 
 import bisq.account.payment_method.PaymentMethod;
 import bisq.common.monetary.Monetary;
+import bisq.common.monetary.PriceQuote;
 import bisq.desktop.common.view.Model;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.use_case.create_offer.amount.AmountStepViolation;
 import bisq.offer.price.spec.PriceSpec;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
@@ -28,6 +30,7 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.util.List;
+import java.util.Optional;
 
 @Getter
 class MuSigCreateOfferReviewModel implements Model {
@@ -38,6 +41,17 @@ class MuSigCreateOfferReviewModel implements Model {
     // publish.
     @Setter
     private boolean accountsShareableWithPeer;
+    // A price move between the amount step and the review can leave the reviewed amount below the amount step of a
+    // payment method
+    @Setter
+    private Optional<AmountStepViolation> amountStepViolation = Optional.empty();
+    // Private to the maker: only stored in My offers and shown here
+    @Setter
+    private Optional<PriceQuote> triggerPrice = Optional.empty();
+    @Setter
+    private String triggerPriceWithCode;
+    @Setter
+    private String triggerPriceDetails;
     @Setter
     private PaymentMethod<?> takersSelectedPaymentMethod;
     @Setter
@@ -102,6 +116,10 @@ class MuSigCreateOfferReviewModel implements Model {
         offer = null;
         publishInFlight = false;
         accountsShareableWithPeer = false;
+        amountStepViolation = Optional.empty();
+        triggerPrice = Optional.empty();
+        triggerPriceWithCode = null;
+        triggerPriceDetails = null;
         takersSelectedPaymentMethod = null;
         minBaseSideAmount = null;
         maxBaseSideAmount = null;

@@ -49,11 +49,13 @@ class MuSigCreateOfferReviewView extends View<StackPane, MuSigCreateOfferReviewM
 
     private final Label headline, detailsHeadline, priceDetails, priceDescription,
             paymentMethodDescription, paymentMethod, paymentMethodDetails,
+            triggerPriceDescription, triggerPriceDetails,
             securityDepositInfoIcon, securityDeposit, securityDepositDetails, fee, feeDetails;
     private final WizardOverlay createOfferSuccessOverlay;
     private final Button createOfferSuccessButton;
     private final GridPane gridPane;
-    private final TextFlow price;
+    private final TextFlow price, triggerPrice;
+    private final int triggerPriceRow;
     private final HBox reviewDataDisplay;
     private final Set<Subscription> subscriptions = new HashSet<>();
 
@@ -106,6 +108,14 @@ class MuSigCreateOfferReviewView extends View<StackPane, MuSigCreateOfferReviewM
         priceDetails = new Label();
         priceDetails.getStyleClass().add(DETAILS_STYLE);
         gridPane.add(priceDetails, 2, rowIndex, 2, 1);
+
+        triggerPriceRow = rowIndex + 1;
+        triggerPriceDescription = new Label(Res.get("muSig.offer.create.review.triggerPrice.description"));
+        triggerPriceDescription.getStyleClass().add(DESCRIPTION_STYLE);
+        triggerPrice = new TextFlow();
+        triggerPrice.getStyleClass().add(VALUE_STYLE);
+        triggerPriceDetails = new Label();
+        triggerPriceDetails.getStyleClass().add(DETAILS_STYLE);
 
         rowIndex++;
         paymentMethodDescription = new Label();
@@ -179,6 +189,12 @@ class MuSigCreateOfferReviewView extends View<StackPane, MuSigCreateOfferReviewM
         TextFlowUtils.updateTextFlow(price, model.getPriceWithCode());
         priceDetails.setText(model.getPriceDetails());
 
+        showTriggerPriceRow(model.getTriggerPrice().isPresent());
+        if (model.getTriggerPrice().isPresent()) {
+            TextFlowUtils.updateTextFlow(triggerPrice, model.getTriggerPriceWithCode());
+            triggerPriceDetails.setText(model.getTriggerPriceDetails());
+        }
+
         paymentMethodDescription.setText(model.getPaymentMethodDescription());
         String paymentMethodsDisplayString = model.getPaymentMethodsDisplayString();
         paymentMethod.setText(paymentMethodsDisplayString);
@@ -221,6 +237,33 @@ class MuSigCreateOfferReviewView extends View<StackPane, MuSigCreateOfferReviewM
         paymentMethod.setTooltip(null);
         paymentMethodDetails.setTooltip(null);
         securityDepositInfoIcon.setTooltip(null);
+    }
+
+    // A row without visible nodes would still take the gap between two rows
+    private void showTriggerPriceRow(boolean show) {
+        boolean isShown = gridPane.getChildren().contains(triggerPrice);
+        if (show == isShown) {
+            return;
+        }
+        if (!show) {
+            gridPane.getChildren().removeAll(triggerPriceDescription, triggerPrice, triggerPriceDetails);
+        }
+        gridPane.getChildren().stream()
+                .filter(node -> GridPane.getRowIndex(node) >= triggerPriceRow)
+                .forEach(node -> GridPane.setRowIndex(node, GridPane.getRowIndex(node) + (show ? 1 : -1)));
+        if (show) {
+            gridPane.add(triggerPriceDescription, 0, triggerPriceRow);
+            gridPane.add(triggerPrice, 1, triggerPriceRow);
+            gridPane.add(triggerPriceDetails, 2, triggerPriceRow, 2, 1);
+        }
+    }
+
+    TextFlow triggerPrice() {
+        return triggerPrice;
+    }
+
+    Label triggerPriceDetails() {
+        return triggerPriceDetails;
     }
 
     private Region getLine() {

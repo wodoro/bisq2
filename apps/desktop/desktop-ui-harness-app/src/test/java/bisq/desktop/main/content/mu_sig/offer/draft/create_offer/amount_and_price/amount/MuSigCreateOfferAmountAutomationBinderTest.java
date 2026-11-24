@@ -59,5 +59,6 @@ class MuSigCreateOfferAmountAutomationBinderTest extends DesktopAutomationBinder
         assertId(view.learnMoreAction(), "learn-more");
         assertId(view.fixedAmountAction(), "fixed-amount");
         assertId(view.rangeAmountAction(), "range-amount");
+        assertId(view.amountStepInfo(), "amount-step-info");
     }
 }

@@ -28,6 +28,16 @@
 
 
 /*******************************************************************************
+ * Create offer                                                                *
+ ******************************************************************************/
+
+/* Less than in the Bisq Easy wizard, as the price column has one more row */
+.amount-and-price-step.mu-sig-amount-and-price-step .content-box {
+    -fx-padding: 28 0 0 0;
+}
+
+
+/*******************************************************************************
  *                                                                             *
  * Offerbook                                                                   *
  *                                                                             *
@@ -338,4 +348,35 @@
 /* Review header with amount ranges: two numbers per box (MuSigReviewDataDisplay) */
 .bisq-easy-trade-wizard-review-header-value.mu-sig-review-header-range {
     -fx-font-size: 1.4em;
+}
+
+/* A reason which stops Next has a contrast of at least 4.5:1 */
+.mu-sig-trigger-price .material-text-field-error,
+.mu-sig-trigger-price .material-text-field-description-small:error,
+.mu-sig-trigger-price .material-text-field-description-big:error,
+.mu-sig-price-input-box .material-text-field-error,
+.mu-sig-price-input-box .material-text-field-description-small:error,
+.mu-sig-price-input-box .material-text-field-description-big:error,
+.label.mu-sig-amount-step-info:violated {
+    -fx-fill: -bisq2-red-lit-40;
+    -fx-text-fill: -bisq2-red-lit-40;
+}
+
+/* The background of a field which has the focus is brighter */
+.mu-sig-trigger-price .material-text-field-description-selected:error {
+    -fx-fill: -bisq2-red-lit-50;
+    -fx-text-fill: -bisq2-red-lit-50;
+}
+
+.mu-sig-trigger-price .material-text-field-help {
+    -fx-text-fill: -bisq-mid-grey-30;
+}
+
+.mu-sig-trigger-price .material-text-field {
+    -fx-prompt-text-fill: -bisq-mid-grey-30;
+}
+
+/* As the reason of the trigger price in the same step */
+.label.mu-sig-amount-step-info {
+    -fx-font-size: 0.95em;
 }

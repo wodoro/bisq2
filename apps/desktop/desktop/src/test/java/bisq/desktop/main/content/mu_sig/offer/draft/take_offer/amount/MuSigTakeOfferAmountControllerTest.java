@@ -18,6 +18,8 @@
 
 package bisq.desktop.main.content.mu_sig.offer.draft.take_offer.amount;
 
+import bisq.account.payment_method.fiat.FiatPaymentMethod;
+import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.market.MarketRepository;
 import bisq.common.monetary.Coin;
 import bisq.common.monetary.Fiat;
@@ -30,6 +32,7 @@ import bisq.desktop.testutil.ViewSnapshots;
 import bisq.i18n.Res;
 import bisq.offer.Direction;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.PaymentMethodAmountStep;
 import bisq.offer.mu_sig.use_case.take_offer.TakeOfferUseCase;
 import bisq.offer.mu_sig.use_case.take_offer.amount.TakeOfferAmountService;
 import bisq.presentation.formatters.AmountFormatter;
@@ -57,6 +60,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -76,6 +80,7 @@ class MuSigTakeOfferAmountControllerTest {
 
     private final TakeOfferAmountService amountService = new TakeOfferAmountService();
     private final List<Boolean> navigationButtonsVisible = new ArrayList<>();
+    private Optional<PaymentMethodAmountStep> selectedAmountStep = Optional.empty();
     private MuSigTakeOfferAmountController controller;
     private MuSigTakeOfferAmountView view;
     private Stage stage;
@@ -191,6 +196,37 @@ class MuSigTakeOfferAmountControllerTest {
         });
     }
 
+    // A payment method whose amounts are multiples of a step shows a note above the limit. The note follows the domain,
+    // as the step of the wizard stays open while the selection can be computed again.
+    @Test
+    void aSteppedPaymentMethodShowsItsNoteAndAnotherMethodShowsNone() {
+        amountService.setUserSpecificTradeAmountLimit(Optional.of(LIMIT));
+        selectedAmountStep = Optional.of(new PaymentMethodAmountStep(
+                FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.HAL_CASH), Fiat.fromFaceValue(10, "EUR")));
+        show();
+
+        onFx(() -> {
+            ViewSnapshots.layout(stage.getScene());
+            assertThat(view.amountStepNote().isVisible()).isTrue();
+            assertThat(view.amountStepNote().getText())
+                    .isEqualTo(Res.get("muSig.offer.taker.amount.amountStep.note", "HalCash", "10 EUR"));
+            assertThat(ViewSnapshots.isShownInFull(view.amountStepNote())).isTrue();
+            assertThat(ViewSnapshots.isInside(view.amountStepNote(), stage.getScene())).isTrue();
+            assertThat(ViewSnapshots.isInside(view.amountLimitInfo(), stage.getScene())).isTrue();
+            return null;
+        });
+
+        selectedAmountStep = Optional.empty();
+        amountService.markConstraintsRecomputed();
+        WaitForAsyncUtils.waitForFxEvents();
+
+        onFx(() -> {
+            assertThat(view.amountStepNote().isVisible()).isFalse();
+            assertThat(view.amountStepNote().isManaged()).isFalse();
+            return null;
+        });
+    }
+
     // The wizard calls reset() when it closes and init() when it opens the next offer; the link texts come back
     @Test
     void theLinkTextsAreSetAgainWhenTheNextOfferIsTaken() {
@@ -236,6 +272,8 @@ class MuSigTakeOfferAmountControllerTest {
         JavaFxToolkitExtension.runOnFxThread(() -> {
             TakeOfferUseCase takeOfferUseCase = mock(TakeOfferUseCase.class, RETURNS_DEEP_STUBS);
             doReturn(amountService).when(takeOfferUseCase).getAmountService();
+            doAnswer(invocation -> selectedAmountStep).when(takeOfferUseCase).findSelectedAmountStep();
+            doReturn(Optional.empty()).when(takeOfferUseCase).findAmountStepAsSliderDistance();
             when(takeOfferUseCase.toInputAmount(any())).thenAnswer(invocation ->
                     ((TradeAmount) invocation.getArgument(0)).getQuoteSideAmount());
 

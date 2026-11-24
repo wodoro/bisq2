@@ -19,8 +19,10 @@ package bisq.desktop.main.content.mu_sig.offer.draft.take_offer;
 
 import bisq.desktop.main.content.mu_sig.offer.MuSigOfferPolicyTexts;
 import bisq.desktop.main.content.mu_sig.offer.MuSigOfferUtil;
+import bisq.desktop.main.content.mu_sig.offer.draft.MuSigAmountStepFormatter;
 import bisq.i18n.Res;
 import bisq.offer.mu_sig.MuSigOfferPolicy.Rejection;
+import bisq.offer.mu_sig.PaymentMethodAmountStep;
 import bisq.offer.mu_sig.use_case.take_offer.TakeOfferValidationException.Reason;
 
 import java.util.Optional;
@@ -33,12 +35,18 @@ public final class MuSigTakeOfferWarnings {
     private MuSigTakeOfferWarnings() {
     }
 
-    public static String validationWarning(Reason reason) {
+    /**
+     * @param amountStep The payment method and the amount step of the reason NO_MULTIPLE_OF_AMOUNT_STEP
+     */
+    public static String validationWarning(Reason reason, Optional<PaymentMethodAmountStep> amountStep) {
         return switch (reason) {
             case OWN_OFFER -> Res.get("muSig.takeOffer.validation.ownOffer");
             case NO_MARKET_PRICE -> Res.get("muSig.takeOffer.validation.noMarketPrice");
             case NO_BTC_USD_MARKET_PRICE -> Res.get("muSig.takeOffer.validation.noBtcUsdMarketPrice");
             case AMOUNT_OUTSIDE_LIMITS -> Res.get("muSig.takeOffer.validation.amountOutsideLimits");
+            case NO_MULTIPLE_OF_AMOUNT_STEP -> amountStep.map(MuSigAmountStepFormatter::formatTakeRefusal)
+                    .orElseGet(() -> Res.get("muSig.takeOffer.validation.noPaymentMethodForAmount"));
+            case NO_PAYMENT_METHOD_FOR_AMOUNT -> Res.get("muSig.takeOffer.validation.noPaymentMethodForAmount");
             case FIXED_PRICE_OUT_OF_BOUNDS ->
                     MuSigOfferUtil.getPriceBoundText("muSig.takeOffer.validation.priceOutsideBounds");
             case MARKET_NOT_SUPPORTED -> MuSigOfferPolicyTexts.get(Rejection.MARKET_NOT_SUPPORTED);
@@ -54,8 +62,9 @@ public final class MuSigTakeOfferWarnings {
      * The text when the use case has no hand-off. Without a block reason the cause is unknown, so the text does not
      * name the amount.
      */
-    public static String handoffUnavailableWarning(Optional<Reason> blockReason) {
-        return blockReason.map(MuSigTakeOfferWarnings::validationWarning)
+    public static String handoffUnavailableWarning(Optional<Reason> blockReason,
+                                                   Optional<PaymentMethodAmountStep> amountStep) {
+        return blockReason.map(reason -> validationWarning(reason, amountStep))
                 .orElseGet(() -> Res.get("muSig.takeOffer.validation.invalidOffer"));
     }
 

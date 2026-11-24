@@ -29,6 +29,7 @@ import bisq.desktop.components.controls.AutoCompleteComboBox;
 import bisq.desktop.components.controls.BisqTooltip;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigPaymentMethodChipButton;
 import bisq.i18n.Res;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
@@ -44,13 +45,15 @@ import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 @Slf4j
 public class MuSigTakeOfferPaymentView extends View<StackPane, MuSigTakeOfferPaymentModel, MuSigTakeOfferPaymentController> {
     private final GridPane gridPane;
-    private final Label headlineLabel, subtitleLabel, noAccountOverlayReasonLabel;
+    private final Label headlineLabel, subtitleLabel, amountStepReasonLabel, noAccountOverlayReasonLabel;
     private final VBox content;
     private final Button noAccountOverlayCloseButton, createAccountButton, multipleAccountsOverlayCloseButton,
             noPaymentMethodSelectedOverlayCloseButton;
@@ -82,7 +85,14 @@ public class MuSigTakeOfferPaymentView extends View<StackPane, MuSigTakeOfferPay
 
         singlePaymentMethodAccountSelection = createComboBox();
 
-        VBox vBox = new VBox(20, subtitleLabel, gridPane, singlePaymentMethodAccountSelection);
+        amountStepReasonLabel = new Label();
+        amountStepReasonLabel.getStyleClass().add("trade-wizard-amount-limit-info");
+        amountStepReasonLabel.setTextAlignment(TextAlignment.CENTER);
+        amountStepReasonLabel.setAlignment(Pos.CENTER);
+        amountStepReasonLabel.setMaxWidth(700);
+        amountStepReasonLabel.setMinHeight(Label.USE_PREF_SIZE);
+
+        VBox vBox = new VBox(20, subtitleLabel, gridPane, singlePaymentMethodAccountSelection, amountStepReasonLabel);
         vBox.setAlignment(Pos.CENTER);
 
         content = new VBox(20);
@@ -131,6 +141,9 @@ public class MuSigTakeOfferPaymentView extends View<StackPane, MuSigTakeOfferPay
         noAccountOverlayReasonLabel.textProperty().bind(model.getNoAccountOverlayReasonText());
         noAccountOverlayReasonLabel.visibleProperty().bind(model.getNoAccountOverlayReasonText().isNotEmpty());
         noAccountOverlayReasonLabel.managedProperty().bind(noAccountOverlayReasonLabel.visibleProperty());
+        amountStepReasonLabel.textProperty().bind(model.getAmountStepReason());
+        amountStepReasonLabel.visibleProperty().bind(model.getAmountStepReason().isNotEmpty());
+        amountStepReasonLabel.managedProperty().bind(amountStepReasonLabel.visibleProperty());
         multipleAccountsOverlay.getHeadlineLabel().textProperty().bind(model.getMultipleAccountsOverlayHeadlineText());
 
         shouldShowNoAccountOverlayPin = EasyBind.subscribe(model.getShouldShowNoAccountOverlay(), shouldShow ->
@@ -197,6 +210,9 @@ public class MuSigTakeOfferPaymentView extends View<StackPane, MuSigTakeOfferPay
         noAccountOverlayReasonLabel.textProperty().unbind();
         noAccountOverlayReasonLabel.visibleProperty().unbind();
         noAccountOverlayReasonLabel.managedProperty().unbind();
+        amountStepReasonLabel.textProperty().unbind();
+        amountStepReasonLabel.visibleProperty().unbind();
+        amountStepReasonLabel.managedProperty().unbind();
         multipleAccountsOverlay.getHeadlineLabel().textProperty().unbind();
 
         shouldShowNoAccountOverlayPin.unsubscribe();
@@ -267,6 +283,26 @@ public class MuSigTakeOfferPaymentView extends View<StackPane, MuSigTakeOfferPay
         }
     }
 
+    // The chips by the name of their payment rail, in the order of the grid
+    Map<String, MuSigPaymentMethodChipButton> paymentMethodActions() {
+        Map<String, MuSigPaymentMethodChipButton> result = new LinkedHashMap<>();
+        paymentMethodChipButtons.forEach(button -> result.put(button.getPaymentMethod().getPaymentRailName(), button));
+        return result;
+    }
+
+    @VisibleForTesting
+    AutoCompleteComboBox<Account<?, ?>> singlePaymentMethodAccounts() {
+        return singlePaymentMethodAccountSelection;
+    }
+
+    Label amountStepReason() {
+        return amountStepReasonLabel;
+    }
+
+    Button noPaymentMethodSelectedOverlayCloseAction() {
+        return noPaymentMethodSelectedOverlayCloseButton;
+    }
+
     private Optional<MuSigPaymentMethodChipButton> findPaymentMethodChipButton(PaymentMethod<?> paymentMethod) {
         return paymentMethodChipButtons.stream()
                 .filter(button -> button.getPaymentMethod().equals(paymentMethod))
@@ -275,13 +311,11 @@ public class MuSigTakeOfferPaymentView extends View<StackPane, MuSigTakeOfferPay
 
     private void applyAdmissibility(MuSigPaymentMethodChipButton button) {
         PaymentMethod<?> paymentMethod = button.getPaymentMethod();
-        boolean isAdmissible = !model.getInadmissiblePaymentMethods().contains(paymentMethod);
+        String inadmissibleReason = model.getInadmissibleReasonByPaymentMethod().get(paymentMethod);
+        boolean isAdmissible = inadmissibleReason == null;
         boolean hasAccounts = model.getAccountsByPaymentMethod().containsKey(paymentMethod);
         button.setActive(hasAccounts && isAdmissible);
-        button.setInadmissibleReasonTooltip(isAdmissible
-                ? null
-                : new BisqTooltip(Res.get("muSig.offer.taker.payment.methodNotAdmissible",
-                        paymentMethod.getShortDisplayString())));
+        button.setInadmissibleReasonTooltip(isAdmissible ? null : new BisqTooltip(inadmissibleReason));
     }
 
     // Single-method offers show the account combo instead of the chip grid, so it has to
@@ -293,12 +327,10 @@ public class MuSigTakeOfferPaymentView extends View<StackPane, MuSigTakeOfferPay
             return;
         }
         PaymentMethod<?> paymentMethod = model.getOfferedPaymentMethods().get(0);
-        boolean isAdmissible = !model.getInadmissiblePaymentMethods().contains(paymentMethod);
+        String inadmissibleReason = model.getInadmissibleReasonByPaymentMethod().get(paymentMethod);
+        boolean isAdmissible = inadmissibleReason == null;
         singlePaymentMethodAccountSelection.setOpacity(isAdmissible ? 1 : 0.4);
-        singlePaymentMethodAccountSelection.setTooltip(isAdmissible
-                ? null
-                : new BisqTooltip(Res.get("muSig.offer.taker.payment.methodNotAdmissible",
-                        paymentMethod.getShortDisplayString())));
+        singlePaymentMethodAccountSelection.setTooltip(isAdmissible ? null : new BisqTooltip(inadmissibleReason));
     }
 
     // The version signal also fires when the controller rejects a selection attempt that

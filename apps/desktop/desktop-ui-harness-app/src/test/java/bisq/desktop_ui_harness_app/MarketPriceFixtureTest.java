@@ -66,12 +66,61 @@ class MarketPriceFixtureTest {
     }
 
     @Test
+    void theOtherPricesArriveWithTheFirstPrices() {
+        ObservableHashMap<Market, MarketPrice> responses = new ObservableHashMap<>();
+        MarketPriceRequestService requestService = mock(MarketPriceRequestService.class);
+        when(requestService.getMarketPriceByCurrencyMap()).thenReturn(responses);
+        DefaultMarketPriceService marketPriceService = mock(DefaultMarketPriceService.class);
+        when(marketPriceService.getMarketPriceRequestService()).thenReturn(Optional.of(requestService));
+        MarketPriceFixture.Request request = MarketPriceFixture.fromProperties(Map.of(
+                MarketPriceFixture.EUR_PROPERTY, "62500",
+                MarketPriceFixture.ARS_PROPERTY, "150000000",
+                MarketPriceFixture.XMR_PROPERTY, "0.004")::get).orElseThrow();
+
+        MarketPriceFixture.apply(marketPriceService, request, new Observable<>());
+
+        assertThat(responses.values())
+                .extracting(MarketPrice::getPriceQuote)
+                .containsExactlyInAnyOrder(PriceQuote.fromFiatPrice(62_500, "EUR"),
+                        PriceQuote.fromFiatPrice(150_000_000, "ARS"),
+                        PriceQuote.fromAltCoinPrice(0.004, "XMR"));
+        assertThat(responses.values()).noneMatch(MarketPrice::isStale);
+    }
+
+    @Test
+    void thePricesCanBeStaleAndALaterEurPriceCanArrive() {
+        ObservableHashMap<Market, MarketPrice> responses = new ObservableHashMap<>();
+        MarketPriceRequestService requestService = mock(MarketPriceRequestService.class);
+        when(requestService.getMarketPriceByCurrencyMap()).thenReturn(responses);
+        DefaultMarketPriceService marketPriceService = mock(DefaultMarketPriceService.class);
+        when(marketPriceService.getMarketPriceRequestService()).thenReturn(Optional.of(requestService));
+        Observable<NavigationTarget> navigation = new Observable<>(NavigationTarget.MU_SIG_OFFERBOOK);
+        MarketPriceFixture.Request request = MarketPriceFixture.fromProperties(Map.of(
+                MarketPriceFixture.EUR_PROPERTY, "62500",
+                MarketPriceFixture.AGE_MINUTES_PROPERTY, "10",
+                MarketPriceFixture.LATER_EUR_PROPERTY, "60000",
+                MarketPriceFixture.LATER_ON_PROPERTY, "MU_SIG_TAKE_OFFER_REVIEW")::get).orElseThrow();
+
+        MarketPriceFixture.apply(marketPriceService, request, navigation);
+        assertThat(responses.values()).hasSize(1).allMatch(MarketPrice::isStale).allMatch(MarketPrice::isValidDate);
+
+        navigation.set(NavigationTarget.MU_SIG_TAKE_OFFER_REVIEW);
+        assertThat(responses.values()).extracting(MarketPrice::getPriceQuote)
+                .containsExactly(PriceQuote.fromFiatPrice(60_000, "EUR"));
+    }
+
+    @Test
     void invalidValuesStopTheStart() {
         for (Map<String, String> properties : java.util.List.of(
                 Map.of(MarketPriceFixture.USD_PROPERTY, "0"),
                 Map.of(MarketPriceFixture.USD_PROPERTY, "ten"),
                 Map.of(MarketPriceFixture.USD_PROPERTY, "Infinity"),
+                Map.of(MarketPriceFixture.EUR_PROPERTY, "-1"),
+                Map.of(MarketPriceFixture.ARS_PROPERTY, "-1"),
+                Map.of(MarketPriceFixture.XMR_PROPERTY, "-1"),
+                Map.of(MarketPriceFixture.EUR_PROPERTY, "62500", MarketPriceFixture.AGE_MINUTES_PROPERTY, "0"),
                 Map.of(MarketPriceFixture.LATER_USD_PROPERTY, "75000"),
+                Map.of(MarketPriceFixture.LATER_EUR_PROPERTY, "75000"),
                 Map.of(MarketPriceFixture.LATER_ON_PROPERTY, "MU_SIG_TAKE_OFFER_REVIEW"),
                 Map.of(MarketPriceFixture.LATER_USD_PROPERTY, "75000", MarketPriceFixture.LATER_ON_PROPERTY, "NOWHERE"))) {
             assertThatThrownBy(() -> MarketPriceFixture.fromProperties(properties::get))

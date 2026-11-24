@@ -73,6 +73,7 @@ public class MuSigFixAmountSliderView extends View<VBox, MuSigFixAmountSliderMod
             }
         }));
         slider.valueProperty().addListener(userGestureListener);
+        slider.blockIncrementProperty().bind(model.getKeyboardDistance());
         subscriptions.add(EasyBind.subscribe(model.getMaxAllowedValue(), maxAllowedValue ->
                 slider.setStyle(getSliderTrackStyle(maxAllowedValue.doubleValue()))));
     }
@@ -82,6 +83,12 @@ public class MuSigFixAmountSliderView extends View<VBox, MuSigFixAmountSliderMod
         subscriptions.forEach(Subscription::unsubscribe);
         subscriptions.clear();
         slider.valueProperty().removeListener(userGestureListener);
+        slider.blockIncrementProperty().unbind();
+    }
+
+    // The slider takes the focus on a click, then the arrow keys move it
+    Slider slider() {
+        return slider;
     }
 
     private void applySliderValueFromModel(double value) {

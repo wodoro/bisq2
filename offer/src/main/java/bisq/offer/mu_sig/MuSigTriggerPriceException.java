@@ -32,10 +32,14 @@ public class MuSigTriggerPriceException extends RuntimeException {
         ALREADY_MET
     }
 
-    private final Reason reason;
+    private final TriggerPriceRefusal refusal;
 
-    public MuSigTriggerPriceException(Reason reason, String offerId) {
-        super("The trigger price cannot be set. reason=" + reason + ", offerId=" + offerId);
-        this.reason = reason;
+    public MuSigTriggerPriceException(TriggerPriceRefusal refusal, String offerId) {
+        super("The trigger price cannot be set. reason=" + refusal.reason() + ", offerId=" + offerId);
+        this.refusal = refusal;
+    }
+
+    public Reason getReason() {
+        return refusal.reason();
     }
 }

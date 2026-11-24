@@ -136,7 +136,7 @@ class MuSigTakeOfferReviewControllerTest {
 
         onFx(() -> controller.takeOffer());
 
-        assertThat(popupTexts()).contains(MuSigTakeOfferWarnings.validationWarning(Reason.FIXED_PRICE_OUT_OF_BOUNDS))
+        assertThat(popupTexts()).contains(MuSigTakeOfferWarnings.validationWarning(Reason.FIXED_PRICE_OUT_OF_BOUNDS, Optional.empty()))
                 .anyMatch(text -> text.contains("more than 10% below or more than 50% above"));
         assertNoTrade();
     }

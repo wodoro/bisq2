@@ -76,6 +76,10 @@ public class MuSigFixAmountController implements Controller {
             UIThread.run(this::applyAllAmounts);
         }));
 
+        // Also fires when the payment method changes, which can lock the input side
+        pins.add(takeOfferAmountService.constraintsRecomputeRevisionObservable().addObserver(revision ->
+                UIThread.run(() -> model.getInputModeToggleVisible().set(!takeOfferService.isAmountInputSideLocked()))));
+
         pins.add(takeOfferAmountService.fixTradeAmountObservable().addObserver(tradeAmount -> {
             UIThread.run(this::applyAllAmounts);
         }));

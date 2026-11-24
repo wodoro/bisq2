@@ -24,6 +24,7 @@ import bisq.desktop.components.containers.WizardOverlay;
 import bisq.desktop.components.controls.BisqTooltip;
 import bisq.i18n.Res;
 import de.jensd.fx.fontawesome.AwesomeIcon;
+import javafx.css.PseudoClass;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -43,12 +44,15 @@ import org.fxmisc.easybind.Subscription;
 public class MuSigCreateOfferAmountView extends View<VBox, MuSigCreateOfferAmountModel, MuSigCreateOfferAmountController> {
     private static final String SELECTED_MODEL_STYLE_CLASS = "selected-model";
 
-    private final Label amountLimitInfo, amountLimitInfoOverlayInfo, linkToWikiText, warningIcon;
+    private static final PseudoClass VIOLATED = PseudoClass.getPseudoClass("violated");
+
+    private final Label amountStepInfo, amountStepWarningIcon, amountLimitInfo, amountLimitInfoOverlayInfo, linkToWikiText,
+            warningIcon;
     private final Hyperlink learnMore, linkToWiki;
     @Getter
     private final VBox overlay;
     private final Button learnHowToBuildReputation, closeOverlayButton, fixedAmountButton, rangeAmountButton;
-    private final HBox amountLimitInfoHBox, learnHowToBuildReputationBox;
+    private final HBox amountStepInfoHBox, amountLimitInfoHBox, learnHowToBuildReputationBox;
     private final Set<Subscription> subscriptions = new HashSet<>();
 
     public MuSigCreateOfferAmountView(MuSigCreateOfferAmountModel model,
@@ -100,6 +104,19 @@ public class MuSigCreateOfferAmountView extends View<VBox, MuSigCreateOfferAmoun
         amountLimitInfoHBox.setAlignment(Pos.CENTER_LEFT);
 
 
+        // Amount step of a selected payment method, wrapped within the amount column
+        amountStepWarningIcon = new Label();
+        amountStepWarningIcon.getStyleClass().add("bisq-text-yellow");
+        amountStepWarningIcon.setPadding(new Insets(0, 2.5, 0, 0));
+        amountStepWarningIcon.setMinWidth(Label.USE_PREF_SIZE);
+        Icons.getIconForLabel(AwesomeIcon.WARNING_SIGN, amountStepWarningIcon, "1em");
+        amountStepInfo = new Label();
+        amountStepInfo.getStyleClass().addAll("trade-wizard-amount-limit-info", "mu-sig-amount-step-info");
+        amountStepInfo.setMinHeight(Label.USE_PREF_SIZE);
+        amountStepInfoHBox = new HBox(2.5, amountStepWarningIcon, amountStepInfo);
+        amountStepInfoHBox.setAlignment(Pos.TOP_LEFT);
+
+
         // Amount limit overlay
         amountLimitInfoOverlayInfo = new Label();
 
@@ -120,7 +137,10 @@ public class MuSigCreateOfferAmountView extends View<VBox, MuSigCreateOfferAmoun
                 .build();
 
 
-        root.getChildren().addAll(amountSpecSelectionBox, amountBox, amountLimitInfoHBox);
+        // Close together, so that both keep a gap to the wizard buttons. The link makes the limit higher than its text.
+        VBox infoBox = new VBox(-2, amountStepInfoHBox, amountLimitInfoHBox);
+
+        root.getChildren().addAll(amountSpecSelectionBox, amountBox, infoBox);
         root.setAlignment(Pos.TOP_CENTER);
         root.getStyleClass().add("bisq-easy-trade-wizard-amount-step");
     }
@@ -130,6 +150,13 @@ public class MuSigCreateOfferAmountView extends View<VBox, MuSigCreateOfferAmoun
         learnMore.setText(model.getAmountLimitInfoLink());
         linkToWikiText.setText(model.getLinkToWikiText());
 
+        subscriptions.add(EasyBind.subscribe(model.getIsAmountStepViolated(), isViolated ->
+                amountStepInfo.pseudoClassStateChanged(VIOLATED, isViolated)));
+        amountStepInfo.textProperty().bind(model.getAmountStepInfo());
+        amountStepInfoHBox.visibleProperty().bind(model.getAmountStepInfo().isNotEmpty());
+        amountStepInfoHBox.managedProperty().bind(amountStepInfoHBox.visibleProperty());
+        amountStepWarningIcon.visibleProperty().bind(model.getIsAmountStepViolated());
+        amountStepWarningIcon.managedProperty().bind(model.getIsAmountStepViolated());
         amountLimitInfo.textProperty().bind(model.getAmountLimitInfo());
         amountLimitInfoOverlayInfo.textProperty().bind(model.getAmountLimitInfoOverlayInfo());
         amountLimitInfoHBox.visibleProperty().bind(model.getShouldShowAmountLimitInfo());
@@ -168,6 +195,11 @@ public class MuSigCreateOfferAmountView extends View<VBox, MuSigCreateOfferAmoun
         subscriptions.forEach(Subscription::unsubscribe);
         subscriptions.clear();
 
+        amountStepInfo.textProperty().unbind();
+        amountStepInfoHBox.visibleProperty().unbind();
+        amountStepInfoHBox.managedProperty().unbind();
+        amountStepWarningIcon.visibleProperty().unbind();
+        amountStepWarningIcon.managedProperty().unbind();
         amountLimitInfo.textProperty().unbind();
         amountLimitInfoOverlayInfo.textProperty().unbind();
         learnMore.visibleProperty().unbind();
@@ -220,6 +252,18 @@ public class MuSigCreateOfferAmountView extends View<VBox, MuSigCreateOfferAmoun
         VBox vBox = new VBox(40, amountLimitInfo, learnHowToBuildReputationBox, linkBox);
         vBox.setPadding(WizardOverlay.TEXT_CONTENT_PADDING);
         return vBox;
+    }
+
+    Label amountStepInfo() {
+        return amountStepInfo;
+    }
+
+    HBox amountLimitInfoBox() {
+        return amountLimitInfoHBox;
+    }
+
+    Label amountStepWarningIcon() {
+        return amountStepWarningIcon;
     }
 
     Hyperlink learnMoreAction() {

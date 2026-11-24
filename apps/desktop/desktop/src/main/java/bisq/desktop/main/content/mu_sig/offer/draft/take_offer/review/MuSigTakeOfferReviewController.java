@@ -220,7 +220,8 @@ public class MuSigTakeOfferReviewController implements Controller {
         // offer). Nothing is clamped; confirmation is blocked and the block lifts on recovery.
         Optional<TakeOfferValidationException.Reason> blockReason = takeOfferService.getHandoffBlockReason();
         if (blockReason.isPresent()) {
-            new Popup().warning(MuSigTakeOfferWarnings.validationWarning(blockReason.get()))
+            new Popup().warning(MuSigTakeOfferWarnings.validationWarning(blockReason.get(),
+                    takeOfferService.findSelectedAmountStep()))
                     .owner(view.getRoot())
                     .show();
             return false;
@@ -254,7 +255,8 @@ public class MuSigTakeOfferReviewController implements Controller {
         TakeOfferUseCase.Handoff handoff = takeOfferService.getHandoff().orElse(null);
         if (handoff == null) {
             // The state changed after the gate above; name the current block, never guess the amount.
-            new Popup().warning(MuSigTakeOfferWarnings.handoffUnavailableWarning(takeOfferService.getHandoffBlockReason()))
+            new Popup().warning(MuSigTakeOfferWarnings.handoffUnavailableWarning(takeOfferService.getHandoffBlockReason(),
+                    takeOfferService.findSelectedAmountStep()))
                     .owner(view.getRoot())
                     .show();
             return;

@@ -18,6 +18,8 @@
 package bisq.account.payment_method.fiat;
 
 import bisq.account.payment_method.BitcoinPaymentRail;
+import bisq.common.market.Market;
+import bisq.common.market.MarketRepository;
 import bisq.common.monetary.Fiat;
 import org.junit.jupiter.api.Test;
 
@@ -51,6 +53,16 @@ class FiatAmountStepTest {
         assertThat(stepped).containsExactly(FiatPaymentRail.HAL_CASH);
         assertThat(FiatAmountStep.find(FiatPaymentRail.PIN_4)).isEmpty();
         assertThat(FiatAmountStep.find(BitcoinPaymentRail.MAIN_CHAIN)).isEmpty();
+    }
+
+    @Test
+    void theStepAppliesOnlyInABitcoinFiatMarketOfItsCurrency() {
+        Market btcEur = new Market("BTC", "EUR", "Bitcoin", "Euro");
+
+        assertThat(FiatAmountStep.find(FiatPaymentRail.HAL_CASH, btcEur)).contains(Fiat.fromFaceValue(10, "EUR"));
+        assertThat(FiatAmountStep.find(FiatPaymentRail.SEPA, btcEur)).isEmpty();
+        assertThat(FiatAmountStep.find(FiatPaymentRail.HAL_CASH, MarketRepository.getUSDBitcoinMarket())).isEmpty();
+        assertThat(FiatAmountStep.find(FiatPaymentRail.HAL_CASH, MarketRepository.getXmrBtcMarket())).isEmpty();
     }
 
     @Test

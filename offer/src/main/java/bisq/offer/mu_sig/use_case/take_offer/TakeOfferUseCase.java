@@ -40,6 +40,7 @@ import bisq.offer.amount.spec.AmountSpecUtil;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigOfferPolicy;
 import bisq.offer.mu_sig.MuSigTradeAmountLimitsPolicy;
+import bisq.offer.mu_sig.PaymentMethodAmountStep;
 import bisq.offer.mu_sig.use_case.DraftOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.amount.AmountSelection;
 import bisq.offer.mu_sig.use_case.create_offer.amount.limits.AbsoluteAmountLimitsProvider;
@@ -56,10 +57,6 @@ import bisq.offer.options.OfferOption;
 import bisq.account.payment_method.BitcoinPaymentRail;
 import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.offer.price.PriceUtil;
-import bisq.offer.price.spec.FixPriceSpec;
-import bisq.offer.price.spec.FloatPriceSpec;
-import bisq.offer.price.spec.MarketPriceSpec;
-import bisq.offer.price.spec.PriceSpec;
 import bisq.offer.mu_sig.use_case.dependencies.AccountsProvider;
 import bisq.offer.mu_sig.use_case.dependencies.DefaultAccountsProvider;
 import bisq.offer.mu_sig.use_case.dependencies.DefaultTakeOfferDraftCookieStore;
@@ -197,7 +194,7 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
                 throw new TakeOfferValidationException(priceBoundViolation.get(), "The price bound of offer "
                         + muSigOffer.getId() + " refuses the take. reason=" + priceBoundViolation.get());
             }
-            PriceQuote priceQuote = resolvePriceQuote(muSigOffer, marketPriceQuote);
+            PriceQuote priceQuote = PriceUtil.resolvePriceQuote(muSigOffer.getPriceSpec(), marketPriceQuote);
 
             this.muSigOffer = muSigOffer;
             marketService.initialize(muSigOffer);
@@ -355,12 +352,19 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
         if (priceBoundViolation.isPresent()) {
             return priceBoundViolation;
         }
-        if (fixTradeAmount == null || !amountService.isAmountValid() || !hasPositiveSides(fixTradeAmount)) {
+        if (fixTradeAmount == null || !hasPositiveSides(fixTradeAmount)) {
             return Optional.of(Reason.AMOUNT_OUTSIDE_LIMITS);
         }
-        // Rule 9 of payment-method-amount-step.md: a second gate, independent of how the amount was set
+        // Rule 9 of payment-method-amount-step.md: a gate which is independent of how the amount was set. Before the
+        // validity, as the reason of such an amount is the step and not a limit.
         if (!isMultipleOfAmountStep(offer, getSelectedPaymentRail(), fixTradeAmount)) {
-            return Optional.of(Reason.AMOUNT_OUTSIDE_LIMITS);
+            return Optional.of(Reason.NO_MULTIPLE_OF_AMOUNT_STEP);
+        }
+        if (!amountService.isAmountValid()) {
+            boolean isBlockedByAmountStep = findSelectedAmountStep()
+                    .flatMap(amountStep -> findBlockingAmountStep(amountStep.paymentMethod()))
+                    .isPresent();
+            return Optional.of(isBlockedByAmountStep ? Reason.NO_MULTIPLE_OF_AMOUNT_STEP : Reason.AMOUNT_OUTSIDE_LIMITS);
         }
         return Optional.empty();
     }
@@ -396,7 +400,7 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
         PriceUtil.findUsableMarketPrice(marketPriceService, offer.getMarket())
                 .ifPresentOrElse(marketPrice -> {
                     PriceQuote marketPriceQuote = marketPrice.getPriceQuote();
-                    PriceQuote priceQuote = resolvePriceQuote(offer, marketPriceQuote);
+                    PriceQuote priceQuote = PriceUtil.resolvePriceQuote(offer.getPriceSpec(), marketPriceQuote);
                     boolean quoteChanged = !priceQuote.equals(priceService.getPriceQuote());
                     // Same publish order as at initialization: dependencies before triggers.
                     this.marketPrice = marketPrice;
@@ -419,19 +423,6 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
     // Both quotes come from the same lookup, so the deviation always matches the resolved quote.
     private static double calculateDeviation(PriceQuote priceQuote, PriceQuote marketPriceQuote) {
         return PriceUtil.getPercentageToMarketPrice(marketPriceQuote, priceQuote);
-    }
-
-    private static PriceQuote resolvePriceQuote(MuSigOffer offer, PriceQuote marketPriceQuote) {
-        PriceSpec priceSpec = offer.getPriceSpec();
-        if (priceSpec instanceof FixPriceSpec fixPriceSpec) {
-            return fixPriceSpec.getPriceQuote();
-        } else if (priceSpec instanceof FloatPriceSpec floatPriceSpec) {
-            return PriceUtil.fromMarketPriceMarkup(marketPriceQuote, floatPriceSpec.getPercentage());
-        } else if (priceSpec instanceof MarketPriceSpec) {
-            return marketPriceQuote;
-        } else {
-            throw new IllegalStateException("Not supported priceSpec. priceSpec=" + priceSpec);
-        }
     }
 
 
@@ -606,8 +597,7 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
                 .map(spec -> (PaymentMethod<?>) spec.getPaymentMethod())
                 .anyMatch(this::isPaymentMethodAdmissible);
         if (!anyMethodAdmissible) {
-            throw new TakeOfferValidationException(Reason.AMOUNT_OUTSIDE_LIMITS,
-                    "No payment method offered by " + offer.getId() + " can cover the offer amounts within the taker's limits");
+            throw noAdmissibleMethod(offer);
         }
         ImmutableMap<PaymentMethod<?>, Account<?, ?>> selected = paymentMethodService.getSelectedAccountByPaymentMethod();
         if (selected.size() == 1 && !isPaymentMethodAdmissible(selected.keySet().iterator().next())) {
@@ -658,6 +648,26 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
                 ? publishFixTradeAmount(effectiveRange.getMax())
                 : publishFixTradeAmount(midpointOf(offer, effectiveRange, resolvedQuote));
         setConstraintsCauseValid(published);
+    }
+
+    // The amount step is named only when no limit excludes a method, as a limit can change and the amount cannot
+    private TakeOfferValidationException noAdmissibleMethod(MuSigOffer offer) {
+        List<PaymentMethod<?>> methods = MuSigOffer.takerSidePaymentMethodSpecs(offer).stream()
+                .<PaymentMethod<?>>map(PaymentMethodSpec::getPaymentMethod)
+                .toList();
+        List<PaymentMethodAmountStep> blockingSteps = methods.stream()
+                .filter(method -> findBlockingAmountStep(method).isPresent())
+                .flatMap(method -> PaymentMethodAmountStep.find(method, offer.getMarket()).stream())
+                .toList();
+        if (blockingSteps.isEmpty()) {
+            return new TakeOfferValidationException(Reason.AMOUNT_OUTSIDE_LIMITS,
+                    "No payment method offered by " + offer.getId() + " can cover the offer amounts within the taker's limits");
+        }
+        return blockingSteps.size() == methods.size()
+                ? new TakeOfferValidationException(Reason.NO_MULTIPLE_OF_AMOUNT_STEP, Optional.of(blockingSteps.getFirst()),
+                "The amounts of offer " + offer.getId() + " hold no multiple of the amount step of its payment methods")
+                : new TakeOfferValidationException(Reason.NO_PAYMENT_METHOD_FOR_AMOUNT,
+                "The amount steps and the taker's limits exclude all payment methods offered by " + offer.getId());
     }
 
     private void setConstraintsCauseValid(boolean value) {
@@ -795,12 +805,14 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
     }
 
     private AmountConstraints computeAmountConstraints(MuSigOffer offer, PriceQuote resolvedQuote) {
-        return computeAmountConstraints(offer, resolvedQuote, getSelectedPaymentRail());
+        PaymentRail selectedRail = getSelectedPaymentRail();
+        return computeAmountConstraints(offer, resolvedQuote, selectedRail, findAmountStepValue(offer, selectedRail));
     }
 
     private AmountConstraints computeAmountConstraints(MuSigOffer offer,
                                                        PriceQuote resolvedQuote,
-                                                       @Nullable PaymentRail selectedRail) {
+                                                       @Nullable PaymentRail selectedRail,
+                                                       Optional<Long> amountStep) {
         Market market = offer.getMarket();
         // The intersection runs on the side the offer's amounts are stored in, and endpoints
         // are selected as whole TradeAmount pairs: the stored side is never reconstructed from
@@ -845,7 +857,6 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
         // the range is only rounding-distance wide; such a range is empty rather than
         // published (a collapse could publish a pair below a hard limit).
         TradeAmountRange preUserRange = toOrderedRange(minEndpoint, maxEndpoint);
-        Optional<Long> amountStep = findAmountStepValue(offer, selectedRail);
         if (preUserRange != null && amountStep.isPresent()) {
             preUserRange = narrowToAmountStep(preUserRange, amountStep.get(), resolvedQuote);
         }
@@ -892,6 +903,48 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
     }
 
     /**
+     * The selected payment method of the open offer with its amount step, for the note of the amount screen. Empty
+     * without a selection and for a method without a step.
+     */
+    public synchronized Optional<PaymentMethodAmountStep> findSelectedAmountStep() {
+        MuSigOffer offer = this.muSigOffer;
+        if (offer == null) {
+            return Optional.empty();
+        }
+        return paymentMethodService.getSelectedAccountByPaymentMethod().keySet().stream()
+                .map(paymentMethod -> PaymentMethodAmountStep.find(paymentMethod, offer.getMarket()))
+                .flatMap(Optional::stream)
+                .findFirst();
+    }
+
+    /**
+     * The amount step which is the reason that a payment method of the open offer cannot be selected (rule 6). Empty for
+     * an admissible method and for a method which is not admissible for another reason, such as its trade limit.
+     */
+    public synchronized Optional<Monetary> findBlockingAmountStep(PaymentMethod<?> paymentMethod) {
+        return findAmountStep(paymentMethod)
+                .filter(step -> !isPaymentMethodAdmissible(paymentMethod)
+                        && isPaymentMethodAdmissible(paymentMethod, Optional.empty()));
+    }
+
+    /**
+     * The distance on the slider which stands for one amount step of the selected payment method. Empty without a step
+     * and for a range of one multiple.
+     */
+    public synchronized Optional<Double> findAmountStepAsSliderDistance() {
+        MuSigOffer offer = this.muSigOffer;
+        MonetaryRange inputAmountLimits = amountService.getInputAmountLimits();
+        if (offer == null || inputAmountLimits == null) {
+            return Optional.empty();
+        }
+        // The fiat amount is the input side while a stepped method is selected (rule 8)
+        long range = inputAmountLimits.getMax().getValue() - inputAmountLimits.getMin().getValue();
+        return findAmountStepValue(offer, getSelectedPaymentRail())
+                .filter(step -> range > 0)
+                .map(step -> (double) step / range);
+    }
+
+    /**
      * Whether the fiat amount is the input side because the selected payment method has an amount step (rule 8). The
      * input side toggle has no effect then.
      */
@@ -900,13 +953,8 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
     }
 
     private static Optional<Long> findAmountStepValue(MuSigOffer offer, @Nullable PaymentRail paymentRail) {
-        Market market = offer.getMarket();
-        if (paymentRail == null || !market.isBtcFiatMarket()) {
-            return Optional.empty();
-        }
-        // A rail of another currency is refused by the payment method rule before; its step would be another unit
-        return FiatAmountStep.find(paymentRail)
-                .filter(step -> step.getCode().equals(market.getQuoteCurrencyCode()))
+        return Optional.ofNullable(paymentRail)
+                .flatMap(rail -> FiatAmountStep.find(rail, offer.getMarket()))
                 .map(Monetary::getValue);
     }
 
@@ -1002,13 +1050,20 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
      */
     public synchronized boolean isPaymentMethodAdmissible(PaymentMethod<?> paymentMethod) {
         MuSigOffer offer = this.muSigOffer;
+        return isPaymentMethodAdmissible(paymentMethod, offer == null
+                ? Optional.empty()
+                : findAmountStepValue(offer, paymentMethod.getPaymentRail()));
+    }
+
+    private boolean isPaymentMethodAdmissible(PaymentMethod<?> paymentMethod, Optional<Long> amountStep) {
+        MuSigOffer offer = this.muSigOffer;
         PriceQuote resolvedQuote = priceService.getPriceQuote();
         if (offer == null || resolvedQuote == null) {
             return true;
         }
         AmountConstraints constraints;
         try {
-            constraints = computeAmountConstraints(offer, resolvedQuote, paymentMethod.getPaymentRail());
+            constraints = computeAmountConstraints(offer, resolvedQuote, paymentMethod.getPaymentRail(), amountStep);
         } catch (RuntimeException e) {
             return true;
         }
@@ -1020,7 +1075,8 @@ public class TakeOfferUseCase extends DraftOfferUseCase {
             TradeAmount fixedAmount = resolveFixedTradeAmount(offer, resolvedQuote);
             // Rule 9: a fixed amount is never changed, so it must be a multiple already
             return isWithinRangeOnStoredSide(offer, fixedAmount, effectiveRange)
-                    && isMultipleOfAmountStep(offer, paymentMethod.getPaymentRail(), fixedAmount);
+                    && amountStep.map(step -> FiatAmountStep.isMultiple(fixedAmount.getQuoteSideAmount().getValue(), step))
+                    .orElse(true);
         }
         return true;
     }

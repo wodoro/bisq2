@@ -18,6 +18,7 @@
 package bisq.account.payment_method.fiat;
 
 import bisq.account.payment_method.PaymentRail;
+import bisq.common.market.Market;
 import bisq.common.monetary.Fiat;
 
 import java.util.Map;
@@ -41,6 +42,16 @@ public final class FiatAmountStep {
     public static Optional<Fiat> find(PaymentRail paymentRail) {
         return paymentRail instanceof FiatPaymentRail fiatPaymentRail
                 ? Optional.ofNullable(STEP_BY_RAIL.get(fiatPaymentRail))
+                : Optional.empty();
+    }
+
+    /**
+     * The step of the rail in the fiat amounts of the market. Empty outside Bitcoin-Fiat markets. Also empty for a rail
+     * of another currency, which the payment method rule refuses before: its step would be another unit.
+     */
+    public static Optional<Fiat> find(PaymentRail paymentRail, Market market) {
+        return market.isBtcFiatMarket()
+                ? find(paymentRail).filter(step -> step.getCode().equals(market.getQuoteCurrencyCode()))
                 : Optional.empty();
     }
 

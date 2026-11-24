@@ -70,12 +70,15 @@ public class MuSigFixAmountView extends View<VBox, MuSigFixAmountModel, MuSigFix
     @Override
     protected void onViewAttached() {
         layoutHelper.onViewAttached();
+        // Stays managed, so that the passive amount keeps its place
+        inputModeToggle.visibleProperty().bind(model.getInputModeToggleVisible());
         inputModeToggle.setOnAction(e -> controller.onToggleInputMode());
     }
 
     @Override
     protected void onViewDetached() {
         layoutHelper.onViewDetached();
+        inputModeToggle.visibleProperty().unbind();
         inputModeToggle.setOnAction(null);
     }
 

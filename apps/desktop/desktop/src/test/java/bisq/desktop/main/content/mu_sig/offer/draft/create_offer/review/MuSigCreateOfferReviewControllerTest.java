@@ -19,7 +19,10 @@ package bisq.desktop.main.content.mu_sig.offer.draft.create_offer.review;
 
 import bisq.account.accounts.Account;
 import bisq.account.accounts.crypto.MoneroAccountPayload;
+import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.crypto.CryptoPaymentMethod;
+import bisq.account.payment_method.fiat.FiatPaymentMethod;
+import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
 import bisq.common.monetary.PriceQuote;
@@ -35,13 +38,18 @@ import bisq.mu_sig.MuSigService;
 import bisq.network.p2p.services.data.BroadcastResult;
 import bisq.offer.Direction;
 import bisq.offer.amount.spec.AmountSpec;
+import bisq.offer.amount.spec.BaseSideRangeAmountSpec;
 import bisq.offer.amount.spec.QuoteSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigOfferAccountNotShareableException;
+import bisq.offer.mu_sig.MuSigTriggerPriceException;
+import bisq.offer.mu_sig.TriggerPriceRefusal;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.DraftSnapshot;
 import bisq.offer.options.CollateralOption;
+import bisq.offer.options.OfferOption;
 import bisq.offer.price.spec.FixPriceSpec;
+import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.offer.price.spec.PriceSpec;
 import bisq.settings.SettingsService;
 import bisq.user.banned.RateLimitExceededException;
@@ -51,6 +59,7 @@ import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Labeled;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.StackPane;
 import javafx.scene.text.Text;
 import javafx.stage.Stage;
@@ -231,6 +240,139 @@ class MuSigCreateOfferReviewControllerTest {
         onFx(() -> popupButton(Res.get("action.close")).fire());
     }
 
+    // The market price can move between the amount step, which checked the draft, and the review
+    @Test
+    void anOfferWhoseReviewedAmountDoesNotFitTheStepIsNotPublished() throws Exception {
+        reviewHalCashDraft(new BaseSideRangeAmountSpec(30_000, 49_980));
+        onFx(() -> controller.initialize());
+
+        onFx(() -> controller.publishOffer());
+
+        // One label per paragraph or one for both, so the first sentence is enough
+        assertThat(popupTexts()).contains(Res.get("muSig.offer.create.review.amountStep", "HalCash", "10 EUR"));
+        verify(muSigService, never()).publishOffer(any());
+        assertThat(controller.getModel().isPublishInFlight()).isFalse();
+    }
+
+    @Test
+    void anOfferWhoseReviewedAmountFitsTheStepIsPublished() throws Exception {
+        reviewHalCashDraft(new BaseSideRangeAmountSpec(30_000, 50_000));
+        onFx(() -> controller.initialize());
+
+        onFx(() -> controller.publishOffer());
+
+        verify(muSigService, times(1)).publishOffer(offer);
+    }
+
+    @Test
+    void anOfferWithATriggerPriceIsPublishedTogetherWithIt() throws Exception {
+        PriceQuote triggerPrice = PriceQuote.fromFiatPrice(45_000, "EUR");
+        reviewHalCashDraft(new BaseSideRangeAmountSpec(30_000, 50_000));
+        when(createOfferUseCase.getTriggerPrice()).thenReturn(Optional.of(triggerPrice));
+        when(muSigService.publishOffer(offer, triggerPrice)).thenReturn(publishResult);
+
+        onFx(() -> controller.initialize());
+        onFx(() -> controller.publishOffer());
+
+        verify(muSigService).publishOffer(offer, triggerPrice);
+        verify(muSigService, never()).publishOffer(any());
+        assertThat(controller.getModel().getTriggerPriceWithCode()).contains("45000.00", "BTC/EUR");
+        assertThat(controller.getModel().getTriggerPriceDetails())
+                .isEqualTo(Res.get("muSig.offer.create.price.triggerPrice.condition.below"));
+    }
+
+    // The market price met it after the price step. Nothing was added, so the maker can go back and change it.
+    @Test
+    void aTriggerPriceWhichIsRefusedAtThePublishIsExplained() throws Exception {
+        PriceQuote triggerPrice = PriceQuote.fromFiatPrice(45_000, "EUR");
+        reviewHalCashDraft(new BaseSideRangeAmountSpec(30_000, 50_000));
+        when(createOfferUseCase.getTriggerPrice()).thenReturn(Optional.of(triggerPrice));
+        when(muSigService.publishOffer(offer, triggerPrice)).thenThrow(new MuSigTriggerPriceException(
+                new TriggerPriceRefusal(MuSigTriggerPriceException.Reason.ALREADY_MET,
+                        Optional.of(PriceQuote.fromFiatPrice(44_000, "EUR"))), "offer-id"));
+
+        onFx(() -> controller.initialize());
+        onFx(() -> controller.publishOffer());
+
+        assertThat(popupTexts()).contains(
+                Res.get("muSig.offer.create.review.triggerPrice.alreadyMet.below", "44000.00 BTC/EUR"));
+        assertThat(popupTexts()).noneMatch(text -> text.contains("45000"));
+        assertThat(controller.getModel().isPublishInFlight()).isFalse();
+    }
+
+    // The stored direction decides, which is the one of the Bitcoin side: the draft shows buying XMR, and its offer is
+    // deactivated above the trigger price
+    @Test
+    void theTriggerPriceOfAnXmrOfferNamesTheSideOfTheOffer() throws Exception {
+        PriceQuote triggerPrice = PriceQuote.fromAltCoinPrice(0.0035, "XMR");
+        reviewXmrBuyDraftWithAMarketPrice();
+        when(createOfferUseCase.getTriggerPrice()).thenReturn(Optional.of(triggerPrice));
+        when(muSigService.publishOffer(offer, triggerPrice)).thenThrow(new MuSigTriggerPriceException(
+                new TriggerPriceRefusal(MuSigTriggerPriceException.Reason.ALREADY_MET,
+                        Optional.of(PriceQuote.fromAltCoinPrice(0.0036, "XMR"))), "offer-id"));
+
+        onFx(() -> controller.initialize());
+        assertThat(controller.getModel().getTriggerPriceWithCode()).contains("0.0035", "XMR/BTC");
+        assertThat(controller.getModel().getTriggerPriceDetails())
+                .isEqualTo(Res.get("muSig.offer.create.price.triggerPrice.condition.above"));
+
+        onFx(() -> controller.publishOffer());
+        assertThat(popupTexts()).contains(
+                Res.get("muSig.offer.create.review.triggerPrice.alreadyMet.above", "0.00360000 XMR/BTC"));
+    }
+
+    @Test
+    void aLaterReviewWithoutATriggerPricePublishesWithoutOne() throws Exception {
+        controller.getModel().setTriggerPrice(Optional.of(PriceQuote.fromFiatPrice(45_000, "EUR")));
+        reviewHalCashDraft(new BaseSideRangeAmountSpec(30_000, 50_000));
+
+        onFx(() -> controller.initialize());
+        onFx(() -> controller.publishOffer());
+
+        verify(muSigService).publishOffer(offer);
+        verify(muSigService, never()).publishOffer(any(), any());
+    }
+
+    // The row shows only with a trigger price, and each visit of the review decides again
+    @Test
+    void theTriggerPriceRowFollowsTheDraftOfEachVisit() {
+        reviewHalCashDraft(new BaseSideRangeAmountSpec(30_000, 50_000));
+        onFx(() -> {
+            MuSigCreateOfferReviewView view = controller.getView();
+            StackPane container = (StackPane) stage.getScene().getRoot();
+            controller.initialize();
+            container.getChildren().setAll(view.getRoot());
+            List<Integer> rows = rowIndexes(view);
+            assertThat(view.triggerPrice().getScene()).isNull();
+            container.getChildren().clear();
+
+            when(createOfferUseCase.getTriggerPrice()).thenReturn(Optional.of(PriceQuote.fromFiatPrice(45_000, "EUR")));
+            for (int visit = 0; visit < 2; visit++) {
+                controller.initialize();
+                container.getChildren().setAll(view.getRoot());
+                assertThat(view.triggerPrice().getScene()).isNotNull();
+                assertThat(view.triggerPriceDetails().getText())
+                        .isEqualTo(Res.get("muSig.offer.create.price.triggerPrice.condition.below"));
+                container.getChildren().clear();
+            }
+
+            when(createOfferUseCase.getTriggerPrice()).thenReturn(Optional.empty());
+            controller.initialize();
+            container.getChildren().setAll(view.getRoot());
+            assertThat(view.triggerPrice().getScene()).isNull();
+            assertThat(rowIndexes(view)).isEqualTo(rows);
+            container.getChildren().clear();
+        });
+    }
+
+    private static List<Integer> rowIndexes(MuSigCreateOfferReviewView view) {
+        return view.getRoot().getChildren().stream()
+                .filter(GridPane.class::isInstance)
+                .flatMap(gridPane -> ((GridPane) gridPane).getChildren().stream())
+                .map(GridPane::getRowIndex)
+                .toList();
+    }
+
     // BT-31: the account payload goes to the taker whole, so an offer backed by an account which carries a Monero private
     // view key is not published; the trade service would reject every take of it
     @Test
@@ -349,6 +491,49 @@ class MuSigCreateOfferReviewControllerTest {
         when(offer.getMarket()).thenReturn(MarketRepository.getXmrBtcMarket());
         when(offer.getDirection()).thenReturn(Direction.SELL);
         doReturn(List.of(new CollateralOption(0.25, 0.25))).when(offer).getOfferOptions();
+    }
+
+    private void reviewXmrBuyDraftWithAMarketPrice() {
+        Market market = MarketRepository.getXmrBtcMarket();
+        CryptoPaymentMethod xmr = new CryptoPaymentMethod("XMR");
+        Account<?, ?> account = mock(Account.class);
+        doReturn(xmr).when(account).getPaymentMethod();
+        when(account.getAccountName()).thenReturn("XMR account");
+        AmountSpec amountSpec = new QuoteSideFixedAmountSpec(500_000);
+        PriceSpec priceSpec = new MarketPriceSpec();
+        Optional<PriceQuote> price = Optional.of(PriceQuote.fromAltCoinPrice(0.003, "XMR"));
+        List<OfferOption> offerOptions = List.of(new CollateralOption(0.25, 0.25));
+        DraftSnapshot snapshot = new DraftSnapshot(market, Direction.BUY, amountSpec, priceSpec,
+                ImmutableMap.of(xmr, account), price, price, 0);
+        when(createOfferUseCase.getHandoff()).thenReturn(Optional.of(new CreateOfferUseCase.Handoff("offer-id",
+                Direction.SELL, market, amountSpec, priceSpec, List.of(xmr), offerOptions, snapshot)));
+        when(muSigService.createAndGetMuSigOffer(any(), any(), any(), any(), any(), any(), any())).thenReturn(offer);
+        when(muSigService.canShareAccountsWithPeer(offer)).thenReturn(true);
+        when(offer.getMarket()).thenReturn(market);
+        when(offer.getDirection()).thenReturn(Direction.SELL);
+        doReturn(offerOptions).when(offer).getOfferOptions();
+    }
+
+    // At 50,000 EUR per BTC, 20,000 sat are 10 EUR
+    private void reviewHalCashDraft(AmountSpec amountSpec) {
+        Market market = new Market("BTC", "EUR", "Bitcoin", "Euro");
+        PaymentMethod<?> halCash = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.HAL_CASH);
+        Account<?, ?> account = mock(Account.class);
+        doReturn(halCash).when(account).getPaymentMethod();
+        when(account.getAccountName()).thenReturn("HalCash account");
+        PriceSpec priceSpec = new MarketPriceSpec();
+        Optional<PriceQuote> price = Optional.of(PriceQuote.fromFiatPrice(50_000, "EUR"));
+        List<OfferOption> offerOptions = List.of(new CollateralOption(0.25, 0.25));
+        DraftSnapshot snapshot = new DraftSnapshot(market, Direction.SELL, amountSpec, priceSpec,
+                ImmutableMap.of(halCash, account), price, price, 0);
+        when(createOfferUseCase.getHandoff()).thenReturn(Optional.of(new CreateOfferUseCase.Handoff("offer-id",
+                Direction.SELL, market, amountSpec, priceSpec, List.of(halCash), offerOptions, snapshot)));
+        when(muSigService.createAndGetMuSigOffer(any(), any(), any(), any(), any(), any(), any())).thenReturn(offer);
+        when(muSigService.canShareAccountsWithPeer(offer)).thenReturn(true);
+        // The review formats the maker's fee from the offer
+        when(offer.getMarket()).thenReturn(market);
+        when(offer.getDirection()).thenReturn(Direction.SELL);
+        doReturn(offerOptions).when(offer).getOfferOptions();
     }
 
     private static MoneroAccountPayload moneroPayloadWithoutPrivateViewKey() {

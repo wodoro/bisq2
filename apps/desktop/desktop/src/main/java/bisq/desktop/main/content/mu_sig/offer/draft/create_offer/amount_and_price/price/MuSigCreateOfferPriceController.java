@@ -27,7 +27,7 @@ import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.KeyHandlerUtil;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.components.overlay.Popup;
-import bisq.desktop.main.content.mu_sig.MuSigStreetPriceNotice;
+import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigPercentageText;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigPriceInput;
 import bisq.i18n.Res;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
@@ -39,9 +39,9 @@ import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.offer.price.spec.PriceSpec;
 import bisq.presentation.formatters.PercentageFormatter;
 import bisq.presentation.formatters.PriceFormatter;
-import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.ReadOnlyObjectProperty;
+import javafx.scene.control.TextInputControl;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.Region;
 import lombok.Getter;
@@ -55,14 +55,13 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
-import static bisq.presentation.parser.PercentageParser.parse;
-
 @Slf4j
 public class MuSigCreateOfferPriceController implements Controller {
     private final MuSigCreateOfferPriceModel model;
     @Getter
     private final MuSigCreateOfferPriceView view;
     private final MuSigPriceInput priceInput;
+    private final MuSigTriggerPriceInput triggerPriceInput;
     private final Region owner;
     private final Consumer<Boolean> navigationButtonsVisibleHandler;
     private final MarketPriceService marketPriceService;
@@ -83,15 +82,13 @@ public class MuSigCreateOfferPriceController implements Controller {
         priceSelection = createOfferUseCase.getPriceSelection();
 
         priceInput = new MuSigPriceInput(createOfferUseCase);
+        triggerPriceInput = new MuSigTriggerPriceInput(createOfferUseCase, marketPriceService);
         this.owner = owner;
         this.navigationButtonsVisibleHandler = navigationButtonsVisibleHandler;
         model = new MuSigCreateOfferPriceModel();
-        view = new MuSigCreateOfferPriceView(model, this, priceInput.getRoot(), priceInput.getTextInputControl());
-    }
-
-    @VisibleForTesting
-    MuSigCreateOfferPriceModel getModel() {
-        return model;
+        view = new MuSigCreateOfferPriceView(model, this, priceInput.getRoot(),
+                priceInput.getTextInputControl(),
+                triggerPriceInput.getRoot(), triggerPriceInput.getTextInputControl(), triggerPriceInput.getInfoLabel());
     }
 
     public ReadOnlyObjectProperty<PriceSpec> getPriceSpec() {
@@ -100,18 +97,42 @@ public class MuSigCreateOfferPriceController implements Controller {
 
     public void reset() {
         priceInput.reset();
+        triggerPriceInput.reset();
         model.reset();
     }
 
-    public boolean validate() {
-        if (model.getErrorMessage().get() == null) {
-            return true;
-        } else {
-            new Popup().invalid(model.getErrorMessage().get())
+    public boolean validate(boolean calledFromNext) {
+        Optional<String> errorMessage = Optional.ofNullable(model.getErrorMessage().get());
+        if (errorMessage.isPresent()) {
+            new Popup().invalid(errorMessage.get())
                     .owner(owner)
+                    .onClose(this::requestFocusOnInvalidPrice)
                     .show();
             return false;
         }
+        // A trigger price which cannot be set does not stop the maker from going back
+        Optional<MuSigTriggerPriceInput.Rejection> rejection = calledFromNext
+                ? triggerPriceInput.commitAndFindRejection()
+                : Optional.empty();
+        rejection.ifPresent(this::showRejection);
+        return rejection.isEmpty();
+    }
+
+    // The focus was moved off the field before Next
+    private void requestFocusOnInvalidPrice() {
+        TextInputControl input = model.getUseFixPrice().get() ? priceInput.getTextInputControl() : view.percentageInput();
+        input.requestFocus();
+        input.selectAll();
+    }
+
+    private void showRejection(MuSigTriggerPriceInput.Rejection rejection) {
+        Popup popup = rejection.invalidInput()
+                ? new Popup().invalid(rejection.message())
+                : new Popup().warning(rejection.message());
+        // The focus was moved off the field before Next
+        popup.owner(owner)
+                .onClose(triggerPriceInput::requestFocusOnText)
+                .show();
     }
 
     public ReadOnlyBooleanProperty getIsOverlayVisible() {
@@ -121,7 +142,6 @@ public class MuSigCreateOfferPriceController implements Controller {
     @Override
     public void onActivate() {
         Market market = marketSelection.getMarket();
-        model.getStreetPriceNotice().set(MuSigStreetPriceNotice.find(market).orElse(null));
         String marketCodes = market.getMarketCodes();
         model.getMarketCodes().set(marketCodes);
 
@@ -139,6 +159,8 @@ public class MuSigCreateOfferPriceController implements Controller {
                     // The newly inactive field's validation state must not keep blocking
                     // navigation while the field is hidden.
                     model.getErrorMessage().set(null);
+                    // The draft has a trigger price with the relative price only
+                    triggerPriceInput.renderDraft();
                     applyPriceSpecFromDomain();
                 })));
         pins.add(priceSelection.pricePercentageObservable().addObserver(ignored ->
@@ -150,13 +172,7 @@ public class MuSigCreateOfferPriceController implements Controller {
                     applyPriceSpecFromDomain();
                 })));
 
-        subscriptions.add(EasyBind.subscribe(priceInput.isPriceValid(), isPriceValid -> {
-            if (isPriceValid != null && !isPriceValid) {
-                model.getErrorMessage().set(priceInput.getErrorMessage());
-            } else {
-                model.getErrorMessage().set(null);
-            }
-        }));
+        subscriptions.add(EasyBind.subscribe(priceInput.errorMessageProperty(), model.getErrorMessage()::set));
         subscriptions.add(EasyBind.subscribe(model.getPriceSpec(), this::updateFeedback));
         // EasyBind fires each subscription once at registration with the retained model value.
         // That fire is a projection, not user input, and must not be committed to the domain.
@@ -234,7 +250,7 @@ public class MuSigCreateOfferPriceController implements Controller {
             return;
         }
         try {
-            commitPercentage(parse(percentageAsString));
+            commitPercentage(MuSigPercentageText.parse(percentageAsString));
         } catch (NumberFormatException e) {
             model.getErrorMessage().set(Res.get("muSig.offer.create.price.warn.invalidPrice.numberFormatException"));
         } catch (Exception e) {
@@ -270,9 +286,8 @@ public class MuSigCreateOfferPriceController implements Controller {
     private void renderPercentage(double pricePercentage) {
         applyingDomainValue = true;
         try {
-            String percentageAsString = PercentageFormatter.formatToPercent(pricePercentage);
-            model.getPercentageInput().set(percentageAsString);
-            priceInput.setPercentage(percentageAsString);
+            model.getPercentageInput().set(MuSigPercentageText.format(pricePercentage));
+            priceInput.setPercentage(PercentageFormatter.formatToPercent(pricePercentage));
             applyPriceSliderValue(pricePercentage);
         } finally {
             applyingDomainValue = false;

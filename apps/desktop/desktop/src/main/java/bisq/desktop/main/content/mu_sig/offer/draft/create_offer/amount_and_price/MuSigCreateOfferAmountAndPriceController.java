@@ -19,6 +19,7 @@ package bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_pri
 
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.view.Controller;
+import bisq.desktop.main.content.mu_sig.MuSigStreetPriceNotice;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.amount.MuSigCreateOfferAmountController;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.price.MuSigCreateOfferPriceController;
 import bisq.desktop.navigation.NavigationTarget;
@@ -27,6 +28,7 @@ import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.direction.DirectionSelection;
 import bisq.offer.mu_sig.use_case.create_offer.market.MarketSelection;
 import bisq.offer.price.spec.PriceSpec;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.scene.layout.Region;
 import javafx.scene.input.KeyEvent;
@@ -71,9 +73,15 @@ public class MuSigCreateOfferAmountAndPriceController implements Controller {
     }
 
 
+    @VisibleForTesting
+    MuSigCreateOfferAmountAndPriceModel getModel() {
+        return model;
+    }
+
     @Override
     public void onActivate() {
         model.setHeadline(getHeadline());
+        model.setStreetPriceNotice(MuSigStreetPriceNotice.find(marketSelection.getMarket()));
         model.getIsAmountOverlayVisible().bind(muSigCreateOfferAmountController.getIsOverlayVisible());
         model.getIsPriceOverlayVisible().bind(muSigCreateOfferPriceController.getIsOverlayVisible());
 
@@ -104,8 +112,8 @@ public class MuSigCreateOfferAmountAndPriceController implements Controller {
     }
 
 
-    public boolean validate() {
-        return muSigCreateOfferPriceController.validate();
+    public boolean validate(boolean calledFromNext) {
+        return muSigCreateOfferPriceController.validate(calledFromNext);
     }
 
     public ReadOnlyObjectProperty<PriceSpec> getPriceSpec() {

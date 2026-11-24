@@ -27,13 +27,18 @@ import bisq.desktop.main.content.bisq_easy.trade_wizard.TradeWizardAutomationBin
 import bisq.desktop.main.content.bisq_easy.trade_wizard.direction_and_market.TradeWizardDirectionAndMarketAutomationBinder;
 import bisq.desktop.main.content.chat.message_container.ChatMessageContainerAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.MuSigCreateOfferAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.MuSigCreateOfferAmountAndPriceAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.amount.MuSigCreateOfferAmountAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.amount.container.fix.MuSigFixAmountAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.amount.container.range.MuSigRangeAmountAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.price.MuSigCreateOfferPriceAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.direction_and_market.MuSigCreateOfferDirectionAndMarketAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.payment.MuSigCreateOfferPaymentAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.review.MuSigCreateOfferReviewAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.MuSigTakeOfferAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.amount.container.fix.slider.MuSigTakeOfferFixAmountSliderAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.payment.MuSigTakeOfferPaymentAutomationBinder;
+import bisq.desktop.main.content.mu_sig.offer.draft.amount_components.text_input.MuSigAmountTextInputAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.amount.MuSigTakeOfferAmountAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.amount.container.fix.MuSigTakeOfferFixAmountAutomationBinder;
 import bisq.desktop.main.content.mu_sig.offer.draft.take_offer.review.MuSigTakeOfferReviewAutomationBinder;
@@ -95,6 +100,7 @@ final class DesktopAutomationViewObserver implements ViewLifecycleObserver {
                 new BisqEasyOnboardingAutomationBinder(),
                 new TradeWizardAutomationBinder(),
                 new TradeWizardDirectionAndMarketAutomationBinder(),
+                new MuSigCreateOfferAmountAndPriceAutomationBinder(),
                 new MuSigCreateOfferAmountAutomationBinder(),
                 new MuSigFixAmountAutomationBinder(),
                 new MuSigRangeAmountAutomationBinder(),
@@ -103,6 +109,9 @@ final class DesktopAutomationViewObserver implements ViewLifecycleObserver {
                 new MuSigTakeOfferAutomationBinder(),
                 new MuSigTakeOfferReviewAutomationBinder(),
                 new MuSigTakeOfferAmountAutomationBinder(),
+                new MuSigTakeOfferFixAmountSliderAutomationBinder(),
+                new MuSigTakeOfferPaymentAutomationBinder(),
+                new MuSigAmountTextInputAutomationBinder(),
                 new MuSigDashboardAutomationBinder(),
                 new SplashAutomationBinder(),
                 new TacAutomationBinder(),
@@ -120,6 +129,7 @@ final class DesktopAutomationViewObserver implements ViewLifecycleObserver {
                 new SetupWalletWizardProtectAutomationBinder(),
                 new SetupWalletWizardVerifyAutomationBinder(),
                 new MuSigCreateOfferPaymentAutomationBinder(),
+                new MuSigCreateOfferReviewAutomationBinder(),
                 new FiatPaymentAccountsAutomationBinder(),
                 new CreatePaymentAccountAutomationBinder(),
                 new PaymentMethodSelectionAutomationBinder(),

@@ -66,12 +66,14 @@ import lombok.extern.slf4j.Slf4j;
 import java.security.KeyPair;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -86,15 +88,21 @@ import java.util.function.Function;
 @Slf4j
 final class MuSigOfferFixture {
     static final String DIRECTION_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer";
+    // In the fiat currency of the market, so EUR in the EUR market
     static final String USD_AMOUNT_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.usd";
     // true leaves out the maker's AccountOption, so the take validation refuses the offer as not valid
     static final String MALFORMED_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.malformed";
     // Milliseconds after the offer at which the maker's profile arrives; 0 (default) sends the profile first
     static final String PROFILE_DELAY_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.profileDelayMs";
-    // USD (default) or XMR
+    // USD (default), EUR or XMR
     static final String MARKET_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.market";
     // true makes the amount a range, so that the take flow shows its amount step
     static final String RANGE_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.range";
+    // The minimum of the range in the fiat currency of the market; half of the amount without it. Fiat ranges only
+    static final String RANGE_MIN_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.range.min";
+    // Names of fiat payment rails of the maker, separated by a comma; ZELLE in USD and SEPA in EUR without it. Fiat
+    // markets only
+    static final String METHODS_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.methods";
     // A fixed price in USD per BTC instead of the market price; USD market only
     static final String FIXED_PRICE_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.fixedPrice";
     // true makes the offer one of the user's own: its maker is the selected user identity, added once a profile exists
@@ -108,6 +116,7 @@ final class MuSigOfferFixture {
     static final String OWN_WITHOUT_ACCOUNT_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOffer.own.withoutAccount";
     static final String OWN_ZELLE_ACCOUNT_NAME = "Harness Zelle";
     static final long DEFAULT_USD_AMOUNT = 100;
+    static final Market BTC_EUR = new Market("BTC", "EUR", "Bitcoin", "Euro");
     static final Market BTC_USD = new Market("BTC", "USD", "Bitcoin", "US Dollar");
     // Bitcoin amounts of an XMR offer, a few hundred USD at a market price around 100,000 USD
     static final long XMR_OFFER_SATS = 500_000;
@@ -119,6 +128,7 @@ final class MuSigOfferFixture {
 
     enum MarketChoice {
         USD,
+        EUR,
         XMR
     }
 
@@ -132,7 +142,24 @@ final class MuSigOfferFixture {
                    boolean own,
                    boolean ownDeactivated,
                    OptionalDouble ownTriggerUsdPrice,
-                   boolean ownWithoutAccount) {
+                   boolean ownWithoutAccount,
+                   OptionalLong rangeMin,
+                   List<FiatPaymentRail> rails) {
+        Request(Direction makerDirection,
+                long usdAmount,
+                boolean malformed,
+                long profileDelayMs,
+                MarketChoice market,
+                boolean range,
+                OptionalDouble fixedUsdPrice,
+                boolean own,
+                boolean ownDeactivated,
+                OptionalDouble ownTriggerUsdPrice,
+                boolean ownWithoutAccount) {
+            this(makerDirection, usdAmount, malformed, profileDelayMs, market, range, fixedUsdPrice, own,
+                    ownDeactivated, ownTriggerUsdPrice, ownWithoutAccount, OptionalLong.empty(), defaultRails(market));
+        }
+
         Request(Direction makerDirection,
                 long usdAmount,
                 boolean malformed,
@@ -152,6 +179,14 @@ final class MuSigOfferFixture {
                 MarketChoice market,
                 boolean range) {
             this(makerDirection, usdAmount, malformed, profileDelayMs, market, range, OptionalDouble.empty(), false);
+        }
+
+        private static List<FiatPaymentRail> defaultRails(MarketChoice market) {
+            return switch (market) {
+                case USD -> List.of(FiatPaymentRail.ZELLE);
+                case EUR -> List.of(FiatPaymentRail.SEPA);
+                case XMR -> List.of();
+            };
         }
     }
 
@@ -197,9 +232,11 @@ final class MuSigOfferFixture {
                     ? MarketChoice.USD
                     : MarketChoice.valueOf(market.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
-            throw new IllegalStateException("Invalid system property: " + MARKET_PROPERTY + " (USD or XMR)", e);
+            throw new IllegalStateException("Invalid system property: " + MARKET_PROPERTY + " (USD, EUR or XMR)", e);
         }
         boolean range = Boolean.parseBoolean(propertyReader.apply(RANGE_PROPERTY));
+        OptionalLong rangeMin = readRangeMin(propertyReader, range, marketChoice, amount);
+        List<FiatPaymentRail> rails = readRails(propertyReader, marketChoice);
         String fixedPrice = propertyReader.apply(FIXED_PRICE_PROPERTY);
         OptionalDouble fixedUsdPrice;
         try {
@@ -215,6 +252,10 @@ final class MuSigOfferFixture {
                     + " (a positive USD price, USD market only)");
         }
         boolean own = Boolean.parseBoolean(propertyReader.apply(OWN_PROPERTY));
+        if (own && (marketChoice == MarketChoice.EUR || !rails.equals(Request.defaultRails(marketChoice)))) {
+            throw new IllegalStateException("Invalid system property: " + OWN_PROPERTY
+                    + " (the account of an own offer is a Zelle account)");
+        }
         boolean ownDeactivated = Boolean.parseBoolean(propertyReader.apply(OWN_DEACTIVATED_PROPERTY));
         if (ownDeactivated && !own) {
             throw new IllegalStateException("Invalid system property: " + OWN_DEACTIVATED_PROPERTY + " (own offers only)");
@@ -239,48 +280,100 @@ final class MuSigOfferFixture {
                     + " (own offers only)");
         }
         return Optional.of(new Request(makerDirection, amount, malformed, profileDelayMs, marketChoice, range,
-                fixedUsdPrice, own, ownDeactivated, ownTriggerUsdPrice, ownWithoutAccount));
+                fixedUsdPrice, own, ownDeactivated, ownTriggerUsdPrice, ownWithoutAccount, rangeMin, rails));
+    }
+
+    private static OptionalLong readRangeMin(Function<String, String> propertyReader,
+                                             boolean range,
+                                             MarketChoice market,
+                                             long max) {
+        String value = propertyReader.apply(RANGE_MIN_PROPERTY);
+        if (value == null || value.isBlank()) {
+            return OptionalLong.empty();
+        }
+        try {
+            long min = Long.parseLong(value.trim());
+            if (range && market != MarketChoice.XMR && min > 0 && min < max) {
+                return OptionalLong.of(min);
+            }
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException("Invalid system property: " + RANGE_MIN_PROPERTY, e);
+        }
+        throw new IllegalStateException("Invalid system property: " + RANGE_MIN_PROPERTY
+                + " (a positive fiat amount below the amount of a range offer)");
+    }
+
+    private static List<FiatPaymentRail> readRails(Function<String, String> propertyReader, MarketChoice market) {
+        String value = propertyReader.apply(METHODS_PROPERTY);
+        if (value == null || value.isBlank()) {
+            return Request.defaultRails(market);
+        }
+        if (market == MarketChoice.XMR) {
+            throw new IllegalStateException("Invalid system property: " + METHODS_PROPERTY + " (fiat markets only)");
+        }
+        try {
+            return Arrays.stream(value.split(",")).map(name -> FiatPaymentRail.valueOf(name.trim())).toList();
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("Invalid system property: " + METHODS_PROPERTY, e);
+        }
     }
 
     static MuSigOffer createOffer(NetworkId makerNetworkId, Request request) {
         return createOffer(makerNetworkId, request, Optional.empty());
     }
 
-    // At the market price. USD: a USD amount paid with Zelle. XMR: a Bitcoin amount paid in XMR, as the create offer
-    // screen makes it (the amount of a crypto market is on its Bitcoin side, the quote side of XMR/BTC). With an
-    // account of the maker, the AccountOption is made from it as the create offer screen does, so that the maker finds
-    // the account again; without one, it stands for an account which does not exist: its salted ID and hash are random.
+    // At the market price. USD and EUR: a fiat amount paid with the methods of the request. XMR: a Bitcoin amount paid
+    // in XMR, as the create offer screen makes it (the amount of a crypto market is on its Bitcoin side, the quote side
+    // of XMR/BTC). With an account of the maker, the AccountOption is made from it as the create offer screen does, so
+    // that the maker finds the account again; without one, it stands for an account which does not exist: its salted ID
+    // and hash are random.
     static MuSigOffer createOffer(NetworkId makerNetworkId,
                                   Request request,
                                   Optional<? extends Account<?, ?>> makerAccount) {
         boolean isXmr = request.market() == MarketChoice.XMR;
-        PaymentMethod<? extends PaymentRail> paymentMethod = isXmr
-                ? new CryptoPaymentMethod("XMR")
-                : FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE);
+        List<PaymentMethod<?>> paymentMethods = isXmr
+                ? List.of(new CryptoPaymentMethod("XMR"))
+                : request.rails().stream().<PaymentMethod<?>>map(FiatPaymentMethod::fromPaymentRail).toList();
         String offerId = StringUtils.createUid();
         List<OfferOption> offerOptions = new ArrayList<>();
         if (!request.malformed()) {
-            offerOptions.add(makerAccount
+            paymentMethods.forEach(paymentMethod -> offerOptions.add(makerAccount
                     .map(account -> OfferOptionUtil.createAccountOption(account, offerId))
                     .orElseGet(() -> new AccountOption(paymentMethod,
                             Hex.encode(randomHash()),
-                            isXmr ? Optional.empty() : Optional.of("US"),
+                            countryCode(request.market()),
                             List.of(),
                             Optional.empty(),
                             List.of(),
-                            randomHash())));
+                            randomHash()))));
         }
         offerOptions.add(new CollateralOption(MuSigOffer.DEFAULT_BUYER_SECURITY_DEPOSIT,
                 MuSigOffer.DEFAULT_SELLER_SECURITY_DEPOSIT));
         return new MuSigOffer(offerId,
                 makerNetworkId,
                 request.makerDirection(),
-                isXmr ? MarketRepository.getXmrBtcMarket() : BTC_USD,
+                market(request.market()),
                 createAmountSpec(request),
                 createPriceSpec(request),
-                List.of(paymentMethod),
+                paymentMethods,
                 offerOptions,
                 MuSigProtocol.VERSION);
+    }
+
+    private static Market market(MarketChoice market) {
+        return switch (market) {
+            case USD -> BTC_USD;
+            case EUR -> BTC_EUR;
+            case XMR -> MarketRepository.getXmrBtcMarket();
+        };
+    }
+
+    private static Optional<String> countryCode(MarketChoice market) {
+        return switch (market) {
+            case USD -> Optional.of("US");
+            case EUR -> Optional.of("ES");
+            case XMR -> Optional.empty();
+        };
     }
 
     private static PriceSpec createPriceSpec(Request request) {
@@ -296,8 +389,11 @@ final class MuSigOfferFixture {
                     : new QuoteSideFixedAmountSpec(XMR_OFFER_SATS);
         }
         long usdAmount = Math.multiplyExact(request.usdAmount(), FIAT_PRECISION_FACTOR);
+        long rangeMin = request.rangeMin().isPresent()
+                ? Math.multiplyExact(request.rangeMin().getAsLong(), FIAT_PRECISION_FACTOR)
+                : usdAmount / 2;
         return request.range()
-                ? new QuoteSideRangeAmountSpec(usdAmount / 2, usdAmount)
+                ? new QuoteSideRangeAmountSpec(rangeMin, usdAmount)
                 : new QuoteSideFixedAmountSpec(usdAmount);
     }
 

@@ -43,6 +43,10 @@ public class MuSigPriceInputBox extends MaterialTextField {
     private final ChangeListener<String> textInputTextListener;
 
     public MuSigPriceInputBox(String description, String prompt, String numericRegex) {
+        this(description, prompt, numericRegex, INPUT_TEXT_MAX_LENGTH);
+    }
+
+    public MuSigPriceInputBox(String description, String prompt, String textRegex, int textMaxLength) {
         super(description, prompt);
 
         bg.getStyleClass().setAll("bisq-dual-amount-bg");
@@ -63,10 +67,10 @@ public class MuSigPriceInputBox extends MaterialTextField {
         conversionPriceBox.setLayoutY(97);
 
         getChildren().setAll(bg, conversionPriceBox, line, selectionLine, descriptionLabel, textInputAndSymbolHBox, iconButton, helpLabel, errorLabel);
-        getStyleClass().add("price-input-box");
+        getStyleClass().addAll("price-input-box", "mu-sig-price-input-box");
 
         textInputTextListener = (observable, oldValue, newValue) -> {
-            if (newValue.length() > INPUT_TEXT_MAX_LENGTH || !newValue.matches(numericRegex)) {
+            if (newValue.length() > textMaxLength || !newValue.matches(textRegex)) {
                 textInputControl.setText(oldValue);
             }
             // If using an integer we need to count one more char since a dot occupies much less space.

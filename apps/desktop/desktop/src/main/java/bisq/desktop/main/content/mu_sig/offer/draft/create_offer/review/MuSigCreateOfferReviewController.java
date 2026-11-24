@@ -31,6 +31,8 @@ import bisq.desktop.common.utils.KeyHandlerUtil;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.main.content.mu_sig.MuSigSecurityDepositDisplay;
 import bisq.desktop.main.content.mu_sig.MuSigTradeFeeDisplay;
+import bisq.desktop.main.content.mu_sig.offer.draft.MuSigAmountStepFormatter;
+import bisq.desktop.main.content.mu_sig.offer.draft.MuSigTriggerPriceFormatter;
 import bisq.desktop.main.content.mu_sig.offer.MuSigOfferPolicyTexts;
 import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigReviewDataDisplay;
@@ -45,6 +47,8 @@ import bisq.offer.amount.spec.RangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigOfferAccountNotShareableException;
 import bisq.offer.mu_sig.MuSigOfferPolicyException;
+import bisq.offer.mu_sig.MuSigTriggerPriceException;
+import bisq.offer.mu_sig.TriggerPrice;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.DraftSnapshot;
 import bisq.offer.options.OfferOptionUtil;
@@ -103,6 +107,7 @@ public class MuSigCreateOfferReviewController implements Controller {
         // of an earlier visit must not stay behind for publishOffer.
         model.setOffer(null);
         model.setAccountsShareableWithPeer(false);
+        model.setTriggerPrice(Optional.empty());
 
         // One synchronized capture: the offer parts and the displayed values come from the same
         // snapshot, so a concurrent market-price update cannot make them diverge.
@@ -131,6 +136,9 @@ public class MuSigCreateOfferReviewController implements Controller {
         model.setPaymentMethodsDisplayString(PaymentMethodSpecFormatter.fromPaymentMethods(paymentMethods));
 
         applyData(handoff);
+        model.setAmountStepViolation(snapshot.findAmountStepViolation());
+        createOfferUseCase.getTriggerPrice().ifPresent(triggerPrice ->
+                applyTriggerPrice(triggerPrice, handoff.direction()));
 
         MuSigOffer offer = muSigService.createAndGetMuSigOffer(handoff.offerId(),
                 handoff.direction(),
@@ -181,11 +189,17 @@ public class MuSigCreateOfferReviewController implements Controller {
             onPublishRefused(Res.get("muSig.offer.create.accountSecretNotShareable.warning"));
             return;
         }
+        if (model.getAmountStepViolation().isPresent()) {
+            onPublishRefused(MuSigAmountStepFormatter.formatViolationWarningAtReview(model.getAmountStepViolation().get()));
+            return;
+        }
         MuSigOffer muSigOffer = model.getOffer();
         model.setPublishInFlight(true);
         CompletableFuture<BroadcastResult> publish;
         try {
-            publish = muSigService.publishOffer(muSigOffer);
+            publish = model.getTriggerPrice().isPresent()
+                    ? muSigService.publishOffer(muSigOffer, model.getTriggerPrice().get())
+                    : muSigService.publishOffer(muSigOffer);
         } catch (UserProfileBannedException e) {
             // We do not inform banned users about being banned
             model.setPublishInFlight(false);
@@ -205,6 +219,11 @@ public class MuSigCreateOfferReviewController implements Controller {
         } catch (MuSigOfferAccountNotShareableException e) {
             // The offer domain refuses it as well; the check above explains it before the call in the usual case
             onPublishRefused(Res.get("muSig.offer.create.accountSecretNotShareable.warning"));
+            return;
+        } catch (MuSigTriggerPriceException e) {
+            // The market price can have met it since the price step
+            onPublishRefused(MuSigTriggerPriceFormatter.formatRefusalWarningAtReview(e.getRefusal(),
+                    TriggerPrice.isMetBelow(muSigOffer.getDirection(), muSigOffer.getMarket())));
             return;
         } catch (RuntimeException e) {
             // Thrown before the offer was added: MuSigOfferService.publishAndAddOffer reports a failure after the add
@@ -246,6 +265,14 @@ public class MuSigCreateOfferReviewController implements Controller {
                 }
             }));
         }
+    }
+
+    private void applyTriggerPrice(PriceQuote triggerPrice, Direction offerDirection) {
+        model.setTriggerPrice(Optional.of(triggerPrice));
+        String codes = triggerPrice.getMarket().getMarketCodes();
+        model.setTriggerPriceWithCode(Res.get("muSig.offer.wizard.review.price", PriceFormatter.format(triggerPrice), codes));
+        model.setTriggerPriceDetails(MuSigTriggerPriceFormatter.formatCondition(
+                TriggerPrice.isMetBelow(offerDirection, triggerPrice.getMarket())));
     }
 
     // direction is from user perspective not offer direction

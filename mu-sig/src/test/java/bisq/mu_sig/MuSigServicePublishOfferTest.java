@@ -28,6 +28,7 @@ import bisq.bonded_roles.BondedRolesService;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.chat.ChatService;
 import bisq.common.market.Market;
+import bisq.common.monetary.PriceQuote;
 import bisq.common.network.Address;
 import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.TransportType;
@@ -168,6 +169,30 @@ class MuSigServicePublishOfferTest {
         assertThat(service.publishOffer(zelle)).isCompleted();
         assertThat(muSigOfferService.getMyMuSigOffersService().getActivatedOffers()).containsExactly(zelle);
         verify(networkService).publishAuthenticatedData(any(), any());
+    }
+
+    @Test
+    void anOfferWithATriggerPriceIsStoredWithItAndPublishedWithoutIt() throws Exception {
+        MuSigOffer zelle = offer(FiatPaymentRail.ZELLE);
+        PriceQuote triggerPrice = PriceQuote.fromFiatPrice(60_000, "USD");
+
+        assertThat(service.publishOffer(zelle, triggerPrice)).isCompleted();
+
+        assertThat(service.findTriggerPrice(zelle.getId())).contains(triggerPrice);
+        ArgumentCaptor<OwnershipVerifiableData> published = ArgumentCaptor.forClass(OwnershipVerifiableData.class);
+        verify(networkService).publishAuthenticatedData(published.capture(), any());
+        assertThat(published.getValue()).isEqualTo(new MuSigOfferMessage(zelle));
+    }
+
+    // The gates of the publish come first
+    @Test
+    void anOfferWithATriggerPriceWhichBreaksThePaymentMethodRuleIsRefusedBeforeItIsAdded() {
+        assertThatThrownBy(() -> service.publishOffer(offer(FiatPaymentRail.SEPA),
+                PriceQuote.fromFiatPrice(60_000, "USD")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("quote side");
+        assertThat(muSigOfferService.getMyMuSigOffersService().getOffers()).isEmpty();
+        verify(networkService, never()).publishAuthenticatedData(any(), any());
     }
 
     // BT-31: the maker would send the account payload with the Monero private view key to every taker

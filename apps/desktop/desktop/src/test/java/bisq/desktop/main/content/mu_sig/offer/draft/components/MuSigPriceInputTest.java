@@ -56,6 +56,7 @@ class MuSigPriceInputTest {
 
     private final Observable<PriceQuote> priceQuote = new Observable<>(XMR_BTC_PRICE);
     private final List<PriceQuote> committedQuotes = new ArrayList<>();
+    private RuntimeException failure;
     private MuSigPriceInput priceInput;
     private Button otherFocusTarget;
 
@@ -68,6 +69,9 @@ class MuSigPriceInputTest {
         when(priceSelection.priceQuoteObservable()).thenReturn(priceQuote);
         when(priceSelection.getPriceQuote()).thenAnswer(invocation -> priceQuote.get());
         doAnswer(invocation -> {
+            if (failure != null) {
+                throw failure;
+            }
             PriceQuote quote = invocation.getArgument(0);
             committedQuotes.add(quote);
             priceQuote.set(quote);
@@ -104,5 +108,22 @@ class MuSigPriceInputTest {
         assertThat(committedQuotes).allSatisfy(quote -> assertThat(quote.getValue()).isEqualTo(XMR_BTC_PRICE.getValue()));
         assertThat(priceQuote.get().getValue()).isEqualTo(XMR_BTC_PRICE.getValue());
         assertThat(textField.getText()).isEqualTo("0.00360900");
+    }
+
+    // The price of the draft instead of the text would look like a price which was taken
+    @Test
+    void aPriceWhichTheDraftCannotTakeIsAnError(FxRobot robot) {
+        TextInputControl textField = priceInput.getTextInputControl();
+        robot.interact(() -> priceInput.activate(false));
+        failure = new ArithmeticException("overflow");
+        robot.interact(() -> {
+            textField.requestFocus();
+            textField.setText("0.004");
+        });
+        robot.interact(() -> otherFocusTarget.requestFocus());
+        WaitForAsyncUtils.waitForFxEvents();
+
+        assertThat(textField.getText()).isEqualTo("0.004");
+        assertThat(priceInput.errorMessageProperty().get()).isNotBlank();
     }
 }

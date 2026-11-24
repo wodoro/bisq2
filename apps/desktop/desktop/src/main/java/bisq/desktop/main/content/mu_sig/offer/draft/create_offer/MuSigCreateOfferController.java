@@ -25,8 +25,8 @@ import bisq.desktop.common.utils.KeyHandlerUtil;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.InitWithDataController;
 import bisq.desktop.common.view.Navigation;
-import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.common.view.NavigationController;
+import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.MuSigCreateOfferAmountAndPriceController;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.direction_and_market.MuSigCreateOfferDirectionAndMarketController;
 import bisq.desktop.main.content.mu_sig.offer.draft.create_offer.payment.MuSigCreateOfferPaymentController;
@@ -37,6 +37,7 @@ import bisq.i18n.Res;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.market.MarketSelection;
 import bisq.offer.mu_sig.use_case.create_offer.payment_method.PaymentMethodSelection;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.event.EventHandler;
 import javafx.scene.input.KeyEvent;
 import lombok.EqualsAndHashCode;
@@ -79,13 +80,18 @@ public class MuSigCreateOfferController extends NavigationController implements 
     private final Set<Pin> pins = new HashSet<>();
 
     public MuSigCreateOfferController(ServiceProvider serviceProvider) {
+        this(serviceProvider, new CreateOfferUseCase(
+                serviceProvider.getBondedRolesService().getMarketPriceService(),
+                serviceProvider.getSettingsService(),
+                serviceProvider.getAccountService()));
+    }
+
+    @VisibleForTesting
+    MuSigCreateOfferController(ServiceProvider serviceProvider, CreateOfferUseCase createOfferUseCase) {
         super(NavigationTarget.MU_SIG_CREATE_OFFER);
 
         this.serviceProvider = serviceProvider;
-        createOfferUseCase = new CreateOfferUseCase(
-                serviceProvider.getBondedRolesService().getMarketPriceService(),
-                serviceProvider.getSettingsService(),
-                serviceProvider.getAccountService());
+        this.createOfferUseCase = createOfferUseCase;
         marketSelection = createOfferUseCase.getMarketSelection();
         PaymentMethodSelection paymentMethodSelection = createOfferUseCase.getPaymentMethodSelection();
 
@@ -201,12 +207,12 @@ public class MuSigCreateOfferController extends NavigationController implements 
             if (!validate(true)) {
                 return;
             }
-            if (model.getChildTargets().get(nextIndex) == NavigationTarget.MU_SIG_CREATE_OFFER_REVIEW_OFFER
-                    && !createOfferUseCase.isDraftReadyForReview()) {
-                // Without market data the draft has no amounts or price quote to review; the
-                // gate lifts on its own once prices arrive.
-                new Popup().warning(Res.get("muSig.offer.create.validation.noMarketPrice")).show();
-                return;
+            if (model.getChildTargets().get(nextIndex) == NavigationTarget.MU_SIG_CREATE_OFFER_REVIEW_OFFER) {
+                Optional<String> warning = MuSigCreateOfferReviewCheck.findWarning(createOfferUseCase);
+                if (warning.isPresent()) {
+                    new Popup().warning(warning.get()).show();
+                    return;
+                }
             }
             performNavigation(nextIndex, false);
         }
@@ -240,7 +246,7 @@ public class MuSigCreateOfferController extends NavigationController implements 
     private boolean validate(boolean calledFromNext) {
         NavigationTarget current = model.getSelectedChildTarget().get();
         if (current == NavigationTarget.MU_SIG_CREATE_OFFER_AMOUNT_AND_PRICE) {
-            return muSigCreateOfferAmountAndPriceController.validate();
+            return muSigCreateOfferAmountAndPriceController.validate(calledFromNext);
         }
         if (calledFromNext && current == NavigationTarget.MU_SIG_CREATE_OFFER_PAYMENT_METHODS) {
             // For PaymentMethod we tolerate to go back without having one selected

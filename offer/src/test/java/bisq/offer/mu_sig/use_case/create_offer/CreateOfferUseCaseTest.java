@@ -26,25 +26,34 @@ import bisq.bonded_roles.market_price.MarketPrice;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
+import bisq.common.monetary.Fiat;
 import bisq.common.monetary.PriceQuote;
+import bisq.common.observable.Pin;
 import bisq.common.observable.map.ObservableHashMap;
 import bisq.offer.Direction;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
+import bisq.offer.amount.spec.BaseSideRangeAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
+import bisq.offer.mu_sig.PaymentMethodAmountStep;
+import bisq.offer.mu_sig.use_case.create_offer.amount.AmountStepViolation;
 import bisq.offer.mu_sig.use_case.dependencies.AccountsProvider;
 import bisq.offer.mu_sig.use_case.dependencies.CreateOfferDraftCookieStore;
 import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.options.OfferOptionUtil;
+import bisq.offer.price.spec.FixPriceSpec;
+import bisq.offer.price.spec.FloatPriceSpec;
 import bisq.offer.price.spec.MarketPriceSpec;
 import com.google.common.collect.ImmutableMap;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -56,7 +65,13 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 public class CreateOfferUseCaseTest {
+    private static final PriceQuote TRIGGER = PriceQuote.fromFiatPrice(43_217, "EUR");
+
     private final Market usdMarket = MarketRepository.getUSDBitcoinMarket();
+    private final Market eurMarket = new Market("BTC", "EUR", "Bitcoin", "Euro");
+    private final PaymentMethod<?> halCash = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.HAL_CASH);
+    private final PaymentMethod<?> sepa = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.SEPA);
+    private final Map<PaymentMethod<?>, Account<?, ?>> accountByMethod = new HashMap<>();
     private final ObservableHashMap<Market, MarketPrice> marketPriceMap = new ObservableHashMap<>();
     private final Map<Market, PriceQuote> quotes = new HashMap<>();
 
@@ -163,6 +178,232 @@ public class CreateOfferUseCaseTest {
                 "buying the altcoin means selling Bitcoin, the offer's base currency");
         assertEquals("offer-1", handoff.offerId());
         assertTrue(handoff.paymentMethods().isEmpty());
+    }
+
+    // Rule 10 of payment-method-amount-step.md. The draft starts with a fixed amount of 500 USD, 250 EUR here.
+    @Test
+    void theDraftWithHalCashNeedsARangeOfOneStep() {
+        CreateOfferUseCase useCase = createEurUseCase();
+        assertEquals(Optional.empty(), useCase.findSelectedAmountStep());
+        assertEquals(Optional.empty(), useCase.findAmountStepViolation());
+
+        useCase.getPaymentMethodSelection().onAddAccountByPaymentMethodEntry(entry(halCash));
+        assertEquals(Optional.of(halCash), useCase.findSelectedAmountStep().map(PaymentMethodAmountStep::paymentMethod));
+        assertEquals(Optional.of(AmountStepViolation.Reason.FIXED_AMOUNT),
+                useCase.findAmountStepViolation().map(AmountStepViolation::reason));
+
+        useCase.getAmountSelection().onSetUseRangeAmount(true);
+        useCase.getAmountSelection().onSetMinTradeAmountFromInputAmount(eur(100));
+        useCase.getAmountSelection().onSetMaxTradeAmountFromInputAmount(eur(105));
+        assertEquals(Optional.of(AmountStepViolation.Reason.RANGE_TOO_NARROW),
+                useCase.findAmountStepViolation().map(AmountStepViolation::reason));
+        assertEquals(useCase.findAmountStepViolation(), useCase.captureDraftSnapshot().findAmountStepViolation());
+
+        useCase.getAmountSelection().onSetMaxTradeAmountFromInputAmount(eur(110));
+        assertEquals(Optional.empty(), useCase.findAmountStepViolation());
+
+        useCase.getAmountSelection().onSetMaxTradeAmountFromInputAmount(eur(105));
+        useCase.getPaymentMethodSelection().onDeselectPaymentMethod(halCash);
+        assertEquals(Optional.empty(), useCase.findAmountStepViolation());
+        assertEquals(Optional.empty(), useCase.findSelectedAmountStep());
+    }
+
+    // The amount step check is for every draft, and without a stepped method it reads nothing which an observer of a
+    // transition could find inverted: the minimum which is set before the maximum is dragged along
+    @Test
+    void withoutASteppedMethodTheCheckReadsNoAmounts() {
+        CreateOfferUseCase useCase = createEurUseCase();
+        useCase.getPaymentMethodSelection().onAddAccountByPaymentMethodEntry(entry(sepa));
+        useCase.getAmountSelection().onSetUseRangeAmount(true);
+        useCase.getAmountSelection().onSetMinTradeAmountFromInputAmount(eur(100));
+        useCase.getAmountSelection().onSetMaxTradeAmountFromInputAmount(eur(105));
+        List<Throwable> failures = new ArrayList<>();
+        Pin pin = useCase.getAmountSelection().minTradeAmountObservable().addObserver(min -> {
+            try {
+                useCase.findAmountStepViolation();
+            } catch (Throwable e) {
+                failures.add(e);
+            }
+        });
+
+        useCase.getAmountSelection().onSetMinTradeAmountFromInputAmount(eur(150));
+
+        pin.unbind();
+        assertEquals(List.of(), failures);
+        assertEquals(eur(150), useCase.getAmountSelection().getMaxTradeAmount().getQuoteSideAmount());
+    }
+
+    // The stored amounts are what they are without the stepped method
+    @Test
+    void aSteppedMethodDoesNotChangeTheStoredAmounts() {
+        CreateOfferUseCase withHalCash = createEurUseCase();
+        withHalCash.getPaymentMethodSelection().onAddAccountByPaymentMethodEntry(entry(halCash));
+        CreateOfferUseCase withoutHalCash = createEurUseCase();
+
+        List.of(withHalCash, withoutHalCash).forEach(useCase -> {
+            useCase.getPaymentMethodSelection().onAddAccountByPaymentMethodEntry(entry(sepa));
+            useCase.getAmountSelection().onSetUseRangeAmount(true);
+            useCase.getAmountSelection().onSetMinTradeAmountFromInputAmount(eur(33));
+            useCase.getAmountSelection().onSetMaxTradeAmountFromInputAmount(eur(77));
+        });
+
+        byte[] bytesWithHalCash = withHalCash.getHandoff().orElseThrow().amountSpec().toProto(true).toByteArray();
+        byte[] bytesWithoutHalCash = withoutHalCash.getHandoff().orElseThrow().amountSpec().toProto(true).toByteArray();
+        assertArrayEquals(bytesWithoutHalCash, bytesWithHalCash);
+        assertEquals(Optional.empty(), withHalCash.findAmountStepViolation());
+    }
+
+    @Test
+    void aDraftWithoutAMarketPriceIsNotBlockedByTheStep() {
+        CreateOfferUseCase useCase = new CreateOfferUseCase(marketPriceService(),
+                mock(CreateOfferDraftCookieStore.class),
+                market -> List.of(entry(halCash).getValue()));
+        useCase.initialize();
+        useCase.getMarketSelection().onSetMarket(eurMarket);
+        useCase.getDirectionSelection().onSetDisplayDirection(Direction.BUY);
+        useCase.getPaymentMethodSelection().onAddAccountByPaymentMethodEntry(entry(halCash));
+
+        assertFalse(useCase.isDraftReadyForReview());
+        assertEquals(Optional.empty(), useCase.findAmountStepViolation());
+    }
+
+    // Rule 10: the width of the stored amounts decides, whose rounding to whole satoshis can cost a range which was typed
+    // one step wide its multiple
+    @Test
+    void aRangeTypedOneStepWideCanBeTooNarrowOnceItIsStored() {
+        CreateOfferUseCase useCase = createEurUseCase(95_123.45);
+        useCase.getPaymentMethodSelection().onAddAccountByPaymentMethodEntry(entry(halCash));
+        useCase.getAmountSelection().onSetUseRangeAmount(true);
+        useCase.getAmountSelection().onSetMinTradeAmountFromInputAmount(eur(100));
+        useCase.getAmountSelection().onSetMaxTradeAmountFromInputAmount(eur(110));
+        assertEquals(new BaseSideRangeAmountSpec(105_127, 115_639), useCase.captureDraftSnapshot().amountSpec());
+        assertEquals(Optional.of(AmountStepViolation.Reason.RANGE_TOO_NARROW),
+                useCase.findAmountStepViolation().map(AmountStepViolation::reason));
+
+        useCase.getAmountSelection().onSetMaxTradeAmountFromInputAmount(eur(110.01));
+        assertEquals(Optional.empty(), useCase.findAmountStepViolation());
+    }
+
+    // 100 to 109 EUR is less than one step wide at the price of the offer, 62,500 EUR. Its Bitcoin range would be wider
+    // than one step at a price with the markup twice.
+    @Test
+    void theRangeIsValuedAtTheFloatingPriceOfTheOffer() {
+        CreateOfferUseCase useCase = createEurUseCase();
+        useCase.getPaymentMethodSelection().onAddAccountByPaymentMethodEntry(entry(halCash));
+        useCase.getPriceSelection().onSetPricePercentage(0.25);
+        useCase.getAmountSelection().onSetUseRangeAmount(true);
+        useCase.getAmountSelection().onSetMinTradeAmountFromInputAmount(eur(100));
+        useCase.getAmountSelection().onSetMaxTradeAmountFromInputAmount(eur(109));
+        assertEquals(new FloatPriceSpec(0.25), useCase.captureDraftSnapshot().priceSpec());
+        assertEquals(Optional.of(AmountStepViolation.Reason.RANGE_TOO_NARROW),
+                useCase.findAmountStepViolation().map(AmountStepViolation::reason));
+
+        useCase.getAmountSelection().onSetMaxTradeAmountFromInputAmount(eur(110));
+        assertEquals(Optional.empty(), useCase.findAmountStepViolation());
+    }
+
+    // The Bitcoin range of 100 to 109.50 EUR at the fixed price, 45,000 EUR, would be wider than one step at the market
+    // price of 50,000 EUR
+    @Test
+    void theRangeIsValuedAtTheFixedPriceOfTheOffer() {
+        CreateOfferUseCase useCase = createEurUseCase();
+        useCase.getPaymentMethodSelection().onAddAccountByPaymentMethodEntry(entry(halCash));
+        useCase.getPriceSelection().onSetUseFixPrice(true);
+        useCase.getPriceSelection().onSetFixedPriceQuote(PriceQuote.fromFiatPrice(45_000, "EUR"));
+        useCase.getAmountSelection().onSetUseRangeAmount(true);
+        useCase.getAmountSelection().onSetMinTradeAmountFromInputAmount(eur(100));
+        useCase.getAmountSelection().onSetMaxTradeAmountFromInputAmount(eur(109.5));
+        assertEquals(new FixPriceSpec(PriceQuote.fromFiatPrice(45_000, "EUR")), useCase.captureDraftSnapshot().priceSpec());
+        assertEquals(Optional.of(AmountStepViolation.Reason.RANGE_TOO_NARROW),
+                useCase.findAmountStepViolation().map(AmountStepViolation::reason));
+
+        useCase.getAmountSelection().onSetMaxTradeAmountFromInputAmount(eur(111));
+        assertEquals(Optional.empty(), useCase.findAmountStepViolation());
+    }
+
+    // Rule 19 of trigger-price.md, through the use case which owns the selection
+    @Test
+    void aFixedPriceDraftHasNoTriggerPriceAtThePublish() {
+        CreateOfferUseCase useCase = createEurUseCase();
+        setTriggerPrice(useCase);
+
+        useCase.getPriceSelection().onSetUseFixPrice(true);
+        assertEquals(Optional.empty(), useCase.getTriggerPrice());
+
+        useCase.getPriceSelection().onSetUseFixPrice(false);
+        assertEquals(Optional.of(TRIGGER), useCase.getTriggerPrice());
+    }
+
+    // The wizard keeps its use case, so a draft which is opened again must not take over the trigger price of an earlier
+    // one
+    @Test
+    void aReopenedDraftStartsWithoutTheTriggerPrice() {
+        CreateOfferUseCase useCase = createEurUseCase();
+        setTriggerPrice(useCase);
+
+        useCase.dispose();
+        // A disposed draft observes nothing. The value is set after the dispose, as a dispose may clear it
+        setTriggerPrice(useCase);
+        useCase.getDirectionSelection().onSetDisplayDirection(Direction.SELL);
+        assertEquals(Optional.of(TRIGGER), useCase.getTriggerPrice());
+
+        useCase.initialize();
+        assertEquals(Optional.empty(), useCase.getTriggerPrice());
+
+        setTriggerPrice(useCase);
+        useCase.getMarketSelection().onSetMarket(usdMarket);
+        assertEquals(Optional.empty(), useCase.getTriggerPrice());
+    }
+
+    // It is private to the maker. The handoff is what becomes the offer, and it can be logged.
+    @Test
+    void theHandoffDoesNotHoldTheTriggerPrice() {
+        CreateOfferUseCase useCase = createEurUseCase();
+        useCase.getPaymentMethodSelection().onAddAccountByPaymentMethodEntry(entry(sepa));
+        CreateOfferUseCase.Handoff withoutTriggerPrice = useCase.getHandoff().orElseThrow();
+        setTriggerPrice(useCase);
+
+        CreateOfferUseCase.Handoff handoff = useCase.getHandoff().orElseThrow();
+
+        assertEquals(withoutTriggerPrice.snapshot(), handoff.snapshot());
+        assertFalse(handoff.toString().contains("43217"));
+    }
+
+    private static void setTriggerPrice(CreateOfferUseCase useCase) {
+        useCase.getTriggerPriceSelection().onSetTriggerPrice(Optional.of(TRIGGER));
+        assertEquals(Optional.of(TRIGGER), useCase.getTriggerPrice());
+    }
+
+    private CreateOfferUseCase createEurUseCase() {
+        return createEurUseCase(50_000);
+    }
+
+    private CreateOfferUseCase createEurUseCase(double eurPrice) {
+        quotes.put(usdMarket, PriceQuote.fromFiatPrice(100_000, "USD"));
+        quotes.put(eurMarket, PriceQuote.fromFiatPrice(eurPrice, "EUR"));
+        CreateOfferUseCase useCase = new CreateOfferUseCase(marketPriceService(),
+                mock(CreateOfferDraftCookieStore.class),
+                market -> List.of(entry(halCash).getValue(), entry(sepa).getValue()));
+        useCase.initialize();
+        useCase.getMarketSelection().onSetMarket(eurMarket);
+        useCase.getDirectionSelection().onSetDisplayDirection(Direction.BUY);
+        useCase.getAmountSelection().onSetUseBaseCurrencyForAmountInput(false);
+        return useCase;
+    }
+
+    private Map.Entry<PaymentMethod<?>, Account<?, ?>> entry(PaymentMethod<?> paymentMethod) {
+        return Map.entry(paymentMethod, accountByMethod.computeIfAbsent(paymentMethod, method -> {
+            Account<?, ?> account = mock(Account.class);
+            when(account.getId()).thenReturn(method.getPaymentRailName());
+            when(account.getPaymentMethod()).thenAnswer(invocation -> method);
+            when(account.getAccountPayload()).thenAnswer(invocation -> new SepaAccountPayload("payload", "Alice",
+                    "DE89370400440532013000", "DEUTDEFF", "DE", List.of("DE")));
+            return account;
+        }));
+    }
+
+    private static Fiat eur(double faceValue) {
+        return Fiat.fromFaceValue(faceValue, "EUR");
     }
 
     private MarketPriceService marketPriceService() {
