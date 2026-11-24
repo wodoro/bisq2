@@ -26,18 +26,21 @@ import static org.mockito.Mockito.mock;
 
 class MuSigArbitrationCaseHeaderAutomationBinderTest extends DesktopAutomationBinderTestSupport {
     @Test
-    void bindsTheCloseAndTheDetailsButtons() {
+    void bindsTheButtonsAndTheMenu() {
         MuSigArbitrationCaseHeader.View view = new MuSigArbitrationCaseHeader(
                 mock(ServiceProvider.class, RETURNS_DEEP_STUBS), () -> {
+        }, () -> {
         }).view();
 
         assertNoId(view.closeButton());
         assertNoId(view.detailsButton());
+        assertNoId(view.menu());
 
         new MuSigArbitrationCaseHeaderAutomationBinder().bind(view);
 
         assertScope(view.getRoot(), "mu-sig-arbitration-case");
         assertId(view.closeButton(), "close-case");
         assertId(view.detailsButton(), "show-details");
+        assertId(view.menu(), "more-menu");
     }
 }

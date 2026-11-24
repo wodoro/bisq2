@@ -47,6 +47,14 @@ class MuSigAgentRoleFixtureTest {
                 "application.devMode", "true")::get)).isFalse();
     }
 
+    @Test
+    void theCasesAreClosedOnlyWithTheirProperty() {
+        assertThat(MuSigAgentRoleFixture.areClosedCasesRequested(Map.of(
+                MuSigAgentRoleFixture.PROPERTY, "true")::get)).isFalse();
+        assertThat(MuSigAgentRoleFixture.areClosedCasesRequested(Map.of(
+                MuSigAgentRoleFixture.CLOSED_CASES_PROPERTY, "true")::get)).isTrue();
+    }
+
     // The property alone does not reach the services: without dev mode at runtime nothing is published. DevMode is a
     // static of the process, so the test sets it and restores it instead of depending on how the JVM was started
     @Test

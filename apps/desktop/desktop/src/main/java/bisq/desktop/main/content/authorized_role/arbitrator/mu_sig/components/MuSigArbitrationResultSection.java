@@ -25,6 +25,7 @@ import bisq.desktop.components.controls.MaterialTextArea;
 import bisq.desktop.components.controls.MaterialTextField;
 import bisq.desktop.components.controls.validator.NumberValidator;
 import bisq.desktop.components.controls.validator.TextMaxLengthValidator;
+import bisq.desktop.main.content.authorized_role.DisputeCaseDecision;
 import bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.MuSigArbitrationCaseListItem;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.AmountFormatter;
@@ -77,8 +78,11 @@ public class MuSigArbitrationResultSection {
         controller.setArbitrationCaseListItem(item);
     }
 
-    public boolean closeCase() {
-        return controller.closeCase();
+    /**
+     * Empty if the case has no result and the input of the form is incomplete or not valid.
+     */
+    public Optional<DisputeCaseDecision> createDecision() {
+        return controller.createDecision();
     }
 
     public ReadOnlyBooleanProperty hasRequiredSelectionsProperty() {
@@ -325,34 +329,56 @@ public class MuSigArbitrationResultSection {
             return AmountFormatter.formatBaseAmount(Coin.asBtcFromValue(sats));
         }
 
-        boolean closeCase() {
+        private static String formatSatsAsBtcWithCode(long sats) {
+            return AmountFormatter.formatBaseAmountWithCode(Coin.asBtcFromValue(sats));
+        }
+
+        Optional<DisputeCaseDecision> createDecision() {
             MuSigArbitrationCase muSigArbitrationCase = model.getMuSigArbitrationCaseListItem().getMuSigArbitrationCase();
+            ArbitrationCaseState state = muSigArbitrationCase.getArbitrationCaseState();
+            Optional<MuSigArbitrationResult> existingResult = muSigArbitrationCase.getMuSigArbitrationResult();
+            Optional<MuSigArbitrationResult> result = state == ArbitrationCaseState.OPEN
+                    ? createResult(muSigArbitrationCase)
+                    : existingResult;
+            return result.map(muSigArbitrationResult -> new DisputeCaseDecision(getDecisionText(muSigArbitrationResult),
+                    () -> state != ArbitrationCaseState.CLOSED &&
+                            muSigArbitrationCase.getArbitrationCaseState() == state &&
+                            muSigArbitrationCase.getMuSigArbitrationResult().equals(existingResult),
+                    () -> closeCase(muSigArbitrationCase, muSigArbitrationResult)));
+        }
 
-            if (muSigArbitrationCase.getArbitrationCaseState() == ArbitrationCaseState.OPEN) {
-                if (!hasRequiredSelections()) {
-                    log.warn("Cannot close MuSig arbitration case due to incomplete or invalid arbitration result data");
-                    return false;
-                }
+        private Optional<MuSigArbitrationResult> createResult(MuSigArbitrationCase muSigArbitrationCase) {
+            if (!hasRequiredSelections()) {
+                log.warn("Cannot close MuSig arbitration case due to incomplete or invalid arbitration result data");
+                return Optional.empty();
+            }
 
-                ArbitrationResultReason selectedReason = model.getSelectedReason().get();
-                ArbitrationPayoutDistributionType selectedPayoutDistributionType = model.getSelectedPayoutDistributionType().get();
-                long buyerPayoutAmount = model.getBuyerPayoutAmountAsCoin().get().getValue();
-                long sellerPayoutAmount = model.getSellerPayoutAmountAsCoin().get().getValue();
+            String summaryNotes = model.getSummaryNotes().get();
+            return Optional.of(createMuSigArbitrationResult(
+                    muSigArbitrationCase.getMuSigArbitrationRequest().getContract(),
+                    model.getSelectedReason().get(),
+                    model.getSelectedPayoutDistributionType().get(),
+                    model.getBuyerPayoutAmountAsCoin().get().getValue(),
+                    model.getSellerPayoutAmountAsCoin().get().getValue(),
+                    summaryNotes.isEmpty() ? Optional.empty() : Optional.of(summaryNotes)));
+        }
 
-                String summaryNotes = model.getSummaryNotes().get();
-                MuSigArbitrationResult muSigArbitrationResult = createMuSigArbitrationResult(
-                        muSigArbitrationCase.getMuSigArbitrationRequest().getContract(),
-                        selectedReason,
-                        selectedPayoutDistributionType,
-                        buyerPayoutAmount,
-                        sellerPayoutAmount,
-                        summaryNotes.isEmpty() ? Optional.empty() : Optional.of(summaryNotes));
-                try {
-                    muSigArbitratorService.closeArbitrationCase(muSigArbitrationCase, muSigArbitrationResult);
-                } catch (RuntimeException e) {
-                    log.error("Closing the MuSig arbitration case of trade {} failed",
-                            muSigArbitrationCase.getMuSigArbitrationRequest().getTradeId(), e);
-                }
+        private static String getDecisionText(MuSigArbitrationResult result) {
+            return Res.get("authorizedRole.disputeActor.close.confirmation.resultWithAmounts",
+                    Res.get("authorizedRole.arbitrator.arbitrationResult.payoutDistributionType." +
+                            result.getArbitrationPayoutDistributionType().name()),
+                    formatSatsAsBtcWithCode(result.getBuyerPayoutAmount()),
+                    formatSatsAsBtcWithCode(result.getSellerPayoutAmount()),
+                    Res.get("authorizedRole.disputeActor.disputeResult.reason." +
+                            result.getArbitrationResultReason().name()));
+        }
+
+        private boolean closeCase(MuSigArbitrationCase muSigArbitrationCase, MuSigArbitrationResult muSigArbitrationResult) {
+            try {
+                muSigArbitratorService.closeArbitrationCase(muSigArbitrationCase, muSigArbitrationResult);
+            } catch (RuntimeException e) {
+                log.error("Closing the MuSig arbitration case of trade {} failed",
+                        muSigArbitrationCase.getMuSigArbitrationRequest().getTradeId(), e);
             }
             return muSigArbitrationCase.getArbitrationCaseState() == ArbitrationCaseState.CLOSED;
         }

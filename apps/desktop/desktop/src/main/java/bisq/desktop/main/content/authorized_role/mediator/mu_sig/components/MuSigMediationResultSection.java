@@ -28,6 +28,7 @@ import bisq.desktop.components.controls.MaterialTextField;
 import bisq.desktop.components.controls.validator.NumberValidator;
 import bisq.desktop.components.controls.validator.PercentageValidator;
 import bisq.desktop.components.controls.validator.TextMaxLengthValidator;
+import bisq.desktop.main.content.authorized_role.DisputeCaseDecision;
 import bisq.desktop.main.content.authorized_role.mediator.mu_sig.MuSigMediationCaseListItem;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.AmountFormatter;
@@ -82,8 +83,11 @@ public class MuSigMediationResultSection {
         controller.setMediationCaseListItem(item);
     }
 
-    public boolean closeCase() {
-        return controller.closeCase();
+    /**
+     * Empty if the case has no result and the input of the form is incomplete or not valid.
+     */
+    public Optional<DisputeCaseDecision> createDecision() {
+        return controller.createDecision();
     }
 
     public ReadOnlyBooleanProperty hasRequiredSelectionsProperty() {
@@ -411,52 +415,76 @@ public class MuSigMediationResultSection {
             return AmountFormatter.formatBaseAmount(Coin.asBtcFromValue(sats));
         }
 
-        boolean closeCase() {
+        private static String formatSatsAsBtcWithCode(long sats) {
+            return AmountFormatter.formatBaseAmountWithCode(Coin.asBtcFromValue(sats));
+        }
+
+        Optional<DisputeCaseDecision> createDecision() {
             MuSigMediationCase muSigMediationCase = model.getMuSigMediationCaseListItem().getMuSigMediationCase();
+            MediationCaseState state = muSigMediationCase.getMediationCaseState();
+            Optional<MuSigMediationResult> existingResult = muSigMediationCase.getMuSigMediationResult();
+            Optional<MuSigMediationResult> result = state == MediationCaseState.OPEN
+                    ? createResult(muSigMediationCase)
+                    : existingResult;
+            return result.map(muSigMediationResult -> new DisputeCaseDecision(getDecisionText(muSigMediationResult),
+                    () -> state != MediationCaseState.CLOSED &&
+                            muSigMediationCase.getMediationCaseState() == state &&
+                            muSigMediationCase.getMuSigMediationResult().equals(existingResult),
+                    () -> closeCase(muSigMediationCase, state, muSigMediationResult)));
+        }
 
-            if (muSigMediationCase.getMediationCaseState() == MediationCaseState.OPEN) {
-                if (!hasRequiredSelections()) {
-                    log.warn("Cannot close MuSig mediation case due to incomplete or invalid mediation result data");
-                    return false;
-                }
+        private Optional<MuSigMediationResult> createResult(MuSigMediationCase muSigMediationCase) {
+            if (!hasRequiredSelections()) {
+                log.warn("Cannot close MuSig mediation case due to incomplete or invalid mediation result data");
+                return Optional.empty();
+            }
 
-                MediationResultReason selectedReason = model.getSelectedReason().get();
-                MediationPayoutDistributionType selectedPayoutDistributionType = model.getSelectedPayoutDistributionType().get();
-                Optional<Long> optionalBuyerPayoutAmount =
-                        Optional.ofNullable(model.getBuyerPayoutAmountAsCoin().get()).map(Coin::getValue);
-                Optional<Long> optionalSellerPayoutAmount =
-                        Optional.ofNullable(model.getSellerPayoutAmountAsCoin().get()).map(Coin::getValue);
-                boolean payoutAmountsRequired = selectedPayoutDistributionType != null &&
-                        shouldShowPayoutAmounts(selectedPayoutDistributionType);
-                if (selectedReason == null || selectedPayoutDistributionType == null ||
-                        (payoutAmountsRequired &&
-                                (optionalBuyerPayoutAmount.isEmpty() || optionalSellerPayoutAmount.isEmpty()))) {
-                    log.warn("Cannot close MuSig mediation case because required fields are missing");
-                    return false;
-                }
+            MediationPayoutDistributionType selectedPayoutDistributionType = model.getSelectedPayoutDistributionType().get();
+            Optional<Long> optionalBuyerPayoutAmount =
+                    Optional.ofNullable(model.getBuyerPayoutAmountAsCoin().get()).map(Coin::getValue);
+            Optional<Long> optionalSellerPayoutAmount =
+                    Optional.ofNullable(model.getSellerPayoutAmountAsCoin().get()).map(Coin::getValue);
+            if (shouldShowPayoutAmounts(selectedPayoutDistributionType) &&
+                    (optionalBuyerPayoutAmount.isEmpty() || optionalSellerPayoutAmount.isEmpty())) {
+                log.warn("Cannot close MuSig mediation case because required fields are missing");
+                return Optional.empty();
+            }
 
-                String summaryNotes = model.getSummaryNotes().get();
-                MuSigMediationResult muSigMediationResult = createMuSigMediationResult(
-                        muSigMediationCase.getMuSigMediationRequest().getContract(),
-                        selectedReason,
-                        selectedPayoutDistributionType,
-                        optionalBuyerPayoutAmount,
-                        optionalSellerPayoutAmount,
-                        getPayoutAdjustmentPercentageValue(),
-                        summaryNotes.isEmpty() ? Optional.empty() : Optional.of(summaryNotes));
-                try {
+            String summaryNotes = model.getSummaryNotes().get();
+            return Optional.of(createMuSigMediationResult(
+                    muSigMediationCase.getMuSigMediationRequest().getContract(),
+                    model.getSelectedReason().get(),
+                    selectedPayoutDistributionType,
+                    optionalBuyerPayoutAmount,
+                    optionalSellerPayoutAmount,
+                    getPayoutAdjustmentPercentageValue(),
+                    summaryNotes.isEmpty() ? Optional.empty() : Optional.of(summaryNotes)));
+        }
+
+        private static String getDecisionText(MuSigMediationResult result) {
+            String payout = Res.get("authorizedRole.mediator.mediationResult.payoutDistributionType." +
+                    result.getMediationPayoutDistributionType().name());
+            String reason = Res.get("authorizedRole.disputeActor.disputeResult.reason." +
+                    result.getMediationResultReason().name());
+            return result.getProposedBuyerPayoutAmount()
+                    .flatMap(buyerAmount -> result.getProposedSellerPayoutAmount().map(sellerAmount ->
+                            Res.get("authorizedRole.disputeActor.close.confirmation.resultWithAmounts", payout,
+                                    formatSatsAsBtcWithCode(buyerAmount), formatSatsAsBtcWithCode(sellerAmount), reason)))
+                    .orElseGet(() -> Res.get("authorizedRole.disputeActor.close.confirmation.result", payout, reason));
+        }
+
+        private boolean closeCase(MuSigMediationCase muSigMediationCase,
+                                  MediationCaseState state,
+                                  MuSigMediationResult muSigMediationResult) {
+            try {
+                if (state == MediationCaseState.OPEN) {
                     muSigMediatorService.closeMediationCase(muSigMediationCase, muSigMediationResult);
-                } catch (RuntimeException e) {
-                    log.error("Closing the MuSig mediation case of trade {} failed",
-                            muSigMediationCase.getMuSigMediationRequest().getTradeId(), e);
-                }
-            } else {
-                try {
+                } else {
                     muSigMediatorService.closeReOpenedMediationCase(muSigMediationCase);
-                } catch (RuntimeException e) {
-                    log.error("Closing the re-opened MuSig mediation case of trade {} failed",
-                            muSigMediationCase.getMuSigMediationRequest().getTradeId(), e);
                 }
+            } catch (RuntimeException e) {
+                log.error("Closing the MuSig mediation case of trade {} failed",
+                        muSigMediationCase.getMuSigMediationRequest().getTradeId(), e);
             }
             return muSigMediationCase.getMediationCaseState() == MediationCaseState.CLOSED;
         }

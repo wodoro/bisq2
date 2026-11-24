@@ -27,6 +27,7 @@ import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.components.controls.Badge;
 import bisq.desktop.components.table.ActivatableTableItem;
 import bisq.desktop.components.table.DateTableItem;
+import bisq.desktop.main.content.authorized_role.DisputeCaseId;
 import bisq.i18n.Res;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.presentation.formatters.AmountFormatter;
@@ -66,7 +67,7 @@ public class MuSigArbitrationCaseListItem implements ActivatableTableItem, DateT
 
     private final Trader maker, taker;
     private final long date, price, btcAmount, nonBtcAmount;
-    private final String dateString, timeString, tradeId, shortTradeId, directionalTitle, market,
+    private final String dateString, timeString, tradeDateString, tradeTimeString, tradeId, shortTradeId, directionalTitle, market,
             priceString, btcAmountString, nonBtcAmountString, paymentMethod;
     private final boolean isMakerRequester;
     private final Badge makersBadge = new Badge();
@@ -106,9 +107,11 @@ public class MuSigArbitrationCaseListItem implements ActivatableTableItem, DateT
         tradeId = arbitrationRequest.getTradeId();
         shortTradeId = tradeId.substring(0, 8);
         directionalTitle = offer.getDirectionalTitle();
-        date = contract.getTakeOfferDate();
+        date = muSigArbitrationCase.getRequestDate();
         dateString = DateFormatter.formatDate(date);
         timeString = DateFormatter.formatTime(date);
+        tradeDateString = DateFormatter.formatDate(contract.getTakeOfferDate());
+        tradeTimeString = DateFormatter.formatTime(contract.getTakeOfferDate());
         market = offer.getMarket().toString();
         price = MuSigTradeUtils.getPriceQuote(contract).getValue();
         priceString = MuSigTradeFormatter.formatPriceWithCode(contract);
@@ -118,7 +121,8 @@ public class MuSigArbitrationCaseListItem implements ActivatableTableItem, DateT
         nonBtcAmountString = AmountFormatter.formatAmountWithCode(MuSigTradeUtils.getNonBtcSideMonetary(contract), true);
         paymentMethod = offer.getMarket().isBaseCurrencyBitcoin() ? contract.getNonBtcSidePaymentMethodSpec().getShortDisplayString() : "";
 
-        onActivate();
+        // The list is sorted when the item is added to it, which is before it gets activated
+        applyCloseCaseDate(muSigArbitrationCase.muSigArbitrationResultObservable().get().map(MuSigArbitrationResult::getDate));
     }
 
     @Override
@@ -142,7 +146,14 @@ public class MuSigArbitrationCaseListItem implements ActivatableTableItem, DateT
             muSigArbitrationResultPin.unbind();
             muSigArbitrationResultPin = null;
         }
-        changedChatNotificationPin.unbind();
+        if (changedChatNotificationPin != null) {
+            changedChatNotificationPin.unbind();
+            changedChatNotificationPin = null;
+        }
+    }
+
+    public DisputeCaseId getCaseId() {
+        return new DisputeCaseId(shortTradeId, maker.getUserName(), taker.getUserName());
     }
 
     public Optional<MuSigOpenTradeChannel> getChannel() {

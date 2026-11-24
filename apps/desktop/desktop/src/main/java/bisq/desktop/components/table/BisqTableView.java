@@ -19,6 +19,8 @@ package bisq.desktop.components.table;
 
 import bisq.desktop.common.threading.UIScheduler;
 import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.ReadOnlyBooleanProperty;
+import javafx.beans.property.ReadOnlyBooleanWrapper;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.collections.ListChangeListener;
 import javafx.collections.ObservableList;
@@ -35,6 +37,7 @@ import org.fxmisc.easybind.Subscription;
 
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 @Slf4j
 public class BisqTableView<T> extends TableView<T> {
@@ -54,6 +57,8 @@ public class BisqTableView<T> extends TableView<T> {
     private final ObjectProperty<ScrollBar> horizontalScrollbar = new SimpleObjectProperty<>();
     @Getter
     private final ObjectProperty<ScrollBar> verticalScrollbar = new SimpleObjectProperty<>();
+    // Only followed for tables which scroll horizontally, see scrollHorizontallyWhenColumnsDoNotFit
+    private final ReadOnlyBooleanWrapper horizontalScrollbarVisible = new ReadOnlyBooleanWrapper();
     private Subscription verticalScrollbarVisiblePin;
     private Subscription verticalScrollbarPin;
 
@@ -92,6 +97,24 @@ public class BisqTableView<T> extends TableView<T> {
         widthProperty().addListener((observable, oldValue, newValue) -> applyResizePolicyForWidth());
         getVisibleLeafColumns().addListener((ListChangeListener<TableColumn<T, ?>>) change -> applyResizePolicyForWidth());
         applyResizePolicyForWidth();
+        // The skin creates the scroll bars, also the hidden ones
+        skinProperty().addListener((observable, oldValue, newValue) -> followHorizontalScrollbar());
+        followHorizontalScrollbar();
+    }
+
+    /**
+     * Whether a table with {@link #scrollHorizontallyWhenColumnsDoNotFit()} shows its horizontal scroll bar. A view
+     * which fixes the height of such a table calculates it again when this changes, as the bar takes its height from
+     * the rows.
+     */
+    public ReadOnlyBooleanProperty horizontalScrollbarVisibleProperty() {
+        return horizontalScrollbarVisible.getReadOnlyProperty();
+    }
+
+    private void followHorizontalScrollbar() {
+        streamScrollbars(this, Orientation.HORIZONTAL)
+                .findFirst()
+                .ifPresent(scrollBar -> horizontalScrollbarVisible.bind(scrollBar.visibleProperty()));
     }
 
     private void applyResizePolicyForWidth() {
@@ -176,7 +199,7 @@ public class BisqTableView<T> extends TableView<T> {
 
     public void hideVerticalScrollbar() {
         // As we adjust height we do not need the vertical scrollbar.
-        getStyleClass().add("hide-vertical-scrollbar");
+        addStyleClass("hide-vertical-scrollbar");
     }
 
     public void allowVerticalScrollbar() {
@@ -184,11 +207,18 @@ public class BisqTableView<T> extends TableView<T> {
     }
 
     public void hideHorizontalScrollbar() {
-        getStyleClass().add("force-hide-horizontal-scrollbar");
+        addStyleClass("force-hide-horizontal-scrollbar");
     }
 
     public void allowHorizontalScrollbar() {
         getStyleClass().remove("force-hide-horizontal-scrollbar");
+    }
+
+    // The list of style classes takes duplicates, of which a remove takes away only one
+    private void addStyleClass(String styleClass) {
+        if (!getStyleClass().contains(styleClass)) {
+            getStyleClass().add(styleClass);
+        }
     }
 
     public void adjustMinWidth() {
@@ -279,14 +309,18 @@ public class BisqTableView<T> extends TableView<T> {
             return Optional.of(cachedScrollbar.get());
         }
 
-        Optional<ScrollBar> scrollbar = tableView.lookupAll(".scroll-bar").stream()
-                .filter(node -> node instanceof ScrollBar)
-                .map(node -> (ScrollBar) node)
-                .filter(scrollBar -> scrollBar.getOrientation().equals(orientation))
+        Optional<ScrollBar> scrollbar = streamScrollbars(tableView, orientation)
                 .filter(Node::isVisible)
                 .findAny();
         scrollbar.ifPresent(cachedScrollbar::set);
 
         return scrollbar;
+    }
+
+    private static Stream<ScrollBar> streamScrollbars(BisqTableView<?> tableView, Orientation orientation) {
+        return tableView.lookupAll(".scroll-bar").stream()
+                .filter(node -> node instanceof ScrollBar)
+                .map(node -> (ScrollBar) node)
+                .filter(scrollBar -> scrollBar.getOrientation().equals(orientation));
     }
 }

@@ -21,7 +21,9 @@ import bisq.desktop.common.view.TabViewAutomationBinder;
 import bisq.desktop.common.view.ViewTestSupport;
 import bisq.desktop.components.overlay.OverlayAutomationBinder;
 import bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.MuSigArbitrationCaseHeaderAutomationBinder;
+import bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.MuSigArbitratorAutomationBinder;
 import bisq.desktop.main.content.authorized_role.mediator.mu_sig.MuSigMediationCaseHeaderAutomationBinder;
+import bisq.desktop.main.content.authorized_role.mediator.mu_sig.MuSigMediatorAutomationBinder;
 import bisq.desktop.main.content.bisq_easy.onboarding.BisqEasyOnboardingAutomationBinder;
 import bisq.desktop.main.content.bisq_easy.trade_wizard.TradeWizardAutomationBinder;
 import bisq.desktop.main.content.bisq_easy.trade_wizard.direction_and_market.TradeWizardDirectionAndMarketAutomationBinder;
@@ -162,7 +164,9 @@ class DesktopAutomationViewObserverRegistrationTest extends DesktopAutomationBin
                         MuSigWarningPathAutomationBinder.class,
                         MuSigBuyerSendPaymentAutomationBinder.class,
                         MuSigTradeClosedAutomationBinder.class,
+                        MuSigMediatorAutomationBinder.class,
                         MuSigMediationCaseHeaderAutomationBinder.class,
+                        MuSigArbitratorAutomationBinder.class,
                         MuSigArbitrationCaseHeaderAutomationBinder.class,
                         PaymentMethodSelectionAutomationBinder.class,
                         PaymentSummaryAutomationBinder.class,

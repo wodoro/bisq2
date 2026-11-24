@@ -76,6 +76,9 @@ public class LeftNavView extends View<AnchorPane, LeftNavModel, LeftNavControlle
         this.networkInfoRoot = networkInfoRoot;
 
         root.getStyleClass().add("bisq-dark-bg");
+        // A window lower than the menu cuts the last entry. The height of the menu must not make the app content higher
+        // than the window, as each page would then end below it, with its scroll bars.
+        root.setMinHeight(0);
 
         menuTop = TopPanelView.HEIGHT;
 

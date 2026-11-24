@@ -1122,6 +1122,13 @@
     -fx-text-fill: -fx-light-text-color;
 }
 
+/* Only a keyboard accessible menu takes the focus */
+.dropdown-menu:focus-visible {
+    -fx-background-color: -bisq2-green, -bisq-dark-grey-40;
+    -fx-background-insets: 0, 1;
+    -fx-background-radius: 6, 5;
+}
+
 /* Dropdown popup */
 .dropdown-menu-popup {
     -fx-background-color: -bisq-dark-grey-40;
@@ -1159,6 +1166,11 @@
     -fx-text-fill: -fx-light-text-color;
 }
 
+.dropdown-menu-popup.keyboard-accessible .menu-item:focused .dropdown-menu-item-content {
+    -fx-background-color: -bisq-dark-grey-50;
+    -fx-text-fill: -fx-light-text-color;
+}
+
 .dropdown-menu-popup .bisq-menu-item:hover {
     -fx-effect: null;
     -fx-background-radius: 0;
@@ -1172,6 +1184,16 @@
 
 .dropdown-menu-popup .red-menu-item:hover .dropdown-menu-item-content {
     -fx-text-fill: -bisq2-red;
+}
+
+/* A contrast of at least 4.5:1, also on the background of the chosen item */
+.dropdown-menu-popup.keyboard-accessible .red-menu-item .dropdown-menu-item-content {
+    -fx-text-fill: -bisq2-red-lit-30;
+}
+
+.dropdown-menu-popup.keyboard-accessible .red-menu-item:hover .dropdown-menu-item-content,
+.dropdown-menu-popup.keyboard-accessible .red-menu-item:focused .dropdown-menu-item-content {
+    -fx-text-fill: -bisq2-red-lit-50;
 }
 
 /* Separator */

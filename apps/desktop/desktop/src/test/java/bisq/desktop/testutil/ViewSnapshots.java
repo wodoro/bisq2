@@ -59,6 +59,15 @@ public final class ViewSnapshots {
         return stage;
     }
 
+    // A view which shows profiles has timers, which stop when the view is removed from its scene. Hiding the window alone
+    // keeps the view in memory for the rest of the test run.
+    public static void close(Stage stage) {
+        stage.hide();
+        if (stage.getScene() != null) {
+            stage.getScene().setRoot(new StackPane());
+        }
+    }
+
     public static void layout(Scene scene) {
         scene.getRoot().applyCss();
         scene.getRoot().layout();

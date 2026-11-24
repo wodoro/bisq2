@@ -281,6 +281,8 @@ public class MuSigMediationCaseDetailSection {
                 tradeIdCopyButton = getCopyButton(Res.get("bisqEasy.openTrades.tradeDetails.tradeId.copy"));
                 HBox tradeIdBox = createAndGetDescriptionAndValueBox("bisqEasy.openTrades.tradeDetails.tradeId",
                         tradeIdLabel, tradeIdCopyButton);
+                // The icon has no baseline and would move the texts of a row which is aligned at it
+                tradeIdBox.setAlignment(Pos.CENTER_LEFT);
 
                 // Offer type and market
                 offerTypeLabel = getValueLabel();
@@ -310,11 +312,13 @@ public class MuSigMediationCaseDetailSection {
                 buyerNetworkAddressCopyButton = getCopyButton(Res.get("authorizedRole.disputeActor.disputeCaseDetails.buyerNetworkAddress.copy"));
                 HBox buyerNetworkAddressBox = createAndGetDescriptionAndValueBox("authorizedRole.disputeActor.disputeCaseDetails.buyerNetworkAddress",
                         buyerNetworkAddressLabel, buyerNetworkAddressCopyButton);
+                buyerNetworkAddressBox.setAlignment(Pos.CENTER_LEFT);
 
                 sellerNetworkAddressLabel = getValueLabel();
                 sellerNetworkAddressCopyButton = getCopyButton(Res.get("authorizedRole.disputeActor.disputeCaseDetails.sellerNetworkAddress.copy"));
                 HBox sellerNetworkAddressBox = createAndGetDescriptionAndValueBox("authorizedRole.disputeActor.disputeCaseDetails.sellerNetworkAddress",
                         sellerNetworkAddressLabel, sellerNetworkAddressCopyButton);
+                sellerNetworkAddressBox.setAlignment(Pos.CENTER_LEFT);
                 content = new VBox(10,
                         tradeIdBox,
                         tradeDateBox,
@@ -331,6 +335,7 @@ public class MuSigMediationCaseDetailSection {
 
             content.setAlignment(Pos.CENTER_LEFT);
             root.getChildren().add(content);
+            root.getStyleClass().add("dispute-case-rows");
         }
 
         @Override

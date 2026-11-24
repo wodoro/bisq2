@@ -196,6 +196,7 @@ public class MuSigArbitrationCaseMediationResultSection {
 
             root.setAlignment(Pos.CENTER_LEFT);
             root.setSpacing(10);
+            root.getStyleClass().add("dispute-case-rows");
             root.getChildren().addAll(
                     invalidPayoutsLabel,
                     mediatorUserNameBox,

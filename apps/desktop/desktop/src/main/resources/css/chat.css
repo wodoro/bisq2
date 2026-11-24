@@ -433,6 +433,58 @@
     -fx-padding: 12.5 25 12.5 25;
 }
 
+/* The left padding aligns the header of a dispute case with the headline of the case table */
+.chat-container-header.dispute-case-header {
+    -fx-padding: 0 15 0 20;
+}
+
+.button.dispute-case-header-button {
+    -fx-padding: 5 16 5 16;
+}
+
+.button.dispute-case-header-button.default-button:hover {
+    -fx-background-color: -bisq-green-hover;
+}
+
+.button.dispute-case-header-button.default-button:pressed {
+    -fx-background-color: -bisq-green-pressed;
+}
+
+.button.dispute-case-header-button.grey-transparent-outlined-button {
+    -fx-border-color: rgba(255, 255, 255, 0.45);
+    -fx-text-fill: rgba(255, 255, 255, 0.75);
+}
+
+.button.dispute-case-header-button.grey-transparent-outlined-button:hover {
+    -fx-border-color: rgba(255, 255, 255, 0.6);
+    -fx-text-fill: rgba(255, 255, 255, 0.9);
+}
+
+.button.dispute-case-header-button.grey-transparent-outlined-button:pressed {
+    -fx-border-color: rgba(255, 255, 255, 0.4);
+    -fx-text-fill: rgba(255, 255, 255, 0.7);
+}
+
+.button.dispute-case-header-button.grey-transparent-outlined-button:disabled {
+    -fx-border-color: rgba(255, 255, 255, 0.2);
+    -fx-text-fill: rgba(255, 255, 255, 0.3);
+}
+
+.button.dispute-case-header-button:focus-visible,
+.button.dispute-case-header-button.grey-transparent-outlined-button:focus-visible,
+.button.dispute-case-button:focus-visible {
+    -fx-border-color: -fx-light-text-color;
+}
+
+/* The descriptions of the rows in the overlays of a dispute case */
+.dispute-case-rows .label.text-fill-grey-dimmed.medium-text {
+    -fx-text-fill: -bisq-mid-grey-30 !important;
+}
+
+.button.dispute-case-row-button {
+    -fx-padding: 1 12 1 12;
+}
+
 
 /*******************************************************************************
  * Side bar                                                                    *

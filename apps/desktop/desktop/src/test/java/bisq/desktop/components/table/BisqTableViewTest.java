@@ -98,6 +98,24 @@ class BisqTableViewTest {
         });
     }
 
+    @Test
+    void aScrollBarWhichIsHiddenTwiceIsAllowedWithOneCall() {
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            BisqTableView<String> table = table();
+            List<String> styleClasses = List.copyOf(table.getStyleClass());
+
+            table.hideVerticalScrollbar();
+            table.hideVerticalScrollbar();
+            table.hideHorizontalScrollbar();
+            table.hideHorizontalScrollbar();
+            assertThat(table.getStyleClass()).hasSize(styleClasses.size() + 2);
+
+            table.allowVerticalScrollbar();
+            table.allowHorizontalScrollbar();
+            assertThat(table.getStyleClass()).isEqualTo(styleClasses);
+        });
+    }
+
     // Only the tables which opt in change their policy; the other tables keep filling their width
     @Test
     void aDefaultTableKeepsTheConstrainedPolicy() {

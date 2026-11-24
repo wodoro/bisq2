@@ -61,7 +61,6 @@ import java.util.stream.Stream;
 
 import static bisq.desktop.components.helpers.LabeledValueRowFactory.createAndGetDescriptionAndValueBox;
 import static bisq.desktop.components.helpers.LabeledValueRowFactory.getCopyButton;
-import static bisq.desktop.components.helpers.LabeledValueRowFactory.getDescriptionLabel;
 import static bisq.desktop.components.helpers.LabeledValueRowFactory.getValueLabel;
 
 public class MuSigArbitrationCaseOverviewSection {
@@ -144,9 +143,6 @@ public class MuSigArbitrationCaseOverviewSection {
             model.getTakerPaymentAccountIssueTooltip().set("");
             model.getMakerPaymentAccountIssueTooltip().set("");
             maybeAddPaymentAccountDataObservers();
-
-            model.setDepositTxId(Res.get("muSig.trade.details.dataNotYetProvided"));
-            model.setDepositTxIdEmpty(true);
         }
 
         private void requestPaymentAccountData() {
@@ -303,21 +299,18 @@ public class MuSigArbitrationCaseOverviewSection {
         private final BooleanProperty makerPaymentAccountIssueVisible = new SimpleBooleanProperty(false);
         private final StringProperty takerPaymentAccountIssueTooltip = new SimpleStringProperty("");
         private final StringProperty makerPaymentAccountIssueTooltip = new SimpleStringProperty("");
-
-        private String depositTxId;
-        private boolean isDepositTxIdEmpty;
     }
 
     @Slf4j
     private static class View extends bisq.desktop.common.view.View<VBox, Model, Controller> {
 
         private final MuSigAmountAndPriceDisplay amountAndPriceDisplay;
-        private Label buyerUserNameLabel, sellerUserNameLabel, paymentMethodLabel, depositTxTitleLabel, depositTxDetailsLabel;
+        private Label buyerUserNameLabel, sellerUserNameLabel, paymentMethodLabel;
         private Label paymentAccountDataWaitingLabel, takerPaymentAccountDataLabel, makerPaymentAccountDataLabel;
         private Button takerPaymentAccountIssueButton, makerPaymentAccountIssueButton;
         private Tooltip takerPaymentAccountIssueTooltip, makerPaymentAccountIssueTooltip;
-        private BisqMenuItem buyerUserNameCopyButton, sellerUserNameCopyButton, depositTxCopyButton,
-                paymentAccountDataRefreshButton;
+        private BisqMenuItem buyerUserNameCopyButton, sellerUserNameCopyButton;
+        private Button paymentAccountDataRefreshButton;
         private HBox paymentMethodsBox, paymentAccountDataBox, takerPaymentAccountDataBox, makerPaymentAccountDataBox;
 
         public View(VBox root, Model model, Controller controller) {
@@ -335,11 +328,14 @@ public class MuSigArbitrationCaseOverviewSection {
                 buyerUserNameCopyButton = getCopyButton(Res.get("authorizedRole.disputeActor.disputeCaseDetails.buyerUserName.copy"));
                 HBox buyerUserNameBox = createAndGetDescriptionAndValueBox("authorizedRole.disputeActor.disputeCaseDetails.buyerUserName",
                         buyerUserNameLabel, buyerUserNameCopyButton);
+                // The icon has no baseline and would move the texts of a row which is aligned at it
+                buyerUserNameBox.setAlignment(Pos.CENTER_LEFT);
 
                 sellerUserNameLabel = getValueLabel();
                 sellerUserNameCopyButton = getCopyButton(Res.get("authorizedRole.disputeActor.disputeCaseDetails.sellerUserName.copy"));
                 HBox sellerUserNameBox = createAndGetDescriptionAndValueBox("authorizedRole.disputeActor.disputeCaseDetails.sellerUserName",
                         sellerUserNameLabel, sellerUserNameCopyButton);
+                sellerUserNameBox.setAlignment(Pos.CENTER_LEFT);
 
                 // Payment and settlement methods
                 paymentMethodLabel = getValueLabel();
@@ -348,17 +344,10 @@ public class MuSigArbitrationCaseOverviewSection {
                 paymentMethodsBox = createAndGetDescriptionAndValueBox("muSig.trade.details.paymentAndSettlementMethod",
                         paymentMethodsDetailsHBox);
 
-                // Deposit transaction ID
-                depositTxTitleLabel = getDescriptionLabel("");
-                depositTxDetailsLabel = getValueLabel();
-                depositTxCopyButton = getCopyButton("");
-                HBox depositTxBox = createAndGetDescriptionAndValueBox(depositTxTitleLabel,
-                        depositTxDetailsLabel, depositTxCopyButton);
-
                 paymentAccountDataWaitingLabel = getValueLabel();
                 takerPaymentAccountDataLabel = getValueLabel();
-                paymentAccountDataRefreshButton = new BisqMenuItem("try-again-grey", "try-again-white");
-                paymentAccountDataRefreshButton.setTooltip(Res.get("authorizedRole.disputeActor.disputeCaseDetails.paymentAccountData.fetch"));
+                paymentAccountDataRefreshButton = new Button(Res.get("authorizedRole.disputeActor.disputeCaseDetails.paymentAccountData.fetch"));
+                paymentAccountDataRefreshButton.getStyleClass().addAll("outlined-button", "dispute-case-row-button");
                 takerPaymentAccountIssueTooltip = new Tooltip();
                 makerPaymentAccountIssueTooltip = new Tooltip();
                 HBox paymentAccountDataDetailsBox = new HBox(8, paymentAccountDataRefreshButton, paymentAccountDataWaitingLabel);
@@ -391,8 +380,7 @@ public class MuSigArbitrationCaseOverviewSection {
                         paymentMethodsBox,
                         paymentAccountDataBox,
                         takerPaymentAccountDataBox,
-                        makerPaymentAccountDataBox,
-                        depositTxBox);
+                        makerPaymentAccountDataBox);
             } else {
                 content = new VBox(10,
                         amountAndPriceBox);
@@ -400,6 +388,7 @@ public class MuSigArbitrationCaseOverviewSection {
 
             content.setAlignment(Pos.CENTER_LEFT);
             root.getChildren().add(content);
+            root.getStyleClass().add("dispute-case-rows");
         }
 
         @Override
@@ -428,17 +417,6 @@ public class MuSigArbitrationCaseOverviewSection {
                 paymentMethodsBox.setVisible(model.isPaymentMethodsBoxVisible());
                 paymentMethodsBox.setManaged(model.isPaymentMethodsBoxVisible());
 
-                depositTxDetailsLabel.setText(model.getDepositTxId());
-                depositTxTitleLabel.setText(Res.get("muSig.trade.details.depositTxId"));
-                depositTxCopyButton.setTooltip(Res.get("muSig.trade.details.depositTxId.copy"));
-                depositTxCopyButton.setVisible(!model.isDepositTxIdEmpty());
-                depositTxCopyButton.setManaged(!model.isDepositTxIdEmpty());
-                depositTxDetailsLabel.getStyleClass().clear();
-                depositTxDetailsLabel.getStyleClass().add(model.isDepositTxIdEmpty()
-                        ? "text-fill-grey-dimmed"
-                        : "text-fill-white");
-                depositTxDetailsLabel.getStyleClass().add("normal-text");
-                depositTxCopyButton.setOnAction(e -> ClipboardUtil.copyToClipboard(model.getDepositTxId()));
                 paymentAccountDataBox.visibleProperty().bind(
                         model.getHasPaymentAccountData().not()
                                 .and(model.getTakerPaymentAccountIssueVisible().not())
@@ -496,7 +474,6 @@ public class MuSigArbitrationCaseOverviewSection {
             if (!model.isCompactView()) {
                 buyerUserNameCopyButton.setOnAction(null);
                 sellerUserNameCopyButton.setOnAction(null);
-                depositTxCopyButton.setOnAction(null);
                 paymentAccountDataRefreshButton.setOnAction(null);
                 paymentAccountDataBox.visibleProperty().unbind();
                 paymentAccountDataBox.managedProperty().unbind();

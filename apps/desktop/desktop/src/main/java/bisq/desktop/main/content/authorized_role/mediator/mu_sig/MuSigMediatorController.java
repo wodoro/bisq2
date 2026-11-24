@@ -26,6 +26,8 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.observable.FxBindings;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.view.Controller;
+import bisq.desktop.main.content.authorized_role.DisputeCaseId;
+import bisq.desktop.main.content.authorized_role.TableItemActivation;
 import bisq.desktop.main.content.chat.message_container.ChatMessageContainerController;
 import bisq.support.mediation.MediationCaseState;
 import bisq.support.mediation.mu_sig.MuSigMediationCase;
@@ -63,8 +65,9 @@ public class MuSigMediatorController implements Controller {
     private final MuSigMediatorService muSigMediatorService;
     private final MuSigOpenTradeChannelService muSigOpenTradeChannelService;
     private final InvalidationListener itemListener;
+    private final TableItemActivation itemActivation = new TableItemActivation();
     private Pin mediationCaseListItemPin;
-    private Subscription selectedItemPin, searchPredicatePin, closedCasesPredicatePin, selectedItemChannelPin;
+    private Subscription chatWindowPin, selectedItemPin, searchPredicatePin, closedCasesPredicatePin, selectedItemChannelPin;
 
     public MuSigMediatorController(ServiceProvider serviceProvider) {
         this.serviceProvider = serviceProvider;
@@ -78,7 +81,10 @@ public class MuSigMediatorController implements Controller {
 
         chatMessageContainerController = new ChatMessageContainerController(serviceProvider, MU_SIG_OPEN_TRADES, e -> {
         });
-        muSigMediationCaseHeader = new MuSigMediationCaseHeader(serviceProvider, this::closeCaseHandler, this::reOpenCaseHandler);
+        muSigMediationCaseHeader = new MuSigMediationCaseHeader(serviceProvider,
+                this::closeCaseHandler,
+                this::reOpenCaseHandler,
+                this::onToggleChatWindow);
 
         model = new MuSigMediatorModel();
         view = new MuSigMediatorView(model, this, muSigMediationCaseHeader.getRoot(), chatMessageContainerController.getView().getRoot());
@@ -88,10 +94,8 @@ public class MuSigMediatorController implements Controller {
             // Delaying it a render frame as otherwise the list shows an empty row for unclear reasons.
             UIThread.runOnNextRenderFrame(() -> {
                 model.getListItems().setPredicate(item -> model.getSearchPredicate().get().test(item) && model.getClosedCasesPredicate().get().test(item));
+                updateSelection();
                 updateEmptyState();
-                if (model.getListItems().getFilteredList().size() == 1) {
-                    onSelectItem(model.getListItems().getFilteredList().getFirst());
-                }
             });
         };
     }
@@ -100,6 +104,7 @@ public class MuSigMediatorController implements Controller {
     public void onActivate() {
         applyFilteredListPredicate(model.getShowClosedCases().get());
 
+        model.getListItems().addListener(itemActivation);
         mediationCaseListItemPin = FxBindings.<MuSigMediationCase, MuSigMediationCaseListItem>bind(model.getListItems())
                 .map(mediationCase -> {
                     MuSigMediationRequest muSigMediationRequest = mediationCase.getMuSigMediationRequest();
@@ -110,6 +115,8 @@ public class MuSigMediatorController implements Controller {
                 })
                 .to(muSigMediatorService.getMediationCases());
 
+        chatWindowPin = EasyBind.subscribe(model.getChatWindow(),
+                chatWindow -> muSigMediationCaseHeader.setChatWindowDetached(chatWindow != null));
         selectedItemPin = EasyBind.subscribe(model.getSelectedItem(), this::selectedItemChanged);
 
         searchPredicatePin = EasyBind.subscribe(model.getSearchPredicate(), searchPredicate -> updatePredicate());
@@ -124,11 +131,13 @@ public class MuSigMediatorController implements Controller {
     public void onDeactivate() {
         doCloseChatWindow();
 
+        mediationCaseListItemPin.unbind();
         model.getListItems().removeListener(itemListener);
         model.getListItems().onDeactivate();
+        model.getListItems().removeListener(itemActivation);
         model.reset();
 
-        mediationCaseListItemPin.unbind();
+        chatWindowPin.unsubscribe();
         selectedItemPin.unsubscribe();
         searchPredicatePin.unsubscribe();
         closedCasesPredicatePin.unsubscribe();
@@ -176,6 +185,7 @@ public class MuSigMediatorController implements Controller {
     private void selectedItemChanged(MuSigMediationCaseListItem item) {
         muSigMediationCaseHeader.setMediationCaseListItem(item);
         clearSelectedItemChannelPin();
+        model.getChatWindowTitle().set(item == null ? null : getChatWindowTitle(item.getCaseId()));
         if (item == null) {
             model.getChatAvailable().set(false);
             model.getChatUnavailableTitle().set(null);
@@ -199,6 +209,11 @@ public class MuSigMediatorController implements Controller {
                         });
             });
         }
+    }
+
+    private String getChatWindowTitle(DisputeCaseId caseId) {
+        return get("authorizedRole.mediator.chat.window.title", serviceProvider.getConfig().getAppName(),
+                caseId.shortTradeId(), caseId.makerName(), caseId.takerName());
     }
 
     private void applyChatState(MuSigMediationCaseListItem item, Optional<MuSigOpenTradeChannel> maybeChannel) {
@@ -227,8 +242,18 @@ public class MuSigMediatorController implements Controller {
 
     private void updatePredicate() {
         model.getListItems().setPredicate(item -> model.getSearchPredicate().get().test(item) && model.getClosedCasesPredicate().get().test(item));
-        maybeSelectFirst();
+        updateSelection();
         updateEmptyState();
+    }
+
+    // The selected case stays when the search hides it, as the agent may be writing in its chat
+    private void updateSelection() {
+        MuSigMediationCaseListItem selectedItem = model.getSelectedItem().get();
+        if (selectedItem == null) {
+            maybeSelectFirst();
+        } else if (!model.getListItems().contains(selectedItem) || !model.getClosedCasesPredicate().get().test(selectedItem)) {
+            model.getSelectedItem().set(null);
+        }
     }
 
     private void applyFilteredListPredicate(boolean showClosedCases) {
@@ -240,10 +265,9 @@ public class MuSigMediatorController implements Controller {
     }
 
     private void updateEmptyState() {
-        // The sortedList is already sorted by date (triggered by the usage of the dateColumn)
-        SortedList<MuSigMediationCaseListItem> sortedList = model.getListItems().getSortedList();
-        boolean isEmpty = sortedList.isEmpty();
+        boolean isEmpty = model.getListItems().stream().noneMatch(model.getClosedCasesPredicate().get());
         model.getNoOpenCases().set(isEmpty);
+        model.getNoSearchMatch().set(!isEmpty && model.getListItems().getFilteredList().isEmpty());
         if (isEmpty) {
             model.getSelectedItem().set(null);
         }
@@ -251,8 +275,10 @@ public class MuSigMediatorController implements Controller {
 
     private void maybeSelectFirst() {
         UIThread.runOnNextRenderFrame(() -> {
-            if (!model.getListItems().getFilteredList().isEmpty()) {
-                onSelectItem(model.getListItems().getSortedList().getFirst());
+            // The sortedList is already sorted by date (triggered by the usage of the dateColumn)
+            SortedList<MuSigMediationCaseListItem> sortedList = model.getListItems().getSortedList();
+            if (model.getSelectedItem().get() == null && !sortedList.isEmpty()) {
+                onSelectItem(sortedList.getFirst());
             }
         });
     }

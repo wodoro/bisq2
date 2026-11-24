@@ -22,24 +22,23 @@ import bisq.desktop.common.Layout;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.ImageUtil;
 import bisq.desktop.common.view.View;
-import bisq.desktop.components.controls.BisqTooltip;
-import bisq.i18n.Res;
+import bisq.desktop.components.controls.Switch;
+import bisq.desktop.main.content.authorized_role.DetachedChatPlaceholder;
+import bisq.desktop.main.content.authorized_role.DetachedWindowBounds;
+import bisq.desktop.main.content.authorized_role.DisputeCaseHeaderRow;
 import javafx.geometry.Insets;
-import javafx.geometry.Point2D;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Scene;
-import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
-import javafx.scene.image.ImageView;
 import javafx.scene.layout.AnchorPane;
-import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.text.TextAlignment;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
-import javafx.scene.text.TextAlignment;
 import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
@@ -47,28 +46,24 @@ import org.fxmisc.easybind.Subscription;
 @Slf4j
 public class MuSigMediatorView extends View<ScrollPane, MuSigMediatorModel, MuSigMediatorController> {
     private final VBox centerVBox, chatVBox, chatMessagesComponent, chatUnavailablePlaceholder;
-    private final Button toggleChatWindowButton;
+    private final DisputeCaseHeaderRow mediationCaseHeader;
+    private final DetachedChatPlaceholder detachedChatPlaceholder;
     private final MuSigMediationTableView muSigMediationTableView;
     private final Label chatUnavailableTitle, chatUnavailableDescription;
-    private Subscription noOpenCasesPin, chatWindowPin, chatAvailablePin, chatUnavailableTitlePin, chatUnavailableDescriptionPin;
+    private Subscription noOpenCasesPin, chatWindowPin, chatAvailablePin, chatUnavailableTitlePin, chatUnavailableDescriptionPin,
+            needsLayoutPin, chatNeedsLayoutPin;
     private Stage detachedChatWindow;
 
     public MuSigMediatorView(MuSigMediatorModel model,
                              MuSigMediatorController controller,
-                             HBox mediationCaseHeader,
+                             DisputeCaseHeaderRow mediationCaseHeader,
                              VBox chatMessagesComponent) {
 
         super(new ScrollPane(), model, controller);
 
         muSigMediationTableView = new MuSigMediationTableView(model, controller);
 
-        toggleChatWindowButton = new Button();
-        toggleChatWindowButton.setGraphicTextGap(10);
-        toggleChatWindowButton.getStyleClass().add("outlined-button");
-        toggleChatWindowButton.setMinWidth(120);
-        toggleChatWindowButton.setStyle("-fx-padding: 5 16 5 16");
-        mediationCaseHeader.getChildren().add(toggleChatWindowButton);
-
+        this.mediationCaseHeader = mediationCaseHeader;
         this.chatMessagesComponent = chatMessagesComponent;
         this.chatMessagesComponent.setMinHeight(200);
         this.chatMessagesComponent.setPadding(new Insets(0, -30, -15, -30));
@@ -97,6 +92,8 @@ public class MuSigMediatorView extends View<ScrollPane, MuSigMediatorModel, MuSi
         chatVBox = new VBox(mediationCaseHeader, Layout.hLine(), chatContentSlot);
         chatVBox.setAlignment(Pos.CENTER);
         chatVBox.getStyleClass().add("bisq-easy-container");
+
+        detachedChatPlaceholder = new DetachedChatPlaceholder(controller::onCloseChatWindow, this::showDetachedChatWindow);
 
         VBox.setVgrow(chatVBox, Priority.ALWAYS);
         VBox.setMargin(muSigMediationTableView, new Insets(0, 0, 10, 0));
@@ -128,7 +125,18 @@ public class MuSigMediatorView extends View<ScrollPane, MuSigMediatorModel, MuSi
         chatUnavailableTitlePin = EasyBind.subscribe(model.getChatUnavailableTitle(), chatUnavailableTitle::setText);
         chatUnavailableDescriptionPin = EasyBind.subscribe(model.getChatUnavailableDescription(), chatUnavailableDescription::setText);
         chatWindowPin = EasyBind.subscribe(model.getChatWindow(), this::chatWindowChanged);
-        toggleChatWindowButton.setOnAction(e -> controller.onToggleChatWindow());
+        // The min width which a layout computes cannot be observed, so it is read after each layout. The chat is not
+        // a child of the page while it is detached.
+        needsLayoutPin = EasyBind.subscribe(centerVBox.needsLayoutProperty(), needsLayout -> {
+            if (!needsLayout) {
+                UIThread.runOnNextRenderFrame(this::applyMinWidth);
+            }
+        });
+        chatNeedsLayoutPin = EasyBind.subscribe(chatVBox.needsLayoutProperty(), needsLayout -> {
+            if (!needsLayout) {
+                UIThread.runOnNextRenderFrame(this::applyDetachedMinWidth);
+            }
+        });
     }
 
     @Override
@@ -139,49 +147,74 @@ public class MuSigMediatorView extends View<ScrollPane, MuSigMediatorModel, MuSi
         chatUnavailableTitlePin.unsubscribe();
         chatUnavailableDescriptionPin.unsubscribe();
         chatWindowPin.unsubscribe();
-        toggleChatWindowButton.setOnAction(null);
+        needsLayoutPin.unsubscribe();
+        needsLayoutPin = null;
+        chatNeedsLayoutPin.unsubscribe();
+        releaseChatWindow();
     }
 
-    private void chatWindowChanged(Stage chatWindow) {
+    // For the selectors of the UI harness
+    Node searchField() {
+        return muSigMediationTableView.getSearchBox().getSearchField();
+    }
+
+    // For the selectors of the UI harness
+    Switch showClosedCasesSwitch() {
+        return muSigMediationTableView.getShowClosedCasesSwitch();
+    }
+
+    // The header of a case needs more width than a small window has. The tab view passes the width on to the page, whose
+    // scroll bar stays at the bottom of the window; the one of this view is below the chat.
+    private void applyMinWidth() {
+        if (needsLayoutPin != null) {
+            root.setMinWidth(centerVBox.minWidth(-1));
+        }
+    }
+
+    private void applyDetachedMinWidth() {
+        if (detachedChatWindow != null && mediationCaseHeader.getScene() == detachedChatWindow.getScene()) {
+            DetachedWindowBounds.applyMinWidth(detachedChatWindow, mediationCaseHeader);
+        }
+    }
+
+    private void showDetachedChatWindow() {
+        if (detachedChatWindow != null) {
+            detachedChatWindow.setIconified(false);
+            detachedChatWindow.toFront();
+            detachedChatWindow.requestFocus();
+        }
+    }
+
+    private void releaseChatWindow() {
         if (detachedChatWindow != null) {
             detachedChatWindow.titleProperty().unbind();
             detachedChatWindow.setOnCloseRequest(null);
             detachedChatWindow.setScene(null);
             detachedChatWindow = null;
         }
+    }
+
+    private void chatWindowChanged(Stage chatWindow) {
+        boolean isRestored = detachedChatWindow != null;
+        releaseChatWindow();
 
         if (chatWindow == null) {
-            ImageView icon = ImageUtil.getImageViewById("detach");
-            toggleChatWindowButton.setText(Res.get("bisqEasy.openTrades.chat.detach"));
-            toggleChatWindowButton.setTooltip(new BisqTooltip(Res.get("bisqEasy.openTrades.chat.detach.tooltip")));
-            toggleChatWindowButton.setGraphic(icon);
+            centerVBox.getChildren().remove(detachedChatPlaceholder);
             if (!centerVBox.getChildren().contains(chatVBox)) {
                 centerVBox.getChildren().add(chatVBox);
             }
+            if (isRestored) {
+                mediationCaseHeader.getMenu().requestFocus();
+            }
         } else {
             detachedChatWindow = chatWindow;
-            ImageView icon = ImageUtil.getImageViewById("attach");
-            toggleChatWindowButton.setText(Res.get("bisqEasy.openTrades.chat.attach"));
-            toggleChatWindowButton.setTooltip(new BisqTooltip(Res.get("bisqEasy.openTrades.chat.attach.tooltip")));
-            toggleChatWindowButton.setGraphic(icon);
-
             chatWindow.titleProperty().bind(model.getChatWindowTitle());
             ImageUtil.addAppIcons(chatWindow);
             chatWindow.initModality(Modality.NONE);
 
-            // We open the window at the button position (need to be done before we remove the chatVBox
+            // We open the window at the header position (need to be done before we remove the chatVBox)
             // TODO we could persist the position and size of the window and use it for next time opening...
-            Point2D windowPoint = new Point2D(root.getScene().getWindow().getX(), root.getScene().getWindow().getY());
-            Point2D scenePoint = new Point2D(root.getScene().getX(), root.getScene().getY());
-            Point2D buttonPoint = toggleChatWindowButton.localToScene(0.0, 0.0);
-            double x = Math.round(windowPoint.getX() + scenePoint.getX() + buttonPoint.getX());
-            double y = Math.round(windowPoint.getY() + scenePoint.getY() + buttonPoint.getY());
-            chatWindow.setX(x);
-            chatWindow.setY(y);
-            chatWindow.setMinWidth(600);
-            chatWindow.setMinHeight(400);
-            chatWindow.setWidth(1100);
-            chatWindow.setHeight(700);
+            DetachedWindowBounds.apply(chatWindow, mediationCaseHeader);
 
             chatWindow.setOnCloseRequest(event -> {
                 event.consume();
@@ -190,10 +223,20 @@ public class MuSigMediatorView extends View<ScrollPane, MuSigMediatorModel, MuSi
                 chatWindow.hide();
             });
 
+            // With its scene from the start, the window never shows without the background of the chat. It stays
+            // transparent until it has the chat, to avoid flicker.
+            AnchorPane windowRoot = new AnchorPane();
+            windowRoot.getStyleClass().add("bisq-popup");
+            Scene scene = new Scene(windowRoot);
+            CssConfig.addAllCss(scene);
+            chatWindow.setScene(scene);
+            chatWindow.setOpacity(0);
             chatWindow.show();
 
             centerVBox.getChildren().remove(chatVBox);
+            centerVBox.getChildren().add(detachedChatPlaceholder);
             UIThread.runOnNextRenderFrame(() -> {
+                // The chat can be restored, and the screen left, before this frame
                 if (detachedChatWindow != chatWindow || model.getChatWindow().get() != chatWindow) {
                     return;
                 }
@@ -202,14 +245,10 @@ public class MuSigMediatorView extends View<ScrollPane, MuSigMediatorModel, MuSi
                 scrollPane.setFitToHeight(true);
                 scrollPane.setFitToWidth(true);
                 Layout.pinToAnchorPane(scrollPane, 0, 0, 0, 0);
-                AnchorPane windowRoot = new AnchorPane(scrollPane);
-                windowRoot.getStyleClass().add("bisq-popup");
-                Scene scene = new Scene(windowRoot);
-                CssConfig.addAllCss(scene);
-                chatWindow.setScene(scene);
-
-                // Avoid flicker
-                chatWindow.setOpacity(0);
+                windowRoot.getChildren().add(scrollPane);
+                // The skin of the scroll pane adds the header to the scene
+                scrollPane.applyCss();
+                mediationCaseHeader.getMenu().requestFocus();
                 UIThread.runOnNextRenderFrame(() -> chatWindow.setOpacity(1));
             });
         }

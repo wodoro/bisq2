@@ -30,12 +30,24 @@ public final class DisputeCaseCloseConfirmation {
     private DisputeCaseCloseConfirmation() {
     }
 
-    public static Popup popup(Runnable onClose) {
-        return new Popup().headline(Res.get("authorizedRole.disputeActor.close.confirmation.headline"))
-                .warning(Res.get("authorizedRole.disputeActor.close.confirmation"))
-                .actionButtonText(Res.get("authorizedRole.disputeActor.close"))
-                .onAction(onClose)
-                .closeButtonText(Res.get("action.cancel"));
+    public static Popup popup(DisputeCaseId caseId, DisputeCaseDecision decision, Runnable onClose) {
+        return new DisputeCaseConfirmation("authorizedRole.disputeActor.close.confirmation.headline",
+                caseId,
+                decision.text() + "\n\n" + Res.get("authorizedRole.disputeActor.close.confirmation"),
+                Res.get("authorizedRole.disputeActor.close"),
+                onClose);
+    }
+
+    public static void tellOtherCase(DisputeCaseId caseId) {
+        new Popup().warning(Res.get("authorizedRole.disputeActor.close.otherCase", caseId.shortTradeId())).show();
+    }
+
+    public static void tellChanged(DisputeCaseId caseId) {
+        new Popup().warning(Res.get("authorizedRole.disputeActor.close.changed", caseId.shortTradeId())).show();
+    }
+
+    public static void tellFailed() {
+        new Popup().warning(Res.get("authorizedRole.disputeActor.close.failed")).show();
     }
 
     /**
@@ -46,7 +58,7 @@ public final class DisputeCaseCloseConfirmation {
         if (closeCase.getAsBoolean()) {
             onClosed.run();
         } else {
-            new Popup().warning(Res.get("authorizedRole.disputeActor.close.failed")).show();
+            tellFailed();
         }
     }
 }

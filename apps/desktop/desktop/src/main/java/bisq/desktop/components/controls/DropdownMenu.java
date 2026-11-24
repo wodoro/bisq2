@@ -24,8 +24,11 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.value.ChangeListener;
 import javafx.beans.value.WeakChangeListener;
 import javafx.collections.ObservableList;
+import javafx.event.EventHandler;
 import javafx.geometry.Bounds;
 import javafx.geometry.Pos;
+import javafx.scene.AccessibleAction;
+import javafx.scene.AccessibleRole;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.ContextMenu;
@@ -33,6 +36,8 @@ import javafx.scene.control.Label;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.Tooltip;
 import javafx.scene.image.ImageView;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.HBox;
 import javafx.stage.PopupWindow;
 import javafx.stage.Window;
@@ -44,6 +49,7 @@ import java.util.Collection;
 
 public class DropdownMenu extends HBox {
     public static final Double INITIAL_WIDTH = 24.0;
+    private static final String KEYBOARD_ACCESSIBLE_STYLE = "keyboard-accessible";
 
     @Getter
     private final BooleanProperty isMenuShowing = new SimpleBooleanProperty(false);
@@ -56,6 +62,7 @@ public class DropdownMenu extends HBox {
     private boolean openToTheRight = false;
     private Double prefWidth = null;
     private boolean selectable = true;
+    private boolean keyboardAccessible;
     protected ImageView defaultIcon, activeIcon;
     protected ImageView buttonIcon;
     @Getter
@@ -67,6 +74,8 @@ public class DropdownMenu extends HBox {
     private final ChangeListener<Number> widthPropertyChangeListener;
     @SuppressWarnings("FieldCanBeLocal") // Need to keep a reference as used in WeakChangeListener
     private final ChangeListener<Scene> sceneListener;
+    private final EventHandler<KeyEvent> keyHandler = this::toggleContextMenuByKey;
+    private final EventHandler<WindowEvent> shownHandler = e -> focusContextMenu();
 
     public DropdownMenu(String defaultIconId, String activeIconId, boolean useIconOnly) {
         defaultIcon = ImageUtil.getImageViewById(defaultIconId);
@@ -182,6 +191,63 @@ public class DropdownMenu extends HBox {
             contextMenu.hide();
         }
         applySelectable(buttonIcon);
+    }
+
+    /**
+     * A keyboard accessible menu is a focus stop and opens and closes with Enter and Space, and with the action of an
+     * assistive technology. Once it is open, the arrow keys choose an item, Enter and Space run the chosen item and
+     * Escape closes the menu. Choosing items with the keys works for items of type {@link DropdownBisqMenuItem}.
+     */
+    public void setKeyboardAccessible(boolean keyboardAccessible) {
+        this.keyboardAccessible = keyboardAccessible;
+        removeEventHandler(KeyEvent.KEY_PRESSED, keyHandler);
+        contextMenu.removeEventFilter(KeyEvent.KEY_PRESSED, keyHandler);
+        contextMenu.removeEventHandler(WindowEvent.WINDOW_SHOWN, shownHandler);
+        contextMenu.getStyleClass().remove(KEYBOARD_ACCESSIBLE_STYLE);
+        if (keyboardAccessible) {
+            addEventHandler(KeyEvent.KEY_PRESSED, keyHandler);
+            contextMenu.addEventFilter(KeyEvent.KEY_PRESSED, keyHandler);
+            contextMenu.addEventHandler(WindowEvent.WINDOW_SHOWN, shownHandler);
+            contextMenu.getStyleClass().add(KEYBOARD_ACCESSIBLE_STYLE);
+        }
+        setFocusTraversable(keyboardAccessible);
+        setAccessibleRole(keyboardAccessible ? AccessibleRole.MENU_BUTTON : AccessibleRole.PARENT);
+    }
+
+    @Override
+    public void executeAccessibleAction(AccessibleAction action, Object... parameters) {
+        if (keyboardAccessible && action == AccessibleAction.FIRE) {
+            toggleContextMenu();
+        } else {
+            super.executeAccessibleAction(action, parameters);
+        }
+    }
+
+    // The open popup gets the keys before the menu. It handles them itself only while one of its items is chosen.
+    // The event must not reach the scene, which would run its default button for Enter. A key of a focusable node
+    // inside the content of the menu is for that node.
+    private void toggleContextMenuByKey(KeyEvent event) {
+        if (event.getTarget() != this && !contextMenu.isShowing()) {
+            return;
+        }
+        if ((event.getCode() == KeyCode.ENTER || event.getCode() == KeyCode.SPACE) && !hasChosenItem()) {
+            toggleContextMenu();
+            event.consume();
+        }
+    }
+
+    // The arrow keys only choose an item if the popup's content has the focus, and not if one of the buttons shown by
+    // the items has it. Those buttons drop their action, as the menu item runs it.
+    private void focusContextMenu() {
+        contextMenu.getItems().stream()
+                .filter(DropdownBisqMenuItem.class::isInstance)
+                .forEach(item -> ((DropdownBisqMenuItem) item).getBisqMenuItem().setFocusTraversable(false));
+        contextMenu.getSkin().getNode().requestFocus();
+    }
+
+    private boolean hasChosenItem() {
+        Node focusOwner = contextMenu.isShowing() ? contextMenu.getScene().getFocusOwner() : null;
+        return focusOwner != null && focusOwner.getStyleClass().contains("menu-item");
     }
 
     protected void toggleContextMenu() {

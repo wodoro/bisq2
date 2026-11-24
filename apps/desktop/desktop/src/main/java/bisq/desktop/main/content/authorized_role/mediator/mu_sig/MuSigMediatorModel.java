@@ -36,6 +36,7 @@ import java.util.function.Predicate;
 public class MuSigMediatorModel implements Model {
     private final BooleanProperty showClosedCases = new SimpleBooleanProperty();
     private final BooleanProperty noOpenCases = new SimpleBooleanProperty();
+    private final BooleanProperty noSearchMatch = new SimpleBooleanProperty();
     private final BooleanProperty chatAvailable = new SimpleBooleanProperty();
     private final StringProperty chatWindowTitle = new SimpleStringProperty();
     private final StringProperty chatUnavailableTitle = new SimpleStringProperty();
@@ -52,6 +53,7 @@ public class MuSigMediatorModel implements Model {
     public void reset() {
         // We dont reset showClosedCases
         noOpenCases.setValue(false);
+        noSearchMatch.setValue(false);
         chatAvailable.setValue(false);
         chatWindowTitle.setValue(null);
         chatUnavailableTitle.setValue(null);

@@ -31,5 +31,6 @@ public final class MuSigArbitrationCaseHeaderAutomationBinder
         scope(view.getRoot(), "mu-sig-arbitration-case");
         id(view.closeButton(), "close-case");
         id(view.detailsButton(), "show-details");
+        id(view.menu(), "more-menu");
     }
 }

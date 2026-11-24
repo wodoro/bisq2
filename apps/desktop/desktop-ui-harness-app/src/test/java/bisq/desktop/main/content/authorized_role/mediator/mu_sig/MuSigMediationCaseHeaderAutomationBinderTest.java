@@ -26,19 +26,22 @@ import static org.mockito.Mockito.mock;
 
 class MuSigMediationCaseHeaderAutomationBinderTest extends DesktopAutomationBinderTestSupport {
     @Test
-    void bindsTheCloseAndTheDetailsButtons() {
+    void bindsTheButtonsAndTheMenu() {
         MuSigMediationCaseHeader.View view = new MuSigMediationCaseHeader(
                 mock(ServiceProvider.class, RETURNS_DEEP_STUBS), () -> {
+        }, () -> {
         }, () -> {
         }).view();
 
         assertNoId(view.closeButton());
         assertNoId(view.detailsButton());
+        assertNoId(view.menu());
 
         new MuSigMediationCaseHeaderAutomationBinder().bind(view);
 
         assertScope(view.getRoot(), "mu-sig-mediation-case");
         assertId(view.closeButton(), "close-case");
         assertId(view.detailsButton(), "show-details");
+        assertId(view.menu(), "more-menu");
     }
 }

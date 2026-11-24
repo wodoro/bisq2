@@ -22,6 +22,7 @@ import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.InitWithDataController;
 import bisq.desktop.common.view.NavigationController;
 import bisq.desktop.main.content.authorized_role.DisputeCaseCloseConfirmation;
+import bisq.desktop.main.content.authorized_role.DisputeCaseDecision;
 import bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.MuSigArbitrationCaseListItem;
 import bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.components.MuSigArbitrationCaseDetailSection;
 import bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.components.MuSigArbitrationCaseOverviewSection;
@@ -50,7 +51,7 @@ public class MuSigArbitrationCaseCloseController extends NavigationController im
         }
     }
 
-    private Runnable onCloseHandler;
+    private InitData initData;
 
     @Getter
     private final MuSigArbitrationCaseCloseModel model;
@@ -80,7 +81,7 @@ public class MuSigArbitrationCaseCloseController extends NavigationController im
     @Override
     public void initWithData(InitData initData) {
         model.setMuSigArbitrationCaseListItem(initData.muSigArbitrationCaseListItem);
-        onCloseHandler = initData.onCloseHandler;
+        this.initData = initData;
         muSigArbitrationCaseOverviewSection.setArbitrationCaseListItem(initData.muSigArbitrationCaseListItem);
         muSigArbitrationCaseDetailSection.setArbitrationCaseListItem(initData.muSigArbitrationCaseListItem);
         muSigArbitrationResultSection.setArbitrationCaseListItem(initData.muSigArbitrationCaseListItem);
@@ -102,17 +103,33 @@ public class MuSigArbitrationCaseCloseController extends NavigationController im
     }
 
     void onCloseCase() {
-        DisputeCaseCloseConfirmation.popup(this::doClose).show();
+        InitData confirmedInitData = initData;
+        muSigArbitrationResultSection.createDecision().ifPresentOrElse(
+                decision -> DisputeCaseCloseConfirmation.popup(confirmedInitData.muSigArbitrationCaseListItem.getCaseId(),
+                                decision,
+                                () -> doClose(confirmedInitData, decision))
+                        .show(),
+                DisputeCaseCloseConfirmation::tellFailed);
     }
 
     void onClose() {
         OverlayController.hide();
     }
 
-    private void doClose() {
-        DisputeCaseCloseConfirmation.close(muSigArbitrationResultSection::closeCase, () -> {
-            if (onCloseHandler != null) {
-                onCloseHandler.run();
+    // The confirmation is not modal, so the form can show another case, or the same one again, meanwhile
+    private void doClose(InitData confirmedInitData, DisputeCaseDecision decision) {
+        if (initData != confirmedInitData) {
+            DisputeCaseCloseConfirmation.tellOtherCase(confirmedInitData.muSigArbitrationCaseListItem.getCaseId());
+            return;
+        }
+        if (!decision.isCurrent()) {
+            DisputeCaseCloseConfirmation.tellChanged(confirmedInitData.muSigArbitrationCaseListItem.getCaseId());
+            return;
+        }
+
+        DisputeCaseCloseConfirmation.close(decision.send(), () -> {
+            if (initData.onCloseHandler != null) {
+                initData.onCloseHandler.run();
             }
             OverlayController.hide();
         });

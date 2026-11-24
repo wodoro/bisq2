@@ -21,12 +21,15 @@ package bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.components;
 import bisq.common.observable.Observable;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.Transitions;
+import bisq.desktop.main.content.authorized_role.DisputeCaseDecision;
 import bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.MuSigArbitrationCaseListItem;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.settings.SettingsService;
 import bisq.support.arbitration.ArbitrationCaseState;
+import bisq.support.arbitration.ArbitrationPayoutDistributionType;
+import bisq.support.arbitration.ArbitrationResultReason;
 import bisq.support.arbitration.mu_sig.MuSigArbitrationCase;
-import bisq.support.arbitration.mu_sig.MuSigArbitratorService;
+import bisq.support.arbitration.mu_sig.MuSigArbitrationResult;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,23 +37,18 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// The close screen ends only for a closed case (DisputeCaseCloseConfirmation.close), so closeCase reports the state
-// of the case after the service call. The open path with a result needs the full input form, which the mediation
-// section test covers for the same code shape
+// MuSigArbitrationCaseCloseResultTest covers the input form
 @ExtendWith(JavaFxToolkitExtension.class)
 @ResourceLock(value = "Transitions.settingsService", mode = ResourceAccessMode.READ_WRITE)
 class MuSigArbitrationResultSectionTest {
-    private MuSigArbitratorService arbitratorService;
     private MuSigArbitrationCase arbitrationCase;
     private MuSigArbitrationResultSection section;
 
@@ -60,7 +58,6 @@ class MuSigArbitrationResultSectionTest {
         when(settingsService.getUseAnimations()).thenReturn(new Observable<>(false));
         Transitions.setSettingsService(settingsService);
         ServiceProvider serviceProvider = mock(ServiceProvider.class, RETURNS_DEEP_STUBS);
-        arbitratorService = serviceProvider.getSupportService().getMuSigArbitratorService();
         arbitrationCase = mock(MuSigArbitrationCase.class);
         MuSigArbitrationCaseListItem listItem = mock(MuSigArbitrationCaseListItem.class);
         when(listItem.getMuSigArbitrationCase()).thenReturn(arbitrationCase);
@@ -76,24 +73,27 @@ class MuSigArbitrationResultSectionTest {
     }
 
     @Test
-    void anOpenCaseWithoutAResultIsNotSentAndReportedOpen() {
+    void anOpenCaseWithoutAResultHasNoDecision() {
         when(arbitrationCase.getArbitrationCaseState()).thenReturn(ArbitrationCaseState.OPEN);
 
-        assertThat(closeCase()).isFalse();
-        verify(arbitratorService, never()).closeArbitrationCase(any(), any());
+        assertThat(createDecision()).isEmpty();
     }
 
+    // A closed case is not closed again with another result
     @Test
-    void aClosedCaseIsReportedClosedWithoutASecondResult() {
+    void theDecisionOfAClosedCaseIsNotCurrent() {
+        MuSigArbitrationResult result = mock(MuSigArbitrationResult.class);
+        when(result.getArbitrationPayoutDistributionType()).thenReturn(ArbitrationPayoutDistributionType.CUSTOM_PAYOUT);
+        when(result.getArbitrationResultReason()).thenReturn(ArbitrationResultReason.BANK);
+        when(arbitrationCase.getMuSigArbitrationResult()).thenReturn(Optional.of(result));
         when(arbitrationCase.getArbitrationCaseState()).thenReturn(ArbitrationCaseState.CLOSED);
 
-        assertThat(closeCase()).isTrue();
-        verify(arbitratorService, never()).closeArbitrationCase(any(), any());
+        assertThat(createDecision().orElseThrow().isCurrent()).isFalse();
     }
 
-    private boolean closeCase() {
-        AtomicBoolean closed = new AtomicBoolean();
-        JavaFxToolkitExtension.runOnFxThread(() -> closed.set(section.closeCase()));
-        return closed.get();
+    private Optional<DisputeCaseDecision> createDecision() {
+        AtomicReference<Optional<DisputeCaseDecision>> decision = new AtomicReference<>();
+        JavaFxToolkitExtension.runOnFxThread(() -> decision.set(section.createDecision()));
+        return decision.get();
     }
 }

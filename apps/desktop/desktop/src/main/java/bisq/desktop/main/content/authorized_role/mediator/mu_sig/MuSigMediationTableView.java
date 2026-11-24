@@ -33,6 +33,7 @@ import bisq.desktop.components.table.BisqTableView;
 import bisq.desktop.components.table.DateColumnUtil;
 import bisq.desktop.main.content.components.UserProfileDisplay;
 import bisq.i18n.Res;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.collections.ListChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -62,30 +63,36 @@ import java.util.stream.Stream;
 @Slf4j
 @Getter
 class MuSigMediationTableView extends VBox {
+    private static final double HEIGHT_OF_EMPTY_LIST = 150;
+
     private final MuSigMediatorModel model;
     private final MuSigMediatorController controller;
 
     private final Switch showClosedCasesSwitch;
+    @Getter
     private final SearchBox searchBox;
     private final BisqTableView<MuSigMediationCaseListItem> tableView;
     private BisqTableColumn<MuSigMediationCaseListItem> closeCaseDateColumn;
     private final Hyperlink exportHyperlink;
-    private final Label numEntriesLabel;
+    private final Label headlineLabel, numEntriesLabel;
     private final ListChangeListener<MuSigMediationCaseListItem> listChangeListener;
+    private boolean isSearchApplied;
     private Subscription searchTextPin;
-    private Subscription showClosedCasesPin, selectedModelItemPin, tableViewSelectionPin, noOpenCasesPin, chatWindowPin;
+    private Subscription showClosedCasesPin, selectedModelItemPin, tableViewSelectionPin, noOpenCasesPin, noSearchMatchPin, chatWindowPin,
+            horizontalScrollbarVisiblePin;
 
     MuSigMediationTableView(MuSigMediatorModel model, MuSigMediatorController controller) {
         this.model = model;
         this.controller = controller;
 
-        Label headlineLabel = new Label(Res.get("authorizedRole.mediator.table.headline"));
+        headlineLabel = new Label();
         headlineLabel.getStyleClass().add("bisq-easy-container-headline");
 
         showClosedCasesSwitch = new Switch(Res.get("authorizedRole.disputeActor.showClosedCases"));
 
         searchBox = new SearchBox();
         searchBox.setPrefWidth(90);
+        searchBox.getSearchField().setFocusTraversable(true);
         HBox.setMargin(searchBox, new Insets(0, 4, 0, 0));
 
         HBox headerBox = new HBox(10, headlineLabel, Spacer.fillHBox(), showClosedCasesSwitch, searchBox);
@@ -93,8 +100,9 @@ class MuSigMediationTableView extends VBox {
         headerBox.setPadding(new Insets(15, 30, 15, 30));
 
         tableView = new BisqTableView<>(model.getListItems().getSortedList());
-        tableView.getStyleClass().addAll("bisq-easy-open-trades", "hide-horizontal-scrollbar");
+        tableView.getStyleClass().add("bisq-easy-open-trades");
         configTableView();
+        tableView.scrollHorizontallyWhenColumnsDoNotFit();
 
         numEntriesLabel = new Label();
         numEntriesLabel.getStyleClass().add("rich-table-num-entries");
@@ -124,7 +132,7 @@ class MuSigMediationTableView extends VBox {
         tableView.initialize();
         tableView.getItems().addListener(listChangeListener);
         listItemsChanged();
-        searchTextPin = EasyBind.subscribe(searchBox.textProperty(), this::applySearchPredicate);
+        searchTextPin = EasyBind.subscribe(searchBox.textProperty(), this::applySearch);
         exportHyperlink.setOnAction(ev -> {
             List<String> headers = buildCsvHeaders();
             List<List<String>> data = buildCsvData();
@@ -142,38 +150,31 @@ class MuSigMediationTableView extends VBox {
 
         showClosedCasesPin = EasyBind.subscribe(model.getShowClosedCases(), showClosedCases -> {
             showClosedCasesSwitch.setSelected(showClosedCases);
-            tableView.setPlaceholderText(showClosedCases ?
-                    Res.get("authorizedRole.mediator.noClosedCases") :
-                    Res.get("authorizedRole.mediator.noOpenCases"));
+            headlineLabel.setText(showClosedCases ?
+                    Res.get("authorizedRole.mediator.table.headline.closed") :
+                    Res.get("authorizedRole.mediator.table.headline"));
+            updatePlaceholder();
             closeCaseDateColumn.setVisible(showClosedCases);
         });
         showClosedCasesSwitch.setOnAction(e -> controller.onToggleClosedCases());
 
         selectedModelItemPin = EasyBind.subscribe(model.getSelectedItem(),
-                selected -> tableView.getSelectionModel().select(selected));
+                selected -> selectInTable());
 
         tableViewSelectionPin = EasyBind.subscribe(tableView.getSelectionModel().selectedItemProperty(),
                 item -> {
-                    if (item != null) {
+                    if (item != null && !isSearchApplied) {
                         controller.onSelectItem(item);
                     }
                 });
-        noOpenCasesPin = EasyBind.subscribe(model.getNoOpenCases(), noOpenCases -> {
-            if (noOpenCases) {
-                tableView.getStyleClass().add("empty-table");
-                tableView.setPlaceholderText(model.getShowClosedCases().get() ?
-                        Res.get("authorizedRole.mediator.noClosedCases") :
-                        Res.get("authorizedRole.mediator.noOpenCases"));
-
-                tableView.setMinHeight(150);
-                tableView.setMaxHeight(150);
-            } else {
-                tableView.setPlaceholder(null);
-                tableView.getStyleClass().remove("empty-table");
-            }
-        });
+        noOpenCasesPin = EasyBind.subscribe(model.getNoOpenCases(), noOpenCases -> updatePlaceholder());
+        noSearchMatchPin = EasyBind.subscribe(model.getNoSearchMatch(), noSearchMatch -> updatePlaceholder());
 
         chatWindowPin = EasyBind.subscribe(model.getChatWindow(), e -> updateHeight());
+
+        // The scroll bar changes during a layout pass, which would drop the request for another layout
+        horizontalScrollbarVisiblePin = EasyBind.subscribe(tableView.horizontalScrollbarVisibleProperty(),
+                e -> UIThread.runOnNextRenderFrame(this::updateHeight));
     }
 
     void dispose() {
@@ -185,7 +186,9 @@ class MuSigMediationTableView extends VBox {
         selectedModelItemPin.unsubscribe();
         tableViewSelectionPin.unsubscribe();
         noOpenCasesPin.unsubscribe();
+        noSearchMatchPin.unsubscribe();
         chatWindowPin.unsubscribe();
+        horizontalScrollbarVisiblePin.unsubscribe();
 
         exportHyperlink.setOnAction(null);
         showClosedCasesSwitch.setOnAction(null);
@@ -207,18 +210,55 @@ class MuSigMediationTableView extends VBox {
                 .filter(BisqTableColumn::isIncludeForCsv);
     }
 
-    private List<String> buildCsvHeaders() {
-        return getBisqTableColumnsForCsv()
-                .map(BisqTableColumn::getHeaderForCsv)
+    @VisibleForTesting
+    List<String> buildCsvHeaders() {
+        return Stream.concat(getBisqTableColumnsForCsv().map(BisqTableColumn::getHeaderForCsv),
+                        // Not in the table, whose date is the one of the request
+                        Stream.of(Res.get("muSig.trade.details.tradeDate").toUpperCase()))
                 .collect(Collectors.toList());
     }
 
-    private List<List<String>> buildCsvData() {
+    @VisibleForTesting
+    List<List<String>> buildCsvData() {
         return tableView.getItems().stream()
-                .map(item -> getBisqTableColumnsForCsv()
-                        .map(bisqTableColumn -> bisqTableColumn.resolveValueForCsv(item))
+                .map(item -> Stream.concat(
+                                getBisqTableColumnsForCsv().map(bisqTableColumn -> bisqTableColumn.resolveValueForCsv(item)),
+                                Stream.of(item.getTradeDateString() + " " + item.getTradeTimeString()))
                         .collect(Collectors.toList()))
                 .collect(Collectors.toList());
+    }
+
+    // A filtered table selects another row on its own, which is not a choice of the agent
+    private void applySearch(String searchText) {
+        isSearchApplied = true;
+        applySearchPredicate(searchText);
+        isSearchApplied = false;
+        selectInTable();
+    }
+
+    private void selectInTable() {
+        MuSigMediationCaseListItem selectedItem = model.getSelectedItem().get();
+        if (selectedItem != null && tableView.getItems().contains(selectedItem)) {
+            tableView.getSelectionModel().select(selectedItem);
+        } else {
+            tableView.getSelectionModel().clearSelection();
+        }
+    }
+
+    private void updatePlaceholder() {
+        // The list of style classes takes duplicates
+        tableView.getStyleClass().remove("empty-table");
+        if (model.getNoOpenCases().get()) {
+            tableView.getStyleClass().add("empty-table");
+            tableView.setPlaceholderText(model.getShowClosedCases().get() ?
+                    Res.get("authorizedRole.mediator.noClosedCases") :
+                    Res.get("authorizedRole.mediator.noOpenCases"));
+        } else if (model.getNoSearchMatch().get()) {
+            tableView.getStyleClass().add("empty-table");
+            tableView.setPlaceholderText(Res.get("authorizedRole.disputeActor.noSearchMatch"));
+        } else {
+            tableView.setPlaceholder(null);
+        }
     }
 
     private void applySearchPredicate(String searchText) {
@@ -235,6 +275,8 @@ class MuSigMediationTableView extends VBox {
                         item.getBtcAmountString().toLowerCase().contains(string) ||
                         item.getDateString().toLowerCase().contains(string) ||
                         item.getTimeString().toLowerCase().contains(string) ||
+                        item.getTradeDateString().toLowerCase().contains(string) ||
+                        item.getTradeTimeString().toLowerCase().contains(string) ||
                         item.getCloseCaseDateString().toLowerCase().contains(string) ||
                         item.getCloseCaseTimeString().toLowerCase().contains(string));
     }
@@ -245,98 +287,115 @@ class MuSigMediationTableView extends VBox {
     /* --------------------------------------------------------------------- */
 
     private void listItemsChanged() {
+        exportHyperlink.setDisable(tableView.getItems().isEmpty());
         numEntriesLabel.setText(Res.get("component.standardTable.numEntries", tableView.getItems().size()));
         updateHeight();
     }
 
     private void updateHeight() {
-        if (tableView.getItems().isEmpty()) {
-            return;
+        if (tableView.getItems().size() <= getMaxNumItems()) {
+            // The height includes all rows. Without this, the table would keep the vertical scroll bar which it shows
+            // before its height includes the horizontal one.
+            tableView.hideVerticalScrollbar();
+        } else {
+            tableView.allowVerticalScrollbar();
         }
-        // Allow table to use full height if chat is detached
-        int maxNumItems = model.getChatWindow().get() == null ? 3 : Integer.MAX_VALUE;
-        double height = tableView.calculateTableHeight(maxNumItems);
-        tableView.setMinHeight(height + 1);
-        tableView.setMaxHeight(height + 1);
-        UIThread.runOnNextRenderFrame(() -> {
-            tableView.setMinHeight(height);
-            tableView.setMaxHeight(height);
-            // Delay call as otherwise the width does not take the scrollbar width correctly into account
-            UIThread.runOnNextRenderFrame(tableView::adjustMinWidth);
-        });
+        applyHeight(calculateHeight() + 1);
+        // The list can be another one in the next frame
+        UIThread.runOnNextRenderFrame(() -> applyHeight(calculateHeight()));
+    }
+
+    private double calculateHeight() {
+        return tableView.getItems().isEmpty() ? HEIGHT_OF_EMPTY_LIST : tableView.calculateTableHeight(getMaxNumItems());
+    }
+
+    // Allow table to use full height if chat is detached
+    private int getMaxNumItems() {
+        return model.getChatWindow().get() == null ? 3 : Integer.MAX_VALUE;
+    }
+
+    private void applyHeight(double height) {
+        tableView.setMinHeight(height);
+        tableView.setMaxHeight(height);
     }
 
     private void configTableView() {
         tableView.getColumns().add(tableView.getSelectionMarkerColumn());
 
+        // The columns which an agent needs first are the last ones to scroll out of view
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
+                .title(Res.get("bisqEasy.openTrades.table.tradeId"))
+                .minWidth(85)
+                .left()
+                .comparator(Comparator.comparing(MuSigMediationCaseListItem::getTradeId))
+                .valueSupplier(MuSigMediationCaseListItem::getShortTradeId)
+                .tooltipSupplier(MuSigMediationCaseListItem::getTradeId)
+                .build());
         tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
                 .title(Res.get("authorizedRole.disputeActor.table.maker"))
-                .minWidth(120)
+                .minWidth(138)
                 .left()
                 .comparator(Comparator.comparing(item -> item.getMaker().getUserName()))
                 .setCellFactory(getMakerCellFactory())
                 .valueSupplier(item -> item.getMaker().getUserName())// For csv export
                 .build());
         tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
-                .minWidth(95)
+                .fixWidth(95)
                 .comparator(Comparator.comparing(MuSigMediationCaseListItem::getDirectionalTitle))
                 .setCellFactory(getDirectionCellFactory())
                 .includeForCsv(false)
                 .build());
         tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
                 .title(Res.get("authorizedRole.disputeActor.table.taker"))
-                .minWidth(120)
+                .minWidth(138)
                 .left()
                 .comparator(Comparator.comparing(item -> item.getTaker().getUserName()))
                 .setCellFactory(getTakerCellFactory())
                 .valueSupplier(item -> item.getTaker().getUserName())// For csv export
                 .build());
 
-        tableView.getColumns().add(DateColumnUtil.getDateColumn(tableView.getSortOrder()));
+        tableView.getColumns().add(DateColumnUtil.getDateColumn(
+                Res.get("authorizedRole.disputeActor.table.header.requestDate"),
+                tableView.getSortOrder()));
 
-        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
-                .title(Res.get("bisqEasy.openTrades.table.tradeId"))
-                .minWidth(85)
-                .comparator(Comparator.comparing(MuSigMediationCaseListItem::getTradeId))
-                .valueSupplier(MuSigMediationCaseListItem::getShortTradeId)
-                .tooltipSupplier(MuSigMediationCaseListItem::getTradeId)
-                .build());
-        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
-                .title(Res.get("bisqEasy.openTrades.table.quoteAmount"))
-                .fixWidth(120)
-                .comparator(Comparator.comparing(MuSigMediationCaseListItem::getNonBtcAmount))
-                .valueSupplier(MuSigMediationCaseListItem::getNonBtcAmountString)
-                .build());
-        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
-                .title(Res.get("bisqEasy.openTrades.table.baseAmount"))
-                .fixWidth(120)
-                .comparator(Comparator.comparing(MuSigMediationCaseListItem::getBtcAmount))
-                .valueSupplier(MuSigMediationCaseListItem::getBtcAmountString)
-                .build());
-        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
-                .title(Res.get("bisqEasy.openTrades.table.price"))
-                .fixWidth(170)
-                .comparator(Comparator.comparing(MuSigMediationCaseListItem::getPrice))
-                .valueSupplier(MuSigMediationCaseListItem::getPriceString)
-                .build());
-        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
-                .title(Res.get("bisqEasy.openTrades.table.paymentMethod"))
-                .minWidth(130)
-                .right()
-                .comparator(Comparator.comparing(MuSigMediationCaseListItem::getPaymentMethod))
-                .valueSupplier(MuSigMediationCaseListItem::getPaymentMethod)
-                .tooltipSupplier(MuSigMediationCaseListItem::getPaymentMethod)
-                .build());
+        // Next to the date, so that the column which only the closed cases have is not the first one to scroll out of view
         closeCaseDateColumn = new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
                 .title(Res.get("authorizedRole.disputeActor.table.header.closeCaseDate"))
                 .minWidth(130)
-                .right()
                 .comparator(Comparator.comparing(MuSigMediationCaseListItem::getCloseCaseDate))
                 .sortType(TableColumn.SortType.DESCENDING)
                 .setCellFactory(getCloseDateCellFactory())
                 .valueSupplier(item -> item.getCloseCaseDateString() + " " + item.getCloseCaseTimeString())
                 .build();
         tableView.getColumns().add(closeCaseDateColumn);
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
+                .title(Res.get("bisqEasy.openTrades.table.quoteAmount"))
+                .fixWidth(115)
+                .comparator(Comparator.comparing(MuSigMediationCaseListItem::getNonBtcAmount))
+                .valueSupplier(MuSigMediationCaseListItem::getNonBtcAmountString)
+                .tooltipSupplier(MuSigMediationCaseListItem::getNonBtcAmountString)
+                .build());
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
+                .title(Res.get("bisqEasy.openTrades.table.paymentMethod"))
+                .minWidth(96)
+                .comparator(Comparator.comparing(MuSigMediationCaseListItem::getPaymentMethod))
+                .valueSupplier(MuSigMediationCaseListItem::getPaymentMethod)
+                .tooltipSupplier(MuSigMediationCaseListItem::getPaymentMethod)
+                .build());
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
+                .title(Res.get("bisqEasy.openTrades.table.price"))
+                .fixWidth(148)
+                .comparator(Comparator.comparing(MuSigMediationCaseListItem::getPrice))
+                .valueSupplier(MuSigMediationCaseListItem::getPriceString)
+                .tooltipSupplier(MuSigMediationCaseListItem::getPriceString)
+                .build());
+        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
+                .title(Res.get("bisqEasy.openTrades.table.baseAmount"))
+                .minWidth(110)
+                .right()
+                .comparator(Comparator.comparing(MuSigMediationCaseListItem::getBtcAmount))
+                .valueSupplier(MuSigMediationCaseListItem::getBtcAmountString)
+                .build());
     }
 
     private Callback<TableColumn<MuSigMediationCaseListItem, MuSigMediationCaseListItem>,
@@ -444,6 +503,7 @@ class MuSigMediationTableView extends VBox {
                                                              MuSigMediationCaseListItem.Trader trader) {
         UserProfileDisplay userProfileDisplay = new UserProfileDisplay(trader.getUserProfile(), false);
         userProfileDisplay.setReputationScore(trader.getReputationScore());
+        userProfileDisplay.showTooltipOnName();
         if (isRequester) {
             userProfileDisplay.getStyleClass().add("mediator-table-requester");
         }

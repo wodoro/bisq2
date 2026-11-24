@@ -52,6 +52,8 @@ import static org.mockito.Mockito.when;
 @ExtendWith(JavaFxToolkitExtension.class)
 @ResourceLock(value = "Transitions.settingsService", mode = ResourceAccessMode.READ_WRITE)
 class DisputeCaseCloseConfirmationTest {
+    private static final DisputeCaseId CASE_ID = new DisputeCaseId("11111111", "HarnessSeller", "HarnessBuyer");
+
     private Stage stage;
 
     @BeforeEach
@@ -86,15 +88,23 @@ class DisputeCaseCloseConfirmationTest {
     @Test
     void theCaseClosesOnlyWithTheConfirmation() {
         AtomicInteger closed = new AtomicInteger();
+        DisputeCaseDecision decision = new DisputeCaseDecision("Payout: Custom payout", () -> true, () -> true);
 
-        onFx(() -> DisputeCaseCloseConfirmation.popup(closed::incrementAndGet).show());
+        onFx(() -> DisputeCaseCloseConfirmation.popup(CASE_ID, decision, closed::incrementAndGet).show());
         onFx(() -> ViewSnapshots.writePopupIfRequested(popupButton(Res.get("action.cancel")).getScene(),
                 "dispute-case-close-confirmation"));
-        assertThat(popupTexts()).contains(Res.get("authorizedRole.disputeActor.close.confirmation"));
+        assertThat(popupTexts()).contains(Res.get("authorizedRole.disputeActor.close.confirmation.headline", "11111111"),
+                Res.get("authorizedRole.disputeActor.confirmation.traders", "HarnessSeller", "HarnessBuyer"),
+                "Payout: Custom payout\n\n" + Res.get("authorizedRole.disputeActor.close.confirmation"));
+        onFx(() -> {
+            Button cancel = popupButton(Res.get("action.cancel"));
+            assertThat(cancel.getScene().getFocusOwner()).isSameAs(cancel);
+            assertThat(popupButton(Res.get("authorizedRole.disputeActor.close")).isDefaultButton()).isFalse();
+        });
         onFx(() -> popupButton(Res.get("action.cancel")).fire());
         assertThat(closed).hasValue(0);
 
-        onFx(() -> DisputeCaseCloseConfirmation.popup(closed::incrementAndGet).show());
+        onFx(() -> DisputeCaseCloseConfirmation.popup(CASE_ID, decision, closed::incrementAndGet).show());
         onFx(() -> popupButton(Res.get("authorizedRole.disputeActor.close")).fire());
         assertThat(closed).hasValue(1);
     }

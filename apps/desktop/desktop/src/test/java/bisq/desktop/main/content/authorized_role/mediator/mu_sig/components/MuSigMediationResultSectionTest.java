@@ -21,12 +21,17 @@ package bisq.desktop.main.content.authorized_role.mediator.mu_sig.components;
 import bisq.common.observable.Observable;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.Transitions;
+import bisq.desktop.main.content.authorized_role.DisputeCaseDecision;
 import bisq.desktop.main.content.authorized_role.mediator.mu_sig.MuSigMediationCaseListItem;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
+import bisq.i18n.Res;
 import bisq.settings.SettingsService;
 import bisq.support.mediation.MediationCaseState;
+import bisq.support.mediation.MediationPayoutDistributionType;
+import bisq.support.mediation.MediationResultReason;
 import bisq.support.mediation.mu_sig.MuSigMediationCase;
 import bisq.support.mediation.mu_sig.MuSigMediationRequest;
+import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediatorService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,18 +40,18 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// The close screen ends only for a closed case (DisputeCaseCloseConfirmation.close), so closeCase reports the state
+// The close screen ends only for a closed case (DisputeCaseCloseConfirmation.close), so the decision reports the state
 // of the case after the service call, not the branch it took
 @ExtendWith(JavaFxToolkitExtension.class)
 @ResourceLock(value = "Transitions.settingsService", mode = ResourceAccessMode.READ_WRITE)
@@ -54,6 +59,8 @@ class MuSigMediationResultSectionTest {
     private MuSigMediatorService mediatorService;
     private MuSigMediationCase mediationCase;
     private MuSigMediationResultSection section;
+    private MediationCaseState state = MediationCaseState.OPEN;
+    private Optional<MuSigMediationResult> result = Optional.empty();
 
     @BeforeEach
     void setUp() {
@@ -66,6 +73,14 @@ class MuSigMediationResultSectionTest {
         MuSigMediationRequest request = mock(MuSigMediationRequest.class);
         when(request.getTradeId()).thenReturn("trade-1");
         when(mediationCase.getMuSigMediationRequest()).thenReturn(request);
+        when(mediationCase.getMediationCaseState()).thenAnswer(invocation -> state);
+        when(mediationCase.getMuSigMediationResult()).thenAnswer(invocation -> result);
+        MuSigMediationResult mediationResult = mock(MuSigMediationResult.class);
+        when(mediationResult.getMediationPayoutDistributionType()).thenReturn(MediationPayoutDistributionType.CUSTOM_PAYOUT);
+        when(mediationResult.getMediationResultReason()).thenReturn(MediationResultReason.BANK);
+        when(mediationResult.getProposedBuyerPayoutAmount()).thenReturn(Optional.of(1_000_000L));
+        when(mediationResult.getProposedSellerPayoutAmount()).thenReturn(Optional.of(500_000L));
+        result = Optional.of(mediationResult);
         MuSigMediationCaseListItem listItem = mock(MuSigMediationCaseListItem.class);
         when(listItem.getMuSigMediationCase()).thenReturn(mediationCase);
         JavaFxToolkitExtension.runOnFxThread(() -> {
@@ -81,7 +96,8 @@ class MuSigMediationResultSectionTest {
 
     @Test
     void aReOpenedCaseWhichTheServiceClosedIsReportedClosed() {
-        when(mediationCase.getMediationCaseState()).thenReturn(MediationCaseState.RE_OPENED, MediationCaseState.CLOSED);
+        state = MediationCaseState.RE_OPENED;
+        doAnswer(invocation -> state = MediationCaseState.CLOSED).when(mediatorService).closeReOpenedMediationCase(mediationCase);
 
         assertThat(closeCase()).isTrue();
         verify(mediatorService).closeReOpenedMediationCase(mediationCase);
@@ -89,7 +105,7 @@ class MuSigMediationResultSectionTest {
 
     @Test
     void aReOpenedCaseWhichTheServiceLeftOpenIsReportedOpen() {
-        when(mediationCase.getMediationCaseState()).thenReturn(MediationCaseState.RE_OPENED);
+        state = MediationCaseState.RE_OPENED;
 
         assertThat(closeCase()).isFalse();
         verify(mediatorService).closeReOpenedMediationCase(mediationCase);
@@ -97,7 +113,7 @@ class MuSigMediationResultSectionTest {
 
     @Test
     void aCaseWhoseResultTheServiceRefusedIsReportedOpen() {
-        when(mediationCase.getMediationCaseState()).thenReturn(MediationCaseState.RE_OPENED);
+        state = MediationCaseState.RE_OPENED;
         doThrow(new IllegalArgumentException("MuSigMediationResult contractHash does not match contract"))
                 .when(mediatorService).closeReOpenedMediationCase(mediationCase);
 
@@ -105,16 +121,57 @@ class MuSigMediationResultSectionTest {
     }
 
     @Test
-    void anOpenCaseWithoutAResultIsNotSentAndReportedOpen() {
-        when(mediationCase.getMediationCaseState()).thenReturn(MediationCaseState.OPEN);
+    void theDecisionOfAReOpenedCaseNamesItsResult() {
+        state = MediationCaseState.RE_OPENED;
 
-        assertThat(closeCase()).isFalse();
-        verify(mediatorService, never()).closeMediationCase(any(), any());
+        assertThat(createDecision()).get().extracting(DisputeCaseDecision::text).asString()
+                .contains(Res.get("authorizedRole.mediator.mediationResult.payoutDistributionType.CUSTOM_PAYOUT"),
+                        Res.get("authorizedRole.disputeActor.disputeResult.reason.BANK"), "0.01000000 BTC", "0.00500000 BTC");
+    }
+
+    @Test
+    void aReOpenedCaseWithoutAResultHasNoDecision() {
+        state = MediationCaseState.RE_OPENED;
+        result = Optional.empty();
+
+        assertThat(createDecision()).isEmpty();
+    }
+
+    @Test
+    void anOpenCaseWithoutAResultHasNoDecision() {
+        result = Optional.empty();
+
+        assertThat(createDecision()).isEmpty();
+    }
+
+    @Test
+    void theDecisionIsNotCurrentWhenTheCaseOrItsResultChanged() {
+        state = MediationCaseState.RE_OPENED;
+        DisputeCaseDecision decision = createDecision().orElseThrow();
+        assertThat(decision.isCurrent()).isTrue();
+
+        state = MediationCaseState.CLOSED;
+        assertThat(decision.isCurrent()).isFalse();
+
+        state = MediationCaseState.RE_OPENED;
+        result = Optional.of(mock(MuSigMediationResult.class));
+        assertThat(decision.isCurrent()).isFalse();
+    }
+
+    @Test
+    void theDecisionOfAClosedCaseIsNotCurrent() {
+        state = MediationCaseState.CLOSED;
+
+        assertThat(createDecision().orElseThrow().isCurrent()).isFalse();
     }
 
     private boolean closeCase() {
-        AtomicBoolean closed = new AtomicBoolean();
-        JavaFxToolkitExtension.runOnFxThread(() -> closed.set(section.closeCase()));
-        return closed.get();
+        return createDecision().orElseThrow().send().getAsBoolean();
+    }
+
+    private Optional<DisputeCaseDecision> createDecision() {
+        AtomicReference<Optional<DisputeCaseDecision>> decision = new AtomicReference<>();
+        JavaFxToolkitExtension.runOnFxThread(() -> decision.set(section.createDecision()));
+        return decision.get();
     }
 }

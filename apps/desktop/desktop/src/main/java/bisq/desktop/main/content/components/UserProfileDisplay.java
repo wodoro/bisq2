@@ -165,6 +165,11 @@ public class UserProfileDisplay extends HBox {
         reputationScoreDisplay.setScale(scale);
     }
 
+    // For a name which is cut, as the tooltip of the icon has it in full
+    public void showTooltipOnName() {
+        userName.setTooltip(getTooltip());
+    }
+
     public void hideIconTooltip() {
         userProfileIcon.hideTooltip();
     }

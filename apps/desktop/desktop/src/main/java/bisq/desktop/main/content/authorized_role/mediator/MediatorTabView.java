@@ -30,6 +30,7 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Parent;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import lombok.extern.slf4j.Slf4j;
 
@@ -96,9 +97,15 @@ public class MediatorTabView extends TabView<MediatorTabModel, MediatorTabContro
 
         scrollPane.prefViewportHeightProperty().unbind();
         scrollPane.prefViewportWidthProperty().unbind();
+        scrollPane.minViewportWidthProperty().unbind();
+        scrollPane.setMinViewportWidth(0);
         if (newValue != null) {
             scrollPane.prefViewportHeightProperty().bind(newValue.getRoot().heightProperty());
             scrollPane.prefViewportWidthProperty().bind(newValue.getRoot().widthProperty());
+            // The parent also scrolls horizontally if the view needs more width than it has
+            if (newValue.getRoot() instanceof Region viewRoot) {
+                scrollPane.minViewportWidthProperty().bind(viewRoot.minWidthProperty());
+            }
         }
     }
 }
