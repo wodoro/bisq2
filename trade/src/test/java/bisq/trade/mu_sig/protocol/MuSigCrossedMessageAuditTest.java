@@ -124,15 +124,6 @@ class MuSigCrossedMessageAuditTest {
         assertThat(names).containsAll(new HashSet<>(LATE_INTERNAL_ONLY.keySet()));
     }
 
-    // Found, not intended, and open for the maintainers: a maker which followed the Warning path before the taker's
-    // message arrived never applies the message (MuSigAccountPayloadExchangeTest). The Warning path itself needs neither
-    // the taker's account data nor its signed deposit PSBT. But a trader answers the payment details request of the
-    // mediator and the arbitrator only with both account payloads (MuSigTradeDisputeService), and after a Redirect Tx
-    // the maker gets its funds back only through arbitration. The entry keeps the behavior visible; it does not say
-    // that the wait is right
-    private static final String TAKERS_DEPOSIT_MESSAGE_ON_THE_WARNING_PATH =
-            "open: the maker cannot answer the arbitrator without the taker's account data "
-                    + "(deposit-confirmation.md, Residual risks)";
     // A seller leaves DEPOSIT_TX_CONFIRMED by its acceptance of the mediation result or for the Warning path before the
     // buyer's E arrives. E carries the buyer's partial signature of the swap input, for the SwapTx. A trade in
     // CUSTOM_PAYOUT_SIGNED ends by the custom payout, which needs the buyer's signature too, or on the Warning path. It
@@ -143,18 +134,12 @@ class MuSigCrossedMessageAuditTest {
             "musigd signs no SwapTx after the custom payout (custom-payout-settlement.md, Rejection)";
     private static final String E_ON_THE_WARNING_PATH =
             "a trade on the Warning path ends on the chain, without the payment steps (step-failures.md, rule 13b)";
-    private static final Map<String, String> MAKER_CROSSED = Map.of(
-            "OWN_WARNING_TX_POSTED SendAccountPayloadAndDepositTxMessage", TAKERS_DEPOSIT_MESSAGE_ON_THE_WARNING_PATH,
-            "PEERS_WARNING_TX_SEEN SendAccountPayloadAndDepositTxMessage", TAKERS_DEPOSIT_MESSAGE_ON_THE_WARNING_PATH);
     private static final Map<String, String> SELLER_CROSSED = Map.of(
             "CUSTOM_PAYOUT_SIGNED PaymentInitiatedMessage_E", E_AFTER_THE_CUSTOM_PAYOUT_SIGNATURE,
             "OWN_WARNING_TX_POSTED PaymentInitiatedMessage_E", E_ON_THE_WARNING_PATH,
             "PEERS_WARNING_TX_SEEN PaymentInitiatedMessage_E", E_ON_THE_WARNING_PATH);
     private static final Map<String, Map<String, String>> CROSSED = Map.of(
-            "MuSigBuyerAsMakerProtocol", MAKER_CROSSED,
-            "MuSigSellerAsMakerProtocol", Stream.concat(MAKER_CROSSED.entrySet().stream(),
-                            SELLER_CROSSED.entrySet().stream())
-                    .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)),
+            "MuSigSellerAsMakerProtocol", SELLER_CROSSED,
             "MuSigSellerAsTakerProtocol", SELLER_CROSSED);
 
     // On the Warning path the trader no longer signs or rejects the custom payout of the mediation (the acceptance has

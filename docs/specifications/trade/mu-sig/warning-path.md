@@ -159,7 +159,7 @@ with a direct call of `PublishWarningTx` (stages 12 and 13), and the own Warning
     of the history cell give the full sentence. The sentence says where the funds went and
     what to do next: a Claim or Penalty closure of the trader pays its wallet and asks to check the balance and the
     tx; the peer's Claim and a Redirect closure point to Bisq support with the exported trade data, as no arbitration
-    path exists in this build (ADR-0006 open points 5 and 6).
+    path returns these funds in this build (ADR-0006 open points 5 and 6).
 19. The `DAEMON_STATUS` alert of the Warning path (`step-failures.md` rule 20) has its own text only while the trade
     has not followed the daemon (rule 9): the trade follows once it can, and the user must not send or confirm a
     payment meanwhile. A trade which followed raises the alert only for a degraded daemon, with the general text.
@@ -206,10 +206,11 @@ with a direct call of `PublishWarningTx` (stages 12 and 13), and the own Warning
     trade service never fires the event before the commit point.
 25. The confirmation popup says what follows before the user decides: the trade leaves its normal close; the escrow
     moves to the Warning Tx output, and the peer can answer with the Redirect Tx, which sends the escrow to the
-    redirection receivers of the Bisq DAO and leaves the case for Bisq support (no arbitration path exists in this
-    build, rule 18); if the peer does not answer within C blocks, musigd claims the escrow for the trader's wallet with
-    the Claim Tx. It names the costs: the mining fees of the Warning Tx and of the Claim Tx, paid from the escrow, and a
-    fee bump of the Warning Tx from the trader's wallet when musigd needs one, and it asks to request mediation first.
+    redirection receivers of the Bisq DAO and leaves the case for Bisq support (no arbitration path returns these
+    funds in this build, rule 18); if the peer does not answer within C blocks, musigd claims the escrow for the
+    trader's wallet with the Claim Tx. It names the costs: the mining fees of the Warning Tx and of the Claim Tx, paid
+    from the escrow, and a fee bump of the Warning Tx from the trader's wallet when musigd needs one, and it asks to
+    request mediation first.
     The worst case, a Redirect without a return path in this build, comes first, before the list. The time of the
     Claim lock is an estimate (block times vary). In mediation, or after the trader signed the payout of the
     mediator (`CUSTOM_PAYOUT_SIGNED`), the popup adds that the Warning Tx spends the same escrow as that payout, so

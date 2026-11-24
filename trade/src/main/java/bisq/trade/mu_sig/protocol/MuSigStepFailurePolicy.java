@@ -167,7 +167,8 @@ public final class MuSigStepFailurePolicy {
                 || daemonStatus == MuSigDaemonTradeStatus.Status.ABORTED;
         if (position != MuSigCommitPosition.PAST_COMMIT_POINT && daemonNeverCommitted
                 && (stepWasRefused || daemonStatus == MuSigDaemonTradeStatus.Status.ABORTED)) {
-            // No own deposit signature exists, so the setup can end (ADR-0009 R1)
+            // No own deposit signature exists, so the setup can end (ADR-0009 R1). step-failures.md rule 11 has an open
+            // exception: the call of a dropped copy can still commit
             return MuSigStepDecision.FAIL;
         }
         if (daemonStatus == MuSigDaemonTradeStatus.Status.ABORTED) {

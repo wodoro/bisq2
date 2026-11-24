@@ -25,6 +25,7 @@ import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.market.Market;
+import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
@@ -49,6 +50,7 @@ import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
 import bisq.trade.mu_sig.MuSigFeeRateNegotiation;
 import bisq.trade.mu_sig.MuSigFeeRateProvider;
+import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestPsbts;
@@ -71,12 +73,14 @@ import bisq.trade.protobuf.MusigGrpc;
 import bisq.trade.protobuf.NonceSharesRequest;
 import bisq.trade.protobuf.PartialSignaturesMessage;
 import bisq.trade.protobuf.PartialSignaturesRequest;
+import bisq.trade.protocol.messages.TradeMessage;
 import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
 import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -92,6 +96,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX;
@@ -101,6 +106,7 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -210,11 +216,11 @@ class MuSigSetupWalletSyncTest {
         verify(networkService, times(1)).confidentialSend(any(SetupTradeMessage_D.class), any(), any());
     }
 
-    // Found behavior, characterized and not intended (queued-trade-messages.md, "Kept events of a MuSig trade"): each copy
-    // of message B or C under another message ID whose step is kept joins the stored queue, until the setup ends
+    // queued-trade-messages.md rule 6: the copies of message B or C under other message IDs whose step is kept leave
+    // the first one in the stored queue, and the expired setup still ends
     @ParameterizedTest(name = "taker: {0}")
     @ValueSource(booleans = {true, false})
-    void copiesOfAHeldSetupMessageAreQueuedEachUntilTheExpiredSetupEnds(boolean isTaker) throws Exception {
+    void copiesOfAHeldSetupMessageLeaveTheFirstQueuedUntilTheExpiredSetupEnds(boolean isTaker) throws Exception {
         MuSigTrade trade = createTrade(isTaker);
         MuSigProtocol protocol = isTaker
                 ? new MuSigBuyerAsTakerProtocol(serviceProvider, trade)
@@ -222,15 +228,16 @@ class MuSigSetupWalletSyncTest {
         doThrow(new MuSigWalletNotSyncedException("wallet syncs"))
                 .when(tradeService).verifyWalletSyncedForSetup(trade);
 
-        for (String messageId : List.of("first", "copy")) {
-            protocol.handle(isTaker
-                    ? createSetupTradeMessageB(trade, messageId)
-                    : createSetupTradeMessageC(trade, messageId));
-        }
+        TradeMessage first = isTaker
+                ? createSetupTradeMessageB(trade, "first")
+                : createSetupTradeMessageC(trade, "first");
+        protocol.handle(first);
+        protocol.handle(isTaker ? createSetupTradeMessageB(trade, "copy") : createSetupTradeMessageC(trade, "copy"));
 
         assertThat(trade.isCommitted()).isFalse();
         assertThat(trade.findDaemonProblem().orElseThrow().getDecision()).isEqualTo(MuSigStepDecision.RETRY);
-        assertThat(MuSigTrade.fromProto(trade.toProto(false)).getEventQueue()).hasSize(2);
+        assertThat(trade.findDaemonProblem().orElseThrow().getAttempts()).isEqualTo(1);
+        assertThat(MuSigTrade.fromProto(trade.toProto(false)).getEventQueue()).containsExactly(first);
 
         long now = System.currentTimeMillis();
         long expiredStart = now - MuSigStepFailurePolicy.SETUP_TTL.toMillis();
@@ -239,6 +246,144 @@ class MuSigSetupWalletSyncTest {
         assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
         assertThat(trade.getEventQueue()).isEmpty();
         verifyNoInteractions(blockingStub);
+    }
+
+    // Before the commit point a copy which fails its checks still ends the setup, also while the first one is kept
+    @ParameterizedTest(name = "taker: {0}")
+    @ValueSource(booleans = {true, false})
+    void aCopyOfAHeldSetupMessageWhichFailsItsChecksEndsTheSetup(boolean isTaker) throws Exception {
+        MuSigTrade trade = createTrade(isTaker);
+        MuSigProtocol protocol = isTaker
+                ? new MuSigBuyerAsTakerProtocol(serviceProvider, trade)
+                : new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+        doThrow(new MuSigWalletNotSyncedException("wallet syncs"))
+                .when(tradeService).verifyWalletSyncedForSetup(trade);
+        protocol.handle(isTaker ? createSetupTradeMessageB(trade, "first") : createSetupTradeMessageC(trade, "first"));
+        assertThat(trade.getEventQueue()).hasSize(1);
+
+        String otherVersion = MuSigProtocol.VERSION + "-other";
+        protocol.handle(isTaker
+                ? createSetupTradeMessageB(trade, "copy", otherVersion)
+                : createSetupTradeMessageC(trade, "copy", otherVersion));
+
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+        assertThat(trade.getEventQueue()).isEmpty();
+        verifyNoInteractions(blockingStub);
+    }
+
+    // The marker commits the maker's trade. The copies of message C whose signing is kept leave the first one queued
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MuSigStepDecision.class, names = {"RETRY", "RECONCILE"})
+    void copiesOfAKeptMessageCAtTheMarkerLeaveTheFirstQueued(MuSigStepDecision decision) throws Exception {
+        MuSigTrade trade = createTrade(false);
+        MuSigProtocol protocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubSigning();
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class)))
+                .thenThrow(decision == MuSigStepDecision.RETRY
+                        ? MusigdTestFailures.retryable()
+                        : MusigdTestFailures.maybeApplied());
+        SetupTradeMessage_C first = createSetupTradeMessageC(trade, "first");
+
+        protocol.handle(first);
+        MuSigDaemonProblem recordOfTheFirst = trade.findDaemonProblem().orElseThrow();
+        protocol.handle(createSetupTradeMessageC(trade, "copy"));
+        protocol.handle(createOtherSetupTradeMessageC(trade, "other"));
+
+        assertThat(trade.isCommitted()).isTrue();
+        assertThat(recordOfTheFirst.getDecision()).isEqualTo(decision);
+        assertThat(trade.findDaemonProblem()).contains(recordOfTheFirst);
+        assertThat(MuSigTrade.fromProto(trade.toProto(false)).getEventQueue()).containsExactly(first);
+        verify(tradeService, times(1)).onStepKept(eq(trade), any());
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+    }
+
+    // The first message C waits for the sync, and another one with other content writes the marker. A run of the queue
+    // during the call of the other one leaves the first one waiting for it. The other one fails and is dropped, and the
+    // first one runs after it
+    @Test
+    void aHeldMessageCRunsAfterAnotherOneWhoseSigningWasInFlight() throws Exception {
+        MuSigTrade trade = createTrade(false);
+        MuSigProtocol protocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+        SetupTradeMessage_C first = holdMessageCForTheSync(protocol, trade);
+        SetupTradeMessage_C other = createOtherSetupTradeMessageC(trade, "other");
+        writeMarkerOnPersist(trade);
+        stubSigning();
+        AtomicInteger deferredDuringTheCall = new AtomicInteger();
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenAnswer(invocation -> {
+            protocol.continueTrade();
+            deferredDuringTheCall.set(protocol.countDeferredSteps());
+            throw MusigdTestFailures.retryable();
+        }).thenThrow(MusigdTestFailures.retryable());
+
+        protocol.handle(other);
+
+        assertThat(deferredDuringTheCall).hasValue(1);
+        assertThat(nonceSharesHandedOver()).containsExactly(nonceSharesOf(other), nonceSharesOf(first));
+        assertThat(trade.isCommitted()).isTrue();
+        assertThat(MuSigTrade.fromProto(trade.toProto(false)).getEventQueue()).containsExactly(first);
+        assertThat(protocol.countDeferredSteps()).isZero();
+    }
+
+    // A message C which waits for the call of another one and has left the queue meanwhile: if the other one is kept,
+    // the waiting one takes neither its place in the queue nor its record
+    @Test
+    void aWaitingMessageCWhichLeftTheQueueDoesNotTakeThePlaceOfTheKeptOne() throws Exception {
+        MuSigTrade trade = createTrade(false);
+        MuSigProtocol protocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+        holdMessageCForTheSync(protocol, trade);
+        SetupTradeMessage_C other = createOtherSetupTradeMessageC(trade, "other");
+        writeMarkerOnPersist(trade);
+        stubSigning();
+        AtomicInteger deferredDuringTheCall = new AtomicInteger();
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenAnswer(invocation -> {
+            protocol.continueTrade();
+            deferredDuringTheCall.set(protocol.countDeferredSteps());
+            protocol.removeQueuedEvents(SetupTradeMessage_C.class);
+            throw MusigdTestFailures.maybeApplied();
+        }).thenThrow(MusigdTestFailures.permanent());
+
+        protocol.handle(other);
+
+        assertThat(deferredDuringTheCall).hasValue(1);
+        assertThat(MuSigTrade.fromProto(trade.toProto(false)).getEventQueue()).containsExactly(other);
+        assertThat(trade.findDaemonProblem()).hasValueSatisfying(problem -> {
+            assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RECONCILE);
+            assertThat(problem.getOutcome()).isEqualTo(MusigdOutcome.MAYBE_APPLIED);
+            // The hold of the sync and the kept one; the attempts count per type
+            assertThat(problem.getAttempts()).isEqualTo(2);
+        });
+        verify(tradeService, times(2)).onStepKept(eq(trade), any());
+        assertThat(trade.getTradeState()).isEqualTo(MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+        assertThat(protocol.countDeferredSteps()).isZero();
+    }
+
+    // The same when the other one completes: the waiting one calls nothing and is not queued again
+    @Test
+    void aWaitingMessageCWhichLeftTheQueueCallsNothingAfterTheOtherOneCompleted() throws Exception {
+        MuSigTrade trade = createTrade(false);
+        MuSigProtocol protocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+        holdMessageCForTheSync(protocol, trade);
+        SetupTradeMessage_C other = createOtherSetupTradeMessageC(trade, "other");
+        writeMarkerOnPersist(trade);
+        stubSigning();
+        AtomicInteger deferredDuringTheCall = new AtomicInteger();
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenAnswer(invocation -> {
+            protocol.continueTrade();
+            deferredDuringTheCall.set(protocol.countDeferredSteps());
+            protocol.removeQueuedEvents(SetupTradeMessage_C.class);
+            return depositPsbt();
+        });
+
+        protocol.handle(other);
+
+        assertThat(deferredDuringTheCall).hasValue(1);
+        assertThat(trade.getTradeState()).isEqualTo(MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+        assertThat(nonceSharesHandedOver()).containsExactly(nonceSharesOf(other));
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        assertThat(protocol.countDeferredSteps()).isZero();
+        verify(networkService, times(1)).confidentialSend(any(SetupTradeMessage_D.class), any(), any());
     }
 
     // The wallet stopped reporting the sync after the step started: the marker step holds the signing back. The retry
@@ -448,6 +593,29 @@ class MuSigSetupWalletSyncTest {
         verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
     }
 
+    // The wallet has its sync after it
+    private SetupTradeMessage_C holdMessageCForTheSync(MuSigProtocol protocol, MuSigTrade trade) throws Exception {
+        doThrow(new MuSigWalletNotSyncedException("wallet syncs")).doNothing()
+                .when(tradeService).verifyWalletSyncedForSetup(trade);
+        SetupTradeMessage_C message = createSetupTradeMessageC(trade, "first");
+        protocol.handle(message);
+        assertThat(trade.getEventQueue()).containsExactly(message);
+        verifyNoInteractions(blockingStub);
+        return message;
+    }
+
+    private List<bisq.trade.protobuf.NonceSharesMessage> nonceSharesHandedOver() {
+        ArgumentCaptor<PartialSignaturesRequest> requests = ArgumentCaptor.forClass(PartialSignaturesRequest.class);
+        verify(blockingStub, atLeastOnce()).getPartialSignatures(requests.capture());
+        return requests.getAllValues().stream()
+                .map(PartialSignaturesRequest::getPeersNonceShares)
+                .toList();
+    }
+
+    private static bisq.trade.protobuf.NonceSharesMessage nonceSharesOf(SetupTradeMessage_C message) {
+        return bisq.trade.mu_sig.messages.grpc.NonceSharesMessage.from(message.getNonceShares()).toProto(true);
+    }
+
     // Returns once the thread waits for the monitor of the protocol or in its wait for the step in flight
     private static void awaitWaitingOrBlocked(AtomicReference<Thread> thread) throws InterruptedException {
         long deadline = System.nanoTime() + SECONDS.toNanos(10);
@@ -500,9 +668,14 @@ class MuSigSetupWalletSyncTest {
     }
 
     private SetupTradeMessage_B createSetupTradeMessageB(MuSigTrade trade, String messageId) throws Exception {
+        return createSetupTradeMessageB(trade, messageId, MuSigProtocol.VERSION);
+    }
+
+    private SetupTradeMessage_B createSetupTradeMessageB(MuSigTrade trade, String messageId, String version)
+            throws Exception {
         return new SetupTradeMessage_B(messageId,
                 trade.getId(),
-                MuSigProtocol.VERSION,
+                version,
                 makerNetworkId,
                 takerNetworkId,
                 trade.getContract(),
@@ -521,6 +694,27 @@ class MuSigSetupWalletSyncTest {
     }
 
     private SetupTradeMessage_C createSetupTradeMessageC(MuSigTrade trade, String messageId) throws Exception {
+        return createSetupTradeMessageC(trade, messageId, MuSigProtocol.VERSION);
+    }
+
+    private SetupTradeMessage_C createSetupTradeMessageC(MuSigTrade trade, String messageId, String version)
+            throws Exception {
+        return createSetupTradeMessageC(trade, messageId, version, MuSigMakerSetupPathTest.nonceSharesMessage());
+    }
+
+    // With other nonce shares than the message of the helpers above
+    private SetupTradeMessage_C createOtherSetupTradeMessageC(MuSigTrade trade, String messageId) throws Exception {
+        bisq.trade.protobuf.NonceSharesMessage nonceShares = MuSigMakerSetupPathTest.nonceSharesMessage();
+        return createSetupTradeMessageC(trade, messageId, MuSigProtocol.VERSION, nonceShares.toBuilder()
+                .setSellersClaimTxInputNonceShare(nonceShares.getBuyersClaimTxInputNonceShare())
+                .build());
+    }
+
+    private SetupTradeMessage_C createSetupTradeMessageC(MuSigTrade trade,
+                                                         String messageId,
+                                                         String version,
+                                                         bisq.trade.protobuf.NonceSharesMessage nonceShares)
+            throws Exception {
         ByteString scalar = ByteString.copyFrom(MuSigTestKeys.scalar(1));
         PartialSignatures partialSignatures = PartialSignatures.fromProto(bisq.trade.protobuf.PartialSignatures.newBuilder()
                 .setPeersWarningTxBuyerInputPartialSignature(scalar)
@@ -530,11 +724,10 @@ class MuSigSetupWalletSyncTest {
                 .build());
         return new SetupTradeMessage_C(messageId,
                 trade.getId(),
-                MuSigProtocol.VERSION,
+                version,
                 takerNetworkId,
                 makerNetworkId,
-                NonceShares.from(bisq.trade.mu_sig.messages.grpc.NonceSharesMessage.fromProto(
-                        MuSigMakerSetupPathTest.nonceSharesMessage())),
+                NonceShares.from(bisq.trade.mu_sig.messages.grpc.NonceSharesMessage.fromProto(nonceShares)),
                 partialSignatures);
     }
 

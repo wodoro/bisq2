@@ -101,9 +101,11 @@ import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
+import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
+import bisq.trade.mu_sig.messages.network.mu_sig_data.SwapTxSignature;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigStepFailurePolicy;
@@ -130,6 +132,7 @@ import bisq.trade.protobuf.SwapTxSignatureResponse;
 import bisq.trade.protobuf.TradeChainStatus;
 import bisq.trade.protobuf.TradeStatus;
 import bisq.trade.protobuf.TxConfirmationStatus;
+import bisq.trade.protocol.messages.TradeMessage;
 import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
 import bisq.user.identity.UserIdentity;
@@ -2661,6 +2664,57 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // queued-trade-messages.md rule 9: the marker commits the trade before its write completed. A message which no
+    // state of the role takes is dropped during that write, also when the write fails and takes the marker back. The
+    // setup then goes on with the kept message C, as if the dropped message had not arrived
+    @Test
+    void aMessageWithoutTransitionDuringAFailedMarkerWriteIsDroppedAndTheSetupGoesOn() throws Exception {
+        MuSigTrade storedTrade = makerWaitingForMessageC();
+        try (MediationFixture fixture = new MediationFixture(storedTrade, true)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            // Each write with the marker fails, so that the retry of message C does not sign
+            CompletableFuture<Object> markerWrite = new CompletableFuture<>();
+            AtomicBoolean markerWriteStarted = new AtomicBoolean();
+            when(fixture.persistence.persistAsync(any())).thenAnswer(invocation -> {
+                if (!storedTrade.isCommitted()) {
+                    return CompletableFuture.completedFuture(null);
+                }
+                markerWriteStarted.set(true);
+                return markerWrite;
+            });
+            MuSigProtocol protocol = fixture.service.getTradeProtocolById().get(storedTrade.getId());
+            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C messageC = setupTradeMessageC(storedTrade);
+            ExecutorService stepThread = Executors.newSingleThreadExecutor();
+            try {
+                Future<?> step = stepThread.submit(() -> protocol.handle(messageC));
+                awaitCondition(markerWriteStarted::get);
+                assertThat(storedTrade.isCommitted()).isTrue();
+
+                protocol.handle(messageF(storedTrade, "message-f"));
+
+                assertThat(storedTrade.getEventQueue()).isEmpty();
+                assertThat(storedTrade.findDaemonProblem()).isEmpty();
+
+                markerWrite.completeExceptionally(new IllegalStateException("disk full"));
+                step.get(10, SECONDS);
+            } finally {
+                markerWrite.completeExceptionally(new IllegalStateException("test ended"));
+                stepThread.shutdownNow();
+            }
+            assertThat(storedTrade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+            assertThat(storedTrade.getEventQueue()).containsExactly(messageC);
+            assertThat(storedTrade.findDaemonProblem()).hasValueSatisfying(problem -> {
+                assertThat(problem.getStep()).isEqualTo("SetupTradeMessage_C");
+                assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+            });
+            awaitCondition(() -> !storedTrade.isCommitted());
+            assertThat(fixture.rpc.signDepositTxCalls.get()).isZero();
+            verify(fixture.networkService, never()).confidentialSend(isA(MuSigReportErrorMessage.class), any(), any());
+            fixture.service.removeTrade(storedTrade);
+        }
+    }
+
     // A maker which answered message A and waits for the taker's message C
     private static MuSigTrade makerWaitingForMessageC() throws Exception {
         MuSigTrade trade = createMediatedTrade(false, false,
@@ -3179,6 +3233,142 @@ class MuSigTradeServiceTest {
             fixture.service.removeTrade(fixture.trade);
             assertThat(fixture.service.hasStepRetry(tradeId)).isFalse();
         }
+    }
+
+    // queued-trade-messages.md rule 6: a store of an earlier build can hold two copies of a kept message. The copy
+    // which the timer runs fails again while the other one is queued; a retry must be armed again, or both would wait
+    // for the next resume
+    @Test
+    void aFiredRetryWithTwoStoredCopiesArmsTheNextRetry() throws Exception {
+        MuSigTrade created = createMediatedTrade(true, MuSigTradeState.BUYER_INITIATED_PAYMENT);
+        MuSigTrade trade = withQueued(created, messageF(created, "copy-1"), messageF(created, "copy-2"));
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit").build());
+            fixture.rpc.closeTradeRefusal.set(MusigdTestFailures.retryable());
+
+            fixture.initialize();
+
+            awaitCondition(() -> fixture.rpc.closeTradeCalls.get() >= 2);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(trade.getEventQueue()).hasSize(2);
+            assertThat(trade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision)
+                    .contains(MuSigStepDecision.RETRY);
+            assertThat(fixture.service.hasStepRetry(trade.getId())).isTrue();
+            fixture.service.removeTrade(trade);
+        }
+    }
+
+    // queued-trade-messages.md rule 6: the retry of the kept message fires while a copy has its daemon call in flight.
+    // The copy is dropped when it fails and arms nothing, so the kept message runs again and arms the next retry. The
+    // key share tells the calls of the two messages apart
+    @Test
+    void aRetryWhichFiresDuringTheDaemonCallOfACopyRunsTheKeptMessageAndArmsTheNextRetry() throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.BUYER_INITIATED_PAYMENT);
+        CountDownLatch answerToTheCopy = new CountDownLatch(1);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit").build());
+            fixture.rpc.closeTradeRefusal.set(MusigdTestFailures.retryable());
+            PaymentReceivedMessage_F first = messageF(trade, "first");
+            ByteString keyShareOfTheCopy = ByteString.copyFrom(MuSigTestKeys.scalar(7));
+            fixture.rpc.closeTradeGate.set(new CloseTradeGate(keyShareOfTheCopy, answerToTheCopy));
+            fixture.service.onMessage(first);
+            awaitCondition(() -> fixture.service.hasStepRetry(trade.getId()));
+
+            fixture.service.onMessage(messageF(trade, "copy", keyShareOfTheCopy));
+            awaitCondition(() -> fixture.rpc.closeTradeKeyShares.contains(keyShareOfTheCopy));
+            // Only the run of the timer ends the retry, as the copy waits for its answer
+            awaitCondition(() -> !fixture.service.hasStepRetry(trade.getId()));
+            assertThat(fixture.rpc.closeTradeKeyShares).last().isEqualTo(keyShareOfTheCopy);
+            answerToTheCopy.countDown();
+
+            int callOfTheCopy = fixture.rpc.closeTradeKeyShares.indexOf(keyShareOfTheCopy);
+            awaitCondition(() -> fixture.rpc.closeTradeKeyShares.size() > callOfTheCopy + 1
+                    && fixture.service.hasStepRetry(trade.getId()));
+            assertThat(fixture.rpc.closeTradeKeyShares.subList(callOfTheCopy + 1,
+                    fixture.rpc.closeTradeKeyShares.size()))
+                    .containsOnly(ByteString.copyFrom(MuSigTestKeys.scalar(4)));
+            assertThat(fixture.rpc.closeTradeGateTimedOut).isFalse();
+            assertThat(trade.getEventQueue()).containsExactly(first);
+            assertThat(trade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision)
+                    .contains(MuSigStepDecision.RETRY);
+            fixture.service.removeTrade(trade);
+        } finally {
+            answerToTheCopy.countDown();
+        }
+    }
+
+    // queued-trade-messages.md rule 9: an earlier build recorded a message which no state of the role takes as an
+    // alerted step, and a trade with a record skips the daemon's status at its resume (step-failures.md rule 13). The
+    // drop ends that record, so the next resume reads the status again
+    @Test
+    void aStoredRecordOfAMessageWithoutTransitionEndsAndTheNextResumeReadsTheStatus() throws Exception {
+        MuSigTrade created = createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        created.setDaemonProblem(problemOfStep("PaymentInitiatedMessage_E", MuSigStepDecision.ALERT));
+        MuSigTrade trade = withQueued(created, new PaymentInitiatedMessage_E("message-e", created.getId(),
+                MuSigProtocol.VERSION, created.getPeer().getNetworkId(), created.getMyself().getNetworkId(),
+                MuSigTestKeys.scalar(2)));
+        assertThat(trade.getEventQueue()).hasSize(1);
+        assertThat(trade.findDaemonProblem()).isPresent();
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit").build());
+            assertThat(trade.getEventQueue()).isEmpty();
+            assertThat(trade.findDaemonProblem()).isEmpty();
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+
+            fixture.service.resumeTrades("wallet synced");
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(1);
+        }
+    }
+
+    // The drop ends the retry timer together with the record which names the type of the message, and leaves the retry
+    // of another kept step armed. A guard: an earlier build armed no retry for such a message
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({"PaymentInitiatedMessage_E, false", "MediationResultAcceptedEvent, true"})
+    void theDropEndsTheRetryOfItsOwnRecordOnly(String step, boolean staysArmed) throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            // Many attempts give the longest delay, so the timer does not fire during the test
+            MuSigDaemonProblem record = new MuSigDaemonProblem(step, MusigdReason.UNSPECIFIED,
+                    MusigdOutcome.NOT_APPLIED_RETRYABLE, MuSigStepDecision.RETRY, 20, System.currentTimeMillis(),
+                    System.currentTimeMillis(), Optional.empty());
+            trade.setDaemonProblem(record);
+            fixture.service.onStepKept(trade, record);
+            assertThat(fixture.service.hasStepRetry(trade.getId())).isTrue();
+
+            fixture.service.getTradeProtocolById().get(trade.getId()).handle(new PaymentInitiatedMessage_E("message-e",
+                    trade.getId(), MuSigProtocol.VERSION, trade.getPeer().getNetworkId(),
+                    trade.getMyself().getNetworkId(), MuSigTestKeys.scalar(2)));
+
+            assertThat(fixture.service.hasStepRetry(trade.getId())).isEqualTo(staysArmed);
+            assertThat(trade.findDaemonProblem()).isEqualTo(staysArmed ? Optional.of(record) : Optional.empty());
+            fixture.service.removeTrade(trade);
+        }
+    }
+
+    // The trade as a restart loads it, with the trade messages in its event queue
+    private static MuSigTrade withQueued(MuSigTrade trade, TradeMessage... queued) throws Exception {
+        bisq.trade.protobuf.Trade.Builder stored = trade.toProto(false).toBuilder();
+        for (TradeMessage message : queued) {
+            stored.addQueuedTradeMessages(message.toValueProto(false));
+        }
+        MuSigTrade restored = MuSigTrade.fromProto(stored.build());
+        restored.setProtocolVersion(MuSigProtocol.VERSION);
+        return restored;
+    }
+
+    private static PaymentReceivedMessage_F messageF(MuSigTrade trade, String id) throws Exception {
+        return messageF(trade, id, ByteString.copyFrom(MuSigTestKeys.scalar(4)));
+    }
+
+    private static PaymentReceivedMessage_F messageF(MuSigTrade trade, String id, ByteString keyShare)
+            throws Exception {
+        return new PaymentReceivedMessage_F(id, trade.getId(), MuSigProtocol.VERSION, trade.getPeer().getNetworkId(),
+                trade.getMyself().getNetworkId(),
+                SwapTxSignature.fromProto(bisq.trade.protobuf.SwapTxSignature.newBuilder()
+                        .setPeerOutputPrvKeyShare(keyShare)
+                        .build()));
     }
 
     // A publish kept for DEPOSIT_TIMED_OUT can go through only with a new block, so its timer waits one block interval
@@ -4398,6 +4588,145 @@ class MuSigTradeServiceTest {
             assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
             assertThat(trade.getEventQueue()).isEmpty();
         }
+    }
+
+    // deposit-confirmation.md rule 8b: a build before the rule left the taker's message in the queue of a maker on the
+    // Warning path. The resume compares the trade with the daemon first and runs the queue then, so the data is stored.
+    // A resume sends before it runs the queue, so it sends nothing although the DepositTx is confirmed; the next
+    // confirmed snapshot sends the maker's data once
+    @ParameterizedTest(name = "buyer {0}, {1}")
+    @MethodSource("makersOnTheWarningPath")
+    void aResumeOfAMakerOnTheWarningPathStoresTheQueuedAccountDataOfTheTaker(boolean isBuyer, MuSigTradeState state)
+            throws Exception {
+        MuSigTrade trade = makersTradeWithTheTakersMessageQueued(isBuyer, state);
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live")
+                    .setState(isBuyer == (state == MuSigTradeState.OWN_WARNING_TX_POSTED)
+                            ? "BuyersWarning"
+                            : "SellersWarning")
+                    .build());
+            trade.setDepositTxStatus(new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 3, 800_152));
+
+            fixture.initialize();
+
+            assertThat(trade.findDepositPaymentBlocker()).isEmpty();
+            assertThat(trade.getTradeState()).isEqualTo(state);
+            assertThat(trade.getPeer().getAccountPayload()).hasValueSatisfying(payload ->
+                    assertThat(payload.getId()).isEqualTo(MuSigTestTrades.TAKERS_ACCOUNT.getId()));
+            assertThat(trade.getEventQueue()).isEmpty();
+            verify(fixture.networkService, never()).confidentialSend(isA(SendAccountPayloadMessage.class), any(),
+                    any());
+
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(true);
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 4, 800_153));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, times(1)).confidentialSend(isA(SendAccountPayloadMessage.class),
+                    eq(trade.getPeer().getNetworkId()), any());
+
+            fixture.service.onDepositTxStatus(trade, tracker,
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 5, 800_154));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, times(1)).confidentialSend(isA(SendAccountPayloadMessage.class), any(),
+                    any());
+            assertThat(trade.getTradeState()).isEqualTo(state);
+        }
+    }
+
+    // A trade which musigd closed while the app was not running ends at the status check, before the queue runs, and a
+    // final state clears the queue (deposit-confirmation.md, Residual risks)
+    @Test
+    void aResumeAtWhichTheDaemonClosedTheTradeOfAMakerOnTheWarningPathStoresNoAccountData() throws Exception {
+        MuSigTrade trade = makersTradeWithTheTakersMessageQueued(true, MuSigTradeState.PEERS_WARNING_TX_SEEN);
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live")
+                    .setState("TradeClosed:BuyersRedirect").build());
+
+            fixture.initialize();
+
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE);
+            assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+            assertThat(trade.getEventQueue()).isEmpty();
+        }
+    }
+
+    // A restriction holds the maker's handlers, the one of the Warning path included: the message which arrives is
+    // dropped, as every other trade message, and one which waits in the queue is applied when the restriction ends
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"halt", "minimum version"})
+    void aRestrictedMakerOnTheWarningPathDropsANewMessageOfTheTakerAndAppliesAQueuedOneLater(String restrictionName)
+            throws Exception {
+        AuthorizedAlertData restriction = restrictionName.equals("halt") ? haltOfTrading() : minimumVersionForTrading();
+        MuSigTrade withoutQueue = makersTrade(true, MuSigTradeState.PEERS_WARNING_TX_SEEN);
+        try (MediationFixture fixture = new MediationFixture(withoutQueue, true)) {
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(restriction);
+
+            fixture.service.onMessage(takersDepositTxMessage(withoutQueue));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(withoutQueue.getPeer().getAccountPayload()).isEmpty();
+            assertThat(withoutQueue.getEventQueue()).isEmpty();
+            assertThat(withoutQueue.getTradeState()).isEqualTo(MuSigTradeState.PEERS_WARNING_TX_SEEN);
+
+            // The restriction alone held it back: the same message is stored without it
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(restriction);
+            fixture.service.onMessage(takersDepositTxMessage(withoutQueue));
+            awaitCondition(() -> withoutQueue.getPeer().getAccountPayload().isPresent());
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(withoutQueue.getPeer().getAccountPayload()).hasValueSatisfying(payload ->
+                    assertThat(payload.getId()).isEqualTo(MuSigTestTrades.TAKERS_ACCOUNT.getId()));
+            assertThat(withoutQueue.getTradeState()).isEqualTo(MuSigTradeState.PEERS_WARNING_TX_SEEN);
+            assertThat(withoutQueue.getEventQueue()).isEmpty();
+            verify(fixture.networkService, never()).confidentialSend(isA(SendAccountPayloadMessage.class), any(),
+                    any());
+        }
+
+        MuSigTrade withQueue = makersTradeWithTheTakersMessageQueued(true, MuSigTradeState.PEERS_WARNING_TX_SEEN);
+        try (MediationFixture fixture = new MediationFixture(withQueue, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("SellersWarning").build());
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(restriction);
+            fixture.initialize();
+            assertThat(withQueue.getPeer().getAccountPayload()).isEmpty();
+            assertThat(withQueue.getEventQueue()).hasSize(1);
+
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(restriction);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(withQueue.getPeer().getAccountPayload()).isPresent();
+            assertThat(withQueue.getEventQueue()).isEmpty();
+            assertThat(withQueue.getTradeState()).isEqualTo(MuSigTradeState.PEERS_WARNING_TX_SEEN);
+        }
+    }
+
+    private static Stream<Arguments> makersOnTheWarningPath() {
+        return Stream.of(true, false).flatMap(isBuyer ->
+                Stream.of(MuSigTradeState.OWN_WARNING_TX_POSTED, MuSigTradeState.PEERS_WARNING_TX_SEEN)
+                        .map(state -> Arguments.of(isBuyer, state)));
+    }
+
+    // A maker whose contract holds the salted hash of MuSigTestTrades.TAKERS_ACCOUNT, without that data
+    private static MuSigTrade makersTrade(boolean isBuyer, MuSigTradeState state) throws Exception {
+        MuSigTrade created = MuSigTestTrades.createTradeWithAccountData(100_000, 0.25,
+                isBuyer ? Direction.BUY : Direction.SELL, true);
+        MuSigTrade trade = MuSigTrade.fromProto(created.toProto(false).toBuilder().setState(state.name()).build());
+        trade.setProtocolVersion(MuSigProtocol.VERSION);
+        trade.getMyself().setAccountPayload(MuSigTestTrades.MAKERS_ACCOUNT);
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        return trade;
+    }
+
+    private static MuSigTrade makersTradeWithTheTakersMessageQueued(boolean isBuyer, MuSigTradeState state)
+            throws Exception {
+        MuSigTrade trade = makersTrade(isBuyer, state);
+        MuSigTrade withQueue = withQueued(trade, takersDepositTxMessage(trade));
+        assertThat(withQueue.getEventQueue()).hasSize(1);
+        return withQueue;
+    }
+
+    private static SendAccountPayloadAndDepositTxMessage takersDepositTxMessage(MuSigTrade trade) throws Exception {
+        return new SendAccountPayloadAndDepositTxMessage("taker-account-data", trade.getId(), MuSigProtocol.VERSION,
+                trade.getPeer().getNetworkId(), trade.getMyself().getNetworkId(), new ByteArray(new byte[]{1}),
+                AccountPayload.fromProto(MuSigTestTrades.TAKERS_ACCOUNT.toProto(false)));
     }
 
     // A taker whose offer and contract hold the salted hash of MuSigTestTrades.MAKERS_ACCOUNT, without that data
@@ -6574,6 +6903,9 @@ class MuSigTradeServiceTest {
                 .setWarningObligationsEnded(warningObligationsEnded).build();
     }
 
+    private record CloseTradeGate(ByteString keyShare, CountDownLatch answer) {
+    }
+
     private static final class MediationFixture implements AutoCloseable {
         private final PendingRpcService rpc = new PendingRpcService();
         private final Server server;
@@ -6985,10 +7317,25 @@ class MuSigTradeServiceTest {
         private final AtomicInteger closeTradeCalls = new AtomicInteger();
         // A refusal for every CloseTrade, or null to answer
         private final AtomicReference<StatusRuntimeException> closeTradeRefusal = new AtomicReference<>();
+        private final List<ByteString> closeTradeKeyShares = new CopyOnWriteArrayList<>();
+        // Holds the answer of the CloseTrade with its key share, if set
+        private final AtomicReference<CloseTradeGate> closeTradeGate = new AtomicReference<>();
+        private final AtomicBoolean closeTradeGateTimedOut = new AtomicBoolean();
 
         @Override
         public void closeTrade(CloseTradeRequest request, StreamObserver<CloseTradeResponse> responseObserver) {
             closeTradeCalls.incrementAndGet();
+            closeTradeKeyShares.add(request.getMyOutputPeersPrvKeyShare());
+            CloseTradeGate gate = closeTradeGate.get();
+            if (gate != null && gate.keyShare().equals(request.getMyOutputPeersPrvKeyShare())) {
+                try {
+                    if (!gate.answer().await(10, SECONDS)) {
+                        closeTradeGateTimedOut.set(true);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             if (closeTradeRefusal.get() != null) {
                 responseObserver.onError(closeTradeRefusal.get());
                 return;

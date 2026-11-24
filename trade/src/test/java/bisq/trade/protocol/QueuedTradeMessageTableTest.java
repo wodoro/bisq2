@@ -20,9 +20,13 @@ package bisq.trade.protocol;
 import bisq.common.fsm.Event;
 import bisq.common.fsm.State;
 import bisq.common.fsm.Transition;
+import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
+import bisq.trade.mu_sig.messages.network.handler.maker.SendAccountPayloadAndDepositTxMessage_OnTheWarningPathHandler;
 import bisq.trade.mu_sig.messages.network.handler.taker.SendAccountPayloadMessage_AfterDepositConfirmationHandler;
+import bisq.trade.mu_sig.protocol.MuSigBuyerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsTakerProtocol;
+import bisq.trade.mu_sig.protocol.MuSigSellerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigSellerAsTakerProtocol;
 import bisq.trade.protocol.messages.TradeMessage;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,6 +34,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -42,15 +47,25 @@ import static org.assertj.core.api.Assertions.assertThat;
  * A final target clears the queue. A transition which breaks this rule needs another write order or a decision
  * (docs/specifications/trade/queued-trade-messages.md, "State and event queue of one write").
  * <p>
- * The one decided exception: the MuSig taker takes the maker's account data early, with a change of the state, and
- * late, from DEPOSIT_TX_CONFIRMED on, with an internal transition whose handler keeps the first valid data
- * (deposit-confirmation.md rule 8). A stale copy which the late handler applies again changes nothing
- * (MuSigAccountPayloadExchangeTest).
+ * The two decided exceptions are the account data of the MuSig traders, each in the tables of its receiver. The taker
+ * takes the maker's data early, with a change of the state, and late, from DEPOSIT_TX_CONFIRMED on, with an internal
+ * transition (deposit-confirmation.md rule 8). The maker takes the taker's data in its setup, with a change of the
+ * state, and on the Warning path with an internal transition (rule 8b). Both late handlers keep the first valid data,
+ * so a stale copy which they apply again changes nothing (MuSigAccountPayloadExchangeTest).
  */
 class QueuedTradeMessageTableTest {
-    private static final Class<? extends Event> LATE_ACCOUNT_DATA = SendAccountPayloadMessage.class;
-    private static final Class<?> LATE_ACCOUNT_DATA_HANDLER =
-            SendAccountPayloadMessage_AfterDepositConfirmationHandler.class;
+    private record LateAccountData(Class<? extends Event> eventClass, Class<?> handlerClass) {
+    }
+
+    private static final LateAccountData OF_THE_MAKER = new LateAccountData(SendAccountPayloadMessage.class,
+            SendAccountPayloadMessage_AfterDepositConfirmationHandler.class);
+    private static final LateAccountData OF_THE_TAKER = new LateAccountData(SendAccountPayloadAndDepositTxMessage.class,
+            SendAccountPayloadAndDepositTxMessage_OnTheWarningPathHandler.class);
+    private static final Map<String, LateAccountData> EXCEPTION_BY_TABLE = Map.of(
+            MuSigBuyerAsTakerProtocol.class.getSimpleName(), OF_THE_MAKER,
+            MuSigSellerAsTakerProtocol.class.getSimpleName(), OF_THE_MAKER,
+            MuSigBuyerAsMakerProtocol.class.getSimpleName(), OF_THE_TAKER,
+            MuSigSellerAsMakerProtocol.class.getSimpleName(), OF_THE_TAKER);
 
     static Stream<TradeProtocolTables.Table> tables() {
         return TradeProtocolTables.all();
@@ -81,35 +96,35 @@ class QueuedTradeMessageTableTest {
         assertThat(violations).isEmpty();
     }
 
-    // The exception must stay in use and narrow: in both MuSig taker tables, the early transition of the maker's
-    // account data reaches states with the late handler, and only there
+    // The exceptions must stay in use and narrow: in each MuSig table, the early transition of the account data reaches
+    // states with the late handler of its receiver, and only there
     @ParameterizedTest(name = "{0}")
-    @MethodSource("takerTables")
-    void theLateAccountDataIsTheOnlyExceptionAndIsInUse(TradeProtocolTables.Table table) {
+    @MethodSource("muSigTables")
+    void theLateAccountDataIsTheOnlyExceptionOfItsTableAndIsInUse(TradeProtocolTables.Table table) {
+        Class<? extends Event> lateAccountData = EXCEPTION_BY_TABLE.get(table.name()).eventClass();
         Transition early = table.transitions().stream()
-                .filter(transition -> transition.getEventClass() == LATE_ACCOUNT_DATA && !transition.isInternal())
+                .filter(transition -> transition.getEventClass() == lateAccountData && !transition.isInternal())
                 .findFirst()
                 .orElseThrow();
         State target = early.getTargetState().orElseThrow();
 
         long exempted = table.reachableFrom(target).stream()
-                .filter(reachable -> isLateAccountData(table, reachable, LATE_ACCOUNT_DATA))
+                .filter(reachable -> isLateAccountData(table, reachable, lateAccountData))
                 .count();
 
         assertThat(exempted).isPositive();
     }
 
-    static Stream<TradeProtocolTables.Table> takerTables() {
-        return TradeProtocolTables.muSig().stream()
-                .filter(table -> table.name().equals(MuSigBuyerAsTakerProtocol.class.getSimpleName())
-                        || table.name().equals(MuSigSellerAsTakerProtocol.class.getSimpleName()));
+    static Stream<TradeProtocolTables.Table> muSigTables() {
+        return TradeProtocolTables.muSig().stream();
     }
 
-    // Every transition of the type from the state is internal and runs the late handler
+    // Every transition of the type of this table from the state is internal and runs the late handler
     private static boolean isLateAccountData(TradeProtocolTables.Table table,
                                              State state,
                                              Class<? extends Event> eventClass) {
-        if (eventClass != LATE_ACCOUNT_DATA) {
+        LateAccountData exception = EXCEPTION_BY_TABLE.get(table.name());
+        if (exception == null || eventClass != exception.eventClass()) {
             return false;
         }
         List<Transition> fromState = table.transitions().stream()
@@ -117,6 +132,6 @@ class QueuedTradeMessageTableTest {
                 .filter(transition -> table.sourcesOf(transition).contains(state))
                 .toList();
         return !fromState.isEmpty() && fromState.stream().allMatch(transition -> transition.isInternal()
-                && transition.getEventHandlerClass().filter(LATE_ACCOUNT_DATA_HANDLER::equals).isPresent());
+                && transition.getEventHandlerClass().filter(exception.handlerClass()::equals).isPresent());
     }
 }

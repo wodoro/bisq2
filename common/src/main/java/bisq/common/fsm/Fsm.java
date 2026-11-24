@@ -38,7 +38,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
  * In case of out-of-order events we store the un-handled events in the event queue of the model and retry to apply
  * those pending events after the next state transition. The owner of a persisted model can persist the event queue and
  * the processed event types with the model (a trade persists its queued trade messages and its processed event types).
- * The queue keeps at most one event of each type (see addToEventQueue).
+ * The queue keeps at most one event of each type (see addToEventQueue and, for kept events, decideFailedEvent).
  * The handling of out-of-order events only support unique event/state pairs. The out-of-order handling does not
  * support the use of the same event for multiple transitions. Though that is not a restriction of the transition config.
  * <br/>
@@ -244,8 +244,10 @@ public abstract class Fsm<M extends FsmModel> {
     /**
      * Decides what a failed event does. FAIL is the error transition. KEEP and DROP keep the current state, fire no
      * {@link FsmErrorEvent} and throw no exception: KEEP puts the event into the event queue, and the owner applies it
-     * later with {@link #handleQueuedEvents()}; DROP discards it, also from the queue. The default is FAIL for every
-     * failure. Not called for a failed FsmErrorEvent. Called under the monitor of the Fsm; it must not block.
+     * later with {@link #handleQueuedEvents()}; DROP discards it, also from the queue. KEEP adds the event without the
+     * bound of one event per type, so an override which returns KEEP must return DROP instead for a further event of a
+     * queued type. The default is FAIL for every failure. Not called for a failed FsmErrorEvent. Called under the
+     * monitor of the Fsm; it must not block.
      */
     protected FailedEventHandling decideFailedEvent(Event event, Exception exception) {
         return FailedEventHandling.FAIL;

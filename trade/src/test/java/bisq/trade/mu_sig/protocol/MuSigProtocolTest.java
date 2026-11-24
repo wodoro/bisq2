@@ -1750,13 +1750,13 @@ class MuSigProtocolTest {
         verify(blockingStub, times(1)).signDepositTx(any(DepositTxSignatureRequest.class));
     }
 
-    // Found behavior, characterized and not intended (queued-trade-messages.md, "Kept events of a MuSig trade"): each
-    // copy of message D under another message ID whose step is kept joins the stored queue. Before the marker the end
-    // of the expired setup clears it; from the marker on the SETUP_TTL of bisq2 does not apply. The document names
-    // what ends the trade then
-    @ParameterizedTest(name = "marker written: {0}")
-    @ValueSource(booleans = {false, true})
-    void copiesOfAKeptMessageDAreQueuedEachUntilAnExpiredSetupEndsBeforeTheMarker(boolean markerWritten)
+    // queued-trade-messages.md rule 6: the copies of message D under other message IDs whose step is kept leave the
+    // first one in the stored queue. Before the marker the end of the expired setup clears it; from the marker on the
+    // SETUP_TTL of bisq2 does not apply
+    @ParameterizedTest(name = "marker written: {0}, {1}")
+    @CsvSource({"false, RETRY", "true, RETRY", "true, RECONCILE"})
+    void copiesOfAKeptMessageDLeaveTheFirstQueuedUntilAnExpiredSetupEndsBeforeTheMarker(boolean markerWritten,
+                                                                                         MuSigStepDecision decision)
             throws UnresolvableProtobufException {
         long takeOfferDate = System.currentTimeMillis();
         long expiry = takeOfferDate + MuSigStepFailurePolicy.SETUP_TTL.toMillis();
@@ -1765,26 +1765,85 @@ class MuSigProtocolTest {
         if (markerWritten) {
             writeMarkerOnPersist(trade);
             when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class)))
-                    .thenThrow(MusigdTestFailures.retryable());
+                    .thenThrow(decision == MuSigStepDecision.RETRY
+                            ? MusigdTestFailures.retryable()
+                            : MusigdTestFailures.maybeApplied());
         } else {
             doAnswer(invocation -> {
                 throw new MuSigTradePersistenceException("write failed", new IOException("disk full"));
             }).when(tradeService).persistDepositSigningMarker(eq(trade), any());
         }
+        SetupTradeMessage_D first = createSetupTradeMessageD(trade, "first");
 
-        protocol.handle(createSetupTradeMessageD(trade, "first"));
+        protocol.handle(first);
         protocol.handle(createSetupTradeMessageD(trade, "copy"));
 
         assertThat(trade.isCommitted()).isEqualTo(markerWritten);
-        assertThat(trade.findDaemonProblem().orElseThrow().getDecision()).isEqualTo(MuSigStepDecision.RETRY);
-        assertThat(MuSigTrade.fromProto(trade.toProto(false)).getEventQueue()).hasSize(2);
+        assertThat(trade.findDaemonProblem().orElseThrow().getDecision()).isEqualTo(decision);
+        assertThat(trade.findDaemonProblem().orElseThrow().getAttempts()).isEqualTo(1);
+        assertThat(MuSigTrade.fromProto(trade.toProto(false)).getEventQueue()).containsExactly(first);
 
         assertThat(MuSigSetupExpiry.endIfExpired(protocol, takeOfferDate, expiry)).isEqualTo(!markerWritten);
 
         assertThat(trade.getTradeState()).isEqualTo(markerWritten
                 ? TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES
                 : FAILED);
-        assertThat(trade.getEventQueue()).hasSize(markerWritten ? 2 : 0);
+        assertThat(trade.getEventQueue()).hasSize(markerWritten ? 1 : 0);
+    }
+
+    // musigd ended the setup before it signed, so the trade fails although another copy of message D is kept
+    @Test
+    void givenAKeptMessageDAtTheMarker_whenACopyGetsSetupAborted_thenTheTradeFails()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD(System.currentTimeMillis());
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class)))
+                .thenThrow(MusigdTestFailures.retryable())
+                .thenThrow(MusigdTestFailures.setupAborted());
+        protocol.handle(createSetupTradeMessageD(trade, "first"));
+        assertThat(trade.getEventQueue()).hasSize(1);
+
+        protocol.handle(createSetupTradeMessageD(trade, "copy"));
+
+        assertThat(trade.getTradeState()).isEqualTo(FAILED);
+        assertThat(trade.getEventQueue()).isEmpty();
+    }
+
+    // queued-trade-messages.md, limitation "Kept events of a MuSig trade": the record keeps the refusal of the first
+    // message D, so the reconciliation fails the trade while musigd reports its setup. The call of the dropped copy can
+    // still commit after that answer, which bends step-failures.md rule 11
+    @Test
+    void givenARefusedMessageDAtTheMarker_whenACopyMayHaveApplied_thenTheReconciliationGoesByTheFirst()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD(System.currentTimeMillis());
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class)))
+                .thenThrow(MusigdTestFailures.permanent())
+                .thenThrow(MusigdTestFailures.maybeApplied());
+        SetupTradeMessage_D first = createSetupTradeMessageD(trade, "first");
+        protocol.handle(first);
+        MuSigDaemonProblem recordOfTheFirst = trade.findDaemonProblem().orElseThrow();
+        assertThat(decideForAnUncommittedSetup(trade)).isEqualTo(MuSigStepDecision.FAIL);
+
+        protocol.handle(createSetupTradeMessageD(trade, "copy"));
+
+        verify(blockingStub, times(2)).signDepositTx(any(DepositTxSignatureRequest.class));
+        assertThat(trade.getEventQueue()).containsExactly(first);
+        assertThat(trade.findDaemonProblem()).contains(recordOfTheFirst);
+        assertThat(decideForAnUncommittedSetup(trade)).isEqualTo(MuSigStepDecision.FAIL);
+    }
+
+    // The reconciliation of the kept step of the trade while musigd reports its setup
+    private static MuSigStepDecision decideForAnUncommittedSetup(MuSigTrade trade) {
+        MuSigDaemonProblem problem = trade.findDaemonProblem().orElseThrow();
+        assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RECONCILE);
+        return MuSigStepFailurePolicy.decideAfterStatus(trade.getCommitPosition(),
+                Optional.of(MuSigDaemonTradeStatus.fromProto(bisq.trade.protobuf.TradeStatus.newBuilder()
+                        .setStatus("setup")
+                        .build())),
+                problem.getOutcome() == MusigdOutcome.NOT_APPLIED_PERMANENT);
     }
 
     // BI-24: message D while the wallet syncs. The marker step holds the signing back, the protocol keeps the step as

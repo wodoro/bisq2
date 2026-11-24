@@ -22,6 +22,7 @@ import bisq.common.fsm.EventHandler;
 import bisq.common.fsm.FailedEventHandling;
 import bisq.common.fsm.FsmErrorEvent;
 import bisq.common.fsm.FsmException;
+import bisq.common.fsm.Transition;
 import bisq.common.mu_sig.MusigdException;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.common.util.StringUtils;
@@ -62,11 +63,14 @@ import bisq.trade.mu_sig.handler.MuSigStepGuard;
 import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
+import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.mu_sig.messages.network.handler.buyer.PaymentReceivedMessage_F_OnTheWarningPathHandler;
+import bisq.trade.mu_sig.messages.network.handler.maker.SendAccountPayloadAndDepositTxMessage_OnTheWarningPathHandler;
 import bisq.trade.mu_sig.messages.network.handler.seller.CooperativeClosureMessage_G_OnTheWarningPathHandler;
 import bisq.trade.mu_sig.messages.network.handler.taker.SendAccountPayloadMessage_AfterDepositConfirmationHandler;
 import bisq.trade.protocol.TradeProtocol;
+import bisq.trade.protocol.messages.TradeMessage;
 import com.google.common.annotations.VisibleForTesting;
 import lombok.extern.slf4j.Slf4j;
 
@@ -80,6 +84,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.google.common.base.Preconditions.checkState;
 
@@ -91,6 +97,8 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     // it cannot set up a trade with each other (FEE_RATE_NOT_AGREED). From the first release on the
     // rules of a version are frozen; musigd accepts only the versions of its SUPPORTED_PROTOCOL_VERSIONS,
     // so a bump needs that list raised in bisq-musig first (fee-rate-agreement.md, wire format).
+    // A committed trade drops a peer message whose type no state of the role takes (queued-trade-messages.md rule 9),
+    // so a new message type of a role needs a bump as well and is sent only in trades of the new version.
     public static final String VERSION = "2.0.0";
 
     /**
@@ -107,6 +115,8 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         }
     }
 
+    // Over all states of the role. Set after the constructor of Fsm, which configures the transitions
+    private final Set<Class<? extends Event>> eventTypesWithTransition;
     // Guarded by this. The step whose daemon calls run outside of the monitor, null if none
     @Nullable
     private PreparedStep stepInFlight;
@@ -120,6 +130,10 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
 
     public MuSigProtocol(ServiceProvider serviceProvider, MuSigTrade model) {
         super(VERSION, serviceProvider, model);
+
+        eventTypesWithTransition = getTransitions().stream()
+                .map(Transition::getEventClass)
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     /**
@@ -158,6 +172,22 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         fromStates(sources)
                 .on(SendAccountPayloadMessage.class)
                 .run(SendAccountPayloadMessage_AfterDepositConfirmationHandler.class)
+                .stay();
+    }
+
+    /**
+     * The taker's account data of a maker which followed the Warning path before the message arrived
+     * (deposit-confirmation.md rule 8b). The trade keeps its state and stores the data once. Maker tables only: the
+     * taker sends this message and takes none (QueuedTradeMessageTableTest).
+     */
+    protected void configMakersLateAccountPayload() {
+        checkState(getModel().isMaker(), "Only a maker takes the taker's account data on the Warning path");
+        MuSigTradeState[] sources = Arrays.stream(MuSigTradeState.values())
+                .filter(MuSigTradeState::isWarningState)
+                .toArray(MuSigTradeState[]::new);
+        fromStates(sources)
+                .on(SendAccountPayloadAndDepositTxMessage.class)
+                .run(SendAccountPayloadAndDepositTxMessage_OnTheWarningPathHandler.class)
                 .stay();
     }
 
@@ -321,6 +351,10 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     // Under the monitor. Handles the event, defers it, or returns the step whose daemon calls the caller runs next.
     private Optional<PreparedStep> handleOrPrepare(Event event, boolean nested) {
         Event routedEvent = toEventOfCommitPosition(event);
+        if (isPeerMessageWithoutTransition(routedEvent)) {
+            dropPeerMessageWithoutTransition(routedEvent);
+            return Optional.empty();
+        }
         Optional<Class<? extends EventHandler<? extends Event>>> handlerClass = findEventHandlerClass(routedEvent);
         boolean isDaemonStep = handlerClass.filter(MuSigDaemonStep.class::isAssignableFrom).isPresent();
         if (!isDaemonStep) {
@@ -334,7 +368,7 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         }
         if (stepInFlight != null || nested) {
             // The raw event, so that it is routed by the commit position when it runs
-            if (!isWaitingOrInFlight(event.getClass())) {
+            if (canWait(event)) {
                 deferredSteps.add(event);
             }
             return Optional.empty();
@@ -356,12 +390,58 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         return Optional.of(step);
     }
 
+    // Under the monitor. Whether a committed trade got a peer message which no state of its role ever takes
+    // (queued-trade-messages.md rule 9). Before the commit point such a message fails the setup as any failed check.
+    private boolean isPeerMessageWithoutTransition(Event event) {
+        MuSigTrade trade = getModel();
+        return event instanceof TradeMessage
+                && trade.isCommitted()
+                && !trade.getTradeState().isFinalState()
+                && !eventTypesWithTransition.contains(event.getClass());
+    }
+
+    // Under the monitor. In Fsm the missing transition is a failure, which the policy alerts past the commit point. The
+    // peer would choose when that alert replaces the record and cancels the retry of a kept step, and would add a
+    // stored copy with each message ID. The drop also removes what an earlier build stored of the type.
+    private void dropPeerMessageWithoutTransition(Event event) {
+        MuSigTrade trade = getModel();
+        Class<? extends Event> type = event.getClass();
+        if (retired) {
+            log.info("We drop the {} of trade {}, which was removed.", type.getSimpleName(), trade.getId());
+            return;
+        }
+        log.warn("We drop the {} of trade {}, which no state of our role takes.", type.getSimpleName(), trade.getId());
+        boolean changed = removeQueuedEvents(type);
+        if (trade.findDaemonProblem().filter(problem -> problem.getStep().equals(type.getSimpleName())).isPresent()) {
+            getServiceProvider().getMuSigTradeService().cancelKeptStep(trade);
+            changed = true;
+        }
+        if (changed) {
+            persist();
+        }
+    }
+
     // Under the monitor. A daemon step changes the state, so a second one of its type which waits for it would run
     // from the new state and be dropped. Keeping one per type, as the event queue of Fsm does, bounds the steps which
-    // copies of a peer message with other message IDs can defer.
+    // copies of a peer message with other message IDs can defer. A queued event waits beside a copy which is not
+    // queued as well: a copy which fails is dropped without a retry (decideFailedEvent), so skipping the run of the
+    // queued one would leave it without an armed retry.
+    private boolean canWait(Event event) {
+        Set<Event> eventQueue = getModel().getEventQueue();
+        boolean isQueued = eventQueue.contains(event);
+        return stepsWaitingOrInFlight(event.getClass())
+                .noneMatch(other -> !isQueued || eventQueue.contains(other));
+    }
+
+    // Under the monitor
     private boolean isWaitingOrInFlight(Class<? extends Event> type) {
-        return (stepInFlight != null && stepInFlight.event().getClass() == type)
-                || deferredSteps.stream().anyMatch(deferred -> deferred.getClass() == type);
+        return stepsWaitingOrInFlight(type).findAny().isPresent();
+    }
+
+    // Under the monitor
+    private Stream<Event> stepsWaitingOrInFlight(Class<? extends Event> type) {
+        return Stream.concat(Stream.ofNullable(stepInFlight).map(PreparedStep::event), deferredSteps.stream())
+                .filter(step -> step.getClass() == type);
     }
 
     // Under the monitor. Whether an acceptance of the mediation result runs, waits or is kept for its retry
@@ -609,7 +689,7 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     /**
      * ADR-0009 R1 to R3: a failure keeps the state and the event unless the policy fails the trade or drops a refused
      * peer message. The protocol records the daemon problem of a kept step and the trade service retries the step
-     * later, outside of the monitor.
+     * later, outside of the monitor. A new event is not kept while another one of its type is queued.
      */
     @Override
     protected FailedEventHandling decideFailedEvent(Event event, Exception exception) {
@@ -641,6 +721,16 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
             }
             return FailedEventHandling.DROP;
         }
+        if (isOtherEventOfTypeQueued(event)) {
+            // The daemon problem record does not show this failure
+            log.warn("We drop the {} of trade {}, which failed (decision {}, reason {}) and would be kept. The event "
+                            + "queue holds another event of its type.", event.getClass().getSimpleName(), trade.getId(),
+                    decision, MuSigStepFailurePolicy.findMusigdException(exception)
+                            .map(MusigdException::getReason)
+                            .map(Enum::name)
+                            .orElse("none"));
+            return FailedEventHandling.DROP;
+        }
         // A trade has one problem slot, so an alert replaces the record and the retry of another kept step; that
         // step runs again at the next resume (a restart, a new daemon instance or the open wallet)
         trade.findDaemonProblem()
@@ -665,6 +755,14 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         trade.setDaemonProblem(problem);
         getServiceProvider().getMuSigTradeService().onStepKept(trade, problem);
         return FailedEventHandling.KEEP;
+    }
+
+    // Fsm adds a kept event to the queue without its bound (queued-trade-messages.md rule 6). An event which is queued
+    // itself is the one to keep: dropping it would leave the other stored copies without a record and a retry.
+    private boolean isOtherEventOfTypeQueued(Event event) {
+        Set<Event> eventQueue = getModel().getEventQueue();
+        return !eventQueue.contains(event)
+                && eventQueue.stream().anyMatch(queued -> queued.getClass().equals(event.getClass()));
     }
 
     // The user's request is never run again by itself (PublishOwnWarningTxEventHandler). An answer which may have

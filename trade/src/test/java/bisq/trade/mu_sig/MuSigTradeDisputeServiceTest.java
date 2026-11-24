@@ -70,12 +70,14 @@ import bisq.support.mediation.mu_sig.MuSigMediationStateChangeMessage;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
+import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.user.banned.BannedUserService;
 import bisq.user.identity.UserIdentity;
 import bisq.user.profile.UserProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.security.KeyPair;
@@ -364,6 +366,42 @@ class MuSigTradeDisputeServiceTest {
                 agent,
                 fixture.taker().getAccountPayload().orElseThrow(),
                 fixture.maker().getAccountPayload().orElseThrow());
+    }
+
+    // deposit-confirmation.md rule 8b: a maker in a Warning state answers once its trade holds the taker's data.
+    // Characterization of the answer, which the state does not change: the test sets the data itself.
+    // MuSigAccountPayloadExchangeTest shows that the message of the taker stores it in a Warning state
+    @ParameterizedTest(name = "{0}, arbitrator {1}")
+    @CsvSource({"OWN_WARNING_TX_POSTED, false", "OWN_WARNING_TX_POSTED, true",
+            "PEERS_WARNING_TX_SEEN, false", "PEERS_WARNING_TX_SEEN, true"})
+    void givenAMakerOnTheWarningPath_whenPaymentDetailsRequest_thenItIsAnsweredOnlyWithTheTakersData(
+            MuSigTradeState state,
+            boolean byArbitrator) throws Exception {
+        TradeFixture fixture = createTradeFixture(byArbitrator
+                ? MuSigDisputeState.ARBITRATION_OPEN
+                : MuSigDisputeState.MEDIATION_OPEN, true, byArbitrator);
+        MuSigTrade trade = MuSigTrade.fromProto(fixture.trade().toProto(false).toBuilder()
+                .setState(state.name())
+                .build());
+        assertThat(trade.isMaker()).isTrue();
+        trade.getMyself().setAccountPayload(createNationalBankPayload("maker-14", "DE901"));
+        tradeById.put(fixture.tradeId(), trade);
+        stubOpenTradeChannel(fixture);
+        NetworkId agent = (byArbitrator ? fixture.arbitrator() : fixture.mediator()).orElseThrow().getNetworkId();
+
+        service.onDisputeMessage(new MuSigDisputeCasePaymentDetailsRequest(fixture.tradeId(), agent));
+
+        verifyNoInteractions(muSigTraderMediationService);
+
+        trade.getPeer().setAccountPayload(createNationalBankPayload("taker-14", "DE902"));
+        service.onDisputeMessage(new MuSigDisputeCasePaymentDetailsRequest(fixture.tradeId(), agent));
+
+        verify(muSigTraderMediationService).sendDisputeCasePaymentDetailsResponse(
+                fixture.tradeId(),
+                trade.getMyIdentity(),
+                agent,
+                trade.getTaker().getAccountPayload().orElseThrow(),
+                trade.getMaker().getAccountPayload().orElseThrow());
     }
 
     // closed-trades.md rule 13g: a request after the removal of the account data gets no payment details, and the

@@ -30,6 +30,7 @@ import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestPsbts;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
+import bisq.trade.mu_sig.MusigdTestFailures;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
@@ -46,23 +47,28 @@ import bisq.trade.protobuf.CloseTradeRequest;
 import bisq.trade.protobuf.CustomCloseTradeRequest;
 import bisq.trade.protobuf.CustomPayoutPreview;
 import bisq.trade.protobuf.CustomPayoutPsbtRequest;
+import bisq.trade.protobuf.GetTradeStatusRequest;
 import bisq.trade.protobuf.MusigGrpc;
 import bisq.trade.protobuf.PartialSignaturesRequest;
 import bisq.trade.protobuf.SwapTxSignatureRequest;
+import bisq.trade.protobuf.TradeStatus;
 import bisq.trade.protocol.TradeProtocolTables;
 import bisq.trade.protocol.messages.TradeMessage;
 import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
 import com.google.protobuf.ByteString;
 import org.mockito.invocation.Invocation;
+import org.mockito.stubbing.Answer;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -285,6 +291,12 @@ final class MuSigSettlementDriver {
                 .toList();
     }
 
+    List<ByteString> keySharesHandedOver() {
+        return daemonRequests("closeTrade").stream()
+                .map(request -> ((CloseTradeRequest) request).getMyOutputPeersPrvKeyShare())
+                .toList();
+    }
+
     private List<SentMessage> sentMessages() {
         return mockingDetails(networkService).getInvocations().stream()
                 .filter(invocation -> invocation.getMethod().getName().equals("confidentialSend"))
@@ -302,6 +314,34 @@ final class MuSigSettlementDriver {
         }
     }
 
+    interface DuringDaemonCall {
+        void run() throws Exception;
+    }
+
+    // The next daemon call of the message runs the action before it fails, the later ones fail at once
+    void failDaemonCallOf(PeerMessage message, DuringDaemonCall duringTheNextCall, RuntimeException failure) {
+        Answer<Object> answer = runOnceAndFail(duringTheNextCall, failure);
+        switch (message) {
+            case E -> doAnswer(answer).when(blockingStub).signSwapTx(any(SwapTxSignatureRequest.class));
+            case F, G -> doAnswer(answer).when(blockingStub).closeTrade(any(CloseTradeRequest.class));
+        }
+    }
+
+    void failPreviewOfTheCustomPayout(DuringDaemonCall duringTheNextCall, RuntimeException failure) {
+        doAnswer(runOnceAndFail(duringTheNextCall, failure))
+                .when(blockingStub).previewCustomPayoutTx(any(CustomPayoutPsbtRequest.class));
+    }
+
+    private static Answer<Object> runOnceAndFail(DuringDaemonCall action, RuntimeException failure) {
+        AtomicBoolean ran = new AtomicBoolean();
+        return invocation -> {
+            if (ran.compareAndSet(false, true)) {
+                action.run();
+            }
+            throw failure;
+        };
+    }
+
     void failSigningOfTheCustomPayout(RuntimeException failure) {
         doThrow(failure).when(blockingStub).signCustomPayoutTx(any(CustomPayoutPsbtRequest.class));
     }
@@ -312,6 +352,16 @@ final class MuSigSettlementDriver {
         doReturn(bisq.trade.protobuf.SwapTxSignatureResponse.newBuilder()
                 .setPeerOutputPrvKeyShare(ByteString.copyFrom(MuSigTestKeys.scalar(4)))
                 .build()).when(blockingStub).signSwapTx(any(SwapTxSignatureRequest.class));
+    }
+
+    // musigd takes the peer's key share and refuses the cooperative close (MuSigKeyShareOnTheWarningPath)
+    void letTheDaemonTakeKeySharesOnTheWarningPath(Role role, MuSigTradeState warningState) {
+        boolean isOwnWarning = warningState == MuSigTradeState.OWN_WARNING_TX_POSTED;
+        doReturn(TradeStatus.newBuilder()
+                .setStatus("live")
+                .setState(role.isBuyer == isOwnWarning ? "BuyersWarning" : "SellersWarning")
+                .build()).when(blockingStub).getTradeStatus(any(GetTradeStatusRequest.class));
+        doThrow(MusigdTestFailures.permanent()).when(blockingStub).closeTrade(any(CloseTradeRequest.class));
     }
 
     private void stubDaemon() {

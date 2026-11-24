@@ -54,7 +54,9 @@ errors in `musigd-client.md` (rules 18 to 20).
    state, records no daemon problem and reports nothing to the peer. The peer can still send a valid message. Any
    other local failure, for example an unreadable daemon response after `SignDepositTx`, may follow a daemon call
    whose effect is unknown: from the marker on it raises the ALERT, with the reason `UNKNOWN` and the outcome
-   `MAYBE_APPLIED` in the daemon problem.
+   `MAYBE_APPLIED` in the daemon problem. A peer message whose type no state of the role takes does not reach a step:
+   from the marker on the protocol drops it before the state machine, with no daemon problem and no report
+   (`queued-trade-messages.md` rule 9). Before the marker it fails the trade.
 6b. The signing step of a custom payout previews the payout (`PreviewCustomPayoutTx`, which signs and stores nothing)
     before it signs. A preview which the daemon refuses for good for the payout's values (the outcome
     `NOT_APPLIED_PERMANENT` with `FEE_TOO_LOW`, `PAYOUT_NOT_BUILDABLE` or `INVALID_REQUEST`, the refusals of the split
@@ -82,7 +84,9 @@ errors in `musigd-client.md` (rules 18 to 20).
    peer gets no report (`Fsm.decideFailedEvent` returns KEEP). DROP keeps the state too, but discards the event. The trade records the daemon problem
    (`MuSigTrade.daemonProblem`, field 6): the step, the reason, the outcome, the decision, the number of attempts of
    the step, the first and the last date, and a txid that the daemon names. The record holds no daemon description.
-   It is removed when the step completes.
+   It is removed when the step completes. A new event is not kept while another event of its type is queued: the
+   protocol drops it and leaves the daemon problem record and the timer of the trade as they are
+   (`queued-trade-messages.md` rule 6).
 
 ## Retry and reconciliation
 
@@ -99,7 +103,9 @@ errors in `musigd-client.md` (rules 18 to 20).
       point, ALERT from the marker on (lost keys, ADR-0009 R2).
     - `aborted`: FAIL before the commit point and with the marker, as the daemon never committed `SignDepositTx`;
       ALERT past the commit point.
-    - `setup` with a permanently refused step and the marker: FAIL, as the daemon never committed `SignDepositTx`.
+    - `setup` with a permanently refused step and the marker: FAIL, as the daemon never committed `SignDepositTx`. A
+      dropped copy of the message whose call is in doubt is an open exception (`queued-trade-messages.md`, limitation
+      "Kept events of a MuSig trade").
     - Any other status, also one unknown to bisq2 or of a daemon without `GetTradeStatus`: a refused step past the
       marker raises the ALERT, any other step runs again.
     - If `GetTradeStatus` fails, the reconciliation waits for the next retry.
@@ -325,16 +331,20 @@ errors in `musigd-client.md` (rules 18 to 20).
 25. One step of a trade has its daemon calls in flight at a time. A step which arrives meanwhile waits and runs after
     it, from the state then, in the order of arrival. So does a step which arrives while a caller holds the monitor,
     such as a queued message after a transition or the publish of rule 3. At most one step of an event type waits or
-    is in flight; a further one is dropped when it arrives. Most daemon steps change the state, so a further one of
-    their type would run from the new state and be dropped there. The late key share on the Warning path
-    (`PaymentReceivedMessage_F` of the buyer, `CooperativeClosureMessage_G` of the seller) is a daemon step which
-    keeps the state; the first one hands the key share of the peer to musigd, which is one value for each trade
-    (`queued-trade-messages.md` rule 6). This bounds what copies of a peer message with other message IDs can defer,
-    as the one-event-per-type rule of the `Fsm` event queue does. A deferred step is kept in memory only: a
+    is in flight; a further one is dropped when it arrives. One exception: a queued event also waits beside a step of
+    its type which is not queued (a copy of a kept message under another message ID). A copy which fails is dropped
+    and arms no retry (rule 8), so the run of the queued event must not be skipped for it. Most daemon steps change the
+    state, so a further one of their type would run from the new state and be dropped there. The late key share on the
+    Warning path (`PaymentReceivedMessage_F` of the buyer, `CooperativeClosureMessage_G` of the seller) is a daemon
+    step which keeps the state; the first one hands the key share of the peer to musigd, which is one value for each
+    trade (`queued-trade-messages.md` rule 6). This bounds what copies of a peer message with other message IDs can
+    defer, as the one-event-per-type rule of the `Fsm` event queue does. A deferred step is kept in memory only: a
     queued message among them stays in the event queue, and the publish is fired again when the trade continues after
-    a start, as is the finalization of a custom payout (both PSBTs of the same tx stored). Other events, such as a
-    peer's error report, a chain event or a timeout, run at once. Every handler which calls musigd is a step, the
-    signing and the finalization of a custom payout included (`custom-payout-settlement.md`). The tasks of the trade
+    a start, as is the finalization of a custom payout (both PSBTs of the same tx stored). A deferred step is not
+    checked again for a trading restriction: the check of rule 4 of `queued-trade-messages.md` comes before the run of
+    the queue, so a restriction which begins while a queued event of that run waits does not hold it back. Other events,
+    such as a peer's error report, a chain event or a timeout, run at once. Every handler which calls musigd is a step,
+    the signing and the finalization of a custom payout included (`custom-payout-settlement.md`). The tasks of the trade
     service which check the trade under its monitor and then act on it (the mediation and dispute tasks, the resume
     of rule 13, the reconciliation of rule 11 and the end of an expired setup of rule 5) wait until no step is in
     flight, so that they see its result. A mediation settlement message (the custom payout PSBT or the rejection of

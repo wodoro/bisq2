@@ -43,6 +43,7 @@ import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
+import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.protobuf.CloseTradeRequest;
 import bisq.trade.protobuf.GetTradeStatusRequest;
@@ -181,7 +182,7 @@ class MuSigQueuedEventBoundTest {
 
     // A transition which vanished from the tables would silently drop its type from every case
     @Test
-    void theDerivedTypesAreThePsbtTheRejectionTheLateFAndGAndTheLateAccountData() {
+    void theDerivedTypesAreThePsbtTheRejectionTheLateFAndGAndTheLateAccountDataOfBothTraders() {
         Set<Class<? extends TradeMessage>> types = casesOf(mock(ServiceProvider.class, RETURNS_DEEP_STUBS)).stream()
                 .map(Case::type)
                 .collect(Collectors.toSet());
@@ -190,7 +191,8 @@ class MuSigQueuedEventBoundTest {
                 MuSigMediationResultRejectionMessage.class,
                 PaymentReceivedMessage_F.class,
                 CooperativeClosureMessage_G.class,
-                SendAccountPayloadMessage.class);
+                SendAccountPayloadMessage.class,
+                SendAccountPayloadAndDepositTxMessage.class);
     }
 
     // (i) Copies with distinct message IDs before the state with the transition leave the first one queued
@@ -244,7 +246,7 @@ class MuSigQueuedEventBoundTest {
 
     // (iv) A store of a development build before the bound can hold several copies (MuSig is unreleased, and Bisq Easy
     // has no internal transition). They drain without failing the trade. A daemon step, the late G on the Warning
-    // path, defers one step of its type at a time (MuSigProtocol.isWaitingOrInFlight), so it applies one copy per
+    // path, defers one step of its type at a time (MuSigProtocol.canWait), so it applies one copy per
     // replay and the others stay queued for the next one.
     @ParameterizedTest(name = "{0}")
     @MethodSource("cases")
@@ -303,8 +305,8 @@ class MuSigQueuedEventBoundTest {
         assertThat(reached.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
     }
 
-    // With the salted hashes of the account data in the contract, so that the taker's handler of the maker's late
-    // account data accepts it
+    // With the salted hashes of the account data in the contract, so that the handlers of the late account data of the
+    // maker and of the taker accept it
     private static MuSigTrade newTrade(Role role) {
         MuSigTrade trade = MuSigTestTrades.createTradeWithAccountData(100_000, 0.25, role.makersDirection(),
                 role.isMaker());
@@ -363,6 +365,11 @@ class MuSigQueuedEventBoundTest {
             // The maker sends the same data again after a restart; only the message ID differs
             return new SendAccountPayloadMessage(id, trade.getId(), MuSigProtocol.VERSION,
                     trade.getPeer().getNetworkId(), trade.getMyself().getNetworkId(), MuSigTestTrades.MAKERS_ACCOUNT);
+        }
+        if (type == SendAccountPayloadAndDepositTxMessage.class) {
+            return new SendAccountPayloadAndDepositTxMessage(id, trade.getId(), MuSigProtocol.VERSION,
+                    trade.getPeer().getNetworkId(), trade.getMyself().getNetworkId(),
+                    new ByteArray(MuSigTestKeys.scalar(value)), MuSigTestTrades.TAKERS_ACCOUNT);
         }
         throw new IllegalArgumentException("No test message for the type " + type.getSimpleName()
                 + ", which has an internal transition; add one here");

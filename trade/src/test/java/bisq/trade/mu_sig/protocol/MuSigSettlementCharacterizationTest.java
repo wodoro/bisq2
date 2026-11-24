@@ -38,6 +38,7 @@ import bisq.trade.protocol.messages.TradeMessage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.Arrays;
@@ -51,8 +52,9 @@ import java.util.stream.Stream;
 
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.*;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -154,6 +156,11 @@ class MuSigSettlementCharacterizationTest {
                             LocalStepOrMessage.step(LocalStep.MEDIATION_RESULT_ACCEPTED)),
                     // The acceptance has no transition after the receipt (ADR-0006 D7) and waits until the close
                     SELLER_CONFIRMED_PAYMENT_RECEIPT, "signSwapTx", "signCustomPayoutTx", 1));
+
+    // The record of a kept acceptance of the mediation result whose signature musigd may have made
+    private static final MuSigDaemonProblem ACCEPTANCE_IN_DOUBT = new MuSigDaemonProblem(
+            MediationResultAcceptedEvent.class.getSimpleName(), MusigdReason.STORE_FAILURE, MusigdOutcome.MAYBE_APPLIED,
+            MuSigStepDecision.RECONCILE, 1, 1_000, 1_000, Optional.empty());
 
     static Stream<Scenario> scenarios() {
         return SCENARIOS.stream();
@@ -273,99 +280,111 @@ class MuSigSettlementCharacterizationTest {
         assertThat(driver.observe(trade)).isEqualTo(runInOrder(scenario, start));
     }
 
-    // (ii) A settlement message of the other side, which no state of the role takes, is never applied. Found behavior,
-    // characterized and not intended (queued-trade-messages.md, "Kept events of a MuSig trade"): past the commit point
-    // the Fsm fails on the type without a transition, and the failure policy treats that as a local failure. So the
-    // message stays queued, changes no state and calls no daemon, but:
-    // - it is recorded as an alerted daemon problem. A trade has one record, which every kept step takes (see
-    //   anotherKeptStepTakesTheRecordOfAnAcceptanceInDoubt), so the record of a kept step is lost, here the acceptance in
-    //   doubt which holds back the rejection of the mediation result and the payment receipt;
-    // - the trade service is told of the alert, which cancels the retry of a kept step
-    //   (MuSigTradeServiceTest.theStepRetryTimerIsReplacedCancelledAndRemoved);
-    // - the failed event joins the queue without the bound of one event per type, so the trade peer adds one stored
-    //   entry with each copy under another message ID;
-    // - each later run of the queue repeats the alert of each copy.
+    // (ii) A settlement message of the other side, which no state of the role takes, is never applied: it is dropped
+    // before the state machine (queued-trade-messages.md rule 9). So the peer can neither take the record of a kept
+    // step, here the acceptance in doubt which holds back the rejection of the mediation result and the payment
+    // receipt, nor cancel its retry
     @ParameterizedTest(name = "{0}")
     @MethodSource("scenarios")
-    void aMessageWhichNoStateOfTheRoleTakesIsQueuedPerCopyAndAlertedAtEachRunOfTheQueue(Scenario scenario)
-            throws Exception {
+    void aMessageWhichNoStateOfTheRoleTakesLeavesTheKeptStepAlone(Scenario scenario) throws Exception {
         Role otherSide = scenario.role().otherSide();
-        PeerMessage message = scenario.message();
-        assertThat(otherSide.table().sourcesOf(message.type)).isEmpty();
+        assertThat(otherSide.table().sourcesOf(scenario.message().type)).isEmpty();
         MuSigSettlementDriver driver = new MuSigSettlementDriver();
         MuSigTrade trade = driver.newTrade(otherSide, DEPOSIT_TX_CONFIRMED);
         MuSigProtocol protocol = driver.protocol(otherSide, trade);
-        trade.setDaemonProblem(new MuSigDaemonProblem(MediationResultAcceptedEvent.class.getSimpleName(),
-                MusigdReason.STORE_FAILURE, MusigdOutcome.MAYBE_APPLIED, MuSigStepDecision.RECONCILE, 1, 1_000, 1_000,
-                Optional.empty()));
+        trade.setDaemonProblem(ACCEPTANCE_IN_DOUBT);
+
+        protocol.handle(driver.peerMessage(scenario.message(), trade, "other-side"));
+
+        assertThat(trade.findDaemonProblem()).contains(ACCEPTANCE_IN_DOUBT);
         assertThat(MuSigCustomPayoutEligibility.mayHoldSignature(trade)).isTrue();
-
-        protocol.handle(driver.peerMessage(message, trade, "other-side"));
-
-        assertQueuedAndAlerted(driver, trade, message, 1, 1);
-        assertThat(MuSigCustomPayoutEligibility.mayHoldSignature(trade)).isFalse();
-
-        protocol.handle(driver.peerMessage(message, trade, "copy"));
-
-        assertQueuedAndAlerted(driver, trade, message, 2, 2);
-
-        protocol.handleQueuedEvents();
-
-        assertQueuedAndAlerted(driver, trade, message, 2, 4);
-        assertThat(MuSigTrade.fromProto(trade.toProto(false)).getEventQueue()).hasSize(2);
-    }
-
-    private static void assertQueuedAndAlerted(MuSigSettlementDriver driver,
-                                               MuSigTrade trade,
-                                               PeerMessage message,
-                                               int queued,
-                                               int alerts) {
         assertThat(trade.getTradeState()).isEqualTo(DEPOSIT_TX_CONFIRMED);
-        assertThat(trade.getEventQueue()).hasSize(queued);
+        verify(driver.tradeService, never()).onStepKept(any(), any());
+        verify(driver.tradeService, never()).cancelKeptStep(any());
         assertThat(driver.daemonCalls()).isEmpty();
-        assertThat(trade.findDaemonProblem()).hasValueSatisfying(problem -> {
-            assertThat(problem.getStep()).isEqualTo(message.type.getSimpleName());
-            assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.ALERT);
-            assertThat(problem.getAttempts()).isEqualTo(alerts);
-        });
-        verify(driver.tradeService, times(alerts)).onStepKept(eq(trade), argThat(problem ->
-                problem.getDecision() == MuSigStepDecision.ALERT));
     }
 
-    // (ii) Found behavior, characterized and not intended (queued-trade-messages.md, "Kept events of a MuSig trade"):
-    // a message whose daemon step fails and is kept joins the queue without the bound of one event per type as well.
-    // While musigd fails, each copy of the message of the peer under another message ID calls musigd and adds one
-    // stored entry, also with a permanent refusal, which gives an alert. A run of the queue runs one copy of a type,
-    // as a further daemon step of the type is dropped while one waits. The first copy which succeeds ends it: the
-    // change of the state removes the other copies
+    // (ii) The trade peer can send such a message under any number of message IDs; none stays in the stored queue, and
+    // none writes the store
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("scenarios")
+    void copiesOfAMessageWhichNoStateOfTheRoleTakesDoNotGrowTheQueue(Scenario scenario) throws Exception {
+        Role otherSide = scenario.role().otherSide();
+        MuSigSettlementDriver driver = new MuSigSettlementDriver();
+        MuSigTrade trade = driver.newTrade(otherSide, DEPOSIT_TX_CONFIRMED);
+        MuSigProtocol protocol = driver.protocol(otherSide, trade);
+
+        for (int i = 0; i < 20; i++) {
+            protocol.handle(driver.peerMessage(scenario.message(), trade, "copy-" + i));
+        }
+
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(driver.tradeService, never()).persist();
+    }
+
+    // (ii) A message whose daemon step fails and is kept joins the queue once (queued-trade-messages.md rule 6). While
+    // musigd fails, a copy of the peer under another message ID still calls musigd once, as it could succeed, but it
+    // is dropped when it fails: it adds no stored entry, and it leaves the record and the retry of the first one. A
+    // run of the queue runs the first one again, and its success ends it
     @ParameterizedTest(name = "{0} {1}")
     @MethodSource("keptDaemonSteps")
-    void aMessageWhoseDaemonStepIsKeptIsQueuedPerCopy(Scenario scenario, DaemonFailure failure) throws Exception {
+    void aMessageWhoseDaemonStepIsKeptIsQueuedOnce(Scenario scenario, DaemonFailure failure) throws Exception {
         MuSigSettlementDriver driver = new MuSigSettlementDriver();
         MuSigTrade trade = driver.newTrade(scenario.role(), scenario.eligibleState());
         MuSigProtocol protocol = driver.protocol(scenario.role(), trade);
         driver.failDaemonCallOf(scenario.message(), failure.exception());
+        TradeMessage first = driver.peerMessage(scenario.message(), trade, "first");
 
-        protocol.handle(driver.peerMessage(scenario.message(), trade, "first"));
-        protocol.handle(driver.peerMessage(scenario.message(), trade, "copy"));
+        protocol.handle(first);
+
+        MuSigDaemonProblem recordOfTheFirst = trade.findDaemonProblem().orElseThrow();
+        assertThat(recordOfTheFirst.getDecision()).isEqualTo(failure.decision);
+        assertThat(recordOfTheFirst.getAttempts()).isEqualTo(1);
+
+        for (int i = 0; i < 20; i++) {
+            protocol.handle(driver.peerMessage(scenario.message(), trade, "copy-" + i));
+        }
 
         assertThat(trade.getTradeState()).isEqualTo(scenario.eligibleState());
-        assertThat(trade.getEventQueue()).hasSize(2);
-        assertThat(driver.daemonRequests(scenario.message().daemonCall)).hasSize(2);
-        assertThat(trade.findDaemonProblem().map(MuSigDaemonProblem::getDecision)).contains(failure.decision);
-        assertThat(MuSigTrade.fromProto(trade.toProto(false)).getEventQueue()).hasSize(2);
+        assertThat(trade.getEventQueue()).containsExactly(first);
+        assertThat(MuSigTrade.fromProto(trade.toProto(false)).getEventQueue()).containsExactly(first);
+        assertThat(trade.findDaemonProblem()).contains(recordOfTheFirst);
+        verify(driver.tradeService, times(1)).onStepKept(eq(trade), any());
+        assertThat(driver.daemonRequests(scenario.message().daemonCall)).hasSize(21);
 
         protocol.handleQueuedEvents();
 
-        assertThat(trade.getEventQueue()).hasSize(2);
-        assertThat(driver.daemonRequests(scenario.message().daemonCall)).hasSize(3);
+        assertThat(trade.getEventQueue()).containsExactly(first);
+        assertThat(trade.findDaemonProblem()).map(MuSigDaemonProblem::getAttempts).contains(2);
+        verify(driver.tradeService, times(2)).onStepKept(eq(trade), any());
+        assertThat(driver.daemonRequests(scenario.message().daemonCall)).hasSize(22);
 
         driver.letDaemonCallsOfThePeerMessagesSucceed();
         protocol.handleQueuedEvents();
 
         assertThat(trade.getTradeState()).isEqualTo(scenario.reachedState());
         assertThat(trade.getEventQueue()).isEmpty();
-        assertThat(driver.daemonRequests(scenario.message().daemonCall)).hasSize(4);
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        assertThat(driver.daemonRequests(scenario.message().daemonCall)).hasSize(23);
+    }
+
+    // (ii) A copy which succeeds while the first one is kept is applied, and the change of the state removes the first
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("scenarios")
+    void aCopyWhichSucceedsWhileTheFirstMessageIsKeptIsApplied(Scenario scenario) throws Exception {
+        MuSigSettlementDriver driver = new MuSigSettlementDriver();
+        MuSigTrade trade = driver.newTrade(scenario.role(), scenario.eligibleState());
+        MuSigProtocol protocol = driver.protocol(scenario.role(), trade);
+        driver.failDaemonCallOf(scenario.message(), MusigdTestFailures.retryable());
+        protocol.handle(driver.peerMessage(scenario.message(), trade, "first"));
+        driver.letDaemonCallsOfThePeerMessagesSucceed();
+
+        protocol.handle(driver.peerMessage(scenario.message(), trade, "copy"));
+
+        assertThat(trade.getTradeState()).isEqualTo(scenario.reachedState());
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
     }
 
     // The failures of a daemon call past the commit point and what the failure policy decides
@@ -404,13 +423,12 @@ class MuSigSettlementCharacterizationTest {
                 .map(failure -> Arguments.of(scenario, failure)));
     }
 
-    // Found behavior, characterized and not intended (step-failures.md, "A trade has one daemon problem slot"; also
-    // queued-trade-messages.md, "Kept events of a MuSig trade"): a trade has one daemon problem record, and every kept
-    // step takes it. The trader accepted the mediation result and musigd left the outcome of the signature in doubt,
-    // so the rejection of the result and the receipt confirmation are held back. Then the next message of an honest
-    // peer arrives and its daemon step is kept, as musigd is down, leaves the outcome in doubt or refuses the call.
-    // The acceptance still waits in the queue, but the hold reads the record only. So the trader's rejection goes
-    // through and ends the replay of the signature which musigd may hold
+    // Found behavior, characterized and not intended (step-failures.md, "A trade has one daemon problem slot"): a trade
+    // has one daemon problem record, and every kept step takes it. The trader accepted the mediation result and musigd
+    // left the outcome of the signature in doubt, so the rejection of the result and the receipt confirmation are held
+    // back. Then the next message of an honest peer arrives and its daemon step is kept, as musigd is down, leaves the
+    // outcome in doubt or refuses the call. The acceptance still waits in the queue, but the hold reads the record
+    // only. So the trader's rejection goes through and ends the replay of the signature which musigd may hold
     @ParameterizedTest(name = "{0} {1}")
     @MethodSource("keptDaemonStepsAfterAnAcceptance")
     void anotherKeptStepTakesTheRecordOfAnAcceptanceInDoubt(Scenario scenario, DaemonFailure failure)
@@ -446,6 +464,51 @@ class MuSigSettlementCharacterizationTest {
         protocol.handle(new MediationResultRejectedEvent());
 
         assertThat(trade.getMyself().isMediationResultRejected()).isTrue();
+    }
+
+    // The same record after the payment receipt, where it has no meaning any more: the seller cannot sign the custom
+    // payout there, so a kept message G takes it
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = Role.class, names = {"SELLER_AS_MAKER", "SELLER_AS_TAKER"})
+    void aKeptMessageGTakesTheStaleRecordOfAnAcceptanceAfterTheReceipt(Role role) throws Exception {
+        MuSigSettlementDriver driver = new MuSigSettlementDriver();
+        MuSigTrade trade = driver.newMediatedTrade(role, SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        MuSigProtocol protocol = driver.protocol(role, trade);
+        trade.setDaemonProblem(ACCEPTANCE_IN_DOUBT);
+        driver.failDaemonCallOf(PeerMessage.G, MusigdTestFailures.retryable());
+
+        protocol.handle(driver.peerMessage(PeerMessage.G, trade, "first"));
+
+        assertThat(trade.findDaemonProblem()).map(MuSigDaemonProblem::getStep)
+                .contains(PeerMessage.G.type.getSimpleName());
+    }
+
+    // An acceptance of the mediation result which the receipt confirmation overtook has no transition any more
+    // (ADR-0006 D7): the seller's daemon released its key share and signs no custom payout. The acceptance is one local
+    // event, which waits in memory and does nothing until the final state clears it
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = Role.class, names = {"SELLER_AS_MAKER", "SELLER_AS_TAKER"})
+    void anAcceptanceAfterTheReceiptWaitsOnceAndDoesNothing(Role role) throws Exception {
+        MuSigSettlementDriver driver = new MuSigSettlementDriver();
+        MuSigTrade trade = driver.newMediatedTrade(role, SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        MuSigProtocol protocol = driver.protocol(role, trade);
+
+        for (int i = 0; i < 20; i++) {
+            protocol.handle(MuSigSettlementDriver.localEvent(LocalStep.MEDIATION_RESULT_ACCEPTED));
+            protocol.handleQueuedEvents();
+        }
+
+        assertThat(trade.getEventQueue()).containsExactly(new MediationResultAcceptedEvent());
+        assertThat(trade.getTradeState()).isEqualTo(SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        assertThat(driver.daemonCalls()).isEmpty();
+        verify(driver.tradeService, never()).onStepKept(any(), any());
+        assertThat(MuSigTrade.fromProto(trade.toProto(false)).getEventQueue()).isEmpty();
+
+        protocol.handle(driver.peerMessage(PeerMessage.G, trade, "close"));
+
+        assertThat(trade.getTradeState()).isEqualTo(SELLER_CLOSED_TRADE);
+        assertThat(trade.getEventQueue()).isEmpty();
     }
 
     // (iii) A restart between the early delivery and the local step reaches the same outputs as the run without it.

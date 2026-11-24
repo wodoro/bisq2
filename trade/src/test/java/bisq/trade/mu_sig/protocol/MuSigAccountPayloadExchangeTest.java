@@ -28,6 +28,7 @@ import bisq.common.observable.Observable;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.network.NetworkService;
 import bisq.network.SendMessageResult;
+import bisq.network.identity.NetworkId;
 import bisq.network.p2p.message.EnvelopePayloadMessage;
 import bisq.offer.Direction;
 import bisq.settings.SettingsService;
@@ -62,6 +63,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -78,7 +80,9 @@ import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -97,6 +101,7 @@ class MuSigAccountPayloadExchangeTest {
     private ServiceProvider serviceProvider;
     private NetworkService networkService;
     private MuSigOpenTradeChannelService openTradeChannelService;
+    private final Observable<Boolean> closeMyOfferWhenTaken = new Observable<>(false);
 
     @BeforeEach
     void setUp() {
@@ -119,7 +124,7 @@ class MuSigAccountPayloadExchangeTest {
                 .thenReturn(CompletableFuture.completedFuture(new SendMessageResult()));
         SettingsService settingsService = mock(SettingsService.class);
         when(serviceProvider.getSettingsService()).thenReturn(settingsService);
-        when(settingsService.getCloseMyOfferWhenTaken()).thenReturn(new Observable<>(false));
+        when(settingsService.getCloseMyOfferWhenTaken()).thenReturn(closeMyOfferWhenTaken);
     }
 
     // --- The taker without the maker's account data ---
@@ -534,19 +539,18 @@ class MuSigAccountPayloadExchangeTest {
         assertThat(sentAccountPayloadMessages()).hasSize(withOwnAccountData ? 1 : 0);
     }
 
-    // Found behavior, characterized and not intended (deposit-confirmation.md, Residual risks): a maker which followed
-    // the Warning path before the taker's message arrived never applies the message. It waits in the queue, also over a
-    // restart, and the final state clears it. So the maker holds no account data of the taker, which its answer to the
-    // payment details request of the arbitrator needs, and it never sends its own data.
-    // The own Warning state is included as a target of the daemon's status. The maker cannot post its own Warning Tx
-    // before it applied the message (MuSigOwnWarningTxEligibility).
+    // deposit-confirmation.md rule 8b: the Warning path can overtake the taker's message, for example when the maker
+    // was offline while a Warning Tx confirmed. The maker then stores the taker's account data, which its answer to the
+    // payment details request of the mediator or the arbitrator needs, and nothing else of the message: the Warning
+    // path needs no deposit PSBT of the taker, and the offer of a disputed trade stays the user's decision
     @ParameterizedTest(name = "buyer {0}, {1}")
     @MethodSource("makersWarningStates")
-    void theTakersMessageAfterTheMakerFollowedTheWarningPathIsNeverApplied(boolean isMakerBuyer,
-                                                                           MuSigWarningPathEvent warning)
+    void theMakerOnTheWarningPathStoresTheTakersAccountDataAlone(boolean isMakerBuyer, MuSigWarningPathEvent warning)
             throws UnresolvableProtobufException {
+        closeMyOfferWhenTaken.set(true);
         Fixture fixture = new Fixture(!isMakerBuyer);
         MuSigTrade trade = fixture.makersTrade(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+        withConfirmedSnapshot(trade);
         MuSigProtocol protocol = makersProtocol(trade);
         protocol.handle(warning);
         assertThat(trade.getTradeState()).isEqualTo(warning.getTargetState());
@@ -554,26 +558,205 @@ class MuSigAccountPayloadExchangeTest {
         protocol.handle(fixture.takersDepositTxMessage());
 
         assertThat(trade.getTradeState()).isEqualTo(warning.getTargetState());
-        assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+        assertThat(trade.getPeer().getAccountPayload()).contains(MuSigTestTrades.TAKERS_ACCOUNT);
+        assertThat(trade.getPeer().getDepositTx()).isEmpty();
+        assertThat(trade.getEventQueue()).isEmpty();
         assertThat(trade.findDaemonProblem()).isEmpty();
-        assertThat(trade.getEventQueue()).singleElement().isInstanceOf(SendAccountPayloadAndDepositTxMessage.class);
-
-        MuSigTrade restored = restore(trade);
-        assertThat(restored.getEventQueue()).hasSize(1);
-        MuSigProtocol restoredProtocol = makersProtocol(withConfirmedSnapshot(restored));
-        restoredProtocol.handleQueuedEvents();
-        assertThat(restored.getPeer().getAccountPayload()).isEmpty();
-        assertThat(restoredProtocol.resendMakersAccountPayload()).isFalse();
-
-        restoredProtocol.handle(new PeersRedirectClosedEvent());
-
-        assertThat(restored.getTradeState()).isEqualTo(MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE);
-        assertThat(restored.getPeer().getAccountPayload()).isEmpty();
-        assertThat(restored.getEventQueue()).isEmpty();
-        assertThat(sentAccountPayloadMessages()).isEmpty();
+        assertThat(restore(trade).getPeer().getAccountPayload()).contains(MuSigTestTrades.TAKERS_ACCOUNT);
+        verify(serviceProvider, never()).getOfferService();
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+        verifyNoInteractions(blockingStub);
     }
 
-    // The same when the trade reaches a closure of the Warning path before the message: a final state takes no message
+    // The trade log names the store once. The log goes to the peer too, and a peer can send any number of copies
+    @ParameterizedTest(name = "buyer {0}, {1}")
+    @MethodSource("makersWarningStates")
+    void aCopyOfTheTakersMessageOnTheWarningPathKeepsTheFirstDataAndStaysSilent(boolean isMakerBuyer,
+                                                                                 MuSigWarningPathEvent warning)
+            throws UnresolvableProtobufException {
+        Fixture fixture = new Fixture(!isMakerBuyer);
+        MuSigTrade trade = fixture.makersTradeOnTheWarningPath(warning);
+        MuSigOpenTradeChannel channel = mock(MuSigOpenTradeChannel.class);
+        when(openTradeChannelService.findChannelByTradeId(trade.getId())).thenReturn(Optional.of(channel));
+        MuSigProtocol protocol = makersProtocol(trade);
+        SendAccountPayloadAndDepositTxMessage first = fixture.takersDepositTxMessage();
+        protocol.handle(first);
+        verify(openTradeChannelService, times(1)).sendTradeLogMessage(any(), any());
+
+        for (int i = 0; i < 20; i++) {
+            protocol.handle(fixture.takersDepositTxMessage("copy-" + i, MuSigTestTrades.TAKERS_ACCOUNT));
+        }
+
+        assertThat(trade.getPeer().getAccountPayload()).containsSame(first.getAccountPayload());
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.getTradeState()).isEqualTo(warning.getTargetState());
+        verify(openTradeChannelService, times(1)).sendTradeLogMessage(any(), any());
+    }
+
+    // Data which does not match the salted hash in the contract is refused, and a valid message can still follow
+    @ParameterizedTest(name = "buyer {0}, {1}")
+    @MethodSource("makersWarningStates")
+    void accountDataOfTheTakerOnTheWarningPathWhichDoesNotMatchTheContractIsDropped(boolean isMakerBuyer,
+                                                                                     MuSigWarningPathEvent warning)
+            throws UnresolvableProtobufException {
+        Fixture fixture = new Fixture(!isMakerBuyer);
+        MuSigTrade trade = fixture.makersTradeOnTheWarningPath(warning);
+        MuSigProtocol protocol = makersProtocol(trade);
+
+        protocol.handle(fixture.takersDepositTxMessage("other-data", MuSigTestTrades.MAKERS_ACCOUNT));
+
+        assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+        assertThat(trade.getTradeState()).isEqualTo(warning.getTargetState());
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+
+        protocol.handle(fixture.takersDepositTxMessage());
+        assertThat(trade.getPeer().getAccountPayload()).contains(MuSigTestTrades.TAKERS_ACCOUNT);
+    }
+
+    @ParameterizedTest(name = "buyer {0}, {1}")
+    @MethodSource("makersWarningStates")
+    void theTakersMessageOnTheWarningPathFromAnotherSenderIsDropped(boolean isMakerBuyer,
+                                                                    MuSigWarningPathEvent warning)
+            throws UnresolvableProtobufException {
+        Fixture fixture = new Fixture(!isMakerBuyer);
+        MuSigTrade trade = fixture.makersTradeOnTheWarningPath(warning);
+        NetworkId myself = trade.getMyself().getNetworkId();
+
+        makersProtocol(trade).handle(new SendAccountPayloadAndDepositTxMessage("foreign", trade.getId(),
+                MuSigProtocol.VERSION, myself, myself, new ByteArray(new byte[]{1}),
+                AccountPayload.fromProto(MuSigTestTrades.TAKERS_ACCOUNT.toProto(false))));
+
+        assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+    }
+
+    // The maker which took the message before the Warning path keeps what it stored, the bytes of the DepositTx
+    // included
+    @ParameterizedTest(name = "buyer {0}, {1}")
+    @MethodSource("makersWarningStates")
+    void aCopyAfterTheMessageOfTheSetupChangesNothingOnTheWarningPath(boolean isMakerBuyer,
+                                                                      MuSigWarningPathEvent warning)
+            throws UnresolvableProtobufException {
+        Fixture fixture = new Fixture(!isMakerBuyer);
+        MuSigTrade trade = fixture.makersTrade(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+        MuSigProtocol protocol = makersProtocol(trade);
+        SendAccountPayloadAndDepositTxMessage first = fixture.takersDepositTxMessage();
+        protocol.handle(first);
+        assertThat(trade.getTradeState())
+                .isEqualTo(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+        protocol.handle(warning);
+        assertThat(trade.getTradeState()).isEqualTo(warning.getTargetState());
+
+        protocol.handle(new SendAccountPayloadAndDepositTxMessage("copy", trade.getId(), MuSigProtocol.VERSION,
+                first.getSender(), first.getReceiver(), new ByteArray(new byte[]{2}),
+                AccountPayload.fromProto(MuSigTestTrades.TAKERS_ACCOUNT.toProto(false))));
+
+        assertThat(trade.getPeer().getAccountPayload()).containsSame(first.getAccountPayload());
+        assertThat(trade.getPeer().getDepositTx()).containsSame(first.getDepositTx());
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.getTradeState()).isEqualTo(warning.getTargetState());
+    }
+
+    // queued-trade-messages.md, "State and event queue of one write": a write can store
+    // MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX with the applied message still queued, with or without the data
+    // which its handler set. After a restart the Warning path applies the stale copy, which keeps the stored data or
+    // stores it
+    @ParameterizedTest(name = "buyer {0}, data stored {1}")
+    @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+    void aStaleQueuedCopyOfTheTakersMessageLeavesTheDataStoredOnTheWarningPath(boolean isMakerBuyer,
+                                                                               boolean isDataStored)
+            throws UnresolvableProtobufException {
+        Fixture fixture = new Fixture(!isMakerBuyer);
+        MuSigTrade stored = fixture.storedMakersTrade(
+                MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX, isDataStored,
+                fixture.takersDepositTxMessage());
+        Optional<AccountPayload<?>> storedData = stored.getPeer().getAccountPayload();
+
+        makersProtocol(stored).handle(new PeersWarningTxSeenEvent());
+
+        assertThat(stored.getTradeState()).isEqualTo(MuSigTradeState.PEERS_WARNING_TX_SEEN);
+        assertThat(stored.getPeer().getAccountPayload()).contains(MuSigTestTrades.TAKERS_ACCOUNT);
+        if (isDataStored) {
+            assertThat(stored.getPeer().getAccountPayload()).containsSame(storedData.orElseThrow());
+        }
+        assertThat(stored.getEventQueue()).isEmpty();
+    }
+
+    // An earlier build left the message in the queue of a trade on the Warning path. A run of the queue stores the data
+    @ParameterizedTest(name = "buyer {0}, {1}")
+    @MethodSource("makersWarningStates")
+    void aMessageOfTheTakerWhichWaitsInTheQueueOnTheWarningPathIsStored(boolean isMakerBuyer,
+                                                                        MuSigWarningPathEvent warning)
+            throws UnresolvableProtobufException {
+        Fixture fixture = new Fixture(!isMakerBuyer);
+        MuSigTrade restored = fixture.makersTradeOnTheWarningPath(warning, fixture.takersDepositTxMessage());
+        assertThat(restored.getEventQueue()).hasSize(1);
+
+        makersProtocol(restored).continueTrade();
+
+        assertThat(restored.getTradeState()).isEqualTo(warning.getTargetState());
+        assertThat(restored.getPeer().getAccountPayload()).contains(MuSigTestTrades.TAKERS_ACCOUNT);
+        assertThat(restored.getEventQueue()).isEmpty();
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+    }
+
+    // The closure of the Warning path keeps the stored data, also over a restart, and clears the queue
+    @ParameterizedTest(name = "buyer {0}, {1}")
+    @MethodSource("makersWarningStates")
+    void theAccountDataStoredOnTheWarningPathOutlastsItsClosure(boolean isMakerBuyer, MuSigWarningPathEvent warning)
+            throws UnresolvableProtobufException {
+        for (MuSigWarningPathEvent closure : List.of(new PeersRedirectClosedEvent(), new OwnRedirectClosedEvent())) {
+            Fixture fixture = new Fixture(!isMakerBuyer);
+            MuSigTrade trade = fixture.makersTrade(
+                    MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            MuSigProtocol protocol = makersProtocol(trade);
+            protocol.handle(new DepositTxConfirmedEvent());
+            protocol.handle(warning);
+            protocol.handle(fixture.takersDepositTxMessage());
+            assertThat(trade.getEventQueue()).singleElement().isInstanceOf(DepositTxConfirmedEvent.class);
+
+            protocol.handle(closure);
+
+            assertThat(trade.getTradeState()).isEqualTo(closure.getTargetState());
+            assertThat(trade.getEventQueue()).isEmpty();
+            assertThat(restore(trade).getPeer().getAccountPayload()).contains(MuSigTestTrades.TAKERS_ACCOUNT);
+        }
+    }
+
+    // deposit-confirmation.md rule 8a does not change on the Warning path: the store sends nothing, and the maker sends
+    // its own data at a confirmed snapshot without a conflict while trading is not restricted
+    @ParameterizedTest(name = "buyer {0}, {1}")
+    @MethodSource("makersWarningStates")
+    void theMakerOnTheWarningPathSendsItsOwnDataOnlyUnderTheRuleOfTheResend(boolean isMakerBuyer,
+                                                                            MuSigWarningPathEvent warning)
+            throws UnresolvableProtobufException {
+        Fixture fixture = new Fixture(!isMakerBuyer);
+        MuSigTrade trade = fixture.makersTradeOnTheWarningPath(warning);
+        MuSigProtocol protocol = makersProtocol(withConfirmedSnapshot(trade));
+        assertThat(protocol.resendMakersAccountPayload()).as("without the taker's data").isFalse();
+
+        protocol.handle(fixture.takersDepositTxMessage());
+        assertThat(sentAccountPayloadMessages()).isEmpty();
+
+        trade.setDepositTxStatus(new MuSigDepositTxStatus(DEPOSIT_TX_ID, 0, DEPOSIT_HEIGHT));
+        assertThat(protocol.resendMakersAccountPayload()).as("unconfirmed").isFalse();
+        trade.setDepositTxStatus(new MuSigDepositTxStatus(DEPOSIT_TX_ID, 1, DEPOSIT_HEIGHT, List.of(), true));
+        assertThat(protocol.resendMakersAccountPayload()).as("conflicted").isFalse();
+        withConfirmedSnapshot(trade);
+        when(tradeService.isTradeRestricted()).thenReturn(true);
+        assertThat(protocol.resendMakersAccountPayload()).as("restricted").isFalse();
+        assertThat(sentAccountPayloadMessages()).isEmpty();
+        when(tradeService.isTradeRestricted()).thenReturn(false);
+
+        assertThat(protocol.resendMakersAccountPayload()).isTrue();
+        assertThat(sentAccountPayloadMessages()).singleElement()
+                .satisfies(message -> assertThat(message.getAccountPayload()).isEqualTo(fixture.makersAccount));
+    }
+
+    // deposit-confirmation.md, Residual risks: a closure of the Warning path before the message. A final state takes no
+    // message
     @ParameterizedTest(name = "buyer {0}")
     @ValueSource(booleans = {true, false})
     void theTakersMessageAfterTheMakersTradeClosedOnTheWarningPathIsNotStored(boolean isMakerBuyer)
@@ -854,13 +1037,35 @@ class MuSigAccountPayloadExchangeTest {
 
         // The taker's message with its real account data and a DepositTx which the maker does not check
         private SendAccountPayloadAndDepositTxMessage takersDepositTxMessage() throws UnresolvableProtobufException {
-            return new SendAccountPayloadAndDepositTxMessage("deposit-message",
+            return takersDepositTxMessage("deposit-message", MuSigTestTrades.TAKERS_ACCOUNT);
+        }
+
+        private SendAccountPayloadAndDepositTxMessage takersDepositTxMessage(String messageId,
+                                                                             AccountPayload<?> accountPayload)
+                throws UnresolvableProtobufException {
+            return new SendAccountPayloadAndDepositTxMessage(messageId,
                     base.getId(),
                     MuSigProtocol.VERSION,
                     base.getMyself().getNetworkId(),
                     base.getPeer().getNetworkId(),
                     new ByteArray(new byte[]{1}),
-                    AccountPayload.fromProto(MuSigTestTrades.TAKERS_ACCOUNT.toProto(false)));
+                    AccountPayload.fromProto(accountPayload.toProto(false)));
+        }
+
+        // The maker which followed the Warning path before it took the taker's message
+        private MuSigTrade makersTradeOnTheWarningPath(MuSigWarningPathEvent warning, TradeMessage... queued)
+                throws UnresolvableProtobufException {
+            return storedMakersTrade(warning.getTargetState(), false, queued);
+        }
+
+        private MuSigTrade storedMakersTrade(MuSigTradeState state, boolean withPeersAccountData,
+                                             TradeMessage... queued) throws UnresolvableProtobufException {
+            MuSigTrade trade = withState(makersBase.toProto(false).toBuilder(), state);
+            trade.getMyself().setAccountPayload(makersAccount);
+            if (withPeersAccountData) {
+                trade.getPeer().setAccountPayload(MuSigTestTrades.TAKERS_ACCOUNT);
+            }
+            return withQueued(trade, state, queued);
         }
 
         // The trade as a restart loads it, with the given trade messages in its event queue
@@ -870,6 +1075,11 @@ class MuSigAccountPayloadExchangeTest {
             if (withPeersAccountData) {
                 trade.getPeer().setAccountPayload(makersAccount);
             }
+            return withQueued(trade, state, queued);
+        }
+
+        private static MuSigTrade withQueued(MuSigTrade trade, MuSigTradeState state, TradeMessage... queued)
+                throws UnresolvableProtobufException {
             bisq.trade.protobuf.Trade.Builder stored = trade.toProto(false).toBuilder();
             for (TradeMessage message : queued) {
                 stored.addQueuedTradeMessages(message.toValueProto(false));

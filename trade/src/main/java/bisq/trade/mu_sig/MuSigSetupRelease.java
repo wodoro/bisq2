@@ -117,8 +117,9 @@ public final class MuSigSetupRelease {
     /**
      * Whether the trade is a setup which this node ended: FAILED or FAILED_AT_PEER, whatever the failure. A trade with
      * the write-ahead marker fails only on musigd's word that its SignDepositTx did not commit (SETUP_ABORTED, or the
-     * status aborted, or setup with a refused step), and a peer's report does not fail it. The one exception is
-     * DEPOSIT_TIMED_OUT, the failure of a committed trade whose deposit inputs musigd reclaimed, which gets no call.
+     * status aborted, or setup with a refused step, with the open exception of step-failures.md rule 11), and a peer's
+     * report does not fail it. The one failure of a committed trade is DEPOSIT_TIMED_OUT, whose deposit inputs musigd
+     * reclaimed, which gets no call.
      * {@link #release} still asks musigd's status for a trade with the marker before it calls.
      */
     public static boolean isEndedSetup(MuSigTrade trade) {
@@ -150,8 +151,9 @@ public final class MuSigSetupRelease {
                 String reported = status.map(MuSigDaemonTradeStatus::status).map(Enum::name).orElse("TRADE_NOT_FOUND");
                 if (withoutCall.get() == Outcome.COMMITTED) {
                     // Not expected: the failure policy fails a trade with the marker only on musigd's word that its
-                    // SignDepositTx did not commit. No call is made, so nothing is lost, and musigd keeps the coins
-                    // for the trade. A warning, as the stored trade gets it again at each start
+                    // SignDepositTx did not commit (step-failures.md rule 11 has the open exception). No call is made,
+                    // so nothing is lost, and musigd keeps the coins for the trade. A warning, as the stored trade
+                    // gets it again at each start
                     log.warn("We do not ask musigd to abort the setup of trade {}, as it reports the trade as {}, "
                             + "which its SignDepositTx committed, although the trade failed before its commit point",
                             tradeId, reported);

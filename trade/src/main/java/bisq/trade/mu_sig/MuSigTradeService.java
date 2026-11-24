@@ -2542,8 +2542,9 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     }
 
     /**
-     * Ends the kept step of the trade, which the user withdrew, for example a kept acceptance of a mediation result
-     * which the user rejected then. Under the monitor of the trade.
+     * Ends the kept step of the trade, which the user withdrew (an acceptance of a mediation result which the user
+     * rejected then) or which can no longer complete (the trade followed the Warning path, or no state of the role
+     * takes the message). Under the monitor of the trade.
      */
     public void cancelKeptStep(MuSigTrade trade) {
         trade.clearDaemonProblem();
