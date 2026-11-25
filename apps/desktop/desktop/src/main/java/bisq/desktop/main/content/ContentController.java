@@ -23,7 +23,6 @@ import bisq.chat.ChatChannelDomain;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.NavigationController;
-import bisq.desktop.main.content.academy.AcademyController;
 import bisq.desktop.main.content.authorized_role.AuthorizedRoleController;
 import bisq.desktop.main.content.bisq_easy.BisqEasyController;
 import bisq.desktop.main.content.mu_sig.MuSigController;
@@ -77,7 +76,6 @@ public class ContentController extends NavigationController {
             case REPUTATION -> Optional.of(new ReputationController(serviceProvider));
             case CONTACTS_LIST -> Optional.of(new ContactsListController(serviceProvider));
             case TRADE_PROTOCOLS -> Optional.of(new TradeAppsController(serviceProvider));
-            case ACADEMY -> Optional.of(new AcademyController(serviceProvider));
             case CHAT ->
                     Optional.of(new CommonChatTabController(serviceProvider, ChatChannelDomain.DISCUSSION, NavigationTarget.CHAT));
             case SUPPORT -> Optional.of(new SupportController(serviceProvider));

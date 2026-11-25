@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests the navigation dispatch and child-target resolution behind #4114, where navigating to the
@@ -139,7 +141,7 @@ class NavigationControllerTest {
 
     @Test
     void aHostWhichAlreadyShowsMainLooksUpNoController() {
-        LookupCountingController primaryStage = new LookupCountingController();
+        LookupCountingController primaryStage = new LookupCountingController(NavigationTarget.PRIMARY_STAGE);
         primaryStage.model.setResolvedTarget(Optional.of(NavigationTarget.MAIN));
         Navigation.addNavigationController(NavigationTarget.PRIMARY_STAGE, primaryStage);
         try {
@@ -162,6 +164,48 @@ class NavigationControllerTest {
     private static void removeHosts(RecordingController... hosts) {
         for (RecordingController host : hosts) {
             Navigation.removeNavigationController(host.host, host);
+        }
+    }
+
+    // --- a host which gets active again while its parent host opens another child selects no child of its own ---
+
+    @Test
+    void aHostIsReplacedWhenItsParentHostHasResolvedAnotherChild() {
+        LookupCountingController support = new LookupCountingController(NavigationTarget.SUPPORT);
+        LookupCountingController learn = new LookupCountingController(NavigationTarget.SUPPORT_LEARN);
+        Navigation.addNavigationController(NavigationTarget.SUPPORT, support);
+        try {
+            assertFalse(learn.isReplacedInParentHost(), "the parent host has not resolved a child yet");
+
+            support.model.setResolvedTarget(Optional.of(NavigationTarget.SUPPORT_LEARN));
+            assertFalse(learn.isReplacedInParentHost(), "the parent host shows this host");
+
+            support.model.setResolvedTarget(Optional.of(NavigationTarget.BISQ_ACADEMY));
+            assertFalse(learn.isReplacedInParentHost(), "the parent host shows a target below this host");
+
+            support.model.setResolvedTarget(Optional.of(NavigationTarget.SUPPORT_RESOURCES));
+            assertTrue(learn.isReplacedInParentHost());
+        } finally {
+            Navigation.removeNavigationController(NavigationTarget.SUPPORT, support);
+        }
+        assertFalse(learn.isReplacedInParentHost(), "the parent host is not active");
+    }
+
+    // The primary stage host shows MAIN while its overlays are shown above it
+    @Test
+    void theHostOfAnOverlayIsNotReplacedByTheMainScreen() {
+        LookupCountingController primaryStage = new LookupCountingController(NavigationTarget.PRIMARY_STAGE);
+        LookupCountingController overlay = new LookupCountingController(NavigationTarget.OVERLAY);
+        LookupCountingController wizard = new LookupCountingController(NavigationTarget.SETUP_WALLET);
+        primaryStage.model.setResolvedTarget(Optional.of(NavigationTarget.MAIN));
+        overlay.model.setResolvedTarget(Optional.of(NavigationTarget.SETUP_WALLET));
+        Navigation.addNavigationController(NavigationTarget.PRIMARY_STAGE, primaryStage);
+        Navigation.addNavigationController(NavigationTarget.OVERLAY, overlay);
+        try {
+            assertFalse(wizard.isReplacedInParentHost());
+        } finally {
+            Navigation.removeNavigationController(NavigationTarget.PRIMARY_STAGE, primaryStage);
+            Navigation.removeNavigationController(NavigationTarget.OVERLAY, overlay);
         }
     }
 
@@ -208,8 +252,8 @@ class NavigationControllerTest {
             }
         };
 
-        private LookupCountingController() {
-            super(NavigationTarget.PRIMARY_STAGE);
+        private LookupCountingController(NavigationTarget host) {
+            super(host);
         }
 
         @Override

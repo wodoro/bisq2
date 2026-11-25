@@ -24,6 +24,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
@@ -128,13 +129,26 @@ public abstract class NavigationController implements Controller {
             // own child here if that dispatch did not already resolve a target, so we don't override a
             // deep target with our default/persisted child. See #4114.
             UIThread.runOnNextRenderFrame(() -> {
-                if (getModel().getResolvedTarget().isEmpty()) {
+                if (getModel().getResolvedTarget().isEmpty() && !isReplacedInParentHost()) {
                     processNavigationTarget(childTarget, Optional.empty());
                 }
             });
         }
 
         onActivate();
+    }
+
+    // A view which gets attached again shows its last child until a dispatch gets to its host, so the host of that child
+    // gets active although the dispatch opens another child.
+    @VisibleForTesting
+    boolean isReplacedInParentHost() {
+        Set<NavigationController> parentControllers = host.getParent()
+                .map(Navigation::getNavigationControllers)
+                .orElse(Set.of());
+        return !parentControllers.isEmpty() && parentControllers.stream()
+                .allMatch(parentController -> parentController.getModel().getResolvedTarget()
+                        .filter(target -> target != host && !target.getPath().contains(host))
+                        .isPresent());
     }
 
     @Override

@@ -46,8 +46,9 @@ import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
 
 @Slf4j
 public class TradeOverviewView extends View<VBox, TradeOverviewModel, TradeOverviewController> {
@@ -55,7 +56,7 @@ public class TradeOverviewView extends View<VBox, TradeOverviewModel, TradeOverv
     private static final int VERTICAL_GAP = 25;
     private static final int HORIZONTAL_GAP = 25;
     private Subscription isMuSigActivatedPin;
-    private Button muSigButton;
+    private final Map<TradeAppsAttributes.Type, Button> protocolButtons = new EnumMap<>(TradeAppsAttributes.Type.class);
     private final List<Node> muSigUpcomingNodes = new ArrayList<>();
 
     public TradeOverviewView(TradeOverviewModel model, TradeOverviewController controller) {
@@ -240,9 +241,7 @@ public class TradeOverviewView extends View<VBox, TradeOverviewModel, TradeOverv
             button.getStyleClass().add("outlined-button");
         }
 
-        if (protocolListItem.getTradeAppsAttributesType() == TradeAppsAttributes.Type.MU_SIG) {
-            muSigButton = button;
-        }
+        protocolButtons.put(protocolListItem.getTradeAppsAttributesType(), button);
 
         GridPane.setMargin(button, new Insets(7, VERTICAL_MARGIN, HORIZONTAL_GAP, VERTICAL_MARGIN));
         gridPane.add(button, columnIndex, ++rowIndex, 3, 1);
@@ -290,6 +289,7 @@ public class TradeOverviewView extends View<VBox, TradeOverviewModel, TradeOverv
 
     // Subscribed only while attached: a second subscription would style the button twice per change
     private void maybeSetupActivationButton() {
+        Button muSigButton = protocolButtons.get(TradeAppsAttributes.Type.MU_SIG);
         if (DevMode.isDevMode() && muSigButton != null) {
             isMuSigActivatedPin = EasyBind.subscribe(model.getIsMuSigActivated(), isMuSigActivated -> {
                 if (isMuSigActivated) {
@@ -313,7 +313,7 @@ public class TradeOverviewView extends View<VBox, TradeOverviewModel, TradeOverv
         return List.copyOf(muSigUpcomingNodes);
     }
 
-    Optional<Node> muSigAction() {
-        return Optional.ofNullable(muSigButton);
+    Map<TradeAppsAttributes.Type, Button> protocolActions() {
+        return Map.copyOf(protocolButtons);
     }
 }

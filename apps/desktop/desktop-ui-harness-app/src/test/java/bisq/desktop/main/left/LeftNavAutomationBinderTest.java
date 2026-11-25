@@ -38,7 +38,6 @@ class LeftNavAutomationBinderTest extends DesktopAutomationBinderTestSupport {
             Map.entry(NavigationTarget.CONTACTS_LIST, "contacts"),
             Map.entry(NavigationTarget.TRADE_PROTOCOLS, "trade-protocols"),
             Map.entry(NavigationTarget.WALLET, "wallet"),
-            Map.entry(NavigationTarget.ACADEMY, "academy"),
             Map.entry(NavigationTarget.CHAT, "chat"),
             Map.entry(NavigationTarget.SUPPORT, "support"),
             Map.entry(NavigationTarget.USER, "user"),

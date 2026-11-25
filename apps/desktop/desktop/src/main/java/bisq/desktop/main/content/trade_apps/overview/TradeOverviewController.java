@@ -90,25 +90,25 @@ public class TradeOverviewController implements Controller {
                 NavigationTarget.BISQ_EASY,
                 TradeProtocolType.BISQ_EASY,
                 new Pair<>(10000L, 700000L),
-                ""
+                release(TradeProtocolType.BISQ_EASY)
         );
         ProtocolListItem muSig = new ProtocolListItem(TradeAppsAttributes.Type.MU_SIG,
                 NavigationTarget.MU_SIG_PROTOCOL,
                 TradeProtocolType.MU_SIG,
                 new Pair<>(10000L, 700000L),
-                muSigReleaseDate(MuSigActivation.ACTIVATION_DATE)
+                release(TradeProtocolType.MU_SIG)
         );
         ProtocolListItem submarine = new ProtocolListItem(TradeAppsAttributes.Type.SUBMARINE,
                 NavigationTarget.SUBMARINE,
                 TradeProtocolType.SUBMARINE,
                 new Pair<>(10000L, 700000L),
-                "Q3/26"
+                release(TradeProtocolType.SUBMARINE)
         );
         ProtocolListItem liquidFiat = new ProtocolListItem(TradeAppsAttributes.Type.BISQ_LIGHTNING,
                 NavigationTarget.BISQ_LIGHTNING,
                 TradeProtocolType.BISQ_LIGHTNING,
                 new Pair<>(10000L, 700000L),
-                "Q4/26"
+                release(TradeProtocolType.BISQ_LIGHTNING)
         );
         return List.of(bisqEasy,
                 muSig,
@@ -121,30 +121,45 @@ public class TradeOverviewController implements Controller {
         return activationDate.map(DateFormatter::formatDate).orElse("");
     }
 
+    private static String release(TradeProtocolType tradeProtocolType) {
+        return switch (tradeProtocolType) {
+            // Built on MuSig: they have no release date of their own, also after MuSig has its activation date. See
+            // ProtocolRoadmapController.releaseText for the text of their pages.
+            case LIQUID_MU_SIG, BISQ_LIGHTNING -> "";
+            case MU_SIG -> muSigReleaseDate(MuSigActivation.ACTIVATION_DATE);
+            // Bisq Easy is released and Lightning Escrow has no card
+            case BISQ_EASY, LIGHTNING_ESCROW -> "";
+            case SUBMARINE -> "Q3/26";
+            case MONERO_SWAP -> "Q2/27";
+            case LIQUID_SWAP -> "Q3/27";
+            case BSQ_SWAP -> "Q4/27";
+        };
+    }
+
     private List<ProtocolListItem> getMoreProtocols() {
         ProtocolListItem liquidMuSig = new ProtocolListItem(TradeAppsAttributes.Type.LIQUID_MU_SIG,
                 NavigationTarget.MORE_TRADE_PROTOCOLS,
                 TradeProtocolType.LIQUID_MU_SIG,
                 new Pair<>(10000L, 700000L),
-                "Q3/26"
+                release(TradeProtocolType.LIQUID_MU_SIG)
         );
         ProtocolListItem moneroSwap = new ProtocolListItem(TradeAppsAttributes.Type.MONERO_SWAP,
                 NavigationTarget.MORE_TRADE_PROTOCOLS,
                 TradeProtocolType.MONERO_SWAP,
                 new Pair<>(10000L, 700000L),
-                "Q2/27"
+                release(TradeProtocolType.MONERO_SWAP)
         );
         ProtocolListItem liquidSwap = new ProtocolListItem(TradeAppsAttributes.Type.LIQUID_SWAP,
                 NavigationTarget.MORE_TRADE_PROTOCOLS,
                 TradeProtocolType.LIQUID_SWAP,
                 new Pair<>(10000L, 700000L),
-                "Q3/27"
+                release(TradeProtocolType.LIQUID_SWAP)
         );
         ProtocolListItem bsqSwap = new ProtocolListItem(TradeAppsAttributes.Type.BSQ_SWAP,
                 NavigationTarget.MORE_TRADE_PROTOCOLS,
                 TradeProtocolType.BSQ_SWAP,
                 new Pair<>(10000L, 700000L),
-                "Q4/27"
+                release(TradeProtocolType.BSQ_SWAP)
         );
         return List.of(liquidMuSig,
                 moneroSwap,

@@ -19,6 +19,8 @@ package bisq.desktop.main.content.trade_apps.overview;
 
 import bisq.desktop_ui_harness_app.AbstractDesktopAutomationViewBinder;
 
+import java.util.Locale;
+
 public final class TradeOverviewAutomationBinder extends AbstractDesktopAutomationViewBinder<TradeOverviewView> {
     @Override
     public Class<TradeOverviewView> viewType() {
@@ -28,7 +30,8 @@ public final class TradeOverviewAutomationBinder extends AbstractDesktopAutomati
     @Override
     public void bind(TradeOverviewView view) {
         scope(view.getRoot(), "trade-overview");
-        // Activate or Deactivate in dev mode, Learn more otherwise
-        view.muSigAction().ifPresent(node -> id(node, "mu-sig-action"));
+        // LIQUID_MU_SIG: liquid-mu-sig-action. The MuSig button is Activate or Deactivate in dev mode.
+        view.protocolActions().forEach((type, button) ->
+                id(button, type.name().toLowerCase(Locale.ROOT).replace('_', '-') + "-action"));
     }
 }

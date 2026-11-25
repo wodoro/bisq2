@@ -28,23 +28,26 @@ import static org.mockito.Mockito.when;
 
 class TradeOverviewAutomationBinderTest extends DesktopAutomationBinderTestSupport {
     @Test
-    void bindsTheMuSigCardButton() {
-        TradeOverviewView view = new TradeOverviewView(new TradeOverviewModel(List.of(muSigItem()), List.of()),
+    void bindsTheButtonOfEachProtocolCard() {
+        TradeOverviewView view = new TradeOverviewView(new TradeOverviewModel(
+                List.of(item(TradeAppsAttributes.Type.MU_SIG)),
+                List.of(item(TradeAppsAttributes.Type.LIQUID_MU_SIG))),
                 mock(TradeOverviewController.class));
 
         assertNoScope(view.getRoot());
-        assertNoId(view.muSigAction().orElseThrow());
+        view.protocolActions().values().forEach(button -> assertNoId(button));
 
         new TradeOverviewAutomationBinder().bind(view);
 
         assertScope(view.getRoot(), "trade-overview");
-        assertId(view.muSigAction().orElseThrow(), "mu-sig-action");
+        assertId(view.protocolActions().get(TradeAppsAttributes.Type.MU_SIG), "mu-sig-action");
+        assertId(view.protocolActions().get(TradeAppsAttributes.Type.LIQUID_MU_SIG), "liquid-mu-sig-action");
     }
 
     // A mock, because the constructor takes a TradeProtocolType, which is not on this module's compile classpath
-    private static ProtocolListItem muSigItem() {
+    private static ProtocolListItem item(TradeAppsAttributes.Type type) {
         ProtocolListItem item = mock(ProtocolListItem.class);
-        when(item.getTradeAppsAttributesType()).thenReturn(TradeAppsAttributes.Type.MU_SIG);
+        when(item.getTradeAppsAttributesType()).thenReturn(type);
         when(item.getNavigationTarget()).thenReturn(NavigationTarget.MU_SIG_PROTOCOL);
         when(item.getProtocolsName()).thenReturn("Bisq MuSig");
         when(item.getIconId()).thenReturn("protocol-mu-sig");

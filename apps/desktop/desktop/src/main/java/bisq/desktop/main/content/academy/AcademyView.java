@@ -17,11 +17,15 @@
 
 package bisq.desktop.main.content.academy;
 
+import bisq.desktop.common.view.TabButton;
+import bisq.desktop.common.view.TabView;
 import bisq.desktop.navigation.NavigationTarget;
-import bisq.desktop.main.content.ContentTabView;
 import bisq.i18n.Res;
+import javafx.geometry.Insets;
+import javafx.scene.layout.VBox;
 
-public class AcademyView extends ContentTabView<AcademyModel, AcademyController> {
+// A secondary tab view: the content tab view of the support screen, which hosts it, has the padding at the top
+public class AcademyView extends TabView<AcademyModel, AcademyController> {
 
     public AcademyView(AcademyModel model, AcademyController controller) {
         super(model, controller);
@@ -33,5 +37,35 @@ public class AcademyView extends ContentTabView<AcademyModel, AcademyController>
         addTab(Res.get("academy.overview.security"), NavigationTarget.SECURITY_ACADEMY);
         addTab(Res.get("academy.overview.privacy"), NavigationTarget.PRIVACY_ACADEMY);
         addTab(Res.get("academy.overview.foss"), NavigationTarget.FOSS_ACADEMY);
+    }
+
+    @Override
+    protected void setupTopBox() {
+        super.setupTopBox();
+
+        topBox.setPadding(new Insets(0, SIDE_PADDING, 0, SIDE_PADDING));
+        // In the smallest window the seven topics of the long translations, as Russian, need the smaller gap
+        tabs.setSpacing(20);
+    }
+
+    @Override
+    protected void setupLineAndMarker() {
+        super.setupLineAndMarker();
+
+        lineSidePadding = SIDE_PADDING;
+        VBox.setMargin(lineAndMarker, new Insets(0, lineSidePadding, 20, lineSidePadding));
+    }
+
+    @Override
+    protected void onViewAttached() {
+    }
+
+    @Override
+    protected void onViewDetached() {
+    }
+
+    @Override
+    protected double getSelectionMarkerX(TabButton selectedTabButton) {
+        return super.getSelectionMarkerX(selectedTabButton) - SIDE_PADDING;
     }
 }

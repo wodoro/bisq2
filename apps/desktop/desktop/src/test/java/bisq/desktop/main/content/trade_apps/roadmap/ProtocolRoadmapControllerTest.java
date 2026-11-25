@@ -18,11 +18,16 @@
 package bisq.desktop.main.content.trade_apps.roadmap;
 
 import bisq.account.protocol_type.TradeProtocolType;
+import bisq.common.locale.LanguageRepository;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.DateFormatter;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -50,9 +55,54 @@ class ProtocolRoadmapControllerTest {
                 .doesNotContain("Q1", "Q2", "Q3", "Q4");
     }
 
-    @Test
-    void otherProtocolsKeepTheirRoadmapText() {
-        assertThat(ProtocolRoadmapController.releaseText(TradeProtocolType.SUBMARINE, Optional.of(1L)))
-                .isEqualTo(Res.get("tradeApps.SUBMARINE.release"));
+    @ParameterizedTest
+    @EnumSource(value = TradeProtocolType.class, names = {"LIQUID_MU_SIG", "BISQ_LIGHTNING"})
+    void thePageOfAProtocolBuiltOnMuSigNamesNoDateWhileTheActivationDateIsNotSet(TradeProtocolType tradeProtocolType) {
+        assertThat(ProtocolRoadmapController.releaseText(tradeProtocolType, Optional.empty()))
+                .isEqualTo(Res.get("tradeApps.builtOnMuSig.release.notActivated"))
+                .startsWith("No release date is set. This protocol builds on")
+                .contains("no Bisq release has enabled")
+                .doesNotContain("Q1", "Q2", "Q3", "Q4");
+    }
+
+    // The date is the one of MuSig, and the page must not claim anymore that no release has enabled MuSig
+    @ParameterizedTest
+    @EnumSource(value = TradeProtocolType.class, names = {"LIQUID_MU_SIG", "BISQ_LIGHTNING"})
+    void thePageOfAProtocolBuiltOnMuSigNamesTheActivationDateOfMuSig(TradeProtocolType tradeProtocolType) {
+        long activationDate = 1_790_000_000_000L;
+
+        assertThat(ProtocolRoadmapController.releaseText(tradeProtocolType, Optional.of(activationDate)))
+                .isEqualTo(Res.get("tradeApps.builtOnMuSig.release.activationDate", DateFormatter.formatDate(activationDate)))
+                .startsWith("No release date is set. This protocol builds on")
+                .contains(DateFormatter.formatDate(activationDate))
+                .doesNotContain("no Bisq release has enabled", "Q1", "Q2", "Q3", "Q4");
+    }
+
+    // The translated files still have the old estimates, which name a quarter and a year
+    @ParameterizedTest
+    @MethodSource("languageTags")
+    void thePageOfAProtocolBuiltOnMuSigNamesNoEstimateInAnyLanguage(String languageTag) {
+        Res.setAndApplyLanguageTag(languageTag);
+        try {
+            List.of(TradeProtocolType.LIQUID_MU_SIG, TradeProtocolType.BISQ_LIGHTNING).forEach(tradeProtocolType ->
+                    assertThat(ProtocolRoadmapController.releaseText(tradeProtocolType, Optional.empty()))
+                            .isNotBlank()
+                            .doesNotContainPattern("\\p{Nd}"));
+        } finally {
+            Res.setAndApplyLanguageTag("en");
+        }
+    }
+
+    static List<String> languageTags() {
+        return LanguageRepository.LANGUAGE_TAGS;
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TradeProtocolType.class,
+            names = {"SUBMARINE", "LIQUID_SWAP", "BSQ_SWAP", "LIGHTNING_ESCROW", "MONERO_SWAP"})
+    void otherProtocolsKeepTheirRoadmapText(TradeProtocolType tradeProtocolType) {
+        assertThat(ProtocolRoadmapController.releaseText(tradeProtocolType, Optional.of(1L)))
+                .isEqualTo(Res.get("tradeApps." + tradeProtocolType.name() + ".release"))
+                .containsPattern("Q[1-4]/20\\d{2}");
     }
 }

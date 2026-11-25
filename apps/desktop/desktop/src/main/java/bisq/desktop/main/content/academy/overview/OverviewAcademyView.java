@@ -30,9 +30,13 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.EnumMap;
+import java.util.Map;
+
 @Slf4j
 public class OverviewAcademyView extends View<GridPane, OverviewAcademyModel, OverviewAcademyController> {
     private static final int PADDING = 20;
+    private final Map<NavigationTarget, Button> topicButtons = new EnumMap<>(NavigationTarget.class);
     private int rowIndex = 0;
 
     public OverviewAcademyView(OverviewAcademyModel model, OverviewAcademyController controller) {
@@ -109,6 +113,7 @@ public class OverviewAcademyView extends View<GridPane, OverviewAcademyModel, Ov
                 "outlined-button",
                 "grey-outlined-button");
         leftBoxButton.setOnAction(e -> controller.onSelect(leftNavigationTarget));
+        topicButtons.put(leftNavigationTarget, leftBoxButton);
         GridPaneUtil.fillColumn(gridPane,
                 0,
                 leftBoxButton,
@@ -131,6 +136,7 @@ public class OverviewAcademyView extends View<GridPane, OverviewAcademyModel, Ov
                 "outlined-button",
                 "grey-outlined-button");
         rightBoxButton.setOnAction(e -> controller.onSelect(rightNavigationTarget));
+        topicButtons.put(rightNavigationTarget, rightBoxButton);
         GridPaneUtil.fillColumn(gridPane,
                 1,
                 rightBoxButton,
@@ -148,5 +154,9 @@ public class OverviewAcademyView extends View<GridPane, OverviewAcademyModel, Ov
                 "bisq-box-2",
                 groupInsets);
         root.add(gridPane, 0, ++rowIndex, 2, 1);
+    }
+
+    Map<NavigationTarget, Button> topicActions() {
+        return Map.copyOf(topicButtons);
     }
 }

@@ -17,9 +17,14 @@
 
 package bisq.desktop.main.content.support;
 
+import bisq.desktop.common.view.Controller;
+import bisq.desktop.common.view.Model;
+import bisq.desktop.common.view.View;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.desktop.main.content.ContentTabView;
+import bisq.desktop.main.content.academy.AcademyView;
 import bisq.i18n.Res;
+import javafx.scene.Parent;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
@@ -29,5 +34,12 @@ public class SupportView extends ContentTabView<SupportModel, SupportController>
 
         addTab(Res.get("support.assistance"), NavigationTarget.SUPPORT_ASSISTANCE);
         addTab(Res.get("support.resources"), NavigationTarget.SUPPORT_RESOURCES);
+        addTab(Res.get("support.learn"), NavigationTarget.SUPPORT_LEARN);
+    }
+
+    // The Learn section scrolls its topics itself, so that each topic starts at its top
+    @Override
+    protected boolean useFitToHeight(View<? extends Parent, ? extends Model, ? extends Controller> childView) {
+        return childView instanceof AcademyView || super.useFitToHeight(childView);
     }
 }

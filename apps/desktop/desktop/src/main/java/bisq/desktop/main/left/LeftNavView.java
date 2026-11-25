@@ -114,10 +114,6 @@ public class LeftNavView extends View<AnchorPane, LeftNavModel, LeftNavControlle
                 "nav-wallet",
                 NavigationTarget.WALLET, false);
 
-        LeftNavButton learn = createNavigationButton(Res.get("navigation.academy"),
-                "nav-learn",
-                NavigationTarget.ACADEMY, false);
-
         LeftNavButton chat = createNavigationButton(Res.get("navigation.chat"),
                 "nav-chat",
                 NavigationTarget.CHAT, false);
@@ -175,7 +171,7 @@ public class LeftNavView extends View<AnchorPane, LeftNavModel, LeftNavControlle
         selectionMarker.setPrefHeight(LeftNavButton.HEIGHT);
 
         mainMenuItems.getChildren().addAll(dashBoard, bisqEasy, muSigLeftNavButton, reputation,
-                contactsList, protocols, learn, chat, support, user, network, settings, authorizedRole);
+                contactsList, protocols, chat, support, user, network, settings, authorizedRole);
         mainMenuItems.getChildren().add(3, wallet);
 
         mainMenuItems.setLayoutY(menuTop);

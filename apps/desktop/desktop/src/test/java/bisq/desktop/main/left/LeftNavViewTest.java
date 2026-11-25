@@ -68,9 +68,9 @@ class LeftNavViewTest {
             Stage stage = ViewSnapshots.show(view.getRoot(), "bisq-darkest-bg", 260, 702);
             ViewSnapshots.writeIfRequested(stage.getScene(), "left-nav-702");
 
-            Bounds settings = sceneBounds(view.navigationAction(NavigationTarget.SETTINGS).orElseThrow());
+            Bounds lastEntry = sceneBounds(view.navigationAction(NavigationTarget.AUTHORIZED_ROLE).orElseThrow());
             assertThat(isShown(networkInfoRoot)).isTrue();
-            assertThat(sceneBounds(networkInfoRoot).getMinY()).isGreaterThanOrEqualTo(settings.getMaxY());
+            assertThat(sceneBounds(networkInfoRoot).getMinY()).isGreaterThanOrEqualTo(lastEntry.getMaxY());
             stage.hide();
         });
     }
@@ -88,7 +88,8 @@ class LeftNavViewTest {
     }
 
     // While the "Requesting network data" banner (30 px) is shown, the left navigation is 30 px lower. At the smallest
-    // window the network info then does not fit below the menu, and it is hidden instead of covering "Settings".
+    // window the network info then does not fit below the longest menu, and it is hidden instead of covering the last
+    // entry.
     @Test
     void theNetworkInfoIsHiddenWithTheBannerAtTheSmallestWindow() throws Exception {
         JavaFxToolkitExtension.runOnFxThread(() -> {
@@ -97,13 +98,13 @@ class LeftNavViewTest {
             Stage stage = ViewSnapshots.show(view.getRoot(), "bisq-darkest-bg", 260, 702 - 30);
 
             assertThat(isShown(networkInfoRoot)).isFalse();
-            assertThat(isShown(view.navigationAction(NavigationTarget.SETTINGS).orElseThrow())).isTrue();
+            assertThat(isShown(view.navigationAction(NavigationTarget.AUTHORIZED_ROLE).orElseThrow())).isTrue();
             stage.hide();
         });
     }
 
-    // The network info of two transports (Clear-net and Tor) is two lines high, and does not fit below the menu at
-    // the smallest window
+    // The network info of two transports (Clear-net and Tor) is two lines high, and does not fit below the longest
+    // menu at the smallest window
     @Test
     void aNetworkInfoOfTwoTransportsIsHiddenWhenItWouldCoverTheMenu() throws Exception {
         JavaFxToolkitExtension.runOnFxThread(() -> {
@@ -112,6 +113,36 @@ class LeftNavViewTest {
             Stage stage = ViewSnapshots.show(view.getRoot(), "bisq-darkest-bg", 260, 702);
 
             assertThat(isShown(networkInfoRoot)).isFalse();
+            stage.hide();
+        });
+    }
+
+    // Without an authorized role the menu is one entry shorter, so there is room for the network info of two transports
+    // with the banner at the smallest window
+    @Test
+    void theNetworkInfoFitsBelowTheMenuWithoutAnAuthorizedRole() throws Exception {
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            VBox networkInfoRoot = networkInfoRoot(FOOTER_HEIGHT + 20);
+            LeftNavView view = view(networkInfoRoot, false);
+            Stage stage = ViewSnapshots.show(view.getRoot(), "bisq-darkest-bg", 260, 702 - 30);
+
+            Bounds lastEntry = sceneBounds(view.navigationAction(NavigationTarget.SETTINGS).orElseThrow());
+            assertThat(isShown(networkInfoRoot)).isTrue();
+            assertThat(sceneBounds(networkInfoRoot).getMinY()).isGreaterThanOrEqualTo(lastEntry.getMaxY());
+            stage.hide();
+        });
+    }
+
+    // 46 px, the height of the role entry, below the height at which the longest menu leaves no room
+    @Test
+    void theNetworkInfoIsNotShownWhenItWouldCoverTheMenuWithoutAnAuthorizedRole() throws Exception {
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            VBox networkInfoRoot = networkInfoRoot();
+            LeftNavView view = view(networkInfoRoot, false);
+            Stage stage = ViewSnapshots.show(view.getRoot(), "bisq-darkest-bg", 260, 660 - 46);
+
+            assertThat(isShown(networkInfoRoot)).isFalse();
+            assertThat(isShown(view.navigationAction(NavigationTarget.SETTINGS).orElseThrow())).isTrue();
             stage.hide();
         });
     }
@@ -132,9 +163,9 @@ class LeftNavViewTest {
             root.setMaxHeight(Double.MAX_VALUE);
             ViewSnapshots.layout(stage.getScene());
             assertThat(root.getHeight()).isEqualTo(900);
-            Bounds settings = sceneBounds(view.navigationAction(NavigationTarget.SETTINGS).orElseThrow());
+            Bounds lastEntry = sceneBounds(view.navigationAction(NavigationTarget.AUTHORIZED_ROLE).orElseThrow());
             assertThat(isShown(networkInfoRoot)).isTrue();
-            assertThat(sceneBounds(networkInfoRoot).getMinY()).isGreaterThanOrEqualTo(settings.getMaxY());
+            assertThat(sceneBounds(networkInfoRoot).getMinY()).isGreaterThanOrEqualTo(lastEntry.getMaxY());
 
             root.setMaxHeight(660);
             ViewSnapshots.layout(stage.getScene());
@@ -156,9 +187,15 @@ class LeftNavViewTest {
         });
     }
 
+    // The longest menu: MuSig activated and an authorized role
     private static LeftNavView view(VBox networkInfoRoot) {
+        return view(networkInfoRoot, true);
+    }
+
+    private static LeftNavView view(VBox networkInfoRoot, boolean authorizedRoleVisible) {
         LeftNavModel model = new LeftNavModel();
         model.getIsMuSigActivated().set(true);
+        model.getAuthorizedRoleVisible().set(authorizedRoleVisible);
         model.getMenuHorizontalExpanded().set(true);
         return new LeftNavView(model, mock(LeftNavController.class), networkInfoRoot);
     }

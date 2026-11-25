@@ -20,7 +20,7 @@ package bisq.desktop.main.content.academy;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.view.Controller;
-import bisq.desktop.main.content.ContentTabController;
+import bisq.desktop.common.view.TabController;
 import bisq.desktop.main.content.academy.bisq.BisqAcademyController;
 import bisq.desktop.main.content.academy.bitcoin.BitcoinAcademyController;
 import bisq.desktop.main.content.academy.foss.FossAcademyController;
@@ -34,16 +34,29 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.Optional;
 
 @Slf4j
-public class AcademyController extends ContentTabController<AcademyModel> {
+public class AcademyController extends TabController<AcademyModel> {
     @Getter
     private final AcademyView view;
+    private final ServiceProvider serviceProvider;
 
     public AcademyController(ServiceProvider serviceProvider) {
-        super(new AcademyModel(), NavigationTarget.ACADEMY, serviceProvider);
+        super(new AcademyModel(), NavigationTarget.SUPPORT_LEARN);
 
+        this.serviceProvider = serviceProvider;
         view = new AcademyView(model, this);
     }
 
+    @Override
+    public void onActivate() {
+    }
+
+    @Override
+    public void onDeactivate() {
+        // So that the topic is stored again when the user returns to it
+        resetResolvedTarget();
+    }
+
+    @Override
     protected Optional<? extends Controller> createController(NavigationTarget navigationTarget) {
         return switch (navigationTarget) {
             case OVERVIEW_ACADEMY -> Optional.of(new OverviewAcademyController(serviceProvider));

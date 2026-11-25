@@ -301,6 +301,10 @@ public class ResourcesView extends View<VBox, ResourcesModel, ResourcesControlle
         );
     }
 
+    Hyperlink walletGuideAction() {
+        return walletGuide;
+    }
+
     @Getter
     @EqualsAndHashCode
     static class BackupSnapshotStoreItem {

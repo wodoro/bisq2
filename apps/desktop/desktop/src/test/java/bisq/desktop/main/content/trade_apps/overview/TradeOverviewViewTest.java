@@ -67,7 +67,7 @@ class TradeOverviewViewTest {
             JavaFxToolkitExtension.runOnFxThread(() -> {
                 TradeOverviewModel model = new TradeOverviewModel(List.of(muSigItem("")), List.of());
                 TradeOverviewView view = new TradeOverviewView(model, mock(TradeOverviewController.class));
-                Button button = (Button) view.muSigAction().orElseThrow();
+                Button button = view.protocolActions().get(TradeAppsAttributes.Type.MU_SIG);
                 view.onViewAttached();
 
                 model.getIsMuSigActivated().set(true);

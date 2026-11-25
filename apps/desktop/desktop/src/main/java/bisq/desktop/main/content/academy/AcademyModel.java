@@ -17,10 +17,10 @@
 
 package bisq.desktop.main.content.academy;
 
+import bisq.desktop.common.view.TabModel;
 import bisq.desktop.navigation.NavigationTarget;
-import bisq.desktop.main.content.ContentTabModel;
 
-public class AcademyModel extends ContentTabModel {
+public class AcademyModel extends TabModel {
 
     public AcademyModel() {
     }

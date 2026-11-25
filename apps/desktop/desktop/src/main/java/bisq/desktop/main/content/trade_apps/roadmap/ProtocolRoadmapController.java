@@ -38,15 +38,25 @@ public class ProtocolRoadmapController implements Controller {
         view = new ProtocolRoadmapView(model, this);
     }
 
-    // MuSig is switched on by the activation date of a release, the same date the MuSig card names, so its page
-    // never states an estimate that the code does not hold
+    // MuSig is switched on by the activation date of a release, the same date the MuSig card names, so its page and
+    // the pages of the protocols built on it never state an estimate that the code does not hold
     static String releaseText(TradeProtocolType tradeProtocolType, Optional<Long> muSigActivationDate) {
-        if (tradeProtocolType != TradeProtocolType.MU_SIG) {
-            return Res.get("tradeApps." + tradeProtocolType.name() + ".release");
-        }
+        return switch (tradeProtocolType) {
+            case MU_SIG -> muSigReleaseText(muSigActivationDate,
+                    "tradeApps.MU_SIG.release.activationDate",
+                    "tradeApps.MU_SIG.release.notActivated");
+            case LIQUID_MU_SIG, BISQ_LIGHTNING -> muSigReleaseText(muSigActivationDate,
+                    "tradeApps.builtOnMuSig.release.activationDate",
+                    "tradeApps.builtOnMuSig.release.notActivated");
+            case BISQ_EASY, SUBMARINE, LIQUID_SWAP, BSQ_SWAP, LIGHTNING_ESCROW, MONERO_SWAP ->
+                    Res.get("tradeApps." + tradeProtocolType.name() + ".release");
+        };
+    }
+
+    private static String muSigReleaseText(Optional<Long> muSigActivationDate, String activationDateKey, String notActivatedKey) {
         return muSigActivationDate
-                .map(date -> Res.get("tradeApps.MU_SIG.release.activationDate", DateFormatter.formatDate(date)))
-                .orElseGet(() -> Res.get("tradeApps.MU_SIG.release.notActivated"));
+                .map(date -> Res.get(activationDateKey, DateFormatter.formatDate(date)))
+                .orElseGet(() -> Res.get(notActivatedKey));
     }
 
     @Override

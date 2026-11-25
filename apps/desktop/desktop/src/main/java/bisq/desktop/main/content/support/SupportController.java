@@ -30,6 +30,7 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.main.content.ContentTabController;
+import bisq.desktop.main.content.academy.AcademyController;
 import bisq.desktop.main.content.chat.common.pub.CommonPublicChatController;
 import bisq.desktop.main.content.support.resources.ResourcesController;
 import lombok.Getter;
@@ -84,6 +85,7 @@ public class SupportController extends ContentTabController<SupportModel> {
             case SUPPORT_ASSISTANCE ->
                     Optional.of(new CommonPublicChatController(serviceProvider, ChatChannelDomain.SUPPORT, navigationTarget));
             case SUPPORT_RESOURCES -> Optional.of(new ResourcesController(serviceProvider));
+            case SUPPORT_LEARN -> Optional.of(new AcademyController(serviceProvider));
             default -> Optional.empty();
         };
     }

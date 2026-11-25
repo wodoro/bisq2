@@ -20,6 +20,7 @@ package bisq.desktop_ui_harness_app;
 import bisq.desktop.common.view.TabViewAutomationBinder;
 import bisq.desktop.common.view.ViewTestSupport;
 import bisq.desktop.components.overlay.OverlayAutomationBinder;
+import bisq.desktop.main.content.academy.overview.OverviewAcademyAutomationBinder;
 import bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.MuSigArbitrationCaseHeaderAutomationBinder;
 import bisq.desktop.main.content.authorized_role.arbitrator.mu_sig.MuSigArbitratorAutomationBinder;
 import bisq.desktop.main.content.authorized_role.mediator.mu_sig.MuSigMediationCaseHeaderAutomationBinder;
@@ -56,6 +57,7 @@ import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigDe
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigSellerCloseWaitAutomationBinder;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigTradeClosedAutomationBinder;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigWarningPathAutomationBinder;
+import bisq.desktop.main.content.support.resources.ResourcesAutomationBinder;
 import bisq.desktop.main.content.trade_apps.overview.TradeOverviewAutomationBinder;
 import bisq.desktop.main.content.user.accounts.crypto_accounts.CryptoAssetAccountsAutomationBinder;
 import bisq.desktop.main.content.user.accounts.crypto_accounts.create.CreateCryptoAssetAccountAutomationBinder;
@@ -179,6 +181,8 @@ class DesktopAutomationViewObserverRegistrationTest extends DesktopAutomationBin
                         TacLegalTermsAutomationBinder.class,
                         TacRiskAckAutomationBinder.class,
                         TradeOverviewAutomationBinder.class,
+                        OverviewAcademyAutomationBinder.class,
+                        ResourcesAutomationBinder.class,
                         WalletAutomationBinder.class,
                         WalletCoinManagementAutomationBinder.class,
                         WalletSettingsAutomationBinder.class,

@@ -53,6 +53,7 @@ import bisq.settings.SettingsService;
 import bisq.user.RepublishUserProfileService;
 import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfile;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.geometry.Rectangle2D;
 import javafx.scene.Scene;
 import javafx.scene.input.KeyEvent;
@@ -346,16 +347,30 @@ public class DesktopController extends NavigationController {
             // After the domain is initialized we show the application content
             OverlayController.getInstance().setUseEscapeKeyHandler(true);
             settingsService.getCookie().asString(CookieKey.NAVIGATION_TARGET)
-                    .ifPresentOrElse(target -> {
-                                try {
-                                    NavigationTarget persisted = NavigationTarget.valueOf(target);
-                                    Navigation.applyPersisted(persisted);
-                                    Navigation.navigateTo(persisted);
-                                } catch (Throwable t) {
-                                    Navigation.navigateTo(NavigationTarget.DASHBOARD);
-                                }
-                            },
+                    .ifPresentOrElse(DesktopController::navigateToPersisted,
                             () -> Navigation.navigateTo(NavigationTarget.DASHBOARD));
+        }
+    }
+
+    // The target is stored by its name, which a version without that target cannot resolve
+    @VisibleForTesting
+    static void navigateToPersisted(String targetName) {
+        NavigationTarget persisted;
+        try {
+            persisted = NavigationTarget.valueOf(targetName);
+        } catch (IllegalArgumentException e) {
+            log.info("No navigation target has the stored name {}, it might be of another version. We open the dashboard.",
+                    targetName);
+            Navigation.navigateTo(NavigationTarget.DASHBOARD);
+            return;
+        }
+
+        try {
+            Navigation.applyPersisted(persisted);
+            Navigation.navigateTo(persisted);
+        } catch (Throwable t) {
+            log.warn("Could not open the stored navigation target {}. We open the dashboard.", persisted, t);
+            Navigation.navigateTo(NavigationTarget.DASHBOARD);
         }
     }
 

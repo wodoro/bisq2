@@ -59,6 +59,10 @@ public class Navigation {
         Optional.ofNullable(navigationControllers.get(host)).ifPresent(set -> set.remove(listener));
     }
 
+    static Set<NavigationController> getNavigationControllers(NavigationTarget host) {
+        return navigationControllers.getOrDefault(host, Set.of());
+    }
+
     public static void navigateTo(NavigationTarget navigationTarget) {
         history.add(navigationTarget);
         dispatch(navigationTarget, Optional.empty());

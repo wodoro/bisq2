@@ -17,6 +17,7 @@
 
 package bisq.desktop.main.content.trade_apps.overview;
 
+import bisq.account.protocol_type.TradeProtocolType;
 import bisq.common.observable.Observable;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
@@ -25,8 +26,12 @@ import bisq.presentation.formatters.DateFormatter;
 import bisq.settings.SettingsService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -89,6 +94,28 @@ class TradeOverviewControllerTest {
         assertThat(TradeOverviewController.muSigReleaseDate(Optional.of(activationDate)))
                 .isEqualTo(DateFormatter.formatDate(activationDate))
                 .isNotBlank();
+    }
+
+    // A protocol built on MuSig has no release of its own to name before MuSig is released
+    @ParameterizedTest
+    @EnumSource(value = TradeProtocolType.class, names = {"LIQUID_MU_SIG", "BISQ_LIGHTNING"})
+    void theCardOfAProtocolBuiltOnMuSigNamesNoRelease(TradeProtocolType tradeProtocolType) {
+        assertThat(releaseDateOfCard(tradeProtocolType)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"SUBMARINE, Q3/26", "MONERO_SWAP, Q2/27", "LIQUID_SWAP, Q3/27", "BSQ_SWAP, Q4/27"})
+    void theCardsOfTheOtherUpcomingProtocolsNameTheirEstimate(TradeProtocolType tradeProtocolType, String estimate) {
+        assertThat(releaseDateOfCard(tradeProtocolType)).isEqualTo(estimate);
+    }
+
+    private static String releaseDateOfCard(TradeProtocolType tradeProtocolType) {
+        TradeOverviewModel model = controller(new Observable<>(false), new Observable<>(false)).getModel();
+        return Stream.concat(model.getMainProtocols().stream(), model.getMoreProtocols().stream())
+                .filter(item -> item.getTradeProtocolType() == tradeProtocolType)
+                .map(ProtocolListItem::getReleaseDate)
+                .findAny()
+                .orElseThrow();
     }
 
     private static TradeOverviewController controller(Observable<Boolean> usersSwitch, Observable<Boolean> muSigRuns) {
