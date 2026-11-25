@@ -19,6 +19,7 @@ package bisq.common.mu_sig;
 
 import lombok.Getter;
 
+import javax.annotation.Nullable;
 import java.util.Optional;
 import java.util.OptionalInt;
 
@@ -90,6 +91,18 @@ public final class MusigdException extends RuntimeException {
 
     private static String summary(String rpcName, String statusCode, MusigdReason reason, MusigdOutcome outcome) {
         return rpcName + " failed with " + statusCode + " (reason " + reason + ", outcome " + outcome + ")";
+    }
+
+    /**
+     * A failure which the client decided from an answer of the daemon, so without an ErrorDetail and with the status OK.
+     */
+    public static MusigdException decidedByClient(String rpcName,
+                                                  MusigdReason reason,
+                                                  MusigdOutcome outcome,
+                                                  Optional<String> description,
+                                                  @Nullable Throwable cause) {
+        return new MusigdException(rpcName, reason, outcome, "OK", false, OptionalInt.empty(), Optional.empty(),
+                Optional.empty(), Optional.empty(), description, cause);
     }
 
     public boolean mayHaveApplied() {

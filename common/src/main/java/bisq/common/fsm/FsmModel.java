@@ -89,10 +89,11 @@ public class FsmModel {
      * thread than its Fsm. Fsm.handle sets the new state and records the type before the applied event leaves the
      * queue, so a copy which no longer holds a queued event has the new state or a later one and the type, and neither
      * the event nor the record of its type is lost (the happens-before of the concurrent sets). An event which handle
-     * applies directly was never queued: a copy taken while the observers of the new state run can have that state
-     * without the type, and after a restart a copy of the event is then queued instead of ignored. The state is a
-     * plain field, so a copy which still holds the event can have the state before or after the transition, and the
-     * data of a subclass read after the copy is not made consistent with it.
+     * applies directly was never queued unless its owner wrote it ahead (Fsm.replaceQueuedEvents): a copy taken while
+     * the observers of the new state run can have that state without the type, and after a restart a copy of the event
+     * is then queued instead of ignored. The state is a plain field, so a copy which still holds the event can have the
+     * state before or after the transition, and the data of a subclass read after the copy is not made consistent with
+     * it.
      */
     public Snapshot snapshot() {
         // Each set is copied in its iteration order, so that a write of an unchanged model has the same bytes

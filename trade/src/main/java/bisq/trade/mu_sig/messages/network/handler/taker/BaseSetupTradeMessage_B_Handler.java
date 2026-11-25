@@ -69,7 +69,7 @@ public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageH
 
     @Override
     protected void verify(SetupTradeMessage_B message) {
-        MuSigProtocol.verifyPeersVersion(message.getProtocolVersion());
+        MuSigProtocol.verifyPinnedVersion(trade, message.getProtocolVersion());
         MuSigContract peersContract = message.getContract();
         ContractSignatureData peersContractSignatureData = message.getContractSignatureData();
         MuSigContract myContract = trade.getContract();

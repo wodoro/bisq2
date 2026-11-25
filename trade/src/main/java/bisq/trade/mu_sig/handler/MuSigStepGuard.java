@@ -22,7 +22,7 @@ package bisq.trade.mu_sig.handler;
  * current one of the trade, and change the trade there (step-failures.md rule 23).
  */
 public interface MuSigStepGuard {
-    // For a handler which runs outside of a protocol, as in a test of the handler alone
+    // For a handler which runs outside of a protocol, as in a test of the handler alone. There is no event queue
     MuSigStepGuard UNGUARDED = new MuSigStepGuard() {
         @Override
         public boolean runIfCurrent(Runnable action) {
@@ -33,6 +33,11 @@ public interface MuSigStepGuard {
         @Override
         public void runUnderMonitor(Runnable action) {
             action.run();
+        }
+
+        @Override
+        public void queueStepEvent() {
+            throw new IllegalStateException("A handler without a protocol has no event queue");
         }
     };
 
@@ -45,4 +50,13 @@ public interface MuSigStepGuard {
     boolean runIfCurrent(Runnable action);
 
     void runUnderMonitor(Runnable action);
+
+    /**
+     * Puts the event of the step into the event queue of the trade, in place of the queued events of its type, so that
+     * a restart runs the step again (step-failures.md rule 24a). Needs the monitor of the protocol and a current step,
+     * so it belongs in an action of {@link #runIfCurrent}.
+     *
+     * @throws IllegalStateException if the monitor is not held, or if the step is not current anymore
+     */
+    void queueStepEvent();
 }

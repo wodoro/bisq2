@@ -109,6 +109,7 @@ class MuSigTradeServiceApiSurfaceTest {
             "void paymentInitiated(MuSigTrade)",
             "void paymentReceiptConfirmed(MuSigTrade)",
             "void persistDepositSigningMarker(MuSigTrade, MuSigStepGuard)",
+            "void persistDepositSigningMarker(MuSigTrade, MuSigStepGuard, Runnable)",
             "MuSigTradeStore prunePersisted(MuSigTradeStore)",
             "void publishOwnWarningTx(MuSigTrade)",
             "CompletableFuture<Boolean> rejectMediationResult(MuSigTrade)",
@@ -127,6 +128,7 @@ class MuSigTradeServiceApiSurfaceTest {
             "void takeOffer(MuSigTrade)",
             "MuSigProtocol takerCreatesProtocol(Identity, MuSigOffer, Monetary, Monetary, PaymentMethodSpec<?>, "
                     + "AccountPayload<?>, Optional<UserProfile>, Optional<UserProfile>, PriceSpec, long)",
+            "void verifyDepositNotReclaimed(MuSigTrade, MuSigStepGuard)",
             "void verifyOfferCanBePublished(MuSigOffer)",
             "void verifyWalletSyncedForSetup(MuSigTrade)",
             "boolean wasOfferAlreadyTaken(MuSigOffer, NetworkId)");

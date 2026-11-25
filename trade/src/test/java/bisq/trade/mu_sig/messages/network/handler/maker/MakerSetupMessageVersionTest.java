@@ -19,6 +19,8 @@ package bisq.trade.mu_sig.messages.network.handler.maker;
 
 import bisq.offer.Direction;
 import bisq.trade.ServiceProvider;
+import bisq.trade.exceptions.TradeProtocolException;
+import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
@@ -29,6 +31,7 @@ import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.trade.protobuf.MusigGrpc;
 import bisq.trade.mu_sig.handler.MuSigStepRefusedException;
+import org.assertj.core.api.ThrowableAssert;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
@@ -62,6 +65,53 @@ class MakerSetupMessageVersionTest {
                 .hasMessageContaining("another MuSig protocol version");
         verify(message, atLeastOnce()).getProtocolVersion();
         verifyNoMoreInteractions(message);
+    }
+
+    // INV-0008-14: the contract pins the version. A committed trade takes the pinned one, not the one of the running
+    // build, and a trade before the commit point needs both
+    @Test
+    void setupMessageCIsCheckedAgainstThePinnedVersion() throws Exception {
+        ServiceProvider serviceProvider = mock(ServiceProvider.class);
+        when(serviceProvider.getMuSigTradeService()).thenReturn(mock(MuSigTradeService.class));
+        MuSigTrade trade = tradeWithPinnedVersion("1.9.0");
+        BaseSetupTradeMessage_C_Handler handler = new SetupTradeMessage_C_Handler(serviceProvider, trade);
+        SetupTradeMessage_C pinned = mock(SetupTradeMessage_C.class);
+        when(pinned.getProtocolVersion()).thenReturn("1.9.0");
+        when(pinned.getPartialSignatures()).thenReturn(sellersSignatures(true));
+        SetupTradeMessage_C running = mock(SetupTradeMessage_C.class);
+        when(running.getProtocolVersion()).thenReturn(MuSigProtocol.VERSION);
+        when(running.getPartialSignatures()).thenReturn(sellersSignatures(true));
+
+        assertRefusedByTheBuild(() -> handler.verify(pinned));
+        assertVersionRefused(() -> handler.verify(running));
+
+        trade.markDepositSigningStarted(1);
+
+        assertThatCode(() -> handler.verify(pinned)).doesNotThrowAnyException();
+        assertVersionRefused(() -> handler.verify(running));
+    }
+
+    private static void assertVersionRefused(ThrowableAssert.ThrowingCallable verify) {
+        assertThatThrownBy(verify)
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("another MuSig protocol version");
+    }
+
+    // The trade is ended by the update of the own app, not by the peer
+    private static void assertRefusedByTheBuild(ThrowableAssert.ThrowingCallable verify) {
+        assertThatThrownBy(verify)
+                .isInstanceOfSatisfying(TradeProtocolException.class, e -> assertThat(e.getTradeProtocolFailure())
+                        .isEqualTo(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH))
+                .hasMessageContaining("another MuSig protocol version");
+    }
+
+    private static MuSigTrade tradeWithPinnedVersion(String version) throws Exception {
+        bisq.trade.protobuf.Trade.Builder builder =
+                MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.BUY, true).toProto(false).toBuilder();
+        builder.getContractBuilder().getOfferBuilder().setTradeProtocolVersion(version);
+        builder.getContractBuilder().getTwoPartyContractBuilder().getMuSigContractBuilder()
+                .setTradeProtocolVersion(version);
+        return MuSigTrade.fromProto(builder.build());
     }
 
     // The current version passes the version check and the rest of verify for a well-formed message.

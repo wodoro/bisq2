@@ -43,7 +43,8 @@ public final class SetupTradeMessage_C_Handler extends BaseSetupTradeMessage_C_H
 
     @Override
     protected PartialSignatures getPartialSignatures() {
-        // As buyer, we send MuSigSetupTradeMessage_D with redacted swapTxInputPartialSignature
+        // As buyer, we send MuSigSetupTradeMessage_D without our swapTxInputPartialSignature, and without the hashes of
+        // the Swap Tx, which only the seller sends
         return PartialSignatures.from(myPartialSignaturesMessage, true);
     }
 }

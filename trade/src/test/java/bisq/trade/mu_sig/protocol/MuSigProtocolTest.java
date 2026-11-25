@@ -125,6 +125,7 @@ import io.grpc.Status;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -175,6 +176,7 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -2166,6 +2168,65 @@ class MuSigProtocolTest {
         } finally {
             peer.shutdownNow();
         }
+    }
+
+    // The replay of message C of a maker sends message D again with a new message ID (step-failures.md rule 24a). A taker
+    // which applied the first one drops the copy by its type: while its publish is kept, after it, and after the
+    // confirmation. Its data, its queue and its daemon do not see the copy
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MuSigTradeState.class,
+            names = {"TAKER_SIGNED_DEPOSIT_TX", "TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX", "DEPOSIT_TX_CONFIRMED"})
+    void givenACopyOfTheAppliedMessageDWithANewId_whenItArrives_thenItIsDropped(MuSigTradeState state)
+            throws Exception {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubDepositSigningAndPublishing();
+        if (state == TAKER_SIGNED_DEPOSIT_TX) {
+            when(blockingStub.publishDepositTx(any(PublishDepositTxRequest.class)))
+                    .thenThrow(MusigdTestFailures.retryable());
+        }
+        protocol.handle(createSetupTradeMessageD(trade, "first-message-d"));
+        if (state == DEPOSIT_TX_CONFIRMED) {
+            protocol.handle(new DepositTxConfirmedEvent());
+        }
+        assertThat(trade.getTradeState()).isEqualTo(state);
+        bisq.trade.protobuf.Trade before = trade.toProto(false);
+        List<Event> queueBefore = List.copyOf(trade.getEventQueue());
+        clearInvocations(blockingStub, networkService);
+
+        protocol.handle(createSetupTradeMessageD(trade, "replayed-message-d"));
+
+        assertThat(trade.toProto(false)).isEqualTo(before);
+        assertThat(trade.getEventQueue()).containsExactlyElementsOf(queueBefore);
+        verifyNoInteractions(blockingStub, networkService);
+    }
+
+    // A taker whose daemon answered SignDepositTx in doubt keeps the first message D. The copy runs the step with the
+    // same request, which the daemon answers from its stored response, as the maker sends the same content
+    @Test
+    void givenACopyOfAKeptMessageDWithANewId_whenItArrives_thenItSendsTheSameRequestAndCompletesTheStep()
+            throws Exception {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        stubDepositSigningAndPublishing();
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class)))
+                .thenThrow(MusigdTestFailures.retryable())
+                .thenReturn(depositPsbtProto());
+        SetupTradeMessage_D first = createSetupTradeMessageD(trade, "first-message-d");
+        protocol.handle(first);
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+        assertThat(trade.getEventQueue()).containsExactly(first);
+
+        protocol.handle(createSetupTradeMessageD(trade, "replayed-message-d"));
+
+        assertThat(trade.getTradeState()).isEqualTo(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        ArgumentCaptor<DepositTxSignatureRequest> request = ArgumentCaptor.forClass(DepositTxSignatureRequest.class);
+        verify(blockingStub, times(2)).signDepositTx(request.capture());
+        assertThat(request.getAllValues().get(1)).isEqualTo(request.getAllValues().get(0));
     }
 
     // Copies of a peer message with other message IDs do not pile up while a step of their type is in flight

@@ -38,7 +38,8 @@ import static com.google.common.base.Preconditions.checkNotNull;
  * In case of out-of-order events we store the un-handled events in the event queue of the model and retry to apply
  * those pending events after the next state transition. The owner of a persisted model can persist the event queue and
  * the processed event types with the model (a trade persists its queued trade messages and its processed event types).
- * The queue keeps at most one event of each type (see addToEventQueue and, for kept events, decideFailedEvent).
+ * The queue keeps at most one event of each type (see addToEventQueue, replaceQueuedEvents and, for kept events,
+ * decideFailedEvent).
  * The handling of out-of-order events only support unique event/state pairs. The out-of-order handling does not
  * support the use of the same event for multiple transitions. Though that is not a restriction of the transition config.
  * <br/>
@@ -108,11 +109,12 @@ public abstract class Fsm<M extends FsmModel> {
                         log.info("Transition completed to new state {}", newState);
                         // The new state and the type are set before the event leaves the queue, so a write which no
                         // longer finds a queued event finds the new state and the type (FsmModel.snapshot). An event
-                        // which handle applies directly was never queued, so a write while the observers of the new
-                        // state run can hold that state without the type. It does not cover the other data of the
-                        // model, which the handler changed before. An observer of the state runs while the event is
-                        // still queued, so it must not call handle or handleQueuedEvents: they could apply the event
-                        // again if it has a transition from the new state.
+                        // which handle applies directly was never queued unless its owner wrote it ahead
+                        // (replaceQueuedEvents), so a write while the observers of the new state run can hold that
+                        // state without the type. It does not cover the other data of the model, which the handler
+                        // changed before. An observer of the state runs while the event is still queued, so it must
+                        // not call handle or handleQueuedEvents: they could apply the event again if it has a
+                        // transition from the new state.
                         model.setNewState(newState);
                         if (!newState.isFinalState()) {
                             model.processedEventTypes.add(eventClass.getName());
@@ -208,6 +210,19 @@ public abstract class Fsm<M extends FsmModel> {
     public boolean removeQueuedEvents(Class<? extends Event> eventClass) {
         synchronized (this) {
             return model.eventQueue.removeIf(event -> event.getClass().equals(eventClass));
+        }
+    }
+
+    /**
+     * Puts the event into the event queue and removes the other queued events of its type. For an owner which writes
+     * the event of a running handler ahead, before the handler has an effect which a restart must not lose. The event
+     * is added first, so a write of the model in another thread never finds the queue without an event of the type
+     * which was queued before.
+     */
+    protected void replaceQueuedEvents(Event event) {
+        synchronized (this) {
+            model.eventQueue.add(event);
+            model.eventQueue.removeIf(queued -> queued.getClass().equals(event.getClass()) && !queued.equals(event));
         }
     }
 

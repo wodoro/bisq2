@@ -43,6 +43,7 @@ import bisq.trade.mu_sig.messages.network.handler.MuSigContractVerifier;
 import bisq.trade.mu_sig.messages.network.handler.NonceSharesRequestUtil;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.NonceShares;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PubKeyShares;
+import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import bisq.trade.protobuf.NonceSharesRequest;
 import bisq.trade.protobuf.PubKeySharesRequest;
@@ -74,6 +75,7 @@ public final class SetupTradeMessage_A_Handler extends MuSigTradeMessageHandlerA
 
     @Override
     protected void verify(SetupTradeMessage_A message) {
+        MuSigProtocol.verifyPinnedVersion(trade, message.getProtocolVersion());
         if (serviceProvider.getUserService().getUserProfileService().isChatUserIgnored(message.getSender().getId())) {
             log.warn("We reject the take offer request because we have ignored the taker's user profile. " +
                     "We do not disclose that to the taker but send a generic rejection reason. tradeId={}", trade.getId());

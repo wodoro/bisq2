@@ -94,7 +94,8 @@ public enum MusigdReason {
     DEPOSIT_TIMED_OUT(46),
     // FAILED_PRECONDITION, retryable: SignCustomPayoutTx for a new signature while TradeStatus.depositTimeout reads
     // RECLAIMING. The DepositTx may still confirm, and then the same request signs; once the reclaim is final the
-    // answer is DEPOSIT_TIMED_OUT
+    // answer is DEPOSIT_TIMED_OUT. The client gives it too, from TradeStatus.depositTimeout, to a step which it holds
+    // back during a reclaim (the maker's repeated message C)
     DEPOSIT_RECLAIMING(47),
     // FAILED_PRECONDITION, permanent: AbortTradeSetup of a trade whose own SignDepositTx committed. Nothing was aborted
     // or released; the trade goes on, and its coins stay reserved until its DepositTx or a conflicting spend is final

@@ -199,7 +199,8 @@ specification defines how bisq2 learns the confirmation and what it shows.
     `DEPOSIT_TX_CONFIRMED` for this rule; later for the Warning path, `step-failures.md` rule 13) asks for the trade
     status (`GetTradeStatus`, outside of the monitor of the trade, at most
     one waiting check per trade). The trade keeps the latest status (`MuSigTrade.daemonTradeStatusObservable()`,
-    transient, set again by the first snapshot after a restart):
+    transient, set again after a restart by the first snapshot, or by a repeated run of message C,
+    `step-failures.md` rule 24a):
     - `RECLAIMING` and `RECLAIMED` show the alert `DEPOSIT_TIMED_OUT` while the trade is before
       `DEPOSIT_TX_CONFIRMED` (`step-failures.md` rule 20). It ranks above `CHAIN_ALERT`, which the reclaim tx raises
       as it conflicts with the DepositTx. An unknown value is pending (the trade goes on) but not known to be a
@@ -220,7 +221,7 @@ specification defines how bisq2 learns the confirmation and what it shows.
       the DepositTx confirms first, and the trade fails by `RECLAIMED` otherwise. The kept step shows
       `DEPOSIT_TIMED_OUT` at once. Its answer can change only with a block, so its retry waits one block interval
       (10 min, `step-failures.md` rule 9). A confirmed snapshot without a conflict ends the timeout, so it runs
-      the kept step at once instead of waiting for the timer; the queued confirmation applies after it.
+      the kept step at once instead of waiting for the timer; the queued confirmation applies after it. The same holds for a message C which a maker holds during the reclaim (`step-failures.md` rule 24a). While the daemon still reports the reclaim, that one is held again.
     - A daemon without a chain engine gives no deadline (0) and reclaims nothing; its half deposit has no Redirect
       reserve output. No bisq2 code reads the outputs of a deposit by count or position.
     - The deposit wait (`MuSigState1bWaitForDepositTxConfirmation`) shows the deadline while no reclaim is reported

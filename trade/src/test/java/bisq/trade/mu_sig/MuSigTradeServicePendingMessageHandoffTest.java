@@ -2510,6 +2510,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         when(request.getSender()).thenReturn(taker);
         when(request.getReceiver()).thenReturn(myNetworkId);
         when(request.getContract()).thenReturn(requestedTrade.getContract());
+        when(request.getProtocolVersion()).thenReturn(requestedTrade.getContract().getTradeProtocolVersion());
         return new TakeOfferRequestOfNewTrade(request, offer, requestedTrade);
     }
 

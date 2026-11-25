@@ -17,6 +17,9 @@
 
 package bisq.trade.mu_sig.e2e;
 
+import bisq.wallet.musigd.MusigdCookie;
+import bisq.wallet.musigd.MusigdCookieException;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.math.BigDecimal;
@@ -91,19 +94,57 @@ final class MusigdE2eEnvironment {
         signal(pid, "CONT");
     }
 
+    /**
+     * Kills the musigd of a role (SIGKILL), as a crash of the process, and starts it again with the same arguments, so
+     * on the same data and wallet directories. Returns once the new process wrote its cookie. The toolchain script stops
+     * the new process at the end of the run.
+     */
+    void killAndRestartDaemon(String role) {
+        long pid = daemonPid(role);
+        try {
+            List<String> command = List.of(readCommandLine(Path.of("/proc", String.valueOf(pid), "cmdline")).split("\0"));
+            signal(pid, "KILL");
+            await("the end of the killed musigd of the " + role, CLI_TIMEOUT,
+                    () -> findDaemonPids(role).isEmpty() ? Optional.of(pid) : Optional.empty());
+            ProcessBuilder builder = new ProcessBuilder(command)
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.appendTo(
+                            dir.resolve(role).resolve("musigd.stdout").toFile()));
+            builder.environment().put("RUST_LOG", "info");
+            Process started = builder.start();
+            // A killed daemon leaves its cookie, so only the pid tells the new one
+            await("the cookie of the new musigd of the " + role, CLI_TIMEOUT, () -> {
+                try {
+                    return Optional.of(MusigdCookie.read(cookieFile(role))).filter(c -> c.getPid() == started.pid());
+                } catch (MusigdCookieException e) {
+                    return Optional.empty();
+                }
+            });
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static String readCommandLine(Path cmdline) throws IOException {
+        return new String(Files.readAllBytes(cmdline), StandardCharsets.UTF_8);
+    }
+
     private long daemonPid(String role) {
+        List<Long> pids = findDaemonPids(role);
+        if (pids.size() != 1) {
+            throw new IllegalStateException("Expected one musigd of the " + role + " but found " + pids);
+        }
+        return pids.get(0);
+    }
+
+    private List<Long> findDaemonPids(String role) {
         String dataDir = dir.resolve(role).resolve("data").toString();
         try (Stream<Path> processes = Files.list(Path.of("/proc"))) {
-            List<Long> pids = processes
+            return processes
                     .filter(path -> path.getFileName().toString().chars().allMatch(Character::isDigit))
                     .filter(path -> isDaemonOf(path.resolve("cmdline"), dataDir))
                     .map(path -> Long.parseLong(path.getFileName().toString()))
                     .toList();
-            if (pids.size() != 1) {
-                throw new IllegalStateException("Expected one musigd with --data-dir " + dataDir + " but found "
-                        + pids);
-            }
-            return pids.get(0);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -111,7 +152,7 @@ final class MusigdE2eEnvironment {
 
     private static boolean isDaemonOf(Path cmdline, String dataDir) {
         try {
-            List<String> args = List.of(new String(Files.readAllBytes(cmdline), StandardCharsets.UTF_8).split("\0"));
+            List<String> args = List.of(readCommandLine(cmdline).split("\0"));
             int index = args.indexOf("--data-dir");
             return !args.isEmpty() && args.get(0).endsWith("musigd") && index >= 0 && index + 1 < args.size()
                     && args.get(index + 1).equals(dataDir);

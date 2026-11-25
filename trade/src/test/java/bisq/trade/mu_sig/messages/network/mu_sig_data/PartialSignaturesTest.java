@@ -28,19 +28,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 // musigd refuses the seller's partial signatures without swapTxOutputsHash (REQUIRE_SWAP_TX_OUTPUTS_HASH), so the hash
-// must reach the buyer's daemon on every path: the redacted message, its completion, persistence and the request.
+// must reach the buyer's daemon on every path: the message, its completion, persistence and the request.
 class PartialSignaturesTest {
     private static final byte[] OUTPUTS_HASH = filled(32, 3);
 
     @Test
-    void theOutputsHashSurvivesRedactionCompletionPersistenceAndTheRequest() throws UnresolvableProtobufException {
+    void theOutputsHashSurvivesCompletionPersistenceAndTheRequest() throws UnresolvableProtobufException {
         PartialSignaturesMessage daemonAnswer = PartialSignaturesMessage.fromProto(sellersDaemonAnswer());
 
-        PartialSignatures redacted = PartialSignatures.from(daemonAnswer, true);
-        assertThat(redacted.getSwapTxInputPartialSignature()).isEmpty();
-        assertThat(redacted.getSwapTxOutputsHash()).hasValueSatisfying(hash -> assertThat(hash).isEqualTo(OUTPUTS_HASH));
+        PartialSignatures withoutSwapTxSignature = PartialSignatures.fromProto(PartialSignatures.from(daemonAnswer, false)
+                .toProto(false).toBuilder().clearSwapTxInputPartialSignature().build());
 
-        PartialSignatures completed = PartialSignatures.toUnRedacted(redacted, filled(32, 1));
+        PartialSignatures completed = PartialSignatures.toUnRedacted(withoutSwapTxSignature, filled(32, 1));
         PartialSignatures restored = PartialSignatures.fromProto(completed.toProto(false));
         assertThat(restored).isEqualTo(completed);
         assertThat(restored.getSwapTxOutputsHash()).hasValueSatisfying(hash -> assertThat(hash).isEqualTo(OUTPUTS_HASH));
@@ -48,6 +47,18 @@ class PartialSignaturesTest {
         bisq.trade.protobuf.PartialSignaturesMessage request = PartialSignaturesMessage.from(restored).toProto(false);
         assertThat(request.hasSwapTxOutputsHash()).isTrue();
         assertThat(request.getSwapTxOutputsHash().toByteArray()).isEqualTo(OUTPUTS_HASH);
+    }
+
+    // The buyer's messages C and D. musigd adds the seller's sighash to the buyer's answer once the buyer signed, and a
+    // repeated message D must equal the first one
+    @Test
+    void theRedactedSignaturesCarryNoSwapTxField() throws UnresolvableProtobufException {
+        PartialSignatures redacted = PartialSignatures.from(PartialSignaturesMessage.fromProto(sellersDaemonAnswer()), true);
+
+        assertThat(redacted.getSwapTxInputPartialSignature()).isEmpty();
+        assertThat(redacted.getSwapTxInputSighash()).isEmpty();
+        assertThat(redacted.getSwapTxOutputsHash()).isEmpty();
+        assertThat(redacted.getPeersClaimTxInputPartialSignature()).isEqualTo(filled(32, 1));
     }
 
     @Test
@@ -62,11 +73,11 @@ class PartialSignaturesTest {
     // The buyer's own signatures after it signed (message E) carry the sighash alone, so the rule is no part of verify()
     @Test
     void onlyTheSellersSignaturesMustCarrySighashAndOutputsHash() throws UnresolvableProtobufException {
-        PartialSignatures sellers = PartialSignatures.from(PartialSignaturesMessage.fromProto(sellersDaemonAnswer()), true);
+        PartialSignatures sellers = PartialSignatures.from(PartialSignaturesMessage.fromProto(sellersDaemonAnswer()), false);
         PartialSignatures buyersAfterSigning = PartialSignatures.from(PartialSignaturesMessage.fromProto(
                 sellersDaemonAnswer().toBuilder().clearSwapTxOutputsHash().build()), false);
         PartialSignatures withoutSighash = PartialSignatures.from(PartialSignaturesMessage.fromProto(
-                sellersDaemonAnswer().toBuilder().clearSwapTxInputSighash().build()), true);
+                sellersDaemonAnswer().toBuilder().clearSwapTxInputSighash().build()), false);
 
         sellers.verifySellersSwapTxHashes();
         assertThatThrownBy(buyersAfterSigning::verifySellersSwapTxHashes)

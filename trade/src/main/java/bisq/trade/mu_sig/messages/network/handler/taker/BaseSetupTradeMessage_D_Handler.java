@@ -49,7 +49,7 @@ public abstract class BaseSetupTradeMessage_D_Handler extends MuSigTradeMessageH
 
     @Override
     protected void verify(SetupTradeMessage_D message) {
-        MuSigProtocol.verifyPeersVersion(message.getProtocolVersion());
+        MuSigProtocol.verifyPinnedVersion(trade, message.getProtocolVersion());
     }
 
     @Override

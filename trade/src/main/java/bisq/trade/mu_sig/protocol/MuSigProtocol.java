@@ -27,6 +27,8 @@ import bisq.common.mu_sig.MusigdException;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.common.util.StringUtils;
 import bisq.trade.ServiceProvider;
+import bisq.trade.exceptions.TradeProtocolException;
+import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigCommitPosition;
 import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
 import bisq.trade.mu_sig.MuSigCustomPayoutEligibility;
@@ -102,16 +104,35 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     public static final String VERSION = "2.0.0";
 
     /**
-     * The fee, deposit and receiver rules are frozen per released version (see {@link #VERSION}), so
-     * every setup message of the peer must carry ours (INV-0007-09). Checked before the message is read
-     * further or musigd is called.
+     * The contract which both traders signed pins the version of the trade (INV-0008-14), so every setup message of the
+     * peer must carry it (INV-0007-09). Checked before the message is read further or musigd is called.
      *
      * @throws IllegalArgumentException if the peer uses another version
+     * @throws TradeProtocolException   if this build does not run the pinned one
      */
-    public static void verifyPeersVersion(String peersVersion) {
-        if (!VERSION.equals(peersVersion)) {
-            throw new IllegalArgumentException("The peer uses another MuSig protocol version: "
+    public static void verifyPinnedVersion(MuSigTrade trade, String peersVersion) {
+        if (!trade.getContract().getTradeProtocolVersion().equals(peersVersion)) {
+            throw new IllegalArgumentException("The peer uses another MuSig protocol version than the contract: "
                     + StringUtils.sanitizeForLog(peersVersion));
+        }
+        verifyBuildRunsPinnedVersion(trade);
+    }
+
+    /**
+     * The fee, deposit and receiver rules are frozen per released version (see {@link #VERSION}), and an update of the
+     * app to another version can come between two steps of a setup. A trade before the commit point ends then, so that
+     * no message leaves with a version whose rules this build does not run. A committed trade keeps its pinned version.
+     *
+     * @throws TradeProtocolException if the trade is not committed and its contract pins another version
+     */
+    public static void verifyBuildRunsPinnedVersion(MuSigTrade trade) {
+        String pinnedVersion = trade.getContract().getTradeProtocolVersion();
+        if (!trade.isCommitted() && !VERSION.equals(pinnedVersion)) {
+            // The text goes to the trade peer as well
+            throw new TradeProtocolException("The trader who ended the trade runs another MuSig protocol version ("
+                    + VERSION + ") than the trade (" + StringUtils.sanitizeForLog(pinnedVersion)
+                    + "). Before a new trade, both traders have to run the same version.",
+                    TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH);
         }
     }
 
@@ -758,7 +779,8 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     }
 
     // Fsm adds a kept event to the queue without its bound (queued-trade-messages.md rule 6). An event which is queued
-    // itself is the one to keep: dropping it would leave the other stored copies without a record and a retry.
+    // itself is the one to keep: a message C which wrote itself ahead, or one of the stored copies of an earlier build,
+    // where dropping it would leave the other ones without a record and a retry.
     private boolean isOtherEventOfTypeQueued(Event event) {
         Set<Event> eventQueue = getModel().getEventQueue();
         return !eventQueue.contains(event)
@@ -837,6 +859,13 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
             synchronized (MuSigProtocol.this) {
                 action.run();
             }
+        }
+
+        @Override
+        public void queueStepEvent() {
+            checkState(Thread.holdsLock(MuSigProtocol.this) && isCurrent(step),
+                    "The step event is queued only in an action of the guard of a current step");
+            replaceQueuedEvents(step.routedEvent());
         }
     }
 }

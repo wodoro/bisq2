@@ -118,8 +118,8 @@ holds the requester's copy only.
   (`docs/specifications/trade/mu-sig/activation.md`), so only lines of developer mode trades are affected.
 - The drop of rule 6 is silent for both traders: the receiver logs a warning per dropped line, and the sender sees its
   line as sent. So a node which does not sign must not trade MuSig with a node of this rule. No version check next to
-  the drop does this today. This build keeps `MuSigProtocol.VERSION` "2.0.0", which `verifyPeersVersion` checks on
-  the setup messages B, C and D only, so a developer build without signing and this build can run a trade together.
+  the drop does this today. This build keeps `MuSigProtocol.VERSION` "2.0.0", which `verifyPinnedVersion` checks on
+  the setup messages A to D only, so a developer build without signing and this build can run a trade together.
   Then each line of the older node is dropped without a note, and its sender sees it as sent. Traders who test MuSig
   in developer mode must therefore run the same build. Before MuSig leaves developer mode, the BETA
   `MuSigProtocol.VERSION` (criterion 7 of `activation.md`) will keep nodes of earlier developer builds out of a trade

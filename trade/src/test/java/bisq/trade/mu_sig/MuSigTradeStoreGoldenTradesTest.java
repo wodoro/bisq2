@@ -95,6 +95,7 @@ class MuSigTradeStoreGoldenTradesTest {
         }
         for (Role role : MuSigFullGoldenTrades.markerRoles()) {
             store.putTradeById(role + " marker", MuSigPersistedForms.readMarkerFixture(role));
+            store.putTradeById(role + " write-ahead", MuSigPersistedForms.readWriteAheadFixture(role));
         }
         return store.build();
     }

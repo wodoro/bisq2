@@ -90,8 +90,7 @@ into the same RedirectTx receivers and trade fee receiver, and when no MuSig tra
 
 18. Every rule and constant above produces amounts or addresses both traders must agree on. A change requires a new
     `MuSigProtocol.VERSION`. The maker refuses a take request of another version (`PROTOCOL_VERSION_MISMATCH`), and both
-    traders refuse the later setup messages (`SetupTradeMessage_B`, `_C` and `_D`) of another version
-    (`MuSigProtocol.verifyPeersVersion`) before they read them further or call musigd. This covers messages that
+    traders refuse a setup message (`SetupTradeMessage_A` to `_D`) of another version (`MuSigProtocol.verifyPinnedVersion`, see `activation.md` rule 21) before they read it further or call musigd. This covers messages that
     parse: a contract of version 1.0.0 has no snapshot reference, fails `MuSigContract.verify()` while it is read and
     never reaches the version check. Stored trades and dispute cases of that version are not loaded; their trade ids
     are logged. The contract pins the version as signed data (`MuSigContract` field 11, see `activation.md` rules 16

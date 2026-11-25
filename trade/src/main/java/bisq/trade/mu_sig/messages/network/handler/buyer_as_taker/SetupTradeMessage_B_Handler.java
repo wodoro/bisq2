@@ -32,6 +32,7 @@ public final class SetupTradeMessage_B_Handler extends BaseSetupTradeMessage_B_H
     protected PartialSignatures getPartialSignatures() {
         // As buyer, we do not expose swapTxInputPartialSignature at that stage to the peer, thus we redact the
         // swapTxInputPartialSignature. Later once we initiate the payment we send the swapTxInputPartialSignature.
+        // The redacted form has no hashes of the Swap Tx either, which only the seller sends.
         return PartialSignatures.from(myPartialSignaturesMessage, true);
     }
 }

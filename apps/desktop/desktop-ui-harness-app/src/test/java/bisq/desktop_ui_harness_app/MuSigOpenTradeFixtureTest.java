@@ -287,6 +287,20 @@ class MuSigOpenTradeFixtureTest {
     }
 
     @Test
+    void theVersionMismatchStageIsAFailedSetupWithTheVersionAsItsFailure() throws Exception {
+        MuSigTrade trade = load(MuSigOpenTradeFixture.Stage.SETUP_VERSION_MISMATCH, Optional.empty());
+
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+        assertThat(trade.isCommitted()).isFalse();
+        assertThat(trade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH);
+
+        MuSigTrade atPeer = load(MuSigOpenTradeFixture.Stage.PEER_SETUP_VERSION_MISMATCH, Optional.empty());
+        assertThat(atPeer.getTradeState()).isEqualTo(MuSigTradeState.FAILED_AT_PEER);
+        assertThat(atPeer.isCommitted()).isFalse();
+        assertThat(atPeer.getPeersTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH);
+    }
+
+    @Test
     void thePeersDepositTimeoutStageIsAFailureAtThePeerBeforeTheCommitPoint() throws Exception {
         MuSigTrade trade = load(MuSigOpenTradeFixture.Stage.PEER_DEPOSIT_TIMED_OUT, Optional.empty());
 
@@ -544,7 +558,8 @@ class MuSigOpenTradeFixtureTest {
         assertThat(trade.getPeer().getAccountPayload().isPresent()).isEqualTo(hasPeerAccountData);
         // The kept step names an event of the trade protocol, as a daemon problem of a real step does
         Class<?> expectedStep = switch (stage) {
-            case SETUP, SETUP_UNFUNDED, PEER_SETUP_UNFUNDED, PEER_DEPOSIT_TIMED_OUT -> MuSigTakeOfferEvent.class;
+            case SETUP, SETUP_UNFUNDED, PEER_SETUP_UNFUNDED, SETUP_VERSION_MISMATCH,
+                 PEER_SETUP_VERSION_MISMATCH, PEER_DEPOSIT_TIMED_OUT -> MuSigTakeOfferEvent.class;
             case DEPOSIT_WAIT, DEPOSIT_TIMED_OUT, SETUP_PUBLISHED -> PublishDepositTxEvent.class;
             case SELLER_CLOSING, REPLACED_CLOSURE -> SellersCloseTradeTimeoutEvent.class;
             case BUYER, SELLER, OWN_WARNING, PEERS_WARNING, REDIRECT_CLOSED, CLAIM_CLOSED, PENALTY_CLOSED ->

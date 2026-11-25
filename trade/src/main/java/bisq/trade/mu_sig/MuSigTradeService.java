@@ -1935,10 +1935,10 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                     protocol.handle(new DepositTxConfirmedEvent());
                 }
             }));
-            // A publish kept past the deposit deadline waits a block interval for its retry. The DepositTx in a block
-            // ends the timeout, so the kept step runs now instead of up to 10 min later with the DEPOSIT_TIMED_OUT
-            // alert ("do not pay") still shown; the queued confirmation applies after it (deposit-confirmation.md
-            // rule 13). At most once per confirmed snapshot until the trade moves on
+            // A publish kept past the deposit deadline, or a message C held for the reclaim, waits a block interval for
+            // its retry. The DepositTx in a block ends the timeout, so the kept step runs now instead of up to 10 min
+            // later with the DEPOSIT_TIMED_OUT alert ("do not pay") still shown; the queued confirmation applies after
+            // it (deposit-confirmation.md rule 13). At most once per confirmed snapshot until the trade moves on
             if (isKeptForTheDepositTimeout(trade)) {
                 runKeptStepNow(tradeId);
             }
@@ -2131,7 +2131,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     private static boolean isKeptForTheDepositTimeout(MuSigTrade trade) {
         return trade.findDaemonProblem()
                 .filter(problem -> problem.getDecision() == MuSigStepDecision.RETRY)
-                .filter(problem -> problem.getReason() == MusigdReason.DEPOSIT_TIMED_OUT)
+                .filter(problem -> MuSigStepFailurePolicy.isDepositTimeout(problem.getReason()))
                 .isPresent();
     }
 
@@ -2405,6 +2405,35 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     }
 
     /**
+     * A repeated run of message C signs for the DepositTx and sends message D, which must not happen while the trader's
+     * deposit inputs go into another tx (step-failures.md rule 24a). The handler calls it before its first daemon call
+     * in each run, so also in one which a copy of the message starts. The daemon is asked each time, as a status which
+     * the trade holds can be old, and the trade keeps the answer. Does nothing before the marker, where the daemon has
+     * not signed. Called outside of the monitor of the protocol.
+     *
+     * @throws MusigdException       if the daemon reports a reclaim, or if it does not answer; the step is kept
+     * @throws IllegalStateException if the step is not current anymore; the handler then does not call the daemon
+     *                               again, and the protocol discards the step
+     */
+    public void verifyDepositNotReclaimed(MuSigTrade trade, MuSigStepGuard guard) {
+        if (trade.getCommitPosition() != MuSigCommitPosition.MARKER_WRITTEN) {
+            return;
+        }
+        Optional<MuSigDaemonTradeStatus> status = requestDaemonTradeStatus(trade.getId());
+        if (!guard.runIfCurrent(() -> status.ifPresent(trade::setDaemonTradeStatus))) {
+            throw new IllegalStateException("The deposit signing step of trade " + trade.getId() + " is not current anymore");
+        }
+        if (status.filter(MuSigDaemonTradeStatus::isDepositReclaimStarted).isPresent()) {
+            // The reason gives the delay of the retry
+            throw MusigdException.decidedByClient("GetTradeStatus",
+                    MusigdReason.DEPOSIT_RECLAIMING,
+                    MusigdOutcome.NOT_APPLIED_RETRYABLE,
+                    Optional.of("The trade does not sign for a DepositTx whose inputs are reclaimed"),
+                    null);
+        }
+    }
+
+    /**
      * Writes the write-ahead marker of ADR-0009 R1 and waits until the store is on disk. A handler calls it right before
      * SignDepositTx, so from then on the trade counts as committed, also after a restart. It runs outside of the
      * monitor of the protocol and changes the trade only under it, through the guard of the step
@@ -2417,6 +2446,16 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
      *                                        daemon, and the protocol discards the step
      */
     public void persistDepositSigningMarker(MuSigTrade trade, MuSigStepGuard guard) {
+        persistDepositSigningMarker(trade, guard, () -> {
+        });
+    }
+
+    /**
+     * As {@link #persistDepositSigningMarker(MuSigTrade, MuSigStepGuard)}, with data of the step which a restart needs
+     * to run it again. The write-ahead runs in the guarded action which sets the marker, so the completed write of the
+     * marker holds it. It does not run if the step waits for the wallet sync.
+     */
+    public void persistDepositSigningMarker(MuSigTrade trade, MuSigStepGuard guard, Runnable writeAhead) {
         // Set under the monitor before the write, so that a peer's error report during the write and the signing
         // finds the marker (peer-error-reports.md) and the failure policy sees the commit position of the write
         AtomicBoolean newMarker = new AtomicBoolean();
@@ -2429,6 +2468,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                 heldForSync.set(true);
                 return;
             }
+            writeAhead.run();
             newMarker.set(trade.markDepositSigningStarted(System.currentTimeMillis()));
         })) {
             throw new IllegalStateException("The deposit signing step of trade " + trade.getId() + " is not current anymore");
@@ -3180,7 +3220,8 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                 tradeProtocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
             }
         }
-        trade.setProtocolVersion(tradeProtocol.getVersion());
+        // The contract pins the version (INV-0008-14). The one of the running build differs from it after an update
+        trade.setProtocolVersion(trade.getContract().getTradeProtocolVersion());
         synchronized (pendingMessagesLock) {
             tradeProtocolById.put(id, tradeProtocol);
         }

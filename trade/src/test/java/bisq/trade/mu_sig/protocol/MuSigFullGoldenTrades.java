@@ -20,6 +20,7 @@ package bisq.trade.mu_sig.protocol;
 import bisq.account.accounts.fiat.NationalBankAccountPayload;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
+import bisq.common.proto.UnresolvableProtobufException;
 import bisq.contract.ContractService;
 import bisq.contract.TradeId;
 import bisq.network.identity.NetworkId;
@@ -38,6 +39,9 @@ import bisq.trade.mu_sig.MuSigTestPsbts;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
+import bisq.trade.mu_sig.messages.network.SetupTradeMessage_C;
+import bisq.trade.mu_sig.messages.network.mu_sig_data.NonceShares;
+import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
 import bisq.trade.mu_sig.protocol.MuSigPersistedForms.Role;
 import bisq.user.profile.UserProfile;
 import com.google.protobuf.ByteString;
@@ -56,6 +60,8 @@ import java.util.Optional;
  * <ul>
  *     <li>per role a trade in {@link #FULL_STATE} with the data of a trade which signed its custom payout;</li>
  *     <li>per maker role a trade restored between the write-ahead marker and the answer of its SignDepositTx call;</li>
+ *     <li>per maker role a trade restored from the completed write of that marker, which also holds message C in the
+ *     queue and the own partial signatures;</li>
  *     <li>closed trades: a failed and a redirected trade, which are kept in full as dispute evidence, and a reduced
  *     one.</li>
  * </ul>
@@ -135,6 +141,47 @@ public final class MuSigFullGoldenTrades {
                 .setAgreedDepositTxFeeRate(DEPOSIT_TX_FEE_RATE)
                 .setAgreedPreparedTxFeeRate(PREPARED_TX_FEE_RATE);
         return normalized(builder, role + " marker");
+    }
+
+    // The store of the completed marker write: message C in the queue and the own partial signatures with the
+    // contractual txids (step-failures.md rule 24a)
+    public static bisq.trade.protobuf.Trade writeAheadTrade(Role role) {
+        MuSigTrade trade = newTrade(role);
+        // musigd gives the Swap Tx fields of the setup to the seller only
+        bisq.trade.protobuf.PartialSignaturesMessage.Builder ownAnswer = partialSignaturesMessage().toBuilder();
+        if (trade.isBuyer()) {
+            ownAnswer.clearSwapTxInputPartialSignature().clearSwapTxInputSighash().clearSwapTxOutputsHash();
+        }
+        bisq.trade.protobuf.Trade.Builder builder = baseBuilder(trade, MARKER_STATE)
+                .addAllProcessedEventTypes(MuSigPersistedForms.eventTypesOnTheWayTo(
+                        MuSigPersistedForms.currentRows(role), MARKER_STATE.name()))
+                .addQueuedTradeMessages(messageC(trade).toValueProto(false));
+        myselfBuilder(trade, builder).getMuSigTradePartyBuilder()
+                .setMyPubKeySharesResponse(pubKeySharesResponse(trade.isMaker()))
+                .setMyNonceSharesMessage(nonceSharesMessage())
+                .setMyPartialSignaturesMessage(ownAnswer);
+        peerBuilder(trade, builder).getMuSigTradePartyBuilder()
+                .setPeersPubKeyShares(pubKeyShares());
+        builder.getMuSigTradeBuilder()
+                .setDepositSigningStartedDate(MARKER_DATE)
+                .setAgreedDepositTxFeeRate(DEPOSIT_TX_FEE_RATE)
+                .setAgreedPreparedTxFeeRate(PREPARED_TX_FEE_RATE);
+        return normalized(builder, role + " write-ahead");
+    }
+
+    // A buyer as taker redacts its Swap Tx signature, a seller sends it with the hashes of its Swap Tx
+    private static SetupTradeMessage_C messageC(MuSigTrade trade) {
+        bisq.trade.protobuf.PartialSignatures.Builder partialSignatures = partialSignatures().toBuilder();
+        if (trade.isSeller()) {
+            partialSignatures.clearSwapTxInputPartialSignature().clearSwapTxInputSighash().clearSwapTxOutputsHash();
+        }
+        try {
+            return new SetupTradeMessage_C("golden-message-c", trade.getId(), MuSigProtocol.VERSION,
+                    trade.getPeer().getNetworkId(), trade.getMyself().getNetworkId(),
+                    NonceShares.fromProto(nonceShares()), PartialSignatures.fromProto(partialSignatures.build()));
+        } catch (UnresolvableProtobufException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     public static bisq.trade.protobuf.MuSigClosedTrade closedTrade(String name) {

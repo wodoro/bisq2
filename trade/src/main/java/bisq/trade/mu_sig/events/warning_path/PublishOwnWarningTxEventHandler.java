@@ -31,12 +31,10 @@ import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.trade.protobuf.PublishWarningTxRequest;
 import bisq.trade.protobuf.PublishWarningTxResponse;
 import bisq.wallet.musigd.MusigdErrors;
-import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Optional;
-import java.util.OptionalInt;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
@@ -109,17 +107,11 @@ public final class PublishOwnWarningTxEventHandler
         }
     }
 
-    // A daemon fault, decided by the client without an ErrorDetail of the daemon
+    // A daemon fault
     private static MusigdException answerNotOfTheOwnWarningTx(RuntimeException cause) {
-        return new MusigdException(RPC_NAME,
+        return MusigdException.decidedByClient(RPC_NAME,
                 MusigdReason.UNSPECIFIED,
                 MusigdOutcome.MAYBE_APPLIED,
-                Status.Code.OK.name(),
-                false,
-                OptionalInt.empty(),
-                Optional.empty(),
-                Optional.empty(),
-                Optional.empty(),
                 Optional.ofNullable(cause.getMessage()),
                 cause);
     }

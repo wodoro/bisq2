@@ -31,19 +31,24 @@ import static com.google.common.base.Preconditions.checkArgument;
 
 @Getter
 public final class PartialSignatures implements NetworkProto {
+    /**
+     * @param redactSwapTxFields For the buyer's messages C and D. The Swap Tx signature must not go out before the
+     *                           payment, and sighash and outputs hash are the seller's. musigd gives a buyer the sighash
+     *                           once it signed, and a repeated message D must equal the first one.
+     */
     public static PartialSignatures from(PartialSignaturesMessage partialSignaturesMessage,
-                                         boolean redactSwapTxInputPartialSignature) {
-        Optional<byte[]> swapTxInputPartialSignature = redactSwapTxInputPartialSignature
+                                         boolean redactSwapTxFields) {
+        Optional<PartialSignaturesMessage> swapTxFields = redactSwapTxFields
                 ? Optional.empty()
-                : partialSignaturesMessage.getSwapTxInputPartialSignature().map(byte[]::clone);
+                : Optional.of(partialSignaturesMessage);
         return new PartialSignatures(
                 partialSignaturesMessage.getPeersWarningTxBuyerInputPartialSignature().clone(),
                 partialSignaturesMessage.getPeersWarningTxSellerInputPartialSignature().clone(),
                 partialSignaturesMessage.getPeersRedirectTxInputPartialSignature().clone(),
                 partialSignaturesMessage.getPeersClaimTxInputPartialSignature().clone(),
-                swapTxInputPartialSignature,
-                partialSignaturesMessage.getSwapTxInputSighash().map(byte[]::clone),
-                partialSignaturesMessage.getSwapTxOutputsHash().map(byte[]::clone)
+                swapTxFields.flatMap(PartialSignaturesMessage::getSwapTxInputPartialSignature).map(byte[]::clone),
+                swapTxFields.flatMap(PartialSignaturesMessage::getSwapTxInputSighash).map(byte[]::clone),
+                swapTxFields.flatMap(PartialSignaturesMessage::getSwapTxOutputsHash).map(byte[]::clone)
         );
     }
 

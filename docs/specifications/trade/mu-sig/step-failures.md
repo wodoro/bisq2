@@ -17,7 +17,8 @@ errors in `musigd-client.md` (rules 18 to 20).
    point and `SETUP_TTL` (rule 5) can still end it. After a timeout or an interrupt of the wait the queued write may
    still reach the disk, so the marker stays in memory: memory and disk then agree that the trade may be committed,
    and the retry writes it again. A marker of an earlier attempt, whose write completed, stays. The write runs outside
-   of the monitor of the trade (rule 24).
+   of the monitor of the trade (rule 24). The write of the maker also holds message C and the maker's own partial
+   signatures, so that a restart runs the step again (rule 24a).
 2. A trade has one of three commit positions (`MuSigTrade.getCommitPosition()`):
    - before the commit point: no marker, and the state is before the commit point;
    - marker written: the marker exists, and the state is still before the commit point;
@@ -92,7 +93,7 @@ errors in `musigd-client.md` (rules 18 to 20).
 
 9. The trade service runs a kept step again outside of `Fsm.handle`, in a task of the trade executor. The delay is
    1 s for the first attempt and doubles up to 60 s. A step kept for `DEPOSIT_TIMED_OUT` (rule 4,
-   `deposit-confirmation.md` rule 13) waits 10 min instead: its answer changes with a block at most, and `RECLAIMING`
+   `deposit-confirmation.md` rule 13) or `DEPOSIT_RECLAIMING` (rule 24a, a custom payout signature) waits 10 min instead: its answer changes with a block at most, and `RECLAIMING`
    can last until the reclaim is final, so a retry per minute would only repeat the refusal and its log line. A trade
    which reaches a final state cancels its retry timer (`MuSigTradeService.onTradeStateChanged`). An ALERT schedules
    no retry: the step runs again only when the trade service resumes the open trades (rule 14).
@@ -104,8 +105,8 @@ errors in `musigd-client.md` (rules 18 to 20).
     - `aborted`: FAIL before the commit point and with the marker, as the daemon never committed `SignDepositTx`;
       ALERT past the commit point.
     - `setup` with a permanently refused step and the marker: the status is no word of the daemon, as another call of
-      the step, for example the one of a dropped copy, can still wait in musigd and commit `SignDepositTx` after the
-      status was read. The trade service asks for the word (rule 11a).
+      the step, for example the one of a dropped copy of message D or an earlier one of the queued message C, can still wait
+      in musigd and commit `SignDepositTx` after the status was read. The trade service asks for the word (rule 11a).
     - Any other status, also one unknown to bisq2 or of a daemon without `GetTradeStatus`: a refused step past the
       marker raises the ALERT, any other step runs again.
     - If `GetTradeStatus` fails, the reconciliation waits for the next retry.
@@ -115,9 +116,10 @@ errors in `musigd-client.md` (rules 18 to 20).
     - If no abort of the trade runs or waits, it calls `AbortTradeSetup` on the executor of the releases (`mu-sig-pending-setups.md` rule 8) with a deadline of 10 s, as a call which waits for musigd's wallet lock holds that one thread. The wait holds no worker of the trade tasks. A failure of the call is no word.
     - OK, also with pending coins (musigd aborted the setup and unlocks the rest itself): a task in the lane of the trade waits for the step in flight and fails the trade if it is still at the marker and not final. Past the commit point the trade keeps its state, also if musigd reports the setup as aborted, as the trade is the authority on what left the node; an error is logged and the transient alert of rule 13 is raised at once, as the resume raises it for the status `aborted`.
     - Every other answer decides nothing by itself and is only logged, also `TRADE_COMMITTED`: musigd can have committed in memory only, with the status still `setup`, after a write of the commit which reported an error. The next step of the trade stores the commit, or a restart of musigd aborts the setup or, if that write reached the disk all the same, loads the trade as `live` (read from bisq-musig, `rpc/src/durable_trades.rs`). The next reconciliation reads the status: `aborted` fails the trade, `setup` asks for the abort again, and any other status raises the ALERT (rule 11), for example `live`, `degraded` or one which bisq2 does not know, such as `unsettled` of a newer musigd, which reports it only for a trade whose commit it stored. A daemon without the call answers UNIMPLEMENTED, so the trade waits until musigd aborts the setup at its `SETUP_TTL` or at its restart.
-    - No abort is called before the marker (the status `setup` fails a refused step there), for a step in doubt (`MAYBE_APPLIED`, which runs again), while trading is halted or the version is below the minimum (rule 10), or while musigd is not ready (rule 15). The call can wait on the one thread behind releases and the aborts of other trades, so all this is checked in the reconciliation and again right before the call, with the state, the commit position and the refused step in the record; a call which is not made leaves the timer as it is. A call which began before can still end the trade then, as the end of an expired setup can.
+    - No abort is called before the marker (the status `setup` fails a refused step there), for a step in doubt (`MAYBE_APPLIED`, which runs again), for a step kept with RETRY (such as a message C which is held for a reclaim, rule 24a), while trading is halted or the version is below the minimum (rule 10), or while musigd is not ready (rule 15). The call can wait on the one thread behind releases and the aborts of other trades, so all this is checked in the reconciliation and again right before the call, with the state, the commit position and the refused step in the record; a call which is not made leaves the timer as it is. A call which began before can still end the trade then, as the end of an expired setup can.
 12. A step runs again with a request built from stored trade data and the stored event only. musigd answers a repeated
-    request of a completed step from its stored response (ADR-0009 D4).
+    request of a completed step from its stored response (ADR-0009 D4). The stored responses live as long as the daemon
+    runs (residual risks).
 13. After a start, the trade service continues every open trade once: it reconciles or retries a kept step and fires
     the automatic step of the stored state. A trade without a kept step first asks the daemon for its trade status
     (`GetTradeStatus`, outside of the monitor of the trade), and `MuSigStepFailurePolicy.decideOnResume` decides.
@@ -221,7 +223,9 @@ errors in `musigd-client.md` (rules 18 to 20).
       stored response (rule 12). It is kept by rule 8 like a failed write of the marker, so it runs again, or ends
       with its setup at `SETUP_TTL` (rule 5). The retry timer of a held step stays armed at the longest delay of
       rule 8 for this check.
-    No gate of this rule holds a committed trade. Its steps (`SignDepositTx` after the marker, `PublishDepositTx`,
+    Message C of a maker with the marker (a retry, the replay of rule 24a, a copy from the network) passes the check of
+    its handler like any message C, so it waits for the sync without a daemon call. It may be the run which signs first.
+    No other gate of this rule holds a committed trade. Its steps (`SignDepositTx` after the marker, `PublishDepositTx`,
     `GetPartialSignatures` and `SignSwapTx` for the release, `CloseTrade`) sign or publish what the trade committed to,
     and musigd selects no wallet coin for them (`CloseTrade` imports the payout key into the wallet). A step of a
     committed trade which needs the open wallet fails and runs again as the first sentence of this rule says.
@@ -336,12 +340,69 @@ errors in `musigd-client.md` (rules 18 to 20).
     monitor after it waited for the step in flight (rule 25). So either the step set the marker first, and the end
     leaves the committed trade alone, or the end failed the trade first, and the step does not start from the final
     state (rule 23). The end never runs between the marker and `SignDepositTx`.
+24a. Proposed (needs maintainer ratification). The maker's handler of message C writes ahead what a restart needs to
+    run the step again: its own `GetPartialSignatures` answer with the contractual txids, and message C in the event
+    queue. Without it, a crash between the marker write and the write of the new state leaves a committed maker whose
+    taker may hold message D and publish the DepositTx, while the stored trade has neither message C, which the taker
+    does not send again, nor the txids which its own Warning Tx needs.
+    - The handler changes both in the guarded action which sets the marker (rule 24), before the marker: first the own
+      answer, then the queue, then the marker. So the completed write of rule 1 holds all three. A step which is not
+      current anymore, and one which waits for the wallet sync (rule 16), change nothing.
+    - A write of the store which another trade starts meanwhile can hold a part of it. Without the marker, message C is
+      one which waits and the own answer is one which stays (below). It can also hold the marker without message C, or
+      with an earlier one, as a write copies the queue of a trade before it reads the marker. Nothing is signed then:
+      the completed write of rule 1 comes after it and before `SignDepositTx`. A crash between the two leaves such a
+      trade on disk. If the queue holds none, a new copy of message C completes it. An earlier message C completes it if
+      musigd accepts it. Otherwise the trade ends, as the daemon never committed `SignDepositTx`: musigd refuses that
+      message for good and then aborts the setup for the trader (rule 11a), or it reports the setup as aborted (rules 11 and 13).
+    - Message C replaces the other queued messages of its type (`Fsm.replaceQueuedEvents`, `queued-trade-messages.md`
+      rule 6). An earlier message C with other content can wait in the queue, for example one which was kept during
+      the wallet sync. musigd refuses its `SignDepositTx` once it signed for the later one.
+    - A message C is refused while the trade has the marker and its queue holds another message C: the marker belongs
+      to the queued one. The same message, which the network can deliver again, is not refused.
+    - When the step completes, its message leaves the queue as after every change of the state. A restart before that
+      applies message C from the queue (rule 13) and sends the same requests (rule 12). Message D leaves again with the
+      same signatures. A taker which applied the first one drops the copy by its type; a taker which did not, for
+      example as the answer of its `SignDepositTx` was lost, runs it, and its daemon answers the equal request from its
+      stored response. A failed replay keeps message C, as a kept step does (rule 8).
+    - The own answer is written once. The first one which the write-ahead stored stays, and the stored answer, the
+      deposit txid and the signatures of message D come from it in every run of message C: a retry, a replay after a
+      restart and a copy of the message from the network. musigd gives another answer to a repeated
+      `GetPartialSignatures` once it holds the trade in `Deposit` and restarted: it leaves the contractual txids out,
+      and the answer of a buyer has the `swapTxInputSighash` of the seller's message C. A message D from that answer
+      would have one field more, which the daemon of a taker that signed for the first one refuses in the same run
+      (CONFLICTING_REPLAY).
+    - A repeated answer is compared with the kept one before the write-ahead and before `SignDepositTx`: the four
+      signatures on the peer's txs and `swapTxOutputsHash`, for a seller also `swapTxInputPartialSignature` and
+      `swapTxInputSighash`, and the contractual txids if both have them. These two Swap Tx fields of a buyer's repeated
+      answer are ignored. A difference is a local failure of the step: past the marker it raises the ALERT and keeps
+      message C, and before it, where nothing is signed, it ends the setup. It is not a refusal of message C, which
+      would drop it.
+    - A trade with the marker and no own answer, as a development build stored it, takes the answer of the daemon. After
+      a restart of the daemon that one has no contractual txids, so such a trade has no own Warning Tx.
+    - The messages C and D of a buyer carry none of the three Swap Tx fields, whatever the answer of its daemon holds.
+    - The `depositPsbt` of message D is the answer of `SignDepositTx` after the marker, so it cannot be written ahead. A
+      repeated one has the same bytes while the daemon holds the trade in `Deposit` and did not publish the DepositTx,
+      which the daemon of a maker never does.
+    - A maker with the marker does not sign for and answer with a DepositTx whose inputs its daemon reports as given up (what the daemon cannot report is in the known limitations). Before
+      the first daemon call of each run of message C (a retry, a replay after a restart, a copy of the message from the
+      network) the handler asks for the trade status (`MuSigTradeService.verifyDepositNotReclaimed`) and the trade keeps
+      the answer. While it reports `RECLAIMING` or `RECLAIMED` (`deposit-confirmation.md` rule 13), the step is kept with
+      RETRY and runs again after a block interval (rule 9), or at a confirmed snapshot without a conflict. It shows the alert `DEPOSIT_TIMED_OUT`. If the daemon does
+      not answer, the step is kept by rule 8. A refusal of the question for good (`TRADE_QUARANTINED`) is recorded as one of the step, so with the status `setup` only the word of rule 11a ends the trade. A daemon without `GetTradeStatus` reports no reclaim.
+    - After a definite failure of the marker write the marker is taken back (rule 1). Message C and the own answer stay,
+      and the retry of the kept step writes all three again. The own answer is right for another message C of the taker
+      too: the nonces are used once, so musigd gives the same signatures or refuses the call.
 25. One step of a trade has its daemon calls in flight at a time. A step which arrives meanwhile waits and runs after
     it, from the state then, in the order of arrival. So does a step which arrives while a caller holds the monitor,
     such as a queued message after a transition or the publish of rule 3. At most one step of an event type waits or
     is in flight; a further one is dropped when it arrives. One exception: a queued event also waits beside a step of
-    its type which is not queued (a copy of a kept message under another message ID). A copy which fails is dropped
-    and arms no retry (rule 8), so the run of the queued event must not be skipped for it. Most daemon steps change the
+    its type which is not queued (a copy of a kept message under another message ID). From its marker step on a message C in flight is queued itself
+    (rule 24a), so no further one starts to wait beside it. A copy which fails is dropped
+    and arms no retry (rule 8), so the run of the queued event must not be skipped for it. A message C which another one
+    replaced in the queue at the marker while it waited is refused when it runs, before a daemon call (rule 24a). If that
+    marker was taken back, it runs as before the marker: with other nonce shares musigd refuses it, which ends the setup
+    before the commit point. Most daemon steps change the
     state, so a further one of their type would run from the new state and be dropped there. The late key share on the
     Warning path (`PaymentReceivedMessage_F` of the buyer, `CooperativeClosureMessage_G` of the seller) is a daemon
     step which keeps the state; the first one hands the key share of the peer to musigd, which is one value for each
@@ -382,7 +443,43 @@ errors in `musigd-client.md` (rules 18 to 20).
   as the buyer's payment confirmation, is lost on a restart. The state did not change, so the UI offers the action
   again. The daemon problem stays recorded until the step completes.
 - **musigd replays a completed step only within one daemon run.** After a daemon restart a repeated step can get
-  `ILLEGAL_STATE` instead of its stored response. Past the commit point that raises the ALERT. What removes it: replay
+  `ILLEGAL_STATE` instead of its stored response. Past the commit point that raises the ALERT. The two calls of message
+  C are answered from the restored trade instead (next residual risk). What removes it: replay
   across restarts in musigd (ADR-0004). Who decides: the bisq-musig developers.
+- **The replay of message C relies on musigd after a restart of both.** The stored responses of musigd live in memory.
+  After a restart of musigd a repeated `GetPartialSignatures` or `SignDepositTx` runs again on the restored trade. While
+  the trade is in `Deposit`, also with a published or confirmed DepositTx, it signs nothing new, and a maker gets the
+  same signatures and the same PSBT. The tests of bisq-musig pin this for both roles of a maker (`concept/TradeMessages.md`,
+  "Setup calls repeated after a restart"). A repeat while musigd reclaims the deposit and in a later state of the
+  daemon is not tested. Rule 24a compares the signatures, but it has no PSBT to compare with: one with other bytes would
+  leave in message D. A call which musigd refuses keeps the replay with an alert (rule 8), and the maker waits for the
+  DepositTx. What removes it: the responses stored with the trade (ADR-0004). Who decides: the bisq-musig developers.
+- **The hold of a repeated message C during a reclaim has gaps.** A reclaim which starts between the status question of
+  rule 24a and `SignDepositTx` is not seen, and musigd does not refuse `SignDepositTx` during a reclaim. A daemon which just started reports no reclaim before its first chain sync, unless an earlier run queued the reclaim: the deadline and a final spend of the inputs follow its view of the chain. So if the deadline passed while the daemon was down, a replay right after the restart of both processes can be answered with no reclaim. The wallet sync which the step waits for is another one. While its chain source does not answer, the daemon reads the last tip which it saw. A trade before
+  the marker does not ask: there the daemon has no deposit deadline, unless the store was rolled back to before the
+  marker. The inputs of both traders are their own and the escrow needs all of them, so nothing can be stolen; a taker
+  gets a short chance to publish the DepositTx against the reclaim. bisq2 does not wait for a first chain snapshot instead: with a chain source which never answers, the maker would have no exit. What removes it: a refusal of `SignDepositTx`
+  during a reclaim in musigd which does not rest on a missing view of the chain, or a `depositTimeout` value for it. Who decides: the bisq-musig developers.
+- **The taker writes nothing ahead.** The taker's handler of message D writes the marker alone. Its new state is set in
+  memory, the write of it does not wait, and the publish step (rule 3) starts right after. A crash before the call of
+  `PublishDepositTx` loses message D and with it the trade: nothing is published, and the deposit timeout of both
+  daemons gives the inputs back (`deposit-confirmation.md` rule 13). A crash after the call and before the write of the
+  new state leaves a published DepositTx with a stored trade before message D. That trade has no PSBTs and no transition
+  for the confirmation, and a confirmed DepositTx is not reclaimed, so the taker cannot use the escrow unless message D
+  arrives again, which the maker sends only if it replays its message C. What removes it: a completed write of the new
+  state before the first call of `PublishDepositTx`. Who decides: the bisq2 developers.
+- **A restart does not heal a maker with the marker and without message C.** A development build stored such trades
+  (MuSig is not released). A crash right after a write which another trade started can leave one, where nothing was
+  signed (rule 24a). A queued message which cannot be written, or which cannot be read after an update, is skipped with a
+  log line. A new copy of message C of the taker completes the step. Without one the trade ends when musigd aborts its
+  setup, and if the daemon signed, the maker waits for the DepositTx without an exit. What removes it: a message C which
+  the maker can ask the taker for. Who decides: the bisq2 developers.
+- **A completed write is not forced to the device.** The store is written to a temporary file which replaces the store
+  in one rename (`PersistableStoreReaderWriter`), without a sync of the file or of the directory. So the order of rules
+  1 and 24a (marker, message C and own answer on disk before `SignDepositTx`) holds for a crash of the process. After a
+  power loss or a crash of the operating system the store can be one from before the marker while musigd holds the
+  signed trade. Such a maker has no message C and counts as not committed, so `SETUP_TTL` or a peer's report can end it
+  although the taker can publish the DepositTx. What removes it: a sync of file and directory for the completed write.
+  Who decides: the bisq2 developers.
 - **The alert is a banner of the open trade view only.** The trade list, a notification and the API do not show it
   yet (rule 20). What removes it: WP-15 (UI). Who decides: the developers.

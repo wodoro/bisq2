@@ -38,6 +38,10 @@ import bisq.trade.protobuf.DepositTxSignatureRequest;
 import bisq.trade.protobuf.PartialSignaturesRequest;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.Optional;
+
+import static com.google.common.base.Preconditions.checkArgument;
+
 @Slf4j
 public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageHandlerAsMessageSender<MuSigTrade, SetupTradeMessage_C>
         implements MuSigDaemonStep<SetupTradeMessage_C> {
@@ -52,13 +56,19 @@ public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageH
 
     @Override
     protected void verify(SetupTradeMessage_C message) {
-        MuSigProtocol.verifyPeersVersion(message.getProtocolVersion());
+        MuSigProtocol.verifyPinnedVersion(trade, message.getProtocolVersion());
+        // The daemon may have signed for the message C which the marker write holds, and it refuses another one
+        if (trade.isCommitted() && !trade.getEventQueue().contains(message)) {
+            checkArgument(trade.getEventQueue().stream().noneMatch(SetupTradeMessage_C.class::isInstance),
+                    "The trade signs for an earlier message C");
+        }
     }
 
     @Override
     protected void process(SetupTradeMessage_C message) {
         // Before GetPartialSignatures, so that a hold sends nothing; the marker step checks again (BI-24)
         tradeService.verifyWalletSyncedForSetup(trade);
+        tradeService.verifyDepositNotReclaimed(trade, stepGuard());
         try {
             peersNonceShares = message.getNonceShares();
             peersPartialSignatures = message.getPartialSignatures();
@@ -74,7 +84,13 @@ public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageH
                     .addAllRedirectionReceivers(PartialSignaturesRequestUtil.getBurningMenDPTReceivers(trade,
                             redirectionAmountMsat, preparedTxFeeRate))
                     .build();
-            myPartialSignaturesMessage = PartialSignaturesMessage.fromProto(blockingStub.getPartialSignatures(partialSignaturesRequest));
+            PartialSignaturesMessage answer = PartialSignaturesMessage.fromProto(
+                    blockingStub.getPartialSignatures(partialSignaturesRequest));
+            // The first answer is kept, as message D was made from it; a repeated one only has to agree with it
+            // (step-failures.md rule 24a). Not a check of verify, whose refusal drops message C
+            Optional<PartialSignaturesMessage> keptAnswer = trade.getMyself().getMyPartialSignaturesMessage();
+            keptAnswer.ifPresent(first -> first.verifyRepeatedSetupAnswer(answer, trade.isBuyer()));
+            myPartialSignaturesMessage = keptAnswer.orElse(answer);
 
             PartialSignaturesMessage peersPartialSignaturesMessage = PartialSignaturesMessage.from(peersPartialSignatures);
             DepositTxSignatureRequest depositTxSignatureRequest = DepositTxSignatureRequest.newBuilder()
@@ -82,13 +98,24 @@ public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageH
                     .setPeersPartialSignatures(peersPartialSignaturesMessage.toProto(true))
                     .build();
 
-            // The write-ahead marker is on disk before the daemon can sign (ADR-0009 R1, INV-0009-31). A retry of this
-            // step sends GetPartialSignatures again, which musigd answers from the stored response.
-            tradeService.persistDepositSigningMarker(trade, stepGuard());
+            // The write-ahead marker is on disk before the daemon can sign (ADR-0009 R1, INV-0009-31), with message C
+            // and the own answer (step-failures.md rule 24a). A retry of this step sends GetPartialSignatures again,
+            // which musigd answers from the stored response, or from the restored trade once the daemon restarted. A
+            // repeated SignDepositTx does not need that call; it stays as the check that the daemon which signs has the
+            // signatures of the kept answer.
+            tradeService.persistDepositSigningMarker(trade, stepGuard(), this::writeAhead);
             myDepositPsbt = DepositPsbt.fromProto(blockingStub.signDepositTx(depositTxSignatureRequest));
         } catch (UnresolvableProtobufException e) {
             throw new MuSigProtocolException(e);
         }
+    }
+
+    // Under the monitor, in the action which sets the marker. A write of the store which another trade starts meanwhile
+    // can hold a part of it, also the marker without message C, as it copies the queue before it reads the marker. The
+    // completed write of the marker step comes after it and before SignDepositTx
+    private void writeAhead() {
+        trade.getMyself().setMyPartialSignaturesMessage(myPartialSignaturesMessage);
+        stepGuard().queueStepEvent();
     }
 
     @Override

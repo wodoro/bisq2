@@ -26,6 +26,7 @@ import bisq.trade.mu_sig.MuSigTestPsbts;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.messages.grpc.CustomCloseTradeResponse;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
+import bisq.trade.mu_sig.messages.network.SetupTradeMessage_C;
 import bisq.trade.mu_sig.protocol.MuSigPersistedForms.Role;
 import bisq.trade.mu_sig.protocol.MuSigPersistedForms.Row;
 import bisq.trade.protobuf.CustomCloseTradeRequest;
@@ -235,6 +236,25 @@ class MuSigPersistedCompatibilityTest {
         assertThat(trade.hasPeersErrorReport()).isTrue();
         assertThat(trade.getEventQueue()).isEmpty();
         assertThat(trade.findDaemonProblem()).isEmpty();
+    }
+
+    // The store of the completed marker write holds what a restart needs to run the step again: message C in the queue
+    // and the own partial signatures with the contractual txids. The replay itself is in MuSigWriteAheadOfMessageCTest
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("markerRoles")
+    void aStoredMakerWithTheWriteAheadLoadsUnchangedAndKeepsIt(Role role) throws Exception {
+        bisq.trade.protobuf.Trade stored = MuSigPersistedForms.readWriteAheadFixture(role);
+        MuSigTrade trade = loadUnchanged(stored, role + " write-ahead");
+        assertThat(trade.getTradeState()).isEqualTo(MuSigFullGoldenTrades.MARKER_STATE);
+        assertThat(trade.getCommitPosition()).isEqualTo(MuSigCommitPosition.MARKER_WRITTEN);
+        assertThat(trade.findOwnWarningTxId()).isPresent();
+        assertThat(trade.getEventQueue()).hasSize(1).allMatch(SetupTradeMessage_C.class::isInstance);
+
+        role.protocol(trade).handle(newEvent(MuSigReportErrorMessage.class, trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(MuSigFullGoldenTrades.MARKER_STATE);
+        assertThat(trade.hasPeersErrorReport()).isTrue();
+        assertThat(trade.getEventQueue()).hasSize(1);
     }
 
     static Stream<Role> markerRoles() {

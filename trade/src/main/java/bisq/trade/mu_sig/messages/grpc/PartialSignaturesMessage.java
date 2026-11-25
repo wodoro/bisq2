@@ -28,6 +28,8 @@ import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 
+import static com.google.common.base.Preconditions.checkState;
+
 @Getter
 public final class PartialSignaturesMessage implements Proto {
     public static PartialSignaturesMessage from(PartialSignatures peersPartialSignatures) {
@@ -87,6 +89,44 @@ public final class PartialSignaturesMessage implements Proto {
                 swapTxInputSighash,
                 swapTxOutputsHash,
                 setupTxIds);
+    }
+
+    /**
+     * Checks a repeated answer of musigd to the GetPartialSignatures of the setup against this first one. Once musigd
+     * restarted, its answer has no contractual txids, and a buyer's answer has the Swap Tx sighash, which came with the
+     * seller's signatures, and past the release of the payment also the Swap Tx signature. So the txids are compared if
+     * both have them, and these two Swap Tx fields for a seller only.
+     *
+     * @throws IllegalStateException if the repeated answer has other data
+     */
+    public void verifyRepeatedSetupAnswer(PartialSignaturesMessage repeated, boolean isBuyer) {
+        checkUnchanged(peersWarningTxBuyerInputPartialSignature, repeated.peersWarningTxBuyerInputPartialSignature,
+                "peersWarningTxBuyerInputPartialSignature");
+        checkUnchanged(peersWarningTxSellerInputPartialSignature, repeated.peersWarningTxSellerInputPartialSignature,
+                "peersWarningTxSellerInputPartialSignature");
+        checkUnchanged(peersRedirectTxInputPartialSignature, repeated.peersRedirectTxInputPartialSignature,
+                "peersRedirectTxInputPartialSignature");
+        checkUnchanged(peersClaimTxInputPartialSignature, repeated.peersClaimTxInputPartialSignature,
+                "peersClaimTxInputPartialSignature");
+        checkUnchanged(swapTxOutputsHash, repeated.swapTxOutputsHash, "swapTxOutputsHash");
+        if (!isBuyer) {
+            checkUnchanged(swapTxInputPartialSignature, repeated.swapTxInputPartialSignature,
+                    "swapTxInputPartialSignature");
+            checkUnchanged(swapTxInputSighash, repeated.swapTxInputSighash, "swapTxInputSighash");
+        }
+        boolean otherTxIds = contractualTxIds.isPresent() && repeated.contractualTxIds.isPresent() &&
+                !contractualTxIds.equals(repeated.contractualTxIds);
+        checkState(!otherTxIds, "The repeated setup answer of musigd has other contractualTxIds than the first one");
+    }
+
+    private static void checkUnchanged(byte[] first, byte[] repeated, String field) {
+        checkUnchanged(Optional.of(first), Optional.of(repeated), field);
+    }
+
+    // The message names the field only, as the values are signatures
+    private static void checkUnchanged(Optional<byte[]> first, Optional<byte[]> repeated, String field) {
+        checkState(OptionalUtils.optionalByteArrayEquals(first, repeated),
+                "The repeated setup answer of musigd has another %s than the first one", field);
     }
 
     @Override

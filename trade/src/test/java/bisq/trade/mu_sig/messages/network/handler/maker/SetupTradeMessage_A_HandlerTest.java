@@ -23,6 +23,7 @@ import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
+import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.protobuf.MusigGrpc;
 import bisq.user.identity.UserIdentity;
 import bisq.user.profile.UserProfile;
@@ -50,9 +51,11 @@ class SetupTradeMessage_A_HandlerTest {
 
         SetupTradeMessage_A message = mock(SetupTradeMessage_A.class, RETURNS_DEEP_STUBS);
         when(message.getSender().getId()).thenReturn(takersProfileId);
+        when(message.getProtocolVersion()).thenReturn(MuSigProtocol.VERSION);
+        MuSigTrade trade = mock(MuSigTrade.class, RETURNS_DEEP_STUBS);
+        when(trade.getContract().getTradeProtocolVersion()).thenReturn(MuSigProtocol.VERSION);
 
-        SetupTradeMessage_A_Handler handler =
-                new SetupTradeMessage_A_Handler(serviceProvider, mock(MuSigTrade.class));
+        SetupTradeMessage_A_Handler handler = new SetupTradeMessage_A_Handler(serviceProvider, trade);
 
         TradeProtocolException exception =
                 assertThrows(TradeProtocolException.class, () -> handler.verify(message));

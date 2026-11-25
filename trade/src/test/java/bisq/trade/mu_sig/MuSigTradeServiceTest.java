@@ -36,6 +36,8 @@ import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.application.DevMode;
 import bisq.common.data.ByteArray;
+import bisq.common.fsm.Event;
+import bisq.common.fsm.FsmModel;
 import bisq.common.market.Market;
 import bisq.common.mu_sig.MuSigDaemonInfo;
 import bisq.common.mu_sig.MusigdOutcome;
@@ -59,6 +61,7 @@ import bisq.network.NetworkService;
 import bisq.network.SendMessageResult;
 import bisq.network.identity.NetworkId;
 import bisq.network.identity.NetworkIdWithKeyPair;
+import bisq.network.p2p.message.EnvelopePayloadMessage;
 import bisq.offer.Direction;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
@@ -109,6 +112,7 @@ import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.SwapTxSignature;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsMakerProtocol;
+import bisq.trade.mu_sig.protocol.MuSigPersistedForms;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigStepFailurePolicy;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
@@ -2675,6 +2679,759 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // INV-0009-31 and step-failures.md rule 24a: the completed write before SignDepositTx holds message C in the queue
+    // and the own answer with its txids. A restart from that write runs the step again, also against a daemon which
+    // restarted, and the same message D leaves again
+    @ParameterizedTest(name = "buyer {0}")
+    @ValueSource(booleans = {true, false})
+    void theMarkerWriteOfMessageCHoldsWhatTheRestartNeedsToCompleteTheStep(boolean isBuyer) throws Exception {
+        String ownWarningTxId = (isBuyer ? "02" : "03").repeat(32);
+        MuSigTrade storedTrade = makerWaitingForMessageC(isBuyer);
+        List<bisq.trade.protobuf.MuSigTradeStore> writesBeforeTheSigning = new CopyOnWriteArrayList<>();
+        List<bisq.trade.protobuf.MuSigTradeStore> writesOfTheNewState = new CopyOnWriteArrayList<>();
+        bisq.trade.mu_sig.messages.network.SetupTradeMessage_C messageC = setupTradeMessageC(storedTrade);
+        bisq.trade.mu_sig.messages.network.SetupTradeMessage_D first;
+        try (MediationFixture fixture = new MediationFixture(storedTrade, true)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.contractualTxIds.set(contractualTxIds());
+            when(fixture.persistence.persistAsync(any())).thenAnswer(invocation -> {
+                MuSigTradeStore store = invocation.getArgument(0);
+                if (storedTrade.isCommitted() && fixture.rpc.signDepositTxCalls.get() == 0) {
+                    writesBeforeTheSigning.add(store.toProto(false));
+                }
+                if (storedTrade.getTradeState()
+                        == MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX) {
+                    writesOfTheNewState.add(store.toProto(false));
+                }
+                return CompletableFuture.completedFuture(null);
+            });
+
+            fixture.service.getTradeProtocolById().get(storedTrade.getId()).handle(messageC);
+
+            assertThat(storedTrade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            assertThat(storedTrade.getEventQueue()).isEmpty();
+            first = onlyMessageD(fixture);
+            // The write of the new state can wait for the write interval
+            awaitCondition(() -> !writesOfTheNewState.isEmpty() && !fixture.service.isWritePending());
+        }
+
+        // A restart after the state write has nothing to run again
+        MuSigTrade completed = MuSigTradeStore.fromProto(writesOfTheNewState.get(writesOfTheNewState.size() - 1)).getTradeById()
+                .get(storedTrade.getId());
+        assertThat(completed.getTradeState())
+                .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+        assertThat(completed.getEventQueue()).isEmpty();
+        try (MediationFixture fixture = new MediationFixture(completed, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+
+            fixture.initialize();
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.partialSignaturesCalls.get()).isZero();
+            assertThat(fixture.rpc.signDepositTxCalls.get()).isZero();
+            verify(fixture.networkService, never()).confidentialSend(any(), any(), any());
+        }
+
+        assertThat(writesBeforeTheSigning).isNotEmpty();
+        MuSigTrade restored = MuSigTradeStore.fromProto(writesBeforeTheSigning.get(0)).getTradeById()
+                .get(storedTrade.getId());
+        assertThat(restored.isCommitted()).isTrue();
+        assertThat(restored.getEventQueue()).containsExactly(messageC);
+        assertThat(restored.findOwnWarningTxId()).contains(ownWarningTxId);
+        assertHasTheShapeOfThePinnedWriteAhead(restored);
+        try (MediationFixture fixture = new MediationFixture(restored, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.restartedInDeposit.set(true);
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+
+            fixture.initialize();
+
+            awaitCondition(() -> restored.getTradeState()
+                    == MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            assertThat(restored.getEventQueue()).isEmpty();
+            assertThat(restored.findOwnWarningTxId()).contains(ownWarningTxId);
+            assertThat(restored.getDepositTxId()).isEqualTo("01".repeat(32));
+            bisq.trade.mu_sig.messages.network.SetupTradeMessage_D replayed = onlyMessageD(fixture);
+            assertThat(replayed.getPartialSignatures()).isEqualTo(first.getPartialSignatures());
+            assertThat(replayed.getDepositPsbt()).isEqualTo(first.getDepositPsbt());
+        }
+    }
+
+    private static bisq.trade.mu_sig.messages.network.SetupTradeMessage_D onlyMessageD(MediationFixture fixture) {
+        ArgumentCaptor<EnvelopePayloadMessage> message = ArgumentCaptor.forClass(EnvelopePayloadMessage.class);
+        verify(fixture.networkService, times(1)).confidentialSend(message.capture(), any(), any());
+        return (bisq.trade.mu_sig.messages.network.SetupTradeMessage_D) message.getValue();
+    }
+
+    // The pinned record is built by hand; its parts of the write-ahead are the ones which the marker write stores
+    private static void assertHasTheShapeOfThePinnedWriteAhead(MuSigTrade written) throws Exception {
+        MuSigTrade pinned = MuSigTrade.fromProto(MuSigPersistedForms.readWriteAheadFixture(written.isBuyer()
+                ? MuSigPersistedForms.Role.MuSigBuyerAsMakerProtocol
+                : MuSigPersistedForms.Role.MuSigSellerAsMakerProtocol));
+        assertThat(written.getTradeState()).isEqualTo(pinned.getTradeState());
+        assertThat(written.isCommitted()).isEqualTo(pinned.isCommitted());
+        assertThat(written.getEventQueue()).extracting(Object::getClass)
+                .containsExactlyElementsOf(pinned.getEventQueue().stream().<Class<?>>map(Object::getClass).toList());
+        assertThat(ownAnswer(written).getAllFields().keySet()).isEqualTo(ownAnswer(pinned).getAllFields().keySet());
+        assertThat(written.getPeer().getPeersPartialSignatures()).isEmpty();
+        assertThat(pinned.getPeer().getPeersPartialSignatures()).isEmpty();
+    }
+
+    private static bisq.trade.protobuf.PartialSignaturesMessage ownAnswer(MuSigTrade trade) {
+        return trade.getMyself().getMyPartialSignaturesMessage().orElseThrow().toProto(false);
+    }
+
+    // A write which another trade started between the write-ahead and the marker, or a failed marker write, and a crash:
+    // message C and the own answer without the marker. The message waits as any queued one, so the restart runs it as a
+    // first run, and the setup ends at SETUP_TTL
+    @ParameterizedTest(name = "expired {0}")
+    @ValueSource(booleans = {true, false})
+    void aStoredWriteAheadWithoutTheMarkerIsAMessageWhichWaits(boolean isExpired) throws Exception {
+        MuSigTrade storedTrade = withoutMarker(makerRestoredFromTheMarkerWrite(makerWaitingForMessageC()), isExpired);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.contractualTxIds.set(contractualTxIds());
+            assertThat(storedTrade.getCommitPosition()).isEqualTo(MuSigCommitPosition.BEFORE_COMMIT_POINT);
+            assertThat(storedTrade.getEventQueue()).hasSize(1);
+
+            fixture.initialize();
+
+            assertThat(storedTrade.getEventQueue()).isEmpty();
+            if (isExpired) {
+                assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+                assertThat(storedTrade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.SETUP_EXPIRED);
+                assertThat(fixture.rpc.signDepositTxCalls.get()).isZero();
+            } else {
+                assertThat(storedTrade.getTradeState())
+                        .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+                assertThat(storedTrade.isCommitted()).isTrue();
+                assertThat(fixture.rpc.signDepositTxCalls.get()).isEqualTo(1);
+            }
+        }
+    }
+
+    // Without the marker the daemon has not signed, so another message C is not refused
+    @Test
+    void aStoredWriteAheadWithoutTheMarkerDoesNotRefuseAnotherMessageC() throws Exception {
+        MuSigTrade storedTrade = withoutMarker(makerRestoredFromTheMarkerWrite(makerWaitingForMessageC()), false);
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading());
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.contractualTxIds.set(contractualTxIds());
+            fixture.initialize();
+            assertThat(storedTrade.getEventQueue()).hasSize(1);
+
+            fixture.service.getTradeProtocolById().get(storedTrade.getId())
+                    .handle(setupTradeMessageC(storedTrade, "other-message-c", MuSigProtocol.VERSION));
+
+            assertThat(storedTrade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            assertThat(storedTrade.getEventQueue()).isEmpty();
+        }
+    }
+
+    // A write which another trade started can hold the marker with an earlier message C, and a crash before the completed
+    // write of the marker step leaves it. Nothing is signed. The earlier message C runs and completes the trade
+    @Test
+    void aStoredMarkerWithAnEarlierMessageCCompletesWithThatMessage() throws Exception {
+        MuSigTrade storedTrade = makerWithTheMarkerAndAnEarlierMessageC();
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("setup").setState("Init").build());
+
+            fixture.initialize();
+
+            awaitCondition(() -> storedTrade.getTradeState()
+                    == MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            assertThat(storedTrade.getEventQueue()).isEmpty();
+            assertThat(fixture.rpc.signDepositTxCalls.get()).isEqualTo(1);
+            onlyMessageD(fixture);
+        }
+    }
+
+    // musigd has the nonce shares of the later message C, so it refuses the earlier one for good. Its OK to the abort of
+    // the setup is the word that nothing is committed, which ends the trade
+    @Test
+    void aStoredMarkerWithAnEarlierMessageCWhichMusigdRefusesEndsTheSetupUnsigned() throws Exception {
+        MuSigTrade storedTrade = makerWithTheMarkerAndAnEarlierMessageC();
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.partialSignaturesRefusal.set(MusigdTestFailures.failure(Status.Code.ALREADY_EXISTS,
+                    Reason.REASON_CONFLICTING_REPLAY, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("setup").setState("Init").build());
+            fixture.rpc.abortAnswers.add(released());
+            List<MuSigTradeState> statesAtTheAborts = recordTheStatesAtTheAborts(fixture);
+            fixture.initialize();
+            awaitCondition(() -> storedTrade.findDaemonProblem().isPresent());
+            assertThat(storedTrade.findDaemonProblem().orElseThrow().getDecision())
+                    .isEqualTo(MuSigStepDecision.RECONCILE);
+
+            runKeptStep(fixture);
+
+            assertThatTheTradeFailsWithOneReport(fixture);
+            assertThatOneAbortFollowedTheEnd(statesAtTheAborts);
+            assertThat(storedTrade.getEventQueue()).isEmpty();
+            assertThat(fixture.rpc.signDepositTxCalls.get()).isZero();
+            verify(fixture.networkService, never()).confidentialSend(
+                    any(bisq.trade.mu_sig.messages.network.SetupTradeMessage_D.class), any(), any());
+        }
+    }
+
+    // While the earlier message C waits, the stored one decides: the message which the taker sent last is refused
+    @Test
+    void aStoredMarkerWithAnEarlierMessageCRefusesTheLaterOne() throws Exception {
+        MuSigTrade storedTrade = makerWithTheMarkerAndAnEarlierMessageC();
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading());
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("setup").setState("Init").build());
+            fixture.initialize();
+            List<?> queue = List.copyOf(storedTrade.getEventQueue());
+            assertThat(queue).hasSize(1);
+
+            fixture.service.getTradeProtocolById().get(storedTrade.getId()).handle(setupTradeMessageC(storedTrade));
+
+            assertThat(List.copyOf(storedTrade.getEventQueue())).isEqualTo(queue);
+            assertThat(storedTrade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+            assertThat(fixture.rpc.partialSignaturesCalls.get()).isZero();
+            verify(fixture.networkService, never()).confidentialSend(any(), any(), any());
+        }
+    }
+
+    private static MuSigTrade makerWithTheMarkerAndAnEarlierMessageC() throws Exception {
+        MuSigTrade trade = makerRestoredFromTheMarkerWrite(makerWaitingForMessageC());
+        return MuSigTrade.fromProto(trade.toProto(false).toBuilder()
+                .clearQueuedTradeMessages()
+                .addQueuedTradeMessages(setupTradeMessageC(trade, "earlier-message-c", MuSigProtocol.VERSION)
+                        .toValueProto(false))
+                .build());
+    }
+
+    private static MuSigTrade withoutMarker(MuSigTrade trade, boolean isExpired) throws Exception {
+        bisq.trade.protobuf.Trade.Builder builder = trade.toProto(false).toBuilder();
+        builder.getMuSigTradeBuilder().clearDepositSigningStartedDate();
+        if (isExpired) {
+            builder.getContractBuilder().setTakeOfferDate(expiredTakeOfferDate());
+        }
+        return MuSigTrade.fromProto(builder.build());
+    }
+
+    // One hold of the monitor: a step which is not current anymore after the write-ahead has the marker as well
+    @Test
+    void theWriteAheadAndTheMarkerAreOneGuardedAction() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true,
+                MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES)) {
+            ScriptedGuard guard = new ScriptedGuard(true, false);
+            List<Boolean> writeAheadUnderMonitor = new CopyOnWriteArrayList<>();
+            List<Boolean> committedAtTheWriteAhead = new CopyOnWriteArrayList<>();
+            AtomicInteger writeAheadsAtTheWrite = new AtomicInteger();
+            when(fixture.persistence.persistAsync(any())).thenAnswer(invocation -> {
+                writeAheadsAtTheWrite.set(writeAheadUnderMonitor.size());
+                return CompletableFuture.completedFuture(null);
+            });
+
+            assertThatThrownBy(() -> fixture.service.persistDepositSigningMarker(fixture.trade, guard, () -> {
+                writeAheadUnderMonitor.add(Thread.holdsLock(guard.monitor));
+                committedAtTheWriteAhead.add(fixture.trade.isCommitted());
+            })).isInstanceOf(IllegalStateException.class).hasMessageContaining("not current");
+
+            assertThat(writeAheadUnderMonitor).containsExactly(true);
+            assertThat(committedAtTheWriteAhead).containsExactly(false);
+            assertThat(writeAheadsAtTheWrite).hasValue(1);
+            assertThat(fixture.trade.isCommitted()).isTrue();
+        }
+    }
+
+    // A step which is not current anymore, and one which waits for the wallet sync, write nothing ahead
+    @Test
+    void aStepWhichWritesNoMarkerWritesNothingAhead() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true,
+                MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES)) {
+            AtomicInteger writeAheads = new AtomicInteger();
+
+            assertThatThrownBy(() -> fixture.service.persistDepositSigningMarker(fixture.trade,
+                    new ScriptedGuard(false), writeAheads::incrementAndGet)).isInstanceOf(IllegalStateException.class);
+            fixture.service.onWalletSyncedChanged(false, true);
+            assertThatThrownBy(() -> fixture.service.persistDepositSigningMarker(fixture.trade,
+                    MuSigStepGuard.UNGUARDED, writeAheads::incrementAndGet))
+                    .isInstanceOf(MuSigWalletNotSyncedException.class);
+
+            assertThat(writeAheads).hasValue(0);
+            assertThat(fixture.trade.isCommitted()).isFalse();
+        }
+    }
+
+    // A failed first marker write takes the marker back and keeps message C queued, so the retry of the step writes both
+    // again and signs
+    @Test
+    void aFailedFirstMarkerWriteOfMessageCKeepsItForTheRetry() throws Exception {
+        MuSigTrade storedTrade = makerWaitingForMessageC();
+        try (MediationFixture fixture = new MediationFixture(storedTrade, true)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.contractualTxIds.set(contractualTxIds());
+            AtomicBoolean failed = new AtomicBoolean();
+            when(fixture.persistence.persistAsync(any())).thenAnswer(invocation ->
+                    storedTrade.isCommitted() && failed.compareAndSet(false, true)
+                            ? CompletableFuture.failedFuture(new IllegalStateException("disk full"))
+                            : CompletableFuture.completedFuture(null));
+            MuSigProtocol protocol = fixture.service.getTradeProtocolById().get(storedTrade.getId());
+
+            protocol.handle(setupTradeMessageC(storedTrade));
+
+            assertThat(storedTrade.isCommitted()).isFalse();
+            assertThat(storedTrade.getEventQueue()).hasSize(1);
+            assertThat(storedTrade.findOwnWarningTxId()).contains("03".repeat(32));
+            assertThat(MuSigTrade.fromProto(storedTrade.toProto(false)).getCommitPosition())
+                    .isEqualTo(MuSigCommitPosition.BEFORE_COMMIT_POINT);
+            assertThat(fixture.rpc.signDepositTxCalls.get()).isZero();
+
+            fixture.runKeptStep(storedTrade.findDaemonProblem().orElseThrow());
+
+            assertThat(storedTrade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            assertThat(storedTrade.getEventQueue()).isEmpty();
+            assertThat(fixture.rpc.signDepositTxCalls.get()).isEqualTo(1);
+        }
+    }
+
+    // The restriction holds the replay back and keeps message C; its lift runs the step
+    @Test
+    void aHaltOfTradingAtTheRestartKeepsTheWrittenAheadMessageCAndTheLiftCompletesTheStep() throws Exception {
+        MuSigTrade storedTrade = makerRestoredFromTheMarkerWrite(makerWaitingForMessageC());
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            AuthorizedAlertData halt = haltOfTrading();
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(halt);
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit").build());
+
+            fixture.initialize();
+
+            assertThat(storedTrade.getEventQueue()).hasSize(1);
+            assertThat(fixture.rpc.partialSignaturesCalls.get()).isZero();
+
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(halt);
+
+            awaitCondition(() -> storedTrade.getTradeState()
+                    == MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            assertThat(storedTrade.getEventQueue()).isEmpty();
+        }
+    }
+
+    // The step of message C needs a synced wallet before its first daemon call (step-failures.md rule 16). A restart
+    // with a wallet which syncs keeps message C without a daemon call, and the completed sync runs the step
+    @Test
+    void aWalletWhichSyncsAtTheRestartKeepsTheWrittenAheadMessageCAndTheSyncCompletesTheStep() throws Exception {
+        MuSigTrade storedTrade = makerRestoredFromTheMarkerWrite(makerWaitingForMessageC());
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false, true, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit").build());
+
+            fixture.initialize();
+
+            assertThat(storedTrade.getEventQueue()).hasSize(1);
+            assertThat(storedTrade.isCommitted()).isTrue();
+            assertThat(storedTrade.findDaemonProblem().orElseThrow().getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+            assertThat(fixture.rpc.partialSignaturesCalls.get()).isZero();
+
+            fixture.service.onWalletSyncedChanged(true, true);
+
+            awaitCondition(() -> storedTrade.getTradeState()
+                    == MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            assertThat(storedTrade.getEventQueue()).isEmpty();
+        }
+    }
+
+    // musigd reclaims the deposit inputs of the maker, or did: the replay would sign for a DepositTx which the maker
+    // gives up. The step waits a block interval, with message C, and runs once the report ended. The daemon is asked
+    // before each run, so the retry does not read an old report
+    @ParameterizedTest
+    @ValueSource(strings = {"RECLAIMING", "RECLAIMED"})
+    void aReclaimOfTheDepositHoldsTheReplayOfTheWrittenAheadMessageC(String depositTimeout) throws Exception {
+        MuSigTrade storedTrade = makerRestoredFromTheMarkerWrite(makerWaitingForMessageC());
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(reclaimStatus(depositTimeout));
+
+            fixture.initialize();
+
+            assertReplayIsHeldByTheReclaim(fixture);
+
+            runKeptStep(fixture);
+
+            assertReplayIsHeldByTheReclaim(fixture);
+
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+            runKeptStep(fixture);
+
+            assertThat(storedTrade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            assertThat(storedTrade.getEventQueue()).isEmpty();
+            assertThat(storedTrade.findDaemonProblem()).isEmpty();
+        }
+    }
+
+    // The taker can send its message C again, the same bytes, at any time
+    @Test
+    void aCopyOfTheQueuedMessageCDuringTheReclaimIsHeldToo() throws Exception {
+        MuSigTrade storedTrade = makerRestoredFromTheMarkerWrite(makerWaitingForMessageC());
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(reclaimStatus("RECLAIMING"));
+            fixture.initialize();
+            MuSigProtocol protocol = fixture.service.getTradeProtocolById().get(storedTrade.getId());
+
+            protocol.handle(setupTradeMessageC(storedTrade));
+
+            assertReplayIsHeldByTheReclaim(fixture);
+
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+            protocol.handle(setupTradeMessageC(storedTrade));
+
+            assertThat(storedTrade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+        }
+    }
+
+    // The resume asks for no status if the trade has a daemon problem, for example as an earlier start ended while the
+    // wallet synced. The reconciliation of a step in doubt asks, and goes on with a trade in Deposit
+    @ParameterizedTest
+    @EnumSource(value = MuSigStepDecision.class, names = {"RETRY", "RECONCILE", "ALERT"})
+    void aReclaimOfTheDepositHoldsTheReplayOfATradeWithADaemonProblem(MuSigStepDecision decision) throws Exception {
+        MuSigTrade storedTrade = makerRestoredFromTheMarkerWrite(makerWaitingForMessageC());
+        long now = System.currentTimeMillis();
+        storedTrade.setDaemonProblem(new MuSigDaemonProblem("SetupTradeMessage_C", MusigdReason.UNSPECIFIED,
+                MusigdOutcome.MAYBE_APPLIED, decision, 1, now, now, now, Optional.empty(), Optional.empty()));
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(reclaimStatus("RECLAIMING"));
+
+            fixture.initialize();
+
+            assertReplayIsHeldByTheReclaim(fixture);
+        }
+    }
+
+    // Without an answer the reclaim is not known, so nothing is sent; the retry asks again
+    @Test
+    void aFailedTradeStatusHoldsTheReplayOfTheWrittenAheadMessageC() throws Exception {
+        MuSigTrade storedTrade = makerRestoredFromTheMarkerWrite(makerWaitingForMessageC());
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(null);
+
+            fixture.initialize();
+
+            assertThat(storedTrade.getEventQueue()).hasSize(1);
+            assertThat(storedTrade.findDaemonProblem().orElseThrow().getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+            assertThat(fixture.rpc.partialSignaturesCalls.get()).isZero();
+
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+            runKeptStep(fixture);
+
+            assertThat(storedTrade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+        }
+    }
+
+    // deposit-confirmation.md rule 13: the reclaim is final, so the DepositTx can never confirm. The snapshot ends the
+    // trade, which has no deposit txid but the one of the snapshot, with the held message C and its retry
+    @Test
+    void aHeldReplayEndsWithTheReclaim() throws Exception {
+        MuSigTrade storedTrade = makerRestoredFromTheMarkerWrite(makerWaitingForMessageC());
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(reclaimStatus("RECLAIMING"));
+            fixture.initialize();
+            assertReplayIsHeldByTheReclaim(fixture);
+
+            fixture.rpc.tradeStatus.set(reclaimStatus("RECLAIMED"));
+            fixture.service.onDepositTxStatus(storedTrade, new MuSigDepositTxTracker(false),
+                    new MuSigDepositTxStatus("01".repeat(32), 0, 800_150, List.of(), true));
+
+            awaitCondition(() -> storedTrade.getTradeState() == MuSigTradeState.FAILED);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(storedTrade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.DEPOSIT_TIMED_OUT);
+            assertThat(storedTrade.getDepositTxId()).isEqualTo("01".repeat(32));
+            assertThat(storedTrade.getEventQueue()).isEmpty();
+            assertThat(fixture.service.hasStepRetry(storedTrade.getId())).isFalse();
+            assertThat(fixture.rpc.partialSignaturesCalls.get()).isZero();
+            assertThat(fixture.rpc.signDepositTxCalls.get()).isZero();
+            verify(fixture.networkService, never()).confidentialSend(
+                    any(bisq.trade.mu_sig.messages.network.SetupTradeMessage_D.class), any(), any());
+        }
+    }
+
+    // deposit-confirmation.md rule 13, the other outcome: message D left before the crash, and the taker's DepositTx gets
+    // into a block, which ends the reclaim. The confirmed snapshot runs the held message C at once. While the daemon
+    // still reports the reclaim, it is held again
+    @Test
+    void aHeldReplayRunsOnceTheDepositConfirmed() throws Exception {
+        MuSigTrade storedTrade = makerRestoredFromTheMarkerWrite(makerWaitingForMessageC());
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(reclaimStatus("RECLAIMING"));
+            fixture.initialize();
+            assertReplayIsHeldByTheReclaim(fixture);
+
+            fixture.service.onDepositTxStatus(storedTrade, new MuSigDepositTxTracker(false),
+                    new MuSigDepositTxStatus("01".repeat(32), 1, 800_150));
+            awaitCondition(() -> storedTrade.findDaemonProblem().orElseThrow().getAttempts() == 2);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.service.findStepRetryDelay(storedTrade.getId())).contains(Duration.ofMinutes(10));
+            assertThat(fixture.rpc.partialSignaturesCalls.get()).isZero();
+
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+            fixture.service.onDepositTxStatus(storedTrade, new MuSigDepositTxTracker(false),
+                    new MuSigDepositTxStatus("01".repeat(32), 2, 800_151));
+
+            awaitCondition(() -> storedTrade.getTradeState()
+                    == MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(storedTrade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.service.hasStepRetry(storedTrade.getId())).isFalse();
+            assertThat(MuSigTradeAlert.find(storedTrade)).isEmpty();
+            // The confirmation waits for the message of the taker
+            assertThat(storedTrade.getEventQueue()).hasSize(1).allMatch(DepositTxConfirmedEvent.class::isInstance);
+            verify(fixture.networkService, times(1)).confidentialSend(
+                    any(bisq.trade.mu_sig.messages.network.SetupTradeMessage_D.class), any(), any());
+        }
+    }
+
+    // It reports no reclaim, as it has no chain engine; the replay must not wait for an answer it never gives
+    @Test
+    void aDaemonWithoutTradeStatusDoesNotHoldTheReplayOfTheWrittenAheadMessageC() throws Exception {
+        MuSigTrade storedTrade = makerRestoredFromTheMarkerWrite(makerWaitingForMessageC());
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(Status.UNIMPLEMENTED.asRuntimeException());
+
+            fixture.initialize();
+
+            assertThat(storedTrade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+        }
+    }
+
+    // The first run of message C signs for the first time, so the daemon has no deposit deadline yet
+    @Test
+    void theFirstRunOfMessageCDoesNotAskForTheTradeStatus() throws Exception {
+        MuSigTrade storedTrade = makerWaitingForMessageC();
+        try (MediationFixture fixture = new MediationFixture(storedTrade, true)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.contractualTxIds.set(contractualTxIds());
+
+            fixture.service.getTradeProtocolById().get(storedTrade.getId()).handle(setupTradeMessageC(storedTrade));
+
+            assertThat(storedTrade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(0);
+        }
+    }
+
+    // The step was discarded meanwhile, as in the marker step; its answer changes nothing
+    @Test
+    void theTradeStatusOfAStepWhichIsNotCurrentIsNotStored() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true,
+                MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            fixture.trade.markDepositSigningStarted(1);
+            fixture.rpc.tradeStatus.set(liveDepositStatus().toBuilder().setDepositDeadline(800_144).build());
+
+            assertThatThrownBy(() -> fixture.service.verifyDepositNotReclaimed(fixture.trade, new ScriptedGuard(false)))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("not current");
+
+            assertThat(Optional.ofNullable(fixture.trade.daemonTradeStatusObservable().get())
+                    .map(MuSigDaemonTradeStatus::depositDeadline)).isNotEqualTo(Optional.of(800_144L));
+        }
+    }
+
+    private static TradeStatus liveDepositStatus() {
+        return TradeStatus.newBuilder().setStatus("live").setState("Deposit").build();
+    }
+
+    private static TradeStatus reclaimStatus(String depositTimeout) {
+        return liveDepositStatus().toBuilder().setDepositDeadline(800_144).setDepositTimeout(depositTimeout).build();
+    }
+
+    // The retry of the kept step, as its timer runs it
+    private static void runKeptStep(MediationFixture fixture) throws Exception {
+        MuSigProtocol protocol = fixture.service.getTradeProtocolById().get(fixture.trade.getId());
+        fixture.service.getExecutor().submit(() -> fixture.service.runKeptStep(protocol)).get(10, SECONDS);
+    }
+
+    private static void assertReplayIsHeldByTheReclaim(MediationFixture fixture) {
+        MuSigTrade trade = fixture.trade;
+        assertThat(trade.getTradeState())
+                .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+        assertThat(trade.getEventQueue()).hasSize(1);
+        assertThat(trade.findDaemonProblem().orElseThrow().getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+        assertThat(trade.daemonTradeStatusObservable().get().isDepositReclaimStarted()).isTrue();
+        assertThat(MuSigTradeAlert.find(trade)).contains(MuSigTradeAlert.DEPOSIT_TIMED_OUT);
+        assertThat(fixture.rpc.partialSignaturesCalls.get()).isZero();
+        assertThat(fixture.rpc.signDepositTxCalls.get()).isZero();
+        assertThat(fixture.service.findStepRetryDelay(trade.getId())).contains(Duration.ofMinutes(10));
+        verify(fixture.networkService, never()).confidentialSend(
+                any(bisq.trade.mu_sig.messages.network.SetupTradeMessage_D.class), any(), any());
+    }
+
+    // INV-0008-14: the contract pins the version, so an update of the app between the crash and the restart keeps the
+    // trade on it. Message D leaves with the pinned version, which the taker expects
+    @Test
+    void theReplayOfAWrittenAheadMessageCSurvivesAnUpdateToAnotherProtocolVersion() throws Exception {
+        MuSigTrade storedTrade = makerRestoredFromTheMarkerWrite(withPinnedVersion(makerWaitingForMessageC(), "1.9.0"));
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit").build());
+
+            fixture.initialize();
+
+            awaitCondition(() -> storedTrade.getTradeState()
+                    == MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            ArgumentCaptor<bisq.trade.mu_sig.messages.network.SetupTradeMessage_D> messageD =
+                    ArgumentCaptor.forClass(bisq.trade.mu_sig.messages.network.SetupTradeMessage_D.class);
+            verify(fixture.networkService, times(1)).confidentialSend(messageD.capture(), any(), any());
+            assertThat(messageD.getValue().getProtocolVersion()).isEqualTo("1.9.0");
+        }
+    }
+
+    // A kept take offer step which an update of the app to another version finds: message A would carry a version whose
+    // rules this build does not run, and the maker would create keys for a trade which cannot go on
+    @Test
+    void aKeptTakeOfferStepOfAnotherProtocolVersionEndsTheTradeBeforeADaemonCall() throws Exception {
+        MuSigTrade storedTrade = withPinnedVersion(createMediatedTrade(true, true, MuSigTradeState.INIT,
+                Optional.empty(), System.currentTimeMillis(), MuSigTestTrades.SNAPSHOT.getHeight(),
+                MuSigTestTrades.SNAPSHOT.getHash()), "1.9.0");
+        storedTrade.setDaemonProblem(problemOfStep("MuSigTakeOfferEvent", MuSigStepDecision.RETRY));
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.initialize();
+
+            assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+            assertThat(storedTrade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH);
+            assertThat(storedTrade.getErrorMessage()).contains("1.9.0", MuSigProtocol.VERSION);
+            assertThat(fixture.rpc.initTradeCalls.get()).isZero();
+            ArgumentCaptor<EnvelopePayloadMessage> message = ArgumentCaptor.forClass(EnvelopePayloadMessage.class);
+            verify(fixture.networkService, times(1)).confidentialSend(message.capture(), any(), any());
+            assertThat(message.getValue()).isInstanceOfSatisfying(MuSigReportErrorMessage.class, report -> {
+                assertThat(report.getProtocolVersion()).isEqualTo("1.9.0");
+                assertThat(report.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH);
+            });
+        }
+    }
+
+    // A message C with the running version is not one of the trade, whose contract pins another. The queue is empty, as
+    // another message C than a queued one is refused at the marker whatever its version
+    @Test
+    void aMessageCWithAnotherVersionThanThePinnedOneIsRefusedAtTheMarker() throws Exception {
+        MuSigTrade storedTrade = MuSigTrade.fromProto(makerRestoredFromTheMarkerWrite(
+                withPinnedVersion(makerWaitingForMessageC(), "1.9.0")).toProto(false).toBuilder()
+                .clearQueuedTradeMessages()
+                .build());
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+            fixture.initialize();
+            MuSigProtocol protocol = fixture.service.getTradeProtocolById().get(storedTrade.getId());
+
+            protocol.handle(setupTradeMessageC(storedTrade, MuSigProtocol.VERSION));
+
+            assertThat(storedTrade.getEventQueue()).isEmpty();
+            assertThat(storedTrade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+            assertThat(storedTrade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.rpc.partialSignaturesCalls.get()).isZero();
+
+            protocol.handle(setupTradeMessageC(storedTrade, "1.9.0"));
+
+            assertThat(storedTrade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+        }
+    }
+
+    // The same for the taker's kept message D
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aKeptMessageDSurvivesAnUpdateToAnotherProtocolVersion(boolean isPinnedVersion) throws Exception {
+        MuSigTrade taker = withPinnedVersion(createMediatedTrade(false, true,
+                MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES, Optional.empty(),
+                System.currentTimeMillis(), MuSigTestTrades.SNAPSHOT.getHeight(), MuSigTestTrades.SNAPSHOT.getHash()),
+                "1.9.0");
+        taker.markDepositSigningStarted(1);
+        MuSigTrade storedTrade = MuSigTrade.fromProto(taker.toProto(false).toBuilder()
+                .addQueuedTradeMessages(setupTradeMessageD(taker, "message-d", isPinnedVersion ? "1.9.0" : MuSigProtocol.VERSION)
+                        .toValueProto(false))
+                .build());
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit").build());
+
+            fixture.initialize();
+
+            assertThat(fixture.rpc.signDepositTxCalls.get()).isEqualTo(isPinnedVersion ? 1 : 0);
+            if (isPinnedVersion) {
+                assertThat(storedTrade.getTradeState())
+                        .isNotEqualTo(MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+            } else {
+                assertThat(storedTrade.getTradeState())
+                        .isEqualTo(MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+            }
+            assertThat(storedTrade.getEventQueue().stream()
+                    .filter(bisq.trade.mu_sig.messages.network.SetupTradeMessage_D.class::isInstance)).isEmpty();
+            assertThat(storedTrade.findDaemonProblem().filter(problem -> problem.getStep().equals("SetupTradeMessage_D")))
+                    .isEmpty();
+        }
+    }
+
+    // As a restart reads it from the completed marker write of message C
+    private static MuSigTrade makerRestoredFromTheMarkerWrite(MuSigTrade trade) throws Exception {
+        trade.markDepositSigningStarted(1);
+        trade.getMyself().setMyPartialSignaturesMessage(
+                bisq.trade.mu_sig.messages.grpc.PartialSignaturesMessage.fromProto(setupAnswer(trade.isBuyer())
+                        .setContractualTxIds(contractualTxIds())
+                        .build()));
+        return MuSigTrade.fromProto(trade.toProto(false).toBuilder()
+                .addQueuedTradeMessages(setupTradeMessageC(trade, trade.getContract().getTradeProtocolVersion())
+                        .toValueProto(false))
+                .build());
+    }
+
+    // musigd gives the Swap Tx signature of the setup and the hashes of the Swap Tx to the seller only
+    private static bisq.trade.protobuf.PartialSignaturesMessage.Builder setupAnswer(boolean isBuyer) {
+        ByteString scalar = ByteString.copyFrom(MuSigTestKeys.scalar(1));
+        bisq.trade.protobuf.PartialSignaturesMessage.Builder answer =
+                bisq.trade.protobuf.PartialSignaturesMessage.newBuilder()
+                        .setPeersWarningTxBuyerInputPartialSignature(scalar)
+                        .setPeersWarningTxSellerInputPartialSignature(scalar)
+                        .setPeersRedirectTxInputPartialSignature(scalar)
+                        .setPeersClaimTxInputPartialSignature(scalar);
+        if (!isBuyer) {
+            answer.setSwapTxInputPartialSignature(ByteString.copyFrom(MuSigTestKeys.scalar(3)))
+                    .setSwapTxInputSighash(ByteString.copyFrom(MuSigTestKeys.hash(3)))
+                    .setSwapTxOutputsHash(ByteString.copyFrom(MuSigTestKeys.hash(4)));
+        }
+        return answer;
+    }
+
+    private static MuSigTrade withPinnedVersion(MuSigTrade trade, String version) throws Exception {
+        bisq.trade.protobuf.Trade.Builder builder = trade.toProto(false).toBuilder();
+        builder.getContractBuilder().getOfferBuilder().setTradeProtocolVersion(version);
+        builder.getContractBuilder().getTwoPartyContractBuilder().getMuSigContractBuilder()
+                .setTradeProtocolVersion(version);
+        return MuSigTrade.fromProto(builder.build());
+    }
+
+    private static bisq.trade.protobuf.ContractualTxIds contractualTxIds() {
+        return bisq.trade.protobuf.ContractualTxIds.newBuilder()
+                .setDepositTxId("01".repeat(32))
+                .setBuyersWarningTxId("02".repeat(32))
+                .setSellersWarningTxId("03".repeat(32))
+                .setBuyersRedirectTxId("04".repeat(32))
+                .setSellersRedirectTxId("05".repeat(32))
+                .build();
+    }
+
     // queued-trade-messages.md rule 9: the marker commits the trade before its write completed. A message which no
     // state of the role takes is dropped during that write, also when the write fails and takes the marker back. The
     // setup then goes on with the kept message C, as if the dropped message had not arrived
@@ -2703,7 +3460,8 @@ class MuSigTradeServiceTest {
 
                 protocol.handle(messageF(storedTrade, "message-f"));
 
-                assertThat(storedTrade.getEventQueue()).isEmpty();
+                // Message C is there by its write-ahead
+                assertThat(storedTrade.getEventQueue()).containsExactly(messageC);
                 assertThat(storedTrade.findDaemonProblem()).isEmpty();
 
                 markerWrite.completeExceptionally(new IllegalStateException("disk full"));
@@ -2730,25 +3488,40 @@ class MuSigTradeServiceTest {
     // message C or D which musigd refused at the marker, so the record names a refused step, and musigd still reports
     // the setup. Only musigd's word ends the trade: the answer OK of AbortTradeSetup or the status aborted
 
-    // The call of the copy, whose answer was lost, waits in musigd and commits after the status was read. musigd
-    // serves a later call of the trade behind it
+    // Another message C is refused before a daemon call, as the marker belongs to the queued one. So nothing of it can
+    // wait in musigd, and the record stays the one of the refused message, which the abort ends
     @Test
-    void atTheMarkerACopyWhichCommitsAfterTheRefusalKeepsTheTrade() throws Exception {
+    void atTheMarkerAnotherMessageCReachesNoDaemonAndLeavesTheRefusedOne() throws Exception {
         MuSigTrade trade = makerWaitingForMessageC();
         try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.tradeStatus.set(SETUP_STATUS);
+            fixture.rpc.signDepositTxFailures.add(MusigdTestFailures.permanent());
             bisq.trade.mu_sig.messages.network.SetupTradeMessage_C first = setupTradeMessageC(trade);
-            refuseTheFirstAndLoseTheAnswerOfTheCopy(fixture);
 
             MuSigProtocol protocol = fixture.protocol();
             protocol.handle(first);
             protocol.handle(copyOf(first));
 
+            assertThat(fixture.rpc.partialSignaturesCalls.get()).isEqualTo(1);
+            assertThat(fixture.rpc.signDepositTxCalls.get()).isEqualTo(1);
             assertThat(trade.getEventQueue()).containsExactly(first);
-            assertThatTheTradeEndsInTheAlert(fixture);
+            assertThat(trade.findDaemonProblem()).hasValueSatisfying(problem -> {
+                assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RECONCILE);
+                assertThat(problem.getOutcome()).isEqualTo(MusigdOutcome.NOT_APPLIED_PERMANENT);
+            });
+            assertThatTheSetupIsKept(trade);
+
+            fixture.rpc.abortAnswers.add(released());
+            fixture.runKeptStep(trade.findDaemonProblem().orElseThrow());
+
+            assertThatTheTradeFailsWithOneReport(fixture);
+            assertThat(fixture.rpc.signDepositTxCalls.get()).isEqualTo(1);
         }
     }
 
-    // The same for message D at the taker
+    // The call of the copy of message D, whose answer was lost, waits in musigd and commits after the status was read.
+    // musigd serves a later call of the trade behind it
     @Test
     void atTheMarkerACopyOfMessageDWhichCommitsAfterTheRefusalKeepsTheTrade() throws Exception {
         MuSigTrade trade = takerWaitingForMessageD();
@@ -2760,49 +3533,62 @@ class MuSigTradeServiceTest {
             protocol.handle(first);
             protocol.handle(setupTradeMessageD(trade, "copy"));
 
+            assertThat(fixture.rpc.signDepositTxCalls.get()).isEqualTo(2);
             assertThat(trade.getEventQueue()).containsExactly(first);
             assertThatTheTradeEndsInTheAlert(fixture);
         }
     }
 
-    // The first message failed before the marker, the copy has other nonces and its SignDepositTx waits in musigd. The
-    // run of the first gets its conflict at once, as GetPartialSignatures needs no wallet lock
+    // The first message failed before the marker, and the answer of the SignDepositTx of the later one was lost. The
+    // later one took the place of the first in the queue with the marker, so it is kept with its own record: its step is
+    // in doubt, runs again and asks for no abort, which musigd would answer with OK here
     @Test
-    void atTheMarkerAConflictOfTheFirstMessageWhichOvertakesTheCopyKeepsTheTrade() throws Exception {
+    void atTheMarkerAMessageCInDoubtWhichTookThePlaceOfAnEarlierOneRunsAgain() throws Exception {
         MuSigTrade trade = makerWaitingForMessageC();
         try (MediationFixture fixture = new MediationFixture(trade, true)) {
             fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
             fixture.rpc.tradeStatus.set(SETUP_STATUS);
-            fixture.rpc.partialSignaturesFailures.addAll(List.of(Optional.of(MusigdTestFailures.retryable()),
-                    Optional.empty(), Optional.of(conflictingReplay()), Optional.of(conflictingReplay()),
-                    Optional.of(conflictingReplay()), Optional.of(conflictingReplay())));
+            fixture.rpc.abortAnswers.add(released());
+            fixture.rpc.partialSignaturesFailures.add(Optional.of(MusigdTestFailures.retryable()));
             fixture.rpc.signDepositTxFailures.add(MusigdTestFailures.maybeApplied());
-            commitBehindTheAbort(fixture);
             bisq.trade.mu_sig.messages.network.SetupTradeMessage_C first = setupTradeMessageC(trade);
+            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C later = copyOf(first);
 
             MuSigProtocol protocol = fixture.protocol();
             protocol.handle(first);
-            protocol.handle(copyOf(first));
+            assertThat(trade.getEventQueue()).containsExactly(first);
+            protocol.handle(later);
 
             assertThat(trade.isCommitted()).isTrue();
-            assertThat(trade.getEventQueue()).containsExactly(first);
-            assertThatTheTradeEndsInTheAlert(fixture);
+            assertThat(trade.getEventQueue()).containsExactly(later);
+            assertThat(trade.findDaemonProblem()).hasValueSatisfying(problem -> {
+                assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RECONCILE);
+                assertThat(problem.getOutcome()).isEqualTo(MusigdOutcome.MAYBE_APPLIED);
+            });
+
+            awaitCondition(() -> trade.getTradeState()
+                    == MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX, Duration.ofSeconds(10));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            fixture.service.awaitSetupReleaseCalls(Duration.ofSeconds(5));
+            assertThat(fixture.rpc.signDepositTxCalls.get()).isEqualTo(2);
+            assertThat(fixture.rpc.abortedTradeIds).isEmpty();
+            assertThat(trade.getEventQueue()).isEmpty();
+            onlyMessageD(fixture);
         }
     }
 
-    // A crash of the app during the call of the copy: the store has the refused record and the first message only, and
+    // A crash of the app during the call of the copy of message D: the store has the refused record and the first message only, and
     // musigd stayed up with the call of the copy
     @Test
     void atTheMarkerARestartWithTheCallOfACopyInMusigdKeepsTheTrade() throws Exception {
-        MuSigTrade created = makerAtTheMarker();
-        created.setDaemonProblem(refusedMessageC());
-        MuSigTrade trade = withQueued(created, setupTradeMessageC(created));
-        trade.setBurningmanSnapshot(MuSigTestTrades.SNAPSHOT);
+        MuSigTrade created = takerWaitingForMessageD();
+        created.markDepositSigningStarted(System.currentTimeMillis());
+        created.setDaemonProblem(refusedStep("SetupTradeMessage_D", System.currentTimeMillis()));
+        MuSigTrade trade = withQueued(created, setupTradeMessageD(created, "first"));
         assertThat(trade.getEventQueue()).hasSize(1);
         assertThat(trade.findDaemonProblem()).isPresent();
         assertThat(trade.isCommitted()).isTrue();
         try (MediationFixture fixture = new MediationFixture(trade, false)) {
-            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
             fixture.rpc.tradeStatus.set(SETUP_STATUS);
             fixture.rpc.signDepositTxFailures.addAll(List.of(conflictingReplay(), conflictingReplay()));
             commitBehindTheAbort(fixture);
@@ -2813,19 +3599,21 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // The reconciliation reads setup while a copy is in flight, whose call then is in doubt and commits in musigd
+    // The reconciliation reads setup while a copy of message D is in flight, whose call then is in doubt and commits in
+    // musigd
     @Test
     void atTheMarkerAStatusReadWhileACopyIsInFlightKeepsTheTrade() throws Exception {
-        MuSigTrade trade = makerWaitingForMessageC();
+        MuSigTrade trade = takerWaitingForMessageD();
         try (MediationFixture fixture = new MediationFixture(trade, true)) {
             fixture.enableConcurrentProcessing(4);
             refuseTheFirstAndLoseTheAnswerOfTheCopy(fixture);
-            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C first = setupTradeMessageC(trade);
+            bisq.trade.mu_sig.messages.network.SetupTradeMessage_D first = setupTradeMessageD(trade, "first");
+            bisq.trade.mu_sig.messages.network.SetupTradeMessage_D other = setupTradeMessageD(trade, "copy");
             MuSigProtocol protocol = fixture.protocol();
             AtomicReference<Future<?>> copy = new AtomicReference<>();
             fixture.rpc.beforeTradeStatusAnswer.set(() -> {
                 if (copy.get() == null) {
-                    copy.set(fixture.caller.submit(() -> protocol.handle(copyOf(first))));
+                    copy.set(fixture.caller.submit(() -> protocol.handle(other)));
                     awaitInTheDaemon(() -> fixture.rpc.signDepositTxCalls.get() == 2);
                 }
             });
@@ -2839,6 +3627,7 @@ class MuSigTradeServiceTest {
 
             assertThatTheTradeEndsInTheAlert(fixture);
             copy.get().get(5, SECONDS);
+            assertThat(fixture.rpc.signDepositTxCalls.get()).isEqualTo(2);
         }
     }
 
@@ -2858,10 +3647,12 @@ class MuSigTradeServiceTest {
             fixture.rpc.beforeSignDepositTx.add(() -> awaitInTheDaemon(() -> countStepWaiters(fixture) > 0));
             List<MuSigTradeState> statesAtTheAborts = recordTheStatesAtTheAborts(fixture);
             MuSigProtocol protocol = fixture.protocol();
-            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C copy = copyOf(setupTradeMessageC(trade));
+            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C copy = queuedMessageC(trade);
             AtomicReference<Future<?>> step = new AtomicReference<>();
+            AtomicBoolean isFirstQuestion = new AtomicBoolean(true);
+            // The step asks for the status as well
             fixture.rpc.beforeTradeStatusAnswer.set(() -> {
-                if (step.get() == null) {
+                if (isFirstQuestion.getAndSet(false)) {
                     step.set(fixture.caller.submit(() -> protocol.handle(copy)));
                     awaitInTheDaemon(() -> fixture.rpc.signDepositTxCalls.get() == 1);
                 }
@@ -3341,7 +4132,7 @@ class MuSigTradeServiceTest {
             fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
             fixture.rpc.tradeStatus.set(SETUP_STATUS);
             fixture.rpc.abortAnswers.add(released());
-            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C copy = copyOf(setupTradeMessageC(trade));
+            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C copy = queuedMessageC(trade);
             fixture.rpc.atAbort.set(() -> fixture.protocol().handle(copy));
 
             runKeptStepAndAwaitItsAbort(fixture, refusedMessageC());
@@ -3366,7 +4157,7 @@ class MuSigTradeServiceTest {
             CountDownLatch signDepositTxAnswer = new CountDownLatch(1);
             fixture.rpc.signDepositTxGate.set(signDepositTxAnswer);
             MuSigProtocol protocol = fixture.protocol();
-            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C copy = copyOf(setupTradeMessageC(trade));
+            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C copy = queuedMessageC(trade);
             AtomicReference<Future<?>> step = new AtomicReference<>();
             fixture.rpc.atAbort.set(() -> {
                 step.set(fixture.caller.submit(() -> protocol.handle(copy)));
@@ -3410,7 +4201,7 @@ class MuSigTradeServiceTest {
             fixture.rpc.abortAnswers.add(released());
             fixture.rpc.signDepositTxGate.set(signDepositTxAnswer);
             MuSigProtocol protocol = fixture.protocol();
-            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C copy = copyOf(setupTradeMessageC(trade));
+            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C copy = queuedMessageC(trade);
             AtomicReference<Future<?>> step = new AtomicReference<>();
             fixture.rpc.atAbort.set(() -> {
                 if (step.get() == null) {
@@ -3551,7 +4342,7 @@ class MuSigTradeServiceTest {
             fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
             fixture.rpc.tradeStatus.set(SETUP_STATUS);
             fixture.rpc.abortAnswers.add(tradeCommitted());
-            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C copy = copyOf(setupTradeMessageC(trade));
+            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C copy = queuedMessageC(trade);
             fixture.rpc.atAbort.set(() -> {
                 fixture.protocol().handle(copy);
                 fixture.rpc.tradeStatus.set(LIVE_STATUS);
@@ -3737,12 +4528,26 @@ class MuSigTradeServiceTest {
                 // A record which stayed does not let the abort reach a trade past its commit point
                 Named.of("the commit of a copy", fixture -> {
                     try {
-                        fixture.protocol().handle(copyOf(setupTradeMessageC(fixture.trade)));
+                        fixture.protocol().handle(queuedMessageC(fixture.trade));
                     } catch (Exception e) {
                         throw new IllegalStateException(e);
                     }
                     assertThat(fixture.trade.getCommitPosition()).isEqualTo(MuSigCommitPosition.PAST_COMMIT_POINT);
                     setProblem(fixture, refusedMessageC());
+                }),
+                // Its step was refused, and a run of it finds the reclaim, so the record is not the refusal any more
+                Named.of("a hold of message C for a reclaim", fixture -> {
+                    fixture.rpc.tradeStatus.set(reclaimStatus("RECLAIMING"));
+                    try {
+                        fixture.protocol().handle(queuedMessageC(fixture.trade));
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                    assertThat(fixture.trade.findDaemonProblem()).hasValueSatisfying(problem -> {
+                        assertThat(problem.getReason()).isEqualTo(MusigdReason.DEPOSIT_RECLAIMING);
+                        assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+                    });
+                    assertThat(fixture.rpc.partialSignaturesCalls.get()).isZero();
                 }),
                 Named.of("a step in doubt", fixture -> setProblem(fixture,
                         problemOfStep("SetupTradeMessage_C", MuSigStepDecision.RECONCILE))),
@@ -3850,7 +4655,7 @@ class MuSigTradeServiceTest {
             holdTheReleases(fixture, releasesGoOn);
             fixture.runKeptStep(refusedMessageC());
             MuSigProtocol protocol = fixture.protocol();
-            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C copy = copyOf(setupTradeMessageC(trade));
+            bisq.trade.mu_sig.messages.network.SetupTradeMessage_C copy = queuedMessageC(trade);
             Future<?> step = fixture.caller.submit(() -> protocol.handle(copy));
             awaitCondition(fixture.rpc.signDepositTxInFlight::get);
 
@@ -3977,6 +4782,18 @@ class MuSigTradeServiceTest {
         return new bisq.trade.mu_sig.messages.network.SetupTradeMessage_C("copy", message.getTradeId(),
                 message.getProtocolVersion(), message.getSender(), message.getReceiver(), message.getNonceShares(),
                 message.getPartialSignatures());
+    }
+
+    // The message C of the marker, which the write-ahead put into the queue and the network delivers again
+    private static bisq.trade.mu_sig.messages.network.SetupTradeMessage_C queuedMessageC(MuSigTrade trade)
+            throws Exception {
+        bisq.trade.mu_sig.messages.network.SetupTradeMessage_C messageC = setupTradeMessageC(trade);
+        Field field = FsmModel.class.getDeclaredField("eventQueue");
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Set<Event> eventQueue = (Set<Event>) field.get(trade);
+        eventQueue.add(messageC);
+        return messageC;
     }
 
     private static MuSigDaemonProblem refusedMessageC() {
@@ -4153,26 +4970,32 @@ class MuSigTradeServiceTest {
     }
 
     private static bisq.trade.mu_sig.messages.network.SetupTradeMessage_D setupTradeMessageD(MuSigTrade trade,
-                                                                                         String id) throws Exception {
-        ByteString scalar = ByteString.copyFrom(MuSigTestKeys.scalar(1));
-        return new bisq.trade.mu_sig.messages.network.SetupTradeMessage_D(id,
+                                                                                            String messageId)
+            throws Exception {
+        return setupTradeMessageD(trade, messageId, MuSigProtocol.VERSION);
+    }
+
+    // A buyer as maker sends its signatures without the Swap Tx fields, as a buyer as taker in message C
+    private static bisq.trade.mu_sig.messages.network.SetupTradeMessage_D setupTradeMessageD(MuSigTrade trade,
+                                                                                            String messageId,
+                                                                                            String version)
+            throws Exception {
+        return new bisq.trade.mu_sig.messages.network.SetupTradeMessage_D(messageId,
                 trade.getId(),
-                MuSigProtocol.VERSION,
+                version,
                 trade.getPeer().getNetworkId(),
                 trade.getMyself().getNetworkId(),
-                bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures.fromProto(
-                        bisq.trade.protobuf.PartialSignatures.newBuilder()
-                                .setPeersWarningTxBuyerInputPartialSignature(scalar)
-                                .setPeersWarningTxSellerInputPartialSignature(scalar)
-                                .setPeersRedirectTxInputPartialSignature(scalar)
-                                .setPeersClaimTxInputPartialSignature(scalar)
-                                .build()),
+                setupTradeMessageC(trade, version).getPartialSignatures(),
                 MuSigTestPsbts.psbtOfOtherSigner());
     }
 
     // A maker which answered message A and waits for the taker's message C
     private static MuSigTrade makerWaitingForMessageC() throws Exception {
-        MuSigTrade trade = createMediatedTrade(false, false,
+        return makerWaitingForMessageC(false);
+    }
+
+    private static MuSigTrade makerWaitingForMessageC(boolean isBuyer) throws Exception {
+        MuSigTrade trade = createMediatedTrade(isBuyer, false,
                 MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES, Optional.empty(),
                 System.currentTimeMillis(), MuSigTestTrades.SNAPSHOT.getHeight(), MuSigTestTrades.SNAPSHOT.getHash());
         trade.getMyself().setMyNonceSharesMessage(
@@ -4187,24 +5010,42 @@ class MuSigTradeServiceTest {
                 TradeProtocolFailure.UNKNOWN);
     }
 
-    // The buyer (taker) sends its signatures with the Swap Tx signature redacted
+    // A buyer (taker) sends its signatures without the Swap Tx fields, a seller with them
     private static bisq.trade.mu_sig.messages.network.SetupTradeMessage_C setupTradeMessageC(MuSigTrade trade)
             throws Exception {
+        return setupTradeMessageC(trade, MuSigProtocol.VERSION);
+    }
+
+    private static bisq.trade.mu_sig.messages.network.SetupTradeMessage_C setupTradeMessageC(MuSigTrade trade,
+                                                                                            String version)
+            throws Exception {
+        return setupTradeMessageC(trade, "message-c", version);
+    }
+
+    private static bisq.trade.mu_sig.messages.network.SetupTradeMessage_C setupTradeMessageC(MuSigTrade trade,
+                                                                                            String messageId,
+                                                                                            String version)
+            throws Exception {
         ByteString scalar = ByteString.copyFrom(MuSigTestKeys.scalar(1));
-        return new bisq.trade.mu_sig.messages.network.SetupTradeMessage_C("message-c",
+        bisq.trade.protobuf.PartialSignatures.Builder partialSignatures =
+                bisq.trade.protobuf.PartialSignatures.newBuilder()
+                        .setPeersWarningTxBuyerInputPartialSignature(scalar)
+                        .setPeersWarningTxSellerInputPartialSignature(scalar)
+                        .setPeersRedirectTxInputPartialSignature(scalar)
+                        .setPeersClaimTxInputPartialSignature(scalar);
+        if (trade.isBuyer()) {
+            partialSignatures.setSwapTxInputPartialSignature(scalar)
+                    .setSwapTxInputSighash(ByteString.copyFrom(MuSigTestKeys.hash(1)))
+                    .setSwapTxOutputsHash(ByteString.copyFrom(MuSigTestKeys.hash(2)));
+        }
+        return new bisq.trade.mu_sig.messages.network.SetupTradeMessage_C(messageId,
                 trade.getId(),
-                MuSigProtocol.VERSION,
+                version,
                 trade.getPeer().getNetworkId(),
                 trade.getMyself().getNetworkId(),
                 bisq.trade.mu_sig.messages.network.mu_sig_data.NonceShares.from(
                         bisq.trade.mu_sig.messages.grpc.NonceSharesMessage.fromProto(testNonceShares())),
-                bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures.fromProto(
-                        bisq.trade.protobuf.PartialSignatures.newBuilder()
-                                .setPeersWarningTxBuyerInputPartialSignature(scalar)
-                                .setPeersWarningTxSellerInputPartialSignature(scalar)
-                                .setPeersRedirectTxInputPartialSignature(scalar)
-                                .setPeersClaimTxInputPartialSignature(scalar)
-                                .build()));
+                bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures.fromProto(partialSignatures.build()));
     }
 
     private static bisq.trade.protobuf.NonceSharesMessage testNonceShares() {
@@ -5436,6 +6277,10 @@ class MuSigTradeServiceTest {
                 }
                 return current;
             }
+        }
+
+        @Override
+        public void queueStepEvent() {
         }
 
         @Override
@@ -8406,6 +9251,7 @@ class MuSigTradeServiceTest {
                                  boolean daemonReported,
                                  boolean walletReported) throws Exception {
             this.trade = trade;
+            rpc.ofBuyer = trade.isBuyer();
             server = Grpc.newServerBuilderForPort(0, InsecureServerCredentials.create()).addService(rpc)
                     .addService(TestMusigdCookie.daemon(daemonTradesAllowed::get)).build().start();
             networkService = mock(NetworkService.class);
@@ -8890,7 +9736,11 @@ class MuSigTradeServiceTest {
         // The buyer's payment step asks for the partial signatures first; the call stays unimplemented unless a gate is
         // set. With a gate the call answers as musigd once the gate opens, as for the maker's step of message C
         private final AtomicInteger partialSignaturesCalls = new AtomicInteger();
+        // Part of the GetPartialSignatures answer until the daemon restarted
+        private final AtomicReference<bisq.trade.protobuf.ContractualTxIds> contractualTxIds = new AtomicReference<>();
         private final AtomicReference<CountDownLatch> partialSignaturesGate = new AtomicReference<>();
+        // A refusal for every GetPartialSignatures, or null to answer
+        private final AtomicReference<StatusRuntimeException> partialSignaturesRefusal = new AtomicReference<>();
         private final AtomicBoolean partialSignaturesInFlight = new AtomicBoolean();
         // With a gate, the failures of the next calls; an empty one and each call after them answers as above
         private final Queue<Optional<StatusRuntimeException>> partialSignaturesFailures = new ConcurrentLinkedQueue<>();
@@ -8902,6 +9752,11 @@ class MuSigTradeServiceTest {
             CountDownLatch gate = partialSignaturesGate.get();
             if (gate == null) {
                 super.getPartialSignatures(request, responseObserver);
+                return;
+            }
+            StatusRuntimeException refusal = partialSignaturesRefusal.get();
+            if (refusal != null) {
+                responseObserver.onError(refusal);
                 return;
             }
             partialSignaturesInFlight.set(true);
@@ -8916,17 +9771,20 @@ class MuSigTradeServiceTest {
                 responseObserver.onError(failure.get());
                 return;
             }
-            ByteString scalar = ByteString.copyFrom(MuSigTestKeys.scalar(1));
-            responseObserver.onNext(bisq.trade.protobuf.PartialSignaturesMessage.newBuilder()
-                    .setPeersWarningTxBuyerInputPartialSignature(scalar)
-                    .setPeersWarningTxSellerInputPartialSignature(scalar)
-                    .setPeersRedirectTxInputPartialSignature(scalar)
-                    .setPeersClaimTxInputPartialSignature(scalar)
-                    .setSwapTxInputPartialSignature(ByteString.copyFrom(MuSigTestKeys.scalar(3)))
-                    .build());
+            bisq.trade.protobuf.PartialSignaturesMessage.Builder answer = setupAnswer(ofBuyer);
+            if (ofBuyer && restartedInDeposit.get()) {
+                // Of the seller's message C, since the SignDepositTx of the buyer
+                answer.setSwapTxInputSighash(ByteString.copyFrom(MuSigTestKeys.hash(1)));
+            }
+            Optional.ofNullable(contractualTxIds.get()).ifPresent(answer::setContractualTxIds);
+            responseObserver.onNext(answer.build());
             responseObserver.onCompleted();
             partialSignaturesInFlight.set(false);
         }
+
+        // Whether the daemon is the one of a buyer, and whether it restarted once its trade was in Deposit
+        private volatile boolean ofBuyer;
+        private final AtomicBoolean restartedInDeposit = new AtomicBoolean();
 
         // The maker's SignDepositTx of message C; it answers only when the partial signatures were answered. A gate
         // holds its answer while it is set

@@ -53,9 +53,10 @@ public final class MuSigStepFailurePolicy {
     // ADR-0009 R3: the retry timer backs off from 1 s to 60 s
     static final Duration MIN_RETRY_DELAY = Duration.ofSeconds(1);
     static final Duration MAX_RETRY_DELAY = Duration.ofSeconds(60);
-    // A PublishDepositTx refused past the deposit deadline (DEPOSIT_TIMED_OUT) can go through only once the DepositTx
-    // is in a block, and RECLAIMING can last until the reclaim is final (days with a low fee). Its answer changes with
-    // a block at most, so one call per block interval is enough instead of one per minute
+    // A step kept for the deposit timeout (isDepositTimeout), for example a PublishDepositTx refused past the deposit
+    // deadline, can go through only once the DepositTx is in a block, and RECLAIMING can last until the reclaim is final
+    // (days with a low fee). Its answer changes with a block at most, so one call per block interval is enough instead of
+    // one per minute
     static final Duration DEPOSIT_TIMED_OUT_RETRY_DELAY = Duration.ofMinutes(10);
     // The handler does not know which call failed
     static final String UNKNOWN_RPC = "A musigd call";
@@ -180,12 +181,20 @@ public final class MuSigStepFailurePolicy {
     }
 
     /**
+     * Whether a step is kept for the deposit timeout: a publish refused past the deposit deadline (DEPOSIT_TIMED_OUT),
+     * and a repeated message C or a custom payout signature while the deposit inputs are reclaimed
+     * (DEPOSIT_RECLAIMING). The DepositTx in a block ends the timeout (deposit-confirmation.md rule 13).
+     */
+    public static boolean isDepositTimeout(MusigdReason reason) {
+        return reason == MusigdReason.DEPOSIT_TIMED_OUT || reason == MusigdReason.DEPOSIT_RECLAIMING;
+    }
+
+    /**
      * The delay before the retry of a step kept for the given reason: DEPOSIT_TIMED_OUT_RETRY_DELAY for a deposit
-     * timeout and for a custom payout signature refused while the deposit inputs are reclaimed (DEPOSIT_RECLAIMING),
-     * whose answers change with a block at most, else {@link #retryDelay(int)}.
+     * timeout, whose answer changes with a block at most, else {@link #retryDelay(int)}.
      */
     public static Duration retryDelay(MusigdReason reason, int attempt) {
-        return reason == MusigdReason.DEPOSIT_TIMED_OUT || reason == MusigdReason.DEPOSIT_RECLAIMING
+        return isDepositTimeout(reason)
                 ? DEPOSIT_TIMED_OUT_RETRY_DELAY
                 : retryDelay(attempt);
     }

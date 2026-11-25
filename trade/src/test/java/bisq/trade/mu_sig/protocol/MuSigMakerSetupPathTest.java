@@ -49,6 +49,7 @@ import bisq.security.keys.TorKeyGeneration;
 import bisq.musigd.protobuf.Outcome;
 import bisq.musigd.protobuf.Reason;
 import bisq.trade.ServiceProvider;
+import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
 import bisq.trade.mu_sig.MuSigFeeRateNegotiation.Range;
 import bisq.trade.mu_sig.MuSigStepDecision;
@@ -362,6 +363,21 @@ class MuSigMakerSetupPathTest {
         verify(networkService, times(1)).confidentialSend(any(SetupTradeMessage_B.class), any(), any());
     }
 
+    // A message A which was kept before an update of the app to another version. Message B would carry a version whose
+    // rules this build does not run, and the taker would reserve coins for a trade which cannot go on
+    @Test
+    void aMakerOfAnotherPinnedVersionEndsTheTradeAtMessageABeforeADaemonCall() throws Exception {
+        MuSigTrade trade = createSellerAsMakerTrade("1.9.0");
+        MuSigProtocol protocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
+
+        protocol.handle(createTakeOfferRequest(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+        assertThat(trade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH);
+        verifyNoInteractions(blockingStub);
+        verify(networkService, never()).confidentialSend(any(SetupTradeMessage_B.class), any(), any());
+    }
+
     private SetupTradeMessage_A createTakeOfferRequest(MuSigTrade trade) throws Exception {
         ContractSignatureData takersSignature = contractService.signContract(trade.getContract(), takerKeyPair);
         PubKeyShares takersPubKeyShares = PubKeyShares.fromProto(bisq.trade.protobuf.PubKeyShares.newBuilder()
@@ -371,7 +387,7 @@ class MuSigMakerSetupPathTest {
                 .build());
         return new SetupTradeMessage_A("message-a",
                 trade.getId(),
-                MuSigProtocol.VERSION,
+                trade.getProtocolVersion(),
                 takerNetworkId,
                 trade.getMyself().getNetworkId(),
                 trade.getContract(),
@@ -425,6 +441,10 @@ class MuSigMakerSetupPathTest {
     }
 
     private MuSigTrade createSellerAsMakerTrade() {
+        return createSellerAsMakerTrade(MuSigProtocol.VERSION);
+    }
+
+    private MuSigTrade createSellerAsMakerTrade(String version) {
         KeyPair makerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
         NetworkId makerNetworkId = createNetworkId(makerKeyPair, 9997, "maker-key");
         PaymentMethod<?> paymentMethod = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.NATIONAL_BANK);
@@ -438,7 +458,7 @@ class MuSigMakerSetupPathTest {
                 priceSpec,
                 List.of(paymentMethod),
                 List.of(new CollateralOption(0.25, 0.25)),
-                MuSigProtocol.VERSION);
+                version);
         PaymentMethodSpec<?> paymentMethodSpec =
                 PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod, market.getQuoteCurrencyCode());
         MuSigContract contract = new MuSigContract(System.currentTimeMillis(),
@@ -467,7 +487,7 @@ class MuSigMakerSetupPathTest {
                 offer,
                 takerNetworkId,
                 makerNetworkId);
-        trade.setProtocolVersion(MuSigProtocol.VERSION);
+        trade.setProtocolVersion(version);
         // Every trade fixes its burningman snapshot when the maker creates it (MuSigTradeService)
         trade.setBurningmanSnapshot(MuSigTestTrades.SNAPSHOT);
         return trade;

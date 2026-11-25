@@ -313,11 +313,15 @@ public final class MuSigPersistedForms {
         return bisq.trade.protobuf.Trade.parseFrom(readBase64(RESOURCES + "marker-trades/" + role.name() + ".b64"));
     }
 
+    public static bisq.trade.protobuf.Trade readWriteAheadFixture(Role role) throws IOException {
+        return bisq.trade.protobuf.Trade.parseFrom(readBase64(RESOURCES + "write-ahead-trades/" + role.name() + ".b64"));
+    }
+
     public static bisq.trade.protobuf.MuSigClosedTrade readClosedFixture(String name) throws IOException {
         return bisq.trade.protobuf.MuSigClosedTrade.parseFrom(readBase64(RESOURCES + "closed-trades/" + name + ".b64"));
     }
 
-    // Every golden record: the trades per state, the full and the marker trades and the closed trades
+    // Every golden record: the trades per state, the full, the marker and the write-ahead trades and the closed trades
     public static List<Message> allGoldenRecords() throws IOException {
         List<Message> records = new ArrayList<>();
         for (Map.Entry<Role, Set<String>> entry : pinnedFixtureIndex().entrySet()) {
@@ -330,6 +334,7 @@ public final class MuSigPersistedForms {
         }
         for (Role role : MuSigFullGoldenTrades.markerRoles()) {
             records.add(readMarkerFixture(role));
+            records.add(readWriteAheadFixture(role));
         }
         for (String name : MuSigFullGoldenTrades.CLOSED_TRADES) {
             records.add(readClosedFixture(name));
@@ -515,6 +520,8 @@ public final class MuSigPersistedForms {
         for (Role role : MuSigFullGoldenTrades.markerRoles()) {
             writeBase64(dir.resolve("marker-trades/" + role.name() + ".b64"),
                     MuSigFullGoldenTrades.markerTrade(role).toByteArray());
+            writeBase64(dir.resolve("write-ahead-trades/" + role.name() + ".b64"),
+                    MuSigFullGoldenTrades.writeAheadTrade(role).toByteArray());
         }
         for (String name : MuSigFullGoldenTrades.CLOSED_TRADES) {
             writeBase64(dir.resolve("closed-trades/" + name + ".b64"),
@@ -533,6 +540,7 @@ public final class MuSigPersistedForms {
         }
         for (Role role : MuSigFullGoldenTrades.markerRoles()) {
             files.add("marker-trades/" + role.name() + ".b64");
+            files.add("write-ahead-trades/" + role.name() + ".b64");
         }
         for (String name : MuSigFullGoldenTrades.CLOSED_TRADES) {
             files.add("closed-trades/" + name + ".b64");

@@ -128,6 +128,10 @@ final class MuSigOpenTradeFixture {
     // The Redirect reserve and the missing amount of an INSUFFICIENT_FUNDS alert
     static final long RESERVE_SATS = 4_620;
     static final long MISSING_SATS = 61_234;
+    // As MuSigProtocol.verifyBuildRunsPinnedVersion
+    private static final String VERSION_MISMATCH_MESSAGE =
+            "The trader who ended the trade runs another MuSig protocol version (2.0.0) than the trade (1.9.0). "
+                    + "Before a new trade, both traders have to run the same version.";
 
     // The step of the trade which the screen shows, with the user's side
     enum Stage {
@@ -150,6 +154,11 @@ final class MuSigOpenTradeFixture {
         SETUP_UNFUNDED(true, MuSigTradeState.FAILED, MuSigTakeOfferEvent.class),
         // The peer reported that its wallet could not fund the setup, which failed the trade before the commit point
         PEER_SETUP_UNFUNDED(true, MuSigTradeState.FAILED_AT_PEER, MuSigTakeOfferEvent.class),
+        // The app was updated to another MuSig protocol version during the setup, which failed the trade before the
+        // commit point
+        SETUP_VERSION_MISMATCH(true, MuSigTradeState.FAILED, MuSigTakeOfferEvent.class),
+        // The same at the peer, which reported it
+        PEER_SETUP_VERSION_MISMATCH(true, MuSigTradeState.FAILED_AT_PEER, MuSigTakeOfferEvent.class),
         // The peer reported a deposit timeout before the commit point (an unverified claim of the peer)
         PEER_DEPOSIT_TIMED_OUT(true, MuSigTradeState.FAILED_AT_PEER, MuSigTakeOfferEvent.class),
         // The buyer accepted the mediator's custom payout and signed it; the seller completes and publishes it
@@ -202,6 +211,7 @@ final class MuSigOpenTradeFixture {
 
         boolean isCommitted() {
             return this != SETUP && this != SETUP_UNFUNDED && this != PEER_SETUP_UNFUNDED
+                    && this != SETUP_VERSION_MISMATCH && this != PEER_SETUP_VERSION_MISMATCH
                     && this != PEER_DEPOSIT_TIMED_OUT;
         }
     }
@@ -449,6 +459,12 @@ final class MuSigOpenTradeFixture {
         if (stage == Stage.PEER_SETUP_UNFUNDED) {
             trade.setPeersErrorData(TradeProtocolFailure.INSUFFICIENT_FUNDS, "",
                     "The setup passed SETUP_TTL while its step SetupTradeMessage_A was kept for wallet funds");
+        }
+        if (stage == Stage.SETUP_VERSION_MISMATCH) {
+            trade.setErrorData(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH, "", VERSION_MISMATCH_MESSAGE);
+        }
+        if (stage == Stage.PEER_SETUP_VERSION_MISMATCH) {
+            trade.setPeersErrorData(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH, "", VERSION_MISMATCH_MESSAGE);
         }
         if (stage == Stage.CUSTOM_PAYOUT_SIGNED || stage == Stage.CUSTOM_PAYOUT_MISMATCH
                 || stage == Stage.CUSTOM_PAYOUT_CLOSED) {
