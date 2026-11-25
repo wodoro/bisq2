@@ -80,7 +80,8 @@ class MuSigLocalEventRecoveryTest {
         // The trade service arms the timer again for a stored trade
         TIMER_RESTORED,
         // A transition from every state in which it arises, and a handler without a daemon call, so it does not wait
-        NEVER_QUEUED,
+        // where it arises
+        ARISES_WITH_TRANSITION,
         // No way back after a restart: a defect, reported in the specification
         UNRECOVERED
     }
@@ -149,14 +150,14 @@ class MuSigLocalEventRecoveryTest {
                     MuSigTradeService.class, "armCloseTradeTimeoutOfStoredTrade",
                     "MuSigTradeServiceTest#storedTradeGetsItsCloseTimeoutAgainUntilItIsRemoved")),
             // A failed error event fails the trade (Fsm.handle), so it is never kept
-            entry(FsmErrorEvent.class, Way.of(Recovery.NEVER_QUEUED,
+            entry(FsmErrorEvent.class, Way.of(Recovery.ARISES_WITH_TRANSITION,
                     MuSigSellerAsTakerProtocol.class, "configErrorHandling",
-                    "MuSigLocalEventRecoveryTest#neverQueuedTypesHaveATransitionFromEachStateInWhichTheyArise")),
+                    "MuSigLocalEventRecoveryTest#typesWhichAriseWithATransitionHaveOneFromEachStateInWhichTheyArise")),
             // Built at handle time from the peer's MuSigReportErrorMessage, which the queue stores, for a trade with
             // the marker; the marker exists only before the commit point (MuSigTrade.getCommitPosition)
-            entry(MuSigPeerErrorReportAfterMarkerEvent.class, Way.of(Recovery.NEVER_QUEUED,
+            entry(MuSigPeerErrorReportAfterMarkerEvent.class, Way.of(Recovery.ARISES_WITH_TRANSITION,
                     MuSigProtocol.class, "toEventOfCommitPosition",
-                    "MuSigLocalEventRecoveryTest#neverQueuedTypesHaveATransitionFromEachStateInWhichTheyArise")),
+                    "MuSigLocalEventRecoveryTest#typesWhichAriseWithATransitionHaveOneFromEachStateInWhichTheyArise")),
             // The restored taker trade stays in INIT with the problem of its kept take offer step, from which
             // continueTrade fires the step again (BT-62)
             entry(MuSigTakeOfferEvent.class, Way.of(Recovery.DAEMON_REDERIVED,
@@ -206,7 +207,7 @@ class MuSigLocalEventRecoveryTest {
     }
 
     @Test
-    void neverQueuedTypesHaveATransitionFromEachStateInWhichTheyArise() {
+    void typesWhichAriseWithATransitionHaveOneFromEachStateInWhichTheyArise() {
         List<MuSigTradeState> openStates = Arrays.stream(MuSigTradeState.values())
                 .filter(state -> !state.isFinalState())
                 .toList();

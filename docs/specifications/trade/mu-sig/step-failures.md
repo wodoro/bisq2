@@ -103,12 +103,19 @@ errors in `musigd-client.md` (rules 18 to 20).
       point, ALERT from the marker on (lost keys, ADR-0009 R2).
     - `aborted`: FAIL before the commit point and with the marker, as the daemon never committed `SignDepositTx`;
       ALERT past the commit point.
-    - `setup` with a permanently refused step and the marker: FAIL, as the daemon never committed `SignDepositTx`. A
-      dropped copy of the message whose call is in doubt is an open exception (`queued-trade-messages.md`, limitation
-      "Kept events of a MuSig trade").
+    - `setup` with a permanently refused step and the marker: the status is no word of the daemon, as another call of
+      the step, for example the one of a dropped copy, can still wait in musigd and commit `SignDepositTx` after the
+      status was read. The trade service asks for the word (rule 11a).
     - Any other status, also one unknown to bisq2 or of a daemon without `GetTradeStatus`: a refused step past the
       marker raises the ALERT, any other step runs again.
     - If `GetTradeStatus` fails, the reconciliation waits for the next retry.
+    - A trade which ended while the status was read or while the reconciliation waited for the step in flight is left as it is: no attempt is counted, no timer is armed and no abort is asked for (rule 9).
+11a. A read of the status `setup` never fails a trade at the marker. Only musigd's word that nothing was committed and nothing will be does: the answer OK of `AbortTradeSetup`, the status `aborted`, or `SETUP_ABORTED` (rule 4). The abort takes the same locks in musigd as `SignDepositTx` (the wallet lock and the lock of the trade), so either the step committed before, which musigd answers with `TRADE_COMMITTED`, or no call of the trade commits any more (bisq-musig ADR-0004 D7). This reading of D7 and of ADR-0009 R1 with INV-0009-13, that a status `setup` is no word, is proposed and needs the maintainers' ratification. `RECLAIMED` with `DEPOSIT_TIMED_OUT` stays: it concerns a committed trade (`deposit-confirmation.md` rule 13). A reconciliation which reads `setup` for a refused step at the marker does the following under the monitor of the trade (`MuSigTradeService.reconcileKeptStep`), and the step does not run:
+    - It counts one more attempt in the daemon problem record and sets its last date, so that a trade which waits for the word shows the delay (`STEP_DELAYED`) as a step which fails again does, and it arms the timer of rule 9. Both come before the call and do not depend on its answer, so no lost answer leaves the trade without a timer.
+    - If no abort of the trade runs or waits, it calls `AbortTradeSetup` on the executor of the releases (`mu-sig-pending-setups.md` rule 8) with a deadline of 10 s, as a call which waits for musigd's wallet lock holds that one thread. The wait holds no worker of the trade tasks. A failure of the call is no word.
+    - OK, also with pending coins (musigd aborted the setup and unlocks the rest itself): a task in the lane of the trade waits for the step in flight and fails the trade if it is still at the marker and not final. Past the commit point the trade keeps its state, also if musigd reports the setup as aborted, as the trade is the authority on what left the node; an error is logged and the transient alert of rule 13 is raised at once, as the resume raises it for the status `aborted`.
+    - Every other answer decides nothing by itself and is only logged, also `TRADE_COMMITTED`: musigd can have committed in memory only, with the status still `setup`, after a write of the commit which reported an error. The next step of the trade stores the commit, or a restart of musigd aborts the setup or, if that write reached the disk all the same, loads the trade as `live` (read from bisq-musig, `rpc/src/durable_trades.rs`). The next reconciliation reads the status: `aborted` fails the trade, `setup` asks for the abort again, and any other status raises the ALERT (rule 11), for example `live`, `degraded` or one which bisq2 does not know, such as `unsettled` of a newer musigd, which reports it only for a trade whose commit it stored. A daemon without the call answers UNIMPLEMENTED, so the trade waits until musigd aborts the setup at its `SETUP_TTL` or at its restart.
+    - No abort is called before the marker (the status `setup` fails a refused step there), for a step in doubt (`MAYBE_APPLIED`, which runs again), while trading is halted or the version is below the minimum (rule 10), or while musigd is not ready (rule 15). The call can wait on the one thread behind releases and the aborts of other trades, so all this is checked in the reconciliation and again right before the call, with the state, the commit position and the refused step in the record; a call which is not made leaves the timer as it is. A call which began before can still end the trade then, as the end of an expired setup can.
 12. A step runs again with a request built from stored trade data and the stored event only. musigd answers a repeated
     request of a completed step from its stored response (ADR-0009 D4).
 13. After a start, the trade service continues every open trade once: it reconciles or retries a kept step and fires
@@ -249,7 +256,8 @@ errors in `musigd-client.md` (rules 18 to 20).
     - `DAEMON_STATUS`: the daemon's trade status at the last resume raised the alert (rule 13), or the status check of
       a chain snapshot or a close timeout found the trade on the Warning path (`close-timeouts.md` rules 7, 8 and 10),
       or the status check of a snapshot found `RECLAIMED` for a trade past `DEPOSIT_TX_CONFIRMED`
-      (`deposit-confirmation.md` rule 13).
+      (`deposit-confirmation.md` rule 13), or musigd answered OK to the abort of rule 11a for a trade past its commit
+      point.
       The user is asked to report the trade to the mediator if the problem stays after a restart of the wallet. While
       the daemon's last trade status is on the Warning path and the trade has not followed it to a state of
       `warning-path.md` rule 1, the banner has a text of its own
@@ -346,8 +354,8 @@ errors in `musigd-client.md` (rules 18 to 20).
     such as a peer's error report, a chain event or a timeout, run at once. Every handler which calls musigd is a step,
     the signing and the finalization of a custom payout included (`custom-payout-settlement.md`). The tasks of the trade
     service which check the trade under its monitor and then act on it (the mediation and dispute tasks, the resume
-    of rule 13, the reconciliation of rule 11 and the end of an expired setup of rule 5) wait until no step is in
-    flight, so that they see its result. A mediation settlement message (the custom payout PSBT or the rejection of
+    of rule 13, the reconciliation of rule 11, the end of a trade by the answer of its abort of rule 11a and the end of
+    an expired setup of rule 5) wait until no step is in flight, so that they see its result. A mediation settlement message (the custom payout PSBT or the rejection of
     the mediation result) whose sender is not the peer of the trade is dropped before this wait, so that only the
     peer can make a task of its trade wait for a step (and hold the second worker of rule 21).
 
@@ -359,6 +367,7 @@ errors in `musigd-client.md` (rules 18 to 20).
   with the trade once agreed, or are read from the queued message B (`fee-rate-agreement.md` rules 6 and 7), so no
   live estimate enters a rebuilt request. Another input which changes between two attempts would still give
   CONFLICTING_REPLAY. What removes it: the stored requests of ADR-0009 D4. Who decides: the bisq2 developers.
+- **An abort which waits for musigd's wallet lock keeps a thread of musigd.** musigd (read at `b348c96`) does not cancel a call which its client gave up: each `AbortTradeSetup` which waits for the wallet lock holds a thread of the blocking pool, which `GetTradeStatus` and the steps of other trades need too. The pool has the default size of its runtime (512 threads, not measured). The calls of rule 11a have a deadline of 10 s and no limit of attempts while the status reads `setup`, unlike a release (60 s, 10 attempts until the next sweep or resume). The one thread on which bisq2 calls bounds them: about six abandoned calls per minute in sum over all trades (arithmetic, not measured), and at most one per minute for one trade, as its timer waits up to 60 s. A wallet lock which is held for more than an hour with six or more refused trades at the marker could so fill the pool, and time-critical calls of other trades would wait. The peer of a trade can send the refused message, but does not control the wallet lock. The same thread delays the releases of other trades by 10 s per trade and round. What removes it: a limit of the wait for the wallet lock in musigd, which is required before real funds. Who decides: the bisq-musig developers.
 - **A user event is retried without a bound.** A kept user action, such as the seller's payment receipt
   confirmation, runs again on the retry timer until it completes; the user cannot cancel it. What removes it: a
   bound on the retry of a user event, after which the user confirms again. Who decides: the bisq2 developers.

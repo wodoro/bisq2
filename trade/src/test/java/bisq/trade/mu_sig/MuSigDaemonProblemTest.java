@@ -78,6 +78,21 @@ class MuSigDaemonProblemTest {
                 .getReasonFirstDate()).isEqualTo(100);
     }
 
+    // A reconciliation which did not decide counts one more attempt of the same failure
+    @Test
+    void anotherAttemptChangesTheAttemptsAndTheLastDateOnly() {
+        MuSigDaemonProblem problem = new MuSigDaemonProblem("StepA", MusigdReason.INVALID_PEER_DATA,
+                MusigdOutcome.NOT_APPLIED_PERMANENT, MuSigStepDecision.RECONCILE, 3, 100, 200, 300,
+                Optional.of("ab".repeat(32)), Optional.of(new MusigdReserveShortfall(5, 6)));
+
+        MuSigDaemonProblem next = problem.withAnotherAttempt(400);
+
+        assertThat(next.getAttempts()).isEqualTo(4);
+        assertThat(next.getLastDate()).isEqualTo(400);
+        assertThat(next).usingRecursiveComparison().ignoringFields("attempts", "lastDate").isEqualTo(problem);
+        assertThat(MuSigDaemonProblem.fromProto(next.toProto(false))).isEqualTo(next);
+    }
+
     private static io.grpc.StatusRuntimeException failure(Reason reason) {
         return MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION, reason, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE);
     }

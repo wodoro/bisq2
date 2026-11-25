@@ -73,6 +73,12 @@ public final class MuSigTestTrades {
     private MuSigTestTrades() {
     }
 
+    // Puts the trade into the store of a service which is not initialized yet, as a read of the stored trades does. For
+    // tests of other packages, as the type of the store is not public
+    public static void addToStore(MuSigTradeService service, MuSigTrade trade) {
+        service.getPersistableStore().addTrade(trade);
+    }
+
     public static MuSigTrade createTrade(long btcAmount, double depositFraction, Direction makersDirection,
                                          boolean isMaker) {
         return createTrade(btcAmount, depositFraction, makersDirection, isMaker,

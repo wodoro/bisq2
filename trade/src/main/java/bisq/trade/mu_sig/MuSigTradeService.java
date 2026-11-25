@@ -284,6 +284,8 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     private final AtomicReference<String> readyDaemonInstanceId = new AtomicReference<>();
     // A memory bound against a peer who makes the executor reject its messages, not derived from a load figure
     static final int MAX_RESUBMISSIONS = 1000;
+    // An abort at the marker can wait for musigd's wallet lock, and its one thread also runs the releases
+    private static final Duration MARKER_ABORT_DEADLINE = Duration.ofSeconds(10);
     // A daemon call holds its worker for up to its deadline, so the workers bound the trades which wait for musigd at
     // the same time; the trades above wait in the executor queue (step-failures.md rule 21). One trade holds at most two
     // workers while its call waits: the call, and one task of the trade which waits for the step (awaitNoStepInFlight).
@@ -333,6 +335,8 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     private volatile MuSigSetupRelease setupRelease;
     @Nullable
     private volatile ExecutorService setupReleaseExecutor;
+    // The trades whose abort at the marker runs or waits for the executor
+    private final Set<String> tradeIdsWithMarkerAbort = ConcurrentHashMap.newKeySet();
     // Runs a retry of a release after its delay and returns what cancels it
     private volatile BiFunction<Duration, Runnable, Runnable> setupReleaseRetryScheduler = (delay, task) -> {
         Scheduler scheduler = Scheduler.run(task).host(this).runnableName("setupRelease").after(delay.toMillis());
@@ -2781,6 +2785,10 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         }
         synchronized (protocol) {
             protocol.awaitNoStepInFlight();
+            if (trade.getTradeState().isFinalState()) {
+                // It ended meanwhile and keeps its record, so nothing is left to reconcile
+                return false;
+            }
             if (!trade.findDaemonProblem().filter(problem::equals).isPresent()) {
                 // The trade went on meanwhile, so the status belongs to an older step
                 return true;
@@ -2788,8 +2796,25 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             MuSigStepDecision decision = MuSigStepFailurePolicy.decideAfterStatus(trade.getCommitPosition(),
                     status,
                     problem.getOutcome() == MusigdOutcome.NOT_APPLIED_PERMANENT);
+            boolean isSetup = status.map(MuSigDaemonTradeStatus::status)
+                    .filter(MuSigDaemonTradeStatus.Status.SETUP::equals)
+                    .isPresent();
+            boolean abortDecides = decision == MuSigStepDecision.FAIL
+                    && isSetup
+                    && trade.getCommitPosition() == MuSigCommitPosition.MARKER_WRITTEN;
             log.info("Reconciled the kept step {} of trade {} with daemon status {}: {}", problem.getStep(), tradeId,
-                    status.map(MuSigDaemonTradeStatus::status).map(Enum::name).orElse("TRADE_NOT_FOUND"), decision);
+                    status.map(MuSigDaemonTradeStatus::status).map(Enum::name).orElse("TRADE_NOT_FOUND"),
+                    abortDecides ? "the trade waits for the abort of its setup" : decision);
+            if (abortDecides) {
+                // Another call of the step can still wait in musigd and commit, so the status is no word. The record
+                // and the timer come first, so that they do not depend on the answer of the abort
+                MuSigDaemonProblem waiting = problem.withAnotherAttempt(System.currentTimeMillis());
+                trade.setDaemonProblem(waiting);
+                persist();
+                scheduleStepRetry(tradeId, MuSigStepFailurePolicy.retryDelay(waiting.getAttempts()));
+                abortSetupAtTheMarker(tradeId, problem.getStep());
+                return false;
+            }
             switch (decision) {
                 case FAIL -> {
                     protocol.failAfterReconciliation("musigd reported trade status " +
@@ -2808,6 +2833,96 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                     return true;
                 }
             }
+        }
+    }
+
+    // Asks musigd for its word on the commit point (step-failures.md rule 11a): the abort takes the locks of
+    // SignDepositTx, so either that committed before, or nothing of the trade commits any more. Only OK decides
+    private void abortSetupAtTheMarker(String tradeId, String refusedStep) {
+        ExecutorService releaseExecutor = setupReleaseExecutor;
+        if (releaseExecutor == null) {
+            return;
+        }
+        if (!tradeIdsWithMarkerAbort.add(tradeId)) {
+            log.info("The abort of the setup of trade {} still waits or runs", tradeId);
+            return;
+        }
+        try {
+            releaseExecutor.execute(() -> {
+                MuSigSetupRelease.Answer answer;
+                try {
+                    if (!mayAbortSetupAtTheMarker(tradeId)) {
+                        log.info("We do not ask musigd to abort the setup of trade {} any more. It went on, "
+                                + "musigd is not ready, or trading is restricted.", tradeId);
+                        return;
+                    }
+                    log.info("We ask musigd to abort the setup of trade {}. Only OK ends the trade.", tradeId);
+                    answer = MuSigSetupRelease.abortTradeSetup(getMusigBlockingStub()
+                            .withDeadlineAfter(MARKER_ABORT_DEADLINE.toMillis(), TimeUnit.MILLISECONDS), tradeId);
+                } catch (RuntimeException e) {
+                    // For example a client which is not initialized yet
+                    log.warn("The abort of the setup of trade {} failed: {}", tradeId, e.getClass().getSimpleName());
+                    return;
+                } finally {
+                    tradeIdsWithMarkerAbort.remove(tradeId);
+                }
+                switch (answer.outcome()) {
+                    case RELEASED, PENDING -> submitTradeTaskOrResubmit(tradeId,
+                            () -> findProtocol(tradeId).ifPresent(protocol ->
+                                    failTradeWithAbortedSetup(protocol, refusedStep)));
+                    case COMMITTED, RETRY, REFUSED, NOTHING_RESERVED -> log.info("musigd did not abort the setup of "
+                                    + "trade {} ({}). The next reconciliation decides by its status.", tradeId,
+                            answer.error().map(MusigdException::getSummary).orElse("no detail"));
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            tradeIdsWithMarkerAbort.remove(tradeId);
+            log.warn("The abort of the setup of trade {} waits for the next reconciliation: {}", tradeId,
+                    e.getMessage());
+        }
+    }
+
+    // The abort is irreversible, and it can wait behind the calls of other trades. So what the pass checked is checked
+    // again right before the call. Not after the step in flight, as musigd serializes the abort with its call
+    private boolean mayAbortSetupAtTheMarker(String tradeId) {
+        if (!isDaemonReady() || isTradeRestricted()) {
+            return false;
+        }
+        Optional<MuSigProtocol> protocol = findProtocol(tradeId);
+        if (protocol.isEmpty()) {
+            return false;
+        }
+        MuSigTrade trade = protocol.get().getTrade();
+        synchronized (protocol.get()) {
+            return !trade.getTradeState().isFinalState()
+                    && trade.getCommitPosition() == MuSigCommitPosition.MARKER_WRITTEN
+                    && trade.findDaemonProblem()
+                    .filter(problem -> problem.getDecision() == MuSigStepDecision.RECONCILE)
+                    .filter(problem -> problem.getOutcome() == MusigdOutcome.NOT_APPLIED_PERMANENT)
+                    .isPresent();
+        }
+    }
+
+    private void failTradeWithAbortedSetup(MuSigProtocol protocol, String refusedStep) {
+        MuSigTrade trade = protocol.getTrade();
+        synchronized (protocol) {
+            protocol.awaitNoStepInFlight();
+            if (trade.getTradeState().isFinalState()) {
+                return;
+            }
+            MuSigCommitPosition position = trade.getCommitPosition();
+            if (position != MuSigCommitPosition.MARKER_WRITTEN) {
+                log.error("musigd aborted the setup of trade {}, which is not at the marker ({}) but in state {}. The "
+                        + "trade keeps its state.", trade.getId(), position, trade.getTradeState());
+                if (position == MuSigCommitPosition.PAST_COMMIT_POINT) {
+                    // The trade is the authority on what left the node, so only the reclaim ends it. The user must not
+                    // pay on it unseen, as for a status aborted at the resume (step-failures.md rule 13)
+                    trade.setDaemonStatusAlert(true);
+                }
+                return;
+            }
+            protocol.failAfterReconciliation("musigd aborted the setup on our request, as it refused the step "
+                    + refusedStep);
         }
     }
 

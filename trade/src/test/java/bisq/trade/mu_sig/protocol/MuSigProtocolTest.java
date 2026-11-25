@@ -1811,8 +1811,9 @@ class MuSigProtocolTest {
     }
 
     // queued-trade-messages.md, limitation "Kept events of a MuSig trade": the record keeps the refusal of the first
-    // message D, so the reconciliation fails the trade while musigd reports its setup. The call of the dropped copy can
-    // still commit after that answer, which bends step-failures.md rule 11
+    // message D, so the policy decides FAIL while musigd reports its setup. The call of the dropped copy can still
+    // commit after that answer, so the trade service asks musigd to abort the setup before it fails the trade
+    // (step-failures.md rule 11a; the tests atTheMarker of MuSigTradeServiceTest)
     @Test
     void givenARefusedMessageDAtTheMarker_whenACopyMayHaveApplied_thenTheReconciliationGoesByTheFirst()
             throws UnresolvableProtobufException {

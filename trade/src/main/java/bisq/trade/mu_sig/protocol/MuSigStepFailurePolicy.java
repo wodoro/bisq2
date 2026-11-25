@@ -149,7 +149,8 @@ public final class MuSigStepFailurePolicy {
     }
 
     /**
-     * Decides a RECONCILE after the daemon's trade status.
+     * Decides a RECONCILE after the daemon's trade status. A FAIL of a refused step at the marker by the status setup
+     * is not the last word: the trade service asks the daemon to abort the setup first.
      *
      * @param status         The daemon's status, empty if the daemon does not know the trade (TRADE_NOT_FOUND)
      * @param stepWasRefused Whether the daemon refused the step for good (NOT_APPLIED_PERMANENT)
@@ -167,8 +168,9 @@ public final class MuSigStepFailurePolicy {
                 || daemonStatus == MuSigDaemonTradeStatus.Status.ABORTED;
         if (position != MuSigCommitPosition.PAST_COMMIT_POINT && daemonNeverCommitted
                 && (stepWasRefused || daemonStatus == MuSigDaemonTradeStatus.Status.ABORTED)) {
-            // No own deposit signature exists, so the setup can end (ADR-0009 R1). step-failures.md rule 11 has an open
-            // exception: the call of a dropped copy can still commit
+            // No own deposit signature exists, so the setup can end (ADR-0009 R1). With the status setup another call
+            // of the step can still commit, so the trade service fails a trade at the marker only once musigd aborted
+            // the setup (step-failures.md rule 11a)
             return MuSigStepDecision.FAIL;
         }
         if (daemonStatus == MuSigDaemonTradeStatus.Status.ABORTED) {

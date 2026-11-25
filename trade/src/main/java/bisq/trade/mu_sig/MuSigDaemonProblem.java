@@ -170,6 +170,14 @@ public final class MuSigDaemonProblem implements PersistableProto {
                 txId, reserveShortfall);
     }
 
+    /**
+     * The problem after a reconciliation which did not decide, so that the trade still waits for its daemon.
+     */
+    public MuSigDaemonProblem withAnotherAttempt(long now) {
+        return new MuSigDaemonProblem(step, reason, outcome, decision, attempts + 1, firstDate, reasonFirstDate, now,
+                txId, reserveShortfall);
+    }
+
     @Override
     public bisq.trade.protobuf.MuSigDaemonProblem.Builder getBuilder(boolean serializeForHash) {
         bisq.trade.protobuf.MuSigDaemonProblem.Builder builder = bisq.trade.protobuf.MuSigDaemonProblem.newBuilder()

@@ -23,6 +23,9 @@ import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.bonded_roles.BondedRolesService;
+import bisq.bonded_roles.release.AppType;
+import bisq.bonded_roles.security_manager.alert.AlertService;
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.bitcoin.BitcoinNetwork;
@@ -36,6 +39,8 @@ import bisq.common.network.AddressByTransportTypeMap;
 import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
 import bisq.common.observable.Observable;
+import bisq.common.observable.Pin;
+import bisq.common.observable.collection.ObservableSet;
 import bisq.common.util.StringUtils;
 import bisq.contract.ContractService;
 import bisq.contract.mu_sig.MuSigContract;
@@ -51,6 +56,8 @@ import bisq.offer.options.AccountOption;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.options.OfferOptionUtil;
 import bisq.offer.price.spec.MarketPriceSpec;
+import bisq.persistence.Persistence;
+import bisq.persistence.PersistenceService;
 import bisq.security.SecurityService;
 import bisq.security.keys.I2PKeyGeneration;
 import bisq.security.keys.KeyBundle;
@@ -67,12 +74,14 @@ import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
+import bisq.trade.mu_sig.MuSigCommitPosition;
 import bisq.trade.mu_sig.MuSigDaemonClosure;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
 import bisq.trade.mu_sig.MuSigSetupRelease;
 import bisq.trade.mu_sig.MuSigStepDecision;
+import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
@@ -92,6 +101,7 @@ import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_C;
 import bisq.trade.mu_sig.messages.network.handler.NonceSharesRequestUtil;
+import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsTakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigSellerAsMakerProtocol;
@@ -162,6 +172,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -169,6 +180,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -1253,8 +1265,8 @@ class MusigdTradeE2eTest {
     // maker's handler takes it (it checks only that data against the contract). The maker moves on, but sends no
     // account data, as its DepositTx never confirms; its musigd reclaims the deposit inputs at the deadline
     // (RECLAIMED once the reclaim has 6 confirmations), and the maker's locked balance returns to its value before the
-    // trade, which is 0. The last stage: it mines past the deposit deadline of stage 18's trade, which stages 18 and 19
-    // need unreached, and lets that trade reach RECLAIMED first, so that its release does not move the balance
+    // trade, which is 0. After stages 18 and 19: it mines past the deposit deadline of stage 18's trade, which they need
+    // unreached, and lets that trade reach RECLAIMED first, so that its release does not move the balance
     // compared here. Without stage 18 it runs on its own
     @Test
     @Order(20)
@@ -1339,6 +1351,109 @@ class MusigdTradeE2eTest {
             assertThat(taker.inbox).as("messages of the maker to the taker")
                     .noneMatch(SendAccountPayloadMessage.class::isInstance);
         });
+    }
+
+    // step-failures.md rule 11a against a real musigd: a message C with a wrong partial signature, which musigd refuses
+    // at the marker, holds the maker's setup there. The trade service of the maker, started with the trade from its
+    // persisted form as at a restart of the app, reads the status setup and ends the trade only once musigd aborted the
+    // setup. The trades of the other stages run on a mocked trade service; here the production one reconciles
+    @Test
+    @Order(21)
+    void aRefusedMessageCAtTheMarkerEndsTheTradeOnlyOnceMusigdAbortedTheSetup() throws Exception {
+        stage("the abort decides a refused setup at the marker", () -> {
+            fundBothWallets();
+            for (Trader trader : List.of(maker, taker)) {
+                trader.stopChainStatusSubscription();
+                trader.exchanges.clear();
+                trader.received.clear();
+                trader.inbox.clear();
+            }
+            Map<Trader, Long> lockedBefore = new HashMap<>();
+            for (Trader trader : List.of(maker, taker)) {
+                lockedBefore.put(trader, join(trader.wallet.requestBalance()).getLocked());
+            }
+            createTrades();
+            maker.writesDepositSigningMarker = true;
+
+            taker.protocol.handle(new MuSigTakeOfferEvent());
+            for (Trader receiver : List.of(maker, taker)) {
+                TradeMessage message = receiver.inbox.poll();
+                assertThat(message).as("message to the %s", receiver.role).isNotNull();
+                receiver.protocol.handle(message);
+            }
+            SetupTradeMessage_C messageC = (SetupTradeMessage_C) maker.inbox.poll();
+            assertThat(messageC).as("message C").isNotNull();
+            maker.protocol.handle(withAnotherRedirectTxSignature(messageC));
+            maker.writesDepositSigningMarker = false;
+
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
+            assertThat(maker.trade.getCommitPosition()).isEqualTo(MuSigCommitPosition.MARKER_WRITTEN);
+            assertThat(maker.trade.findDaemonProblem()).as(describe(maker)).hasValueSatisfying(problem -> {
+                assertThat(problem.getStep()).isEqualTo("SetupTradeMessage_C");
+                assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RECONCILE);
+                assertThat(problem.getOutcome()).isEqualTo(MusigdOutcome.NOT_APPLIED_PERMANENT);
+            });
+            log.info("TC02 maker's refused message C: {}", maker.trade.findDaemonProblem());
+            assertThat(maker.tradeStatus().status()).isEqualTo(MuSigDaemonTradeStatus.Status.SETUP);
+            for (Trader trader : List.of(maker, taker)) {
+                assertThat(join(trader.wallet.requestBalance()).getLocked()).as("%s locked balance", trader.role)
+                        .isGreaterThan(lockedBefore.get(trader));
+            }
+            assertThat(taker.inbox).isEmpty();
+
+            maker.trade = MuSigTrade.fromProto(maker.trade.toProto(false));
+            maker.trade.setProtocolVersion(MuSigProtocol.VERSION);
+            maker.trade.setBurningmanSnapshot(MuSigTestTrades.SNAPSHOT);
+            assertThat(maker.trade.getEventQueue()).hasSize(1);
+            // What musigd reported when the trade ended; the release of the ended setup comes after it
+            AtomicReference<MuSigDaemonTradeStatus.Status> statusAtTheEnd = new AtomicReference<>();
+            Pin statePin = maker.trade.tradeStateObservable().addObserver(state -> {
+                if (state == MuSigTradeState.FAILED) {
+                    statusAtTheEnd.compareAndSet(null, maker.tradeStatus().status());
+                }
+            });
+            MuSigTradeService tradeService = maker.startTradeService(maker.trade);
+            try {
+                MusigdE2eEnvironment.await("the maker's trade ends", WAIT,
+                        () -> Optional.of(maker.trade.getTradeState()).filter(MuSigTradeState.FAILED::equals));
+                MusigdE2eEnvironment.await("musigd's status at the end", WAIT,
+                        () -> Optional.ofNullable(statusAtTheEnd.get()));
+                log.info("TC02 maker's musigd reported {} when the trade ended", statusAtTheEnd.get());
+                assertThat(statusAtTheEnd).hasValue(MuSigDaemonTradeStatus.Status.ABORTED);
+                MusigdE2eEnvironment.await("the report of the maker", WAIT,
+                        () -> Optional.of(taker.inbox.size()).filter(size -> size > 0));
+            } finally {
+                statePin.unbind();
+                // Its shutdown leaves the polls of the daemon info running
+                tradeService.getMuSigDaemonInfoProvider().stop();
+                tradeService.shutdown().get(30, TimeUnit.SECONDS);
+            }
+
+            assertThat(taker.inbox).hasSize(1);
+            pumpMessages();
+            assertThat(taker.trade.getTradeState()).as(describe(taker)).isEqualTo(MuSigTradeState.FAILED_AT_PEER);
+            assertThat(release(taker).outcome()).isEqualTo(MuSigSetupRelease.Outcome.RELEASED);
+            for (Trader trader : List.of(maker, taker)) {
+                MusigdE2eEnvironment.await("the coins of the " + trader.role + " are unlocked", WAIT,
+                        () -> Optional.of(join(trader.wallet.requestBalance()).getLocked())
+                                .filter(locked -> locked.equals(lockedBefore.get(trader))));
+                assertThat(trader.tradeStatus().status()).isEqualTo(MuSigDaemonTradeStatus.Status.ABORTED);
+            }
+        });
+    }
+
+    // A valid scalar which is no signature of the Redirect Tx, so that only musigd's check of the signatures refuses it
+    private static SetupTradeMessage_C withAnotherRedirectTxSignature(SetupTradeMessage_C message) throws Exception {
+        return new SetupTradeMessage_C(message.getId(),
+                message.getTradeId(),
+                message.getProtocolVersion(),
+                message.getSender(),
+                message.getReceiver(),
+                message.getNonceShares(),
+                PartialSignatures.fromProto(message.getPartialSignatures().toProto(false).toBuilder()
+                        .setPeersRedirectTxInputPartialSignature(ByteString.copyFrom(MuSigTestKeys.scalar(1)))
+                        .build()));
     }
 
     private static MuSigSetupRelease.Answer release(Trader trader) {
@@ -1734,12 +1849,16 @@ class MusigdTradeE2eTest {
         private MuSigProtocol protocol;
         private TradeChainStatusSubscription chainStatus;
         private volatile boolean holdDepositSigningMarkerOnce;
+        // Whether the mocked trade service sets the write-ahead marker, as the production one does
+        private volatile boolean writesDepositSigningMarker;
+        private final Path cookieFile;
         // Every call which the trader's protocol sent to its musigd, with the first answer
         private final List<Exchange> exchanges = new CopyOnWriteArrayList<>();
         private final List<TradeMessage> received = new CopyOnWriteArrayList<>();
 
         private Trader(String role, Path cookieFile) {
             this.role = role;
+            this.cookieFile = cookieFile;
             musig = new MusigGrpcClient(cookieFile);
             musig.initialize().join();
             wallet = new WalletGrpcClient(cookieFile);
@@ -1765,6 +1884,10 @@ class MusigdTradeE2eTest {
                     holdDepositSigningMarkerOnce = false;
                     log.info("TC02 {} holds the deposit signing marker once", role);
                     throw new MuSigWalletNotSyncedException("TC02: the wallet syncs");
+                }
+                if (writesDepositSigningMarker) {
+                    MuSigTrade signingTrade = invocation.getArgument(0);
+                    signingTrade.markDepositSigningStarted(System.currentTimeMillis());
                 }
                 return null;
             }).when(tradeService).persistDepositSigningMarker(any(), any());
@@ -1806,6 +1929,33 @@ class MusigdTradeE2eTest {
             when(provider.getSettingsService()).thenReturn(settingsService);
             when(provider.getContractService()).thenReturn(new ContractService(mock(SecurityService.class)));
             return provider;
+        }
+
+        // The production trade service with the stored trade, on the mocks of the services around it. The store is
+        // not written
+        private MuSigTradeService startTradeService(MuSigTrade stored) throws Exception {
+            ServiceProvider provider = createServiceProvider();
+            when(provider.getChatService().getMuSigOpenTradeChannelService().getChannels())
+                    .thenReturn(new ObservableSet<>());
+            when(provider.getSettingsService().getNumDaysAfterRedactingTradeData()).thenReturn(new Observable<>(90));
+            AlertService alertService = mock(AlertService.class);
+            when(alertService.getAuthorizedAlertDataSet()).thenReturn(new ObservableSet<>());
+            BondedRolesService bondedRolesService = mock(BondedRolesService.class);
+            when(bondedRolesService.getAlertService()).thenReturn(alertService);
+            when(provider.getBondedRolesService()).thenReturn(bondedRolesService);
+            Persistence<?> persistence = mock(Persistence.class);
+            doReturn(CompletableFuture.completedFuture(null)).when(persistence).persistAsync(any());
+            PersistenceService persistenceService = mock(PersistenceService.class, invocation -> persistence);
+            when(provider.getPersistenceService()).thenReturn(persistenceService);
+
+            MuSigTradeService service = new MuSigTradeService(new MuSigTradeService.Config(cookieFile), provider,
+                    AppType.DESKTOP);
+            when(provider.getMuSigTradeService()).thenReturn(service);
+            service.onWalletSyncedChanged(true, true);
+            MuSigTestTrades.addToStore(service, stored);
+            service.getMuSigDaemonInfoProvider().start();
+            service.initialize().get(30, TimeUnit.SECONDS);
+            return service;
         }
 
         private <Q> List<Q> sentRequests(String method, Class<Q> type) {
