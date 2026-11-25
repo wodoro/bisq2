@@ -30,6 +30,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Set;
 
+import static bisq.trade.TestLogs.loggedEvents;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mock;
@@ -92,8 +93,8 @@ class BisqEasyTradeStoreTest {
     }
 
     private void assertLoggedOnceWithoutPrivateData(String tradeId) {
-        assertThat(appender.list).hasSize(1);
-        ILoggingEvent event = appender.list.get(0);
+        assertThat(loggedEvents(appender)).hasSize(1);
+        ILoggingEvent event = loggedEvents(appender).get(0);
         assertThat(event.getFormattedMessage())
                 .contains(tradeId)
                 .contains(IllegalStateException.class.getName())

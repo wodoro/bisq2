@@ -128,6 +128,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.annotation.Nullable;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collection;
@@ -2510,13 +2511,33 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         }
     }
 
+    /**
+     * Writes the trade store and waits until it is on disk. The taker's publish step calls it before PublishDepositTx,
+     * in each of its runs, so that after a kill of the process the next start has the signed trade and publishes again
+     * (step-failures.md rule 3). A store from before the signing has nothing from which the trade could go on. It runs
+     * outside of the monitor of the protocol.
+     *
+     * @throws MuSigTradePersistenceException if the write failed or is in doubt; the handler then does not call the
+     *                                        daemon, and the step is kept
+     * @throws IllegalStateException          if the step is not current anymore; the handler then does not call the
+     *                                        daemon, and the protocol discards the step
+     */
+    public void persistBeforeDepositPublish(MuSigTrade trade, MuSigStepGuard guard) {
+        persistNow(guard);
+        if (!guard.runIfCurrent(() -> {
+        })) {
+            throw new IllegalStateException("The publish step of trade " + trade.getId() + " is not current anymore");
+        }
+    }
+
     // A completed write, with its own bounded wait and failure (ADR-0009 D4 "bisq2 durability"). The copy of the store
     // is shallow: taken under the monitor of the trade, it fixes which trades the store holds, and the write serializes
     // the live trades later, outside of the monitor, so it can contain a later change of the trade. The write is
-    // correct for the marker because the marker is set before the copy and cleared only after a failed write. The write
-    // is ordered with the writes of the client and the write at shutdown (store-write-results.md, "Trade stores"). Its
-    // lock is taken under the monitor of the trade, in the same order as a persist() under that monitor; the reverse
-    // order could deadlock against such a call.
+    // correct for the marker because the marker is set before the copy and cleared only after a failed write, and for
+    // the publish step because the state and the data of the signing are set before the step starts and do not go back.
+    // The write is ordered with the writes of the client and the write at shutdown (store-write-results.md, "Trade
+    // stores"). Its lock is taken under the monitor of the trade, in the same order as a persist() under that monitor;
+    // the reverse order could deadlock against such a call.
     private void persistNow(MuSigStepGuard guard) {
         try {
             AtomicReference<CompletableFuture<MuSigTradeStore>> write = new AtomicReference<>();
@@ -2528,9 +2549,28 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         } catch (TimeoutException e) {
             throw new MuSigTradePersistenceException("Writing the trade store timed out", e, true);
         } catch (ExecutionException | RuntimeException e) {
-            throw new MuSigTradePersistenceException("Writing the trade store failed", e);
+            throw new MuSigTradePersistenceException("Writing the trade store failed", withoutValuesOfTheStore(e));
         }
         persist();
+    }
+
+    // The failed step is logged with its cause. Only the message of a file system error is safe to log, the one of
+    // another cause can contain values of the store (store-write-results.md, "Failed writes")
+    private static Throwable withoutValuesOfTheStore(Throwable writeFailure) {
+        Throwable rootCause = ExceptionUtil.getRootCause(writeFailure);
+        if (rootCause instanceof IOException) {
+            return rootCause;
+        }
+        return new FailedStoreWriteException(rootCause);
+    }
+
+    // The type and the stack trace of the cause of a failed write. A class of its own, as the peer gets the message of
+    // an IllegalStateException as the text of a protocol check (peer-error-reports.md rule 8)
+    private static final class FailedStoreWriteException extends RuntimeException {
+        private FailedStoreWriteException(Throwable cause) {
+            super(cause.getClass().getName());
+            setStackTrace(cause.getStackTrace());
+        }
     }
 
     /**

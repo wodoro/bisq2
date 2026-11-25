@@ -137,6 +137,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static bisq.trade.StoreWriteWaits.awaitNoWritePending;
+import static bisq.trade.TestLogs.loggedEvents;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -873,7 +874,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         assertThat(report.getValue().getTradeId()).isEqualTo(request.tradeId());
         assertThat(report.getValue().getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE);
         assertThat(report.getValue().getErrorMessage()).isEqualTo("The maker can no longer take this offer.");
-        List<ILoggingEvent> events = List.copyOf(appender.list);
+        List<ILoggingEvent> events = loggedEvents(appender);
         assertThat(events).anySatisfy(event -> {
             assertThat(event.getLoggerName()).isEqualTo(MuSigTradeService.class.getName());
             assertThat(event.getFormattedMessage()).contains("carries a secret which must not go to the peer");
@@ -1379,7 +1380,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         try {
             closeTrade();
 
-            List<ILoggingEvent> errors = appender.list.stream()
+            List<ILoggingEvent> errors = loggedEvents(appender).stream()
                     .filter(event -> event.getLevel() == Level.ERROR)
                     .filter(event -> event.getFormattedMessage().startsWith("Deleting the backups"))
                     .toList();

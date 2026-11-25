@@ -47,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
 
+import static bisq.trade.TestLogs.loggedEvents;
 import static bisq.trade.protocol.messages.PendingTradeMessages.MAX_PENDING_MESSAGES;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -123,7 +124,7 @@ class BisqEasyTradeServiceLoggingTest {
                         "",
                         TradeProtocolFailure.UNKNOWN)));
 
-        List<ILoggingEvent> warnings = appender.list.stream().filter(event -> event.getLevel() == Level.WARN).toList();
+        List<ILoggingEvent> warnings = loggedEvents(appender).stream().filter(event -> event.getLevel() == Level.WARN).toList();
         assertThat(warnings).hasSize(1);
         assertThat(warnings.get(0).getFormattedMessage())
                 .contains("type=BisqEasyAccountDataMessage")
@@ -132,7 +133,7 @@ class BisqEasyTradeServiceLoggingTest {
     }
 
     private List<String> loggedLines() {
-        return appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+        return loggedEvents(appender).stream().map(ILoggingEvent::getFormattedMessage).toList();
     }
 
     private BisqEasyAccountDataMessage accountDataMessage() {

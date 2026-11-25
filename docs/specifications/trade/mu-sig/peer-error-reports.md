@@ -43,7 +43,10 @@ A trader whose trade fails sends its peer a `MuSigReportErrorMessage` with an er
    `IllegalArgumentException` or `IllegalStateException` (exactly these classes, as thrown by the precondition checks)
    or a `TradeProtocolException`. Every other failure, such as an I/O, persistence or parser error, can name paths or
    host state that a peer could provoke, so the peer gets "Local failure: " and the class name only. The trader keeps
-   the full text in its own trade error data and log.
+   the full text in its own trade error data and log. The exception is a failed write of the trade store whose cause is
+   no file system error: its message can hold values of the store (`store-write-results.md`, "Failed writes"), so the
+   own data and log keep the type and the stack trace of the cause only, and the peer gets the class name of the failed
+   write (`FailedStoreWriteException`) in place of the one of the cause.
 
 ## Residual risks
 

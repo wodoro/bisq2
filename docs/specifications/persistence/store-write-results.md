@@ -27,6 +27,7 @@ can include private keys and account data. The node logs a failed write where it
 an error with the store path. For a file system error the log contains its message, which names a
 path and the error of the operating system. For another cause, for example a failed serialization,
 it contains only the type and the stack trace, because the message can contain values of the store.
+An owner which waits for its write and throws or logs its failure itself does the same.
 
 A persistence client which limits its write rate keeps a failed state as unsaved, as it keeps a state
 whose write it skipped because of the rate limit. Its next write, or the write at shutdown, writes the
@@ -103,7 +104,8 @@ start up to one interval later. After a kill or a crash, the file can hold a sta
 step whose effect already left the node, for example a message to the trade peer. This was the case
 with the rate limited client as well, and for longer. The client is not a write-ahead log. A step
 which must have its state on disk before its effect waits for the result of its own write, as the
-MuSig trade service does for the deposit signing marker (see "Trade stores").
+MuSig trade service does for the deposit signing marker and for the taker's signed trade before it
+publishes the deposit transaction (see "Trade stores").
 
 Limitation: the client does not retry a failed write by itself. The unsaved state reaches the disk
 with the next call or the write at shutdown, and a kill or a crash before that loses it. This is the
@@ -147,12 +149,17 @@ Status: decided on the MuSig feature branch (record BT-12), pending upstream rat
 
 The MuSig and the Bisq Easy trade services write their stores with a client without drop. The
 Bisq Easy trade service has no other write of its store. The MuSig trade service also writes it with
-ordered writes (rule 5): the write of the deposit signing marker, which waits for its result
-(ADR-0009 D4), the write of a close or of a load which removed key and signature material, and the
-write after the deletion of the backups (`closed-trades.md` rule 13). The copy of the marker write
-is taken under the monitor of the trade protocol, so the service calls the ordered write under that
-monitor. After each of these writes, the service also asks the client for a write and does not wait
-for it.
+ordered writes (rule 5): the write of the deposit signing marker and the write before the taker
+publishes the deposit transaction, which wait for their result (ADR-0009 D4), the write of a close
+or of a load which removed key and signature material, and the write after the deletion of the
+backups (`closed-trades.md` rule 13). The copy of the two writes which wait is taken under the
+monitor of the trade protocol, so the service calls the ordered write under that monitor. After each
+of these writes, the service also asks the client for a write and does not wait for it.
+
+The two writes which wait survive the end of the process, not a power loss: no write of a store is
+forced to the device. This holds for the marker, for the message C and the own signatures which the
+maker writes ahead with it, and for the taker's signed trade
+(`trade/mu-sig/step-failures.md` rules 1, 3 and 24a).
 
 Reason for the ordered writes: a copy which the client took before such a write could otherwise be
 written after it. Then the file would hold an older set of trades, for example a closed trade as an
@@ -161,11 +168,11 @@ copy of the client taken before the write is written before it, and a copy taken
 
 Reason for the write of the client after an ordered write: after a failed ordered write, the client
 gets the state as unsaved. The service hands a failed write of a close or a load to the client, and
-a failed write of the marker fails its step, which the trade protocol then handles in `Fsm.handle`,
-which asks the client for a write after each event. If a write of the client stored the marker
-meanwhile, that write removes it from the file again after the service took it back. After a
-successful ordered write, the write of the client is not needed for the order any more. It costs one
-write for each ordered write, which are rare; removing it is left to a separate change.
+a failed write which a step waits for fails that step, which the trade protocol then handles in
+`Fsm.handle`, which asks the client for a write after each event. If a write of the client stored
+the marker meanwhile, that write removes it from the file again after the service took it back.
+After a successful ordered write, the write of the client is not needed for the order any more. It
+costs one write for each ordered write, which are rare; removing it is left to a separate change.
 
 The copies differ only in which trades the store holds: its open trades, the IDs of the trades it
 used and its closed trades. All copies are shallow, and the write serializes the trades as they are

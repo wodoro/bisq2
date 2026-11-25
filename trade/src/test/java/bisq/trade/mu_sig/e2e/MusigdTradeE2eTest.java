@@ -123,10 +123,12 @@ import bisq.trade.protobuf.NonceSharesRequest;
 import bisq.trade.protobuf.PartialSignaturesMessage;
 import bisq.trade.protobuf.PartialSignaturesRequest;
 import bisq.trade.protobuf.PubKeySharesRequest;
+import bisq.trade.protobuf.PublishDepositTxRequest;
 import bisq.trade.protobuf.PublishWarningTxRequest;
 import bisq.trade.protobuf.PublishWarningTxResponse;
 import bisq.trade.protobuf.ReceiverAddressAndAmount;
 import bisq.trade.protobuf.Role;
+import bisq.trade.protobuf.TxConfirmationStatus;
 import bisq.trade.protocol.messages.TradeMessage;
 import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
@@ -198,7 +200,8 @@ import static org.mockito.Mockito.when;
  * against two real musigd on a regtest chain. Only the services around the protocol are mocks (network, user,
  * chat, settings, and the {@link MuSigTradeService} whose stub getters return the real stubs). The network messages
  * between the traders go through their protobuf encoding. Stages 21 and 22 kill and restart the maker's musigd, one of
- * them with a buyer as maker. Stage 23 runs the production trade service.
+ * them with a buyer as maker. Stage 23 runs the production trade service. Stages 24 and 25 kill and restart the taker's
+ * musigd after it broadcast the DepositTx, with each role of a taker.
  * <p>
  * It runs only when {@value MusigdE2eEnvironment#DIR_VARIABLE} names a run of the toolchain script
  * {@code e2e-java-musigd.sh}, which starts the node and the daemons. That script is the only supported entry: it
@@ -1380,28 +1383,8 @@ class MusigdTradeE2eTest {
     // trade is the one of the marker write. Its restart runs message C again, message D leaves with the same content,
     // and the maker goes on up to its own Warning Tx, whose txid came with the first answer of the daemon only
     private void crashTheMakerAfterMessageD(Direction makersDirection) throws Exception {
-        fundBothWallets();
-        for (Trader trader : List.of(maker, taker)) {
-            trader.stopChainStatusSubscription();
-            trader.exchanges.clear();
-            trader.received.clear();
-            trader.inbox.clear();
-        }
-        createTrades(Optional.empty(), makersDirection);
-        taker.protocol.handle(new MuSigTakeOfferEvent());
-        for (Trader receiver : List.of(maker, taker, maker)) {
-            TradeMessage message = receiver.inbox.poll();
-            assertThat(message).as("message to the %s", receiver.role).isNotNull();
-            receiver.protocol.handle(message);
-        }
-        SetupTradeMessage_D first = (SetupTradeMessage_D) taker.inbox.poll();
-        assertThat(first).as("message D").isNotNull();
-        taker.protocol.handle(first);
-        assertThat(taker.trade.getTradeState()).as(describe(taker))
-                .isEqualTo(MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        SetupTradeMessage_D first = openTradesUntilTheTakerPublishedTheDeposit(makersDirection);
         String depositTxId = taker.trade.getDepositTxId();
-        MusigdE2eEnvironment.await("deposit tx " + depositTxId + " in the mempool", WAIT,
-                () -> Optional.of(env.isInMempool(depositTxId)).filter(Boolean::booleanValue));
         bisq.trade.mu_sig.messages.grpc.PartialSignaturesMessage firstAnswer =
                 maker.trade.getMyself().getMyPartialSignaturesMessage().orElseThrow();
 
@@ -1560,6 +1543,110 @@ class MusigdTradeE2eTest {
                 assertThat(trader.tradeStatus().status()).isEqualTo(MuSigDaemonTradeStatus.Status.ABORTED);
             }
         });
+    }
+
+    // step-failures.md rule 3 against two real musigd: the taker's bisq2 and musigd end after the broadcast, and the next
+    // start publishes again. The new daemon holds no response of the old one
+    @Test
+    @Order(24)
+    void aBuyerAsTakerPublishesAgainAfterACrashOfBothProcesses() throws Exception {
+        stage("crash of a buyer as taker after the publish", () -> crashTheTakerAfterThePublish(Direction.SELL, false));
+    }
+
+    @Test
+    @Order(25)
+    void aSellerAsTakerPublishesAgainWhenTheDepositConfirmedBeforeTheRestart() throws Exception {
+        stage("crash of a seller as taker and the confirmation", () -> crashTheTakerAfterThePublish(Direction.BUY, true));
+    }
+
+    // The stored trade is the one of the write before the first publish. The message of the first run to the maker is
+    // lost with the crash
+    private void crashTheTakerAfterThePublish(Direction makersDirection, boolean confirmsBeforeTheRestart)
+            throws Exception {
+        taker.storedBeforeThePublish = null;
+        openTradesUntilTheTakerPublishedTheDeposit(makersDirection);
+        String depositTxId = taker.trade.getDepositTxId();
+        TradeMessage lost = maker.inbox.poll();
+        assertThat(lost).as("the first run's message to the maker")
+                .isInstanceOf(SendAccountPayloadAndDepositTxMessage.class);
+        assertThat(maker.inbox).isEmpty();
+        if (confirmsBeforeTheRestart) {
+            env.mine(1);
+        }
+
+        // The crash of both processes of the taker
+        MuSigTrade restored = MuSigTrade.fromProto(taker.storedBeforeThePublish);
+        restored.setProtocolVersion(restored.getContract().getTradeProtocolVersion());
+        assertThat(restored.getId()).isEqualTo(maker.trade.getId());
+        assertThat(restored.getTradeState()).isEqualTo(MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX);
+        assertThat(restored.isCommitted()).isTrue();
+        assertThat(restored.getEventQueue()).isEmpty();
+        taker.trade = restored;
+        taker.protocol = createTakersProtocol(makersDirection);
+        env.killAndRestartDaemon("taker");
+        MusigdE2eEnvironment.await("the taker's wallet is open again", WAIT, () -> Optional.of(
+                join(taker.wallet.openOrCreateWallet(PASSWORD))).filter(OpenOrCreateWalletResponse::getSuccess));
+        MusigdE2eEnvironment.await("the taker's trade is live again", WAIT, () -> Optional.of(taker.tradeStatus())
+                .filter(status -> status.status() == MuSigDaemonTradeStatus.Status.LIVE));
+        // The first sync after the open has read the block which confirmed the DepositTx
+        MusigdE2eEnvironment.await("the taker's wallet is synced again", WAIT, () -> Optional.of(
+                join(taker.wallet.isWalletReady())).filter(IsWalletReadyResponse::getReady));
+
+        taker.protocol.continueTrade(() -> false);
+
+        // The second answer comes from the chain. A stored answer of the first daemon would be without a confirmation
+        assertThat(taker.answers("PublishDepositTx", TxConfirmationStatus.class))
+                .extracting(TxConfirmationStatus::getNumConfirmations)
+                .containsExactly(0, confirmsBeforeTheRestart ? 1 : 0);
+        assertThat(taker.trade.getTradeState()).as(describe(taker))
+                .isEqualTo(MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        assertThat(taker.trade.findDaemonProblem()).as(describe(taker)).isEmpty();
+        assertThat(taker.trade.getEventQueue()).isEmpty();
+        assertThat(taker.trade.getDepositTxId()).isEqualTo(depositTxId);
+        List<PublishDepositTxRequest> publishes = taker.sentRequests("PublishDepositTx", PublishDepositTxRequest.class);
+        assertThat(publishes).hasSize(2);
+        assertThat(publishes.get(1)).isEqualTo(publishes.get(0));
+        assertThat(taker.sentRequests("SignDepositTx", DepositTxSignatureRequest.class)).hasSize(1);
+        assertThat(env.isInMempool(depositTxId)).isEqualTo(!confirmsBeforeTheRestart);
+
+        assertThat(maker.inbox).singleElement().isInstanceOfSatisfying(SendAccountPayloadAndDepositTxMessage.class,
+                message -> {
+                    SendAccountPayloadAndDepositTxMessage first = (SendAccountPayloadAndDepositTxMessage) lost;
+                    assertThat(message.getDepositTx()).isEqualTo(first.getDepositTx());
+                    assertThat(message.getAccountPayload()).isEqualTo(first.getAccountPayload());
+                });
+        pumpMessages();
+        assertThat(maker.trade.getTradeState()).as(describe(maker))
+                .isEqualTo(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+        confirmTheDeposit(depositTxId);
+        assertThat(env.rawTransaction(depositTxId)).contains("\"confirmations\": " + (confirmsBeforeTheRestart ? 2 : 1));
+    }
+
+    // Runs the setup message by message and gives message D; the taker's message to the maker waits in its inbox
+    private SetupTradeMessage_D openTradesUntilTheTakerPublishedTheDeposit(Direction makersDirection) {
+        fundBothWallets();
+        for (Trader trader : List.of(maker, taker)) {
+            trader.stopChainStatusSubscription();
+            trader.exchanges.clear();
+            trader.received.clear();
+            trader.inbox.clear();
+        }
+        createTrades(Optional.empty(), makersDirection);
+        taker.protocol.handle(new MuSigTakeOfferEvent());
+        for (Trader receiver : List.of(maker, taker, maker)) {
+            TradeMessage message = receiver.inbox.poll();
+            assertThat(message).as("message to the %s", receiver.role).isNotNull();
+            receiver.protocol.handle(message);
+        }
+        SetupTradeMessage_D messageD = (SetupTradeMessage_D) taker.inbox.poll();
+        assertThat(messageD).as("message D").isNotNull();
+        taker.protocol.handle(messageD);
+        assertThat(taker.trade.getTradeState()).as(describe(taker))
+                .isEqualTo(MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        String depositTxId = taker.trade.getDepositTxId();
+        MusigdE2eEnvironment.await("deposit tx " + depositTxId + " in the mempool", WAIT,
+                () -> Optional.of(env.isInMempool(depositTxId)).filter(Boolean::booleanValue));
+        return messageD;
     }
 
     // A valid scalar which is no signature of the Redirect Tx, so that only musigd's check of the signatures refuses it
@@ -1898,9 +1985,7 @@ class MusigdTradeE2eTest {
         }
         assertThat(maker.trade.getId()).isEqualTo(taker.trade.getId());
         maker.protocol = createMakersProtocol(makersDirection);
-        taker.protocol = isMakerBuyer
-                ? new MuSigSellerAsTakerProtocol(taker.serviceProvider, taker.trade)
-                : new MuSigBuyerAsTakerProtocol(taker.serviceProvider, taker.trade);
+        taker.protocol = createTakersProtocol(makersDirection);
         log.info("TC02 trade {}", maker.trade.getId());
     }
 
@@ -1908,6 +1993,12 @@ class MusigdTradeE2eTest {
         return makersDirection.isBuy()
                 ? new MuSigBuyerAsMakerProtocol(maker.serviceProvider, maker.trade)
                 : new MuSigSellerAsMakerProtocol(maker.serviceProvider, maker.trade);
+    }
+
+    private MuSigProtocol createTakersProtocol(Direction makersDirection) {
+        return makersDirection.isBuy()
+                ? new MuSigSellerAsTakerProtocol(taker.serviceProvider, taker.trade)
+                : new MuSigBuyerAsTakerProtocol(taker.serviceProvider, taker.trade);
     }
 
     private static NationalBankAccountPayload bankAccount(String id, String accountNr) {
@@ -1988,6 +2079,8 @@ class MusigdTradeE2eTest {
         private volatile boolean holdDepositSigningMarkerOnce;
         // The trade as the completed write of its last deposit signing marker holds it
         private volatile bisq.trade.protobuf.Trade storedWithTheMarker;
+        // The trade as the completed write before its last publish holds it
+        private volatile bisq.trade.protobuf.Trade storedBeforeThePublish;
         private final Path cookieFile;
         // Every call which the trader's protocol sent to its musigd, with the first answer
         private final List<Exchange> exchanges = new CopyOnWriteArrayList<>();
@@ -2026,6 +2119,13 @@ class MusigdTradeE2eTest {
             }
         }
 
+        // As MuSigTradeService.persistBeforeDepositPublish
+        private void writeBeforeThePublish(MuSigTrade trade, MuSigStepGuard guard) {
+            if (!guard.runIfCurrent(() -> storedBeforeThePublish = trade.toProto(false))) {
+                throw new IllegalStateException("The publish step is not current anymore");
+            }
+        }
+
         private ServiceProvider createServiceProvider() {
             MuSigTradeService tradeService = mock(MuSigTradeService.class);
             when(tradeService.getMusigBlockingStub())
@@ -2042,6 +2142,10 @@ class MusigdTradeE2eTest {
                         invocation.getArgument(2));
                 return null;
             }).when(tradeService).persistDepositSigningMarker(any(), any(), any());
+            doAnswer(invocation -> {
+                writeBeforeThePublish(invocation.getArgument(0), invocation.getArgument(1));
+                return null;
+            }).when(tradeService).persistBeforeDepositPublish(any(), any());
             // A repeated message C asks the real musigd; both methods need the stub above only
             when(tradeService.requestDaemonTradeStatus(any())).thenCallRealMethod();
             doCallRealMethod().when(tradeService).verifyDepositNotReclaimed(any(), any());

@@ -29,6 +29,20 @@ errors in `musigd-client.md` (rules 18 to 20).
    after the signing step, and again when the trade service continues a restored trade, as the event is not stored.
    The publish handler reads the first message or the terminal status of the `PublishDepositTx` stream before it
    commits (INV-0009-32).
+   Proposed (needs maintainer ratification): before its first daemon call, each run of the publish step (the first run,
+   a retry, a resume) writes the trade store and waits for the end of the write, for at most 10 s, as rule 1 does for the
+   marker (`MuSigTradeService.persistBeforeDepositPublish`). So the store holds the state `TAKER_SIGNED_DEPOSIT_TX`, both
+   deposit PSBTs and the peer's partial signatures before musigd can publish. The process may end at any time after it:
+   the next start has the signed trade and publishes again. The write runs outside of the monitor and the lane of the
+   trade. After a failed write, a timeout or an interrupt of the wait, the daemon is not called, the state stays, the
+   peer gets no report, and the step is kept with RETRY (rule 4). A step which is not current anymore after the write
+   (rule 23) calls no daemon either. A write which timed out may still reach the disk, which is harmless, as its data
+   was set before the step started and does not go back. The daemon problem of a failed write describes the last run
+   only (`NOT_SENT`, `NOT_APPLIED_RETRYABLE`) and replaces the record of an earlier run which did reach musigd, for
+   example one in doubt, one refused with `DEPOSIT_TIMED_OUT` or one refused for good (the decision ALERT). So it does
+   not say that nothing was published. The alert of the earlier record (`DEPOSIT_TIMED_OUT` of the refused publish,
+   `STEP_REFUSED`) ends, and the step runs again with the short delays of rule 9, also after an ALERT, which has no
+   timer. The alert and the delay return when the disk works and musigd answers the same again.
 
 ## Decision
 
@@ -309,7 +323,9 @@ errors in `musigd-client.md` (rules 18 to 20).
     holds its worker, but not the tasks of other trades. A task of the same trade which waits for that step (rule 25)
     holds one more worker, so one trade holds at most two workers while its call waits. The tasks of other trades run
     while a worker is free. A daemon which does not answer at all holds the calls of all trades until their deadline;
-    once all 8 workers wait, the tasks of every trade wait for a free worker. At most 100 tasks wait in the lanes. A task
+    once all 8 workers wait, the tasks of every trade wait for a free worker. The wait of a step for its completed write
+    (rules 1 and 3), at most 10 s in each run, counts like a wait for musigd. One persistence thread writes all stores,
+    so a disk which hangs holds each trade which is in such a step. At most 100 tasks wait in the lanes. A task
     above that bound is rejected as by rule 17 or 18, and a take offer request is dropped by rule 19. A step releases
     the lane of its trade for its daemon calls (rule 22): the next tasks of the trade then run on other workers, and
     the rest of the releasing task runs at the same time as them. Each of them changes the trade only under the
@@ -454,20 +470,48 @@ errors in `musigd-client.md` (rules 18 to 20).
   daemon is not tested. Rule 24a compares the signatures, but it has no PSBT to compare with: one with other bytes would
   leave in message D. A call which musigd refuses keeps the replay with an alert (rule 8), and the maker waits for the
   DepositTx. What removes it: the responses stored with the trade (ADR-0004). Who decides: the bisq-musig developers.
+- **The repeated publish of rule 3 relies on musigd after a restart of both.** `PublishDepositTx` signs nothing: musigd
+  combines the stored signatures and sends the same tx again. Over Core RPC a repeat after a restart of musigd succeeds,
+  with the DepositTx in the mempool and confirmed (`MusigdTradeE2eTest` stages 24 and 25, run at `6c9022d`). Over compact
+  block filters, where musigd sends on regtest only, it can fail for a long time (read at `6c9022d`, not run): the
+  filter node keeps in memory which txs its peers fetched, and a peer which still knows the tx does not fetch it again.
+  So after a restart of the node musigd answers that the publish is in doubt until a peer fetches the tx, and the taker
+  reconciles and repeats until then (rule 11). Meanwhile it keeps its data and follows the Warning path, but
+  `TAKER_SIGNED_DEPOSIT_TX` has no transition for the confirmation, so it cannot use the confirmed escrow. What removes
+  it: a repeated publish of a DepositTx which the chain engine queued or saw answers success, before that backend sends
+  on a real network. Who decides: the bisq-musig developers.
 - **The hold of a repeated message C during a reclaim has gaps.** A reclaim which starts between the status question of
   rule 24a and `SignDepositTx` is not seen, and musigd does not refuse `SignDepositTx` during a reclaim. A daemon which just started reports no reclaim before its first chain sync, unless an earlier run queued the reclaim: the deadline and a final spend of the inputs follow its view of the chain. So if the deadline passed while the daemon was down, a replay right after the restart of both processes can be answered with no reclaim. The wallet sync which the step waits for is another one. While its chain source does not answer, the daemon reads the last tip which it saw. A trade before
   the marker does not ask: there the daemon has no deposit deadline, unless the store was rolled back to before the
   marker. The inputs of both traders are their own and the escrow needs all of them, so nothing can be stolen; a taker
   gets a short chance to publish the DepositTx against the reclaim. bisq2 does not wait for a first chain snapshot instead: with a chain source which never answers, the maker would have no exit. What removes it: a refusal of `SignDepositTx`
   during a reclaim in musigd which does not rest on a missing view of the chain, or a `depositTimeout` value for it. Who decides: the bisq-musig developers.
-- **The taker writes nothing ahead.** The taker's handler of message D writes the marker alone. Its new state is set in
-  memory, the write of it does not wait, and the publish step (rule 3) starts right after. A crash before the call of
-  `PublishDepositTx` loses message D and with it the trade: nothing is published, and the deposit timeout of both
-  daemons gives the inputs back (`deposit-confirmation.md` rule 13). A crash after the call and before the write of the
-  new state leaves a published DepositTx with a stored trade before message D. That trade has no PSBTs and no transition
-  for the confirmation, and a confirmed DepositTx is not reclaimed, so the taker cannot use the escrow unless message D
-  arrives again, which the maker sends only if it replays its message C. What removes it: a completed write of the new
-  state before the first call of `PublishDepositTx`. Who decides: the bisq2 developers.
+- **The taker does not write message D ahead.** The taker's handler of message D writes the marker alone. A crash after
+  the marker write and before the completed write of the publish step (rule 3) can lose message D, and with it the
+  trade, unless the maker replays its message C and so sends message D again. Nothing is published then. A daemon which
+  signed returns its inputs at the deposit timeout (`deposit-confirmation.md` rule 13), one which did not sign yet at the
+  end of its setup (`mu-sig-pending-setups.md`). What removes it: message D written ahead, as message C is (rule 24a).
+  Who decides: the bisq2 developers.
+- **A taker whose store is from before message D while its DepositTx is published is lost.** Three ways lead there:
+  - A development build called `PublishDepositTx` without the write of rule 3 (MuSig is not released), and the process
+    ended right after the call.
+  - A power loss or a crash of the operating system, as the write is not forced to the device (the residual risk after
+    the next one).
+  - A store from before message D which replaces a newer one: a data directory which the user restored, or a backup,
+    which the start also reads by itself when the store file is not readable. A write copies the file which it replaces
+    to the backups, so a backup can hold the store of the marker write, also one of this build.
+
+  With the marker in the store, the trade has no PSBTs and no transition for the confirmation, which waits in the event
+  queue, and a confirmed DepositTx is not reclaimed. The trade does not fail, but nothing heals it: a restart does
+  nothing. While the daemon is live with the confirmed DepositTx, no alert shows it; before the confirmation
+  `DEPOSIT_NOT_CONFIRMED` can. It does not follow its daemon on the Warning path, as its state is before the commit point
+  (`MuSigDaemonClosure`), so there the alert `DAEMON_STATUS` is raised (rule 13). The taker cannot use the escrow in
+  bisq2 unless message D arrives again. Without the marker in the store, the trade counts as not committed: `SETUP_TTL`
+  or a peer's report ends it as `FAILED` although its DepositTx is published, and musigd refuses the abort
+  (`mu-sig-pending-setups.md`, "A failed trade without the marker which musigd holds as committed keeps its failure").
+  What removes it: for a power loss the sync below. An alert for a taker at the marker without message D whose daemon is
+  live with a confirmed DepositTx would show it in all three ways; whether to add one is open. Who decides: the bisq2
+  developers.
 - **A restart does not heal a maker with the marker and without message C.** A development build stored such trades
   (MuSig is not released). A crash right after a write which another trade started can leave one, where nothing was
   signed (rule 24a). A queued message which cannot be written, or which cannot be read after an update, is skipped with a
@@ -476,10 +520,28 @@ errors in `musigd-client.md` (rules 18 to 20).
   the maker can ask the taker for. Who decides: the bisq2 developers.
 - **A completed write is not forced to the device.** The store is written to a temporary file which replaces the store
   in one rename (`PersistableStoreReaderWriter`), without a sync of the file or of the directory. So the order of rules
-  1 and 24a (marker, message C and own answer on disk before `SignDepositTx`) holds for a crash of the process. After a
-  power loss or a crash of the operating system the store can be one from before the marker while musigd holds the
-  signed trade. Such a maker has no message C and counts as not committed, so `SETUP_TTL` or a peer's report can end it
-  although the taker can publish the DepositTx. What removes it: a sync of file and directory for the completed write.
-  Who decides: the bisq2 developers.
+  1, 3 and 24a (marker, message C and own answer on disk before `SignDepositTx`, the signed trade of the taker on disk
+  before `PublishDepositTx`) holds for a crash of the process. After a power loss or a crash of the operating system the
+  store can be one from before the marker while musigd holds the signed trade. Such a maker has no message C and counts
+  as not committed, so `SETUP_TTL` or a peer's report can end it although the taker can publish the DepositTx. A taker
+  can have a store from before message D, with or without the marker, while its DepositTx is published, which is the
+  lost taker above. The two writes of the taker are close together, so one power loss can undo both. What removes it: a
+  sync of file and directory for the completed write. Who decides: the bisq2 developers.
+- **A failing disk is shown as a wallet which does not complete a step.** A failed write is kept with the reason
+  `NOT_SENT`, as a step which waits for the wallet sync is, so after 5 min the trade shows `STEP_DELAYED` (rule 20), which
+  asks to check the wallet. While the publish step is kept (rule 3), `DEPOSIT_NOT_CONFIRMED` takes its place from 2 h
+  after the marker date on, unless a snapshot showed the DepositTx confirmed (`deposit-confirmation.md` rule 12). What a
+  disk which stays full costs depends on whether an earlier run of the publish reached musigd:
+  - None did: the DepositTx is not published, and only the taker holds it fully signed. With a chain engine musigd
+    reclaims the taker's inputs at the deposit deadline (`deposit-confirmation.md` rule 13): the taker gets them back,
+    less the fee, and loses the trade. Without one there is no deadline, and the trade waits for the disk.
+  - One did, for example one in doubt or one before a restart of bisq2: the DepositTx can be in a block. Then nothing is
+    reclaimed, the funds are in the escrow, and the trade stays in `TAKER_SIGNED_DEPOSIT_TX`, which takes no
+    confirmation, no payment message and no own Warning Tx. The confirmation waits in the event queue. So does the
+    buyer's payment message, which can come if the earlier run sent the maker its message (a run in doubt sends none).
+    When the disk works, the publish runs again and the queue follows. Until then only the Warning path of the daemon
+    moves the trade. A DepositTx which is in no block at the deadline ends as in the first case.
+
+  What removes it: an alert of its own for a failed write. Who decides: the bisq2 developers.
 - **The alert is a banner of the open trade view only.** The trade list, a notification and the API do not show it
   yet (rule 20). What removes it: WP-15 (UI). Who decides: the developers.

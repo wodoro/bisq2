@@ -297,8 +297,8 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
     the one persistence thread, which writes every store and would then wait for the longest handler of any trade, or
     a second serializer for every trade. The combinations above lose no event and need no new state. One exception is
     named: if a test shows a stored combination which the protocol cannot continue from, that trade is serialized
-    under the lock of its protocol for the write of the deposit signing marker of MuSig (`persistNow`), the one write
-    which waits for its result.
+    under the lock of its protocol for the two writes of MuSig which wait for their result (`persistNow`), the one of
+    the deposit signing marker and the one before the taker publishes the DepositTx.
   - What would remove it: one consistent copy for each write, together with `trade-ack-before-durable-apply` of
     bisq2#5126.
   - Who decides: the developers. Decided on the MuSig feature branch (records BT-13 and BT-12), pending upstream

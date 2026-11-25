@@ -32,8 +32,8 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * The taker publishes the DepositTx which both traders signed, then sends the maker the DepositTx and the payment
- * account data. The request is built from the stored peer PSBT only, so a retry sends the same request and musigd
- * replays it (ADR-0009 D4).
+ * account data. The request is built from the stored peer PSBT only, so a retry sends the same request. musigd signs
+ * nothing for it: it combines the stored signatures and sends the same tx again (step-failures.md rule 3).
  */
 @Slf4j
 public final class PublishDepositTxEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, PublishDepositTxEvent>
@@ -47,6 +47,8 @@ public final class PublishDepositTxEventHandler extends MuSigTradeEventHandlerAs
 
     @Override
     public void process(PublishDepositTxEvent event) {
+        // The signed trade is on disk before the daemon can publish
+        tradeService.persistBeforeDepositPublish(trade, stepGuard());
         DepositPsbt peersDepositPsbt = trade.getPeer().getMyDepositPsbt()
                 .orElseThrow(() -> new IllegalStateException("The peer's deposit PSBT is not stored"));
         myDepositPsbt = trade.getMyself().getMyDepositPsbt()

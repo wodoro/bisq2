@@ -38,6 +38,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static bisq.trade.TestLogs.loggedEvents;
 import static org.assertj.core.api.Assertions.assertThat;
 
 // The provider is the one place that replaces the former "DevMode ? REGTEST : MAINNET" of TradeService, until musigd
@@ -251,7 +252,7 @@ class MuSigDaemonInfoProviderTest {
                 assertThat(source.requestInfo().answered()).isFalse();
             }
 
-            assertThat(appender.list).filteredOn(event -> event.getLevel() == Level.WARN
+            assertThat(loggedEvents(appender)).filteredOn(event -> event.getLevel() == Level.WARN
                     && event.getFormattedMessage().contains("unreadable-once")).hasSize(1);
         } finally {
             logger.detachAppender(appender);

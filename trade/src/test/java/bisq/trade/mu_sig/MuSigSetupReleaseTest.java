@@ -57,6 +57,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
+import static bisq.trade.TestLogs.loggedEvents;
 import static bisq.trade.mu_sig.MusigdTestFailures.failure;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -247,7 +248,7 @@ class MuSigSetupReleaseTest {
                     }));
             byStatus.runQueuedCalls();
             assertThat(errors(appender)).isEmpty();
-            assertThat(appender.list).anySatisfy(event -> {
+            assertThat(loggedEvents(appender)).anySatisfy(event -> {
                 assertThat(event.getLevel()).isEqualTo(Level.WARN);
                 assertThat(event.getFormattedMessage()).contains(TRADE_ID, "LIVE");
             });
@@ -266,7 +267,7 @@ class MuSigSetupReleaseTest {
     }
 
     private static List<ILoggingEvent> errors(ListAppender<ILoggingEvent> appender) {
-        return appender.list.stream().filter(event -> event.getLevel() == Level.ERROR).toList();
+        return loggedEvents(appender).stream().filter(event -> event.getLevel() == Level.ERROR).toList();
     }
 
     @Test

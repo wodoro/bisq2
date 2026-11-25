@@ -67,8 +67,11 @@ import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.price.spec.MarketPriceSpec;
+import bisq.persistence.PersistableStoreResolver;
 import bisq.persistence.Persistence;
 import bisq.persistence.PersistenceService;
+import bisq.persistence.backup.MaxBackupSize;
+import bisq.persistence.backup.RestoreService;
 import bisq.security.SignatureUtil;
 import bisq.security.keys.I2PKeyGeneration;
 import bisq.security.keys.KeyBundle;
@@ -94,6 +97,7 @@ import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.events.buyer.BuyersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
+import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
 import bisq.trade.mu_sig.grpc.MuSigDaemonInfoProvider;
 import bisq.trade.mu_sig.grpc.MusigGrpcClient;
 import bisq.trade.mu_sig.handler.MuSigStepGuard;
@@ -146,6 +150,7 @@ import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import ch.qos.logback.core.read.ListAppender;
 import com.google.protobuf.ByteString;
 import io.grpc.CallOptions;
@@ -165,6 +170,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -175,8 +181,12 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyPair;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -208,9 +218,11 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static bisq.trade.StoreWriteWaits.awaitNoWritePending;
+import static bisq.trade.TestLogs.loggedEvents;
 import static java.util.concurrent.TimeUnit.MINUTES;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
@@ -4959,9 +4971,27 @@ class MuSigTradeServiceTest {
 
     // A seller as taker which answered message B and waits for the maker's message D
     private static MuSigTrade takerWaitingForMessageD() throws Exception {
-        MuSigTrade trade = createMediatedTrade(false, true,
+        return takerWaitingForMessageD(false);
+    }
+
+    private static MuSigTrade takerWaitingForMessageD(boolean isBuyer) throws Exception {
+        return withTakersAccountPayload(createMediatedTrade(isBuyer, true,
                 MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES, Optional.empty(),
-                System.currentTimeMillis());
+                System.currentTimeMillis()));
+    }
+
+    // A seller as taker which signed the DepositTx and has not published it
+    private static MuSigTrade takerWithSignedDepositTx(long takeOfferDate) throws Exception {
+        MuSigTrade trade = withTakersAccountPayload(createMediatedTrade(false, true,
+                MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX, Optional.empty(), takeOfferDate));
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        trade.getMyself().setMyDepositPsbt(new DepositPsbt(MuSigTestPsbts.psbt()));
+        trade.getPeer().setMyDepositPsbt(new DepositPsbt(MuSigTestPsbts.psbtOfOtherSigner()));
+        trade.markDepositSigningStarted(System.currentTimeMillis());
+        return trade;
+    }
+
+    private static MuSigTrade withTakersAccountPayload(MuSigTrade trade) {
         // The account data which the publish sends to the maker
         trade.getTaker().setAccountPayload(new NationalBankAccountPayload("taker-account", "DE", "EUR",
                 Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), "DE901",
@@ -7074,15 +7104,7 @@ class MuSigTradeServiceTest {
     // on, the alert clears, and the queued confirmation then moves the taker to DEPOSIT_TX_CONFIRMED (rule 8)
     @Test
     void aKeptPublishRunsAgainWhenTheDepositConfirmsFirst() throws Exception {
-        MuSigTrade trade = createMediatedTrade(false, true, MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX, Optional.empty(),
-                System.currentTimeMillis());
-        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
-        trade.getMyself().setMyDepositPsbt(new DepositPsbt(MuSigTestPsbts.psbt()));
-        trade.getPeer().setMyDepositPsbt(new DepositPsbt(MuSigTestPsbts.psbtOfOtherSigner()));
-        trade.getTaker().setAccountPayload(new NationalBankAccountPayload("taker-account", "DE", "EUR",
-                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), "DE901",
-                Optional.empty(), Optional.empty()));
-        trade.markDepositSigningStarted(System.currentTimeMillis());
+        MuSigTrade trade = takerWithSignedDepositTx(System.currentTimeMillis());
         try (MediationFixture fixture = new MediationFixture(trade, false)) {
             fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit")
                     .setDepositDeadline(800_144).build());
@@ -7110,6 +7132,482 @@ class MuSigTradeServiceTest {
             assertThat(trade.getEventQueue()).isEmpty();
             verify(fixture.networkService).confidentialSend(isA(SendAccountPayloadAndDepositTxMessage.class), any(),
                     any());
+        }
+    }
+
+    // step-failures.md rule 3: a failed write replaces the record of the refused publish, so its alert and its long
+    // delay end. Both return with the next answer of musigd, and the queued confirmation applies after the publish
+    @Test
+    void aFailedWriteReplacesTheDepositTimeoutUntilMusigdAnswersAgain(@TempDir Path dir) throws Exception {
+        MuSigTrade trade = takerWithSignedDepositTx(System.currentTimeMillis());
+        try (TradeStoreFile storeFile = new TradeStoreFile(dir);
+             MediationFixture fixture = new MediationFixture(trade, storeFile)) {
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+            fixture.rpc.publishDepositTxRefusal.set(MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                    Reason.REASON_DEPOSIT_TIMED_OUT, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+            fixture.initialize();
+            awaitCondition(() -> MuSigTradeAlert.find(trade).equals(Optional.of(MuSigTradeAlert.DEPOSIT_TIMED_OUT)));
+
+            // The confirmed snapshot runs the kept publish at once
+            storeFile.failWrites();
+            fixture.service.onDepositTxStatus(trade, new MuSigDepositTxTracker(false),
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_150));
+            awaitCondition(() -> isKeptForAFailedWrite(trade) && fixture.service.findStepRetryDelay(trade.getId())
+                    .filter(delay -> delay.compareTo(Duration.ofMinutes(1)) <= 0).isPresent());
+            assertThat(MuSigTradeAlert.find(trade)).isEmpty();
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(1);
+            synchronized (fixture.protocol()) {
+                assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX);
+                assertThat(trade.getEventQueue()).hasAtLeastOneElementOfType(DepositTxConfirmedEvent.class);
+            }
+
+            storeFile.restoreDisk();
+            awaitCondition(() -> MuSigTradeAlert.find(trade).equals(Optional.of(MuSigTradeAlert.DEPOSIT_TIMED_OUT))
+                    && fixture.service.findStepRetryDelay(trade.getId()).equals(Optional.of(Duration.ofMinutes(10))),
+                    Duration.ofSeconds(20));
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(2);
+
+            fixture.rpc.publishDepositTxRefusal.set(null);
+            fixture.service.onDepositTxStatus(trade, new MuSigDepositTxTracker(false),
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 2, 800_151));
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(3);
+            assertThat(trade.findDaemonProblem()).isEmpty();
+            assertThat(MuSigTradeAlert.find(trade)).isEmpty();
+            verify(fixture.networkService).confidentialSend(isA(SendAccountPayloadAndDepositTxMessage.class), any(),
+                    any());
+        }
+    }
+
+    // As above for a publish which musigd refused for good: the alert ends and the timer runs until musigd refuses again
+    @Test
+    void aFailedWriteReplacesTheRefusedPublishUntilMusigdRefusesItAgain(@TempDir Path dir) throws Exception {
+        MuSigTrade trade = takerWithSignedDepositTx(System.currentTimeMillis());
+        try (TradeStoreFile storeFile = new TradeStoreFile(dir);
+             MediationFixture fixture = new MediationFixture(trade, storeFile)) {
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+            fixture.rpc.publishDepositTxRefusal.set(MusigdTestFailures.permanent());
+            fixture.initialize();
+            awaitCondition(() -> MuSigTradeAlert.find(trade).equals(Optional.of(MuSigTradeAlert.STEP_REFUSED)));
+            assertThat(fixture.service.hasStepRetry(trade.getId())).isFalse();
+
+            storeFile.failWrites();
+            fixture.service.resumeTrades("test");
+            awaitCondition(() -> isKeptForAFailedWrite(trade) && fixture.service.hasStepRetry(trade.getId()));
+            assertThat(MuSigTradeAlert.find(trade)).isEmpty();
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(1);
+
+            storeFile.restoreDisk();
+            awaitCondition(() -> MuSigTradeAlert.find(trade).equals(Optional.of(MuSigTradeAlert.STEP_REFUSED)),
+                    Duration.ofSeconds(20));
+            synchronized (fixture.protocol()) {
+                assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX);
+                assertThat(fixture.service.hasStepRetry(trade.getId())).isFalse();
+                assertThat(trade.getEventQueue()).singleElement().isInstanceOf(PublishDepositTxEvent.class);
+            }
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(2);
+        }
+    }
+
+    private static boolean isKeptForAFailedWrite(MuSigTrade trade) {
+        return trade.findDaemonProblem()
+                .filter(problem -> problem.getDecision() == MuSigStepDecision.RETRY
+                        && problem.getReason() == MusigdReason.NOT_SENT)
+                .isPresent();
+    }
+
+    // step-failures.md rule 3: what a restart would find on disk if the process were killed while musigd publishes.
+    // The disk answers no write of the client since before the signature, so the file holds the new state only because
+    // of the completed write of the publish step
+    @ParameterizedTest(name = "buyer {0}")
+    @ValueSource(booleans = {true, false})
+    void thePublishCallFindsTheSignedTradeInTheStoreFile(boolean isBuyer, @TempDir Path dir) throws Exception {
+        MuSigTrade trade = takerWaitingForMessageD(isBuyer);
+        Path killed = dir.resolve("killed");
+        try (TradeStoreFile storeFile = new TradeStoreFile(dir.resolve("live"));
+             MediationFixture fixture = new MediationFixture(trade, storeFile)) {
+            fixture.rpc.atPublishDepositTx.set(() -> storeFile.copyTo(killed));
+            deliverMessageD(fixture, storeFile::holdWritesOfTheClient);
+
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(1);
+            MuSigTrade onDisk = TradeStoreFile.readTrade(killed, trade.getId());
+            assertThat(onDisk.isCommitted()).isTrue();
+            assertThat(onDisk.getTradeState()).isEqualTo(MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX);
+            assertThat(onDisk.getEventQueue()).isEmpty();
+            assertThat(onDisk.getMyself().getMyDepositPsbt()).isPresent()
+                    .isEqualTo(trade.getMyself().getMyDepositPsbt());
+            assertThat(onDisk.getPeer().getMyDepositPsbt()).isPresent()
+                    .isEqualTo(trade.getPeer().getMyDepositPsbt());
+            assertThat(onDisk.getPeer().getPeersPartialSignatures()).isPresent()
+                    .isEqualTo(trade.getPeer().getPeersPartialSignatures());
+        }
+    }
+
+    // A kill while musigd publishes and a restart: musigd is live and the DepositTx confirms
+    @ParameterizedTest(name = "buyer {0}")
+    @ValueSource(booleans = {true, false})
+    void aRestartFromTheStoreFileAtThePublishCallPublishesAgainAndConfirms(boolean isBuyer, @TempDir Path dir)
+            throws Exception {
+        MuSigTrade trade = takerWaitingForMessageD(isBuyer);
+        Path killed = dir.resolve("killed");
+        try (TradeStoreFile storeFile = new TradeStoreFile(dir.resolve("live"));
+             MediationFixture fixture = new MediationFixture(trade, storeFile)) {
+            fixture.rpc.atPublishDepositTx.set(() -> storeFile.copyTo(killed));
+            deliverMessageD(fixture, storeFile::holdWritesOfTheClient);
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
+        }
+
+        MuSigTrade restored = TradeStoreFile.readTrade(killed, trade.getId());
+        try (TradeStoreFile storeFile = new TradeStoreFile(dir.resolve("restart"));
+             MediationFixture fixture = new MediationFixture(restored, storeFile)) {
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+            fixture.initialize();
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(1);
+            // The maker needs the taker's account data, and the message of the first run may be lost
+            verify(fixture.networkService).confidentialSend(isA(SendAccountPayloadAndDepositTxMessage.class), any(),
+                    any());
+
+            fixture.service.onDepositTxStatus(restored, new MuSigDepositTxTracker(true),
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_010));
+
+            awaitCondition(() -> restored.getTradeState() == MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(fixture.rpc.signDepositTxCalls).hasValue(0);
+        }
+    }
+
+    // A failed write calls no daemon and keeps the step with RETRY, in the first run and in the retry. The disk works
+    // again then, and the DepositTx is published once, without another signing
+    @Test
+    void aFailedWriteBeforeThePublishPublishesNothingUntilTheDiskWorks(@TempDir Path dir) throws Exception {
+        MuSigTrade trade = takerWaitingForMessageD();
+        try (TradeStoreFile storeFile = new TradeStoreFile(dir);
+             MediationFixture fixture = new MediationFixture(trade, storeFile)) {
+            deliverMessageD(fixture, storeFile::failWrites);
+            awaitCondition(() -> fixture.service.hasStepRetry(trade.getId())
+                    || fixture.rpc.publishDepositTxCalls.get() > 0);
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(0);
+            assertThatThePublishWaitsForItsWrite(fixture.protocol());
+
+            awaitCondition(() -> trade.findDaemonProblem().map(MuSigDaemonProblem::getAttempts).orElse(0) >= 2,
+                    Duration.ofSeconds(15));
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(0);
+            assertThatThePublishWaitsForItsWrite(fixture.protocol());
+            verify(fixture.networkService, never()).confidentialSend(any(), any(), any());
+
+            storeFile.restoreDisk();
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
+                    Duration.ofSeconds(20));
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(1);
+            assertThat(fixture.rpc.signDepositTxCalls).hasValue(1);
+            assertThat(trade.findDaemonProblem()).isEmpty();
+            // The event leaves the queue after the new state is set
+            synchronized (fixture.protocol()) {
+                assertThat(trade.getEventQueue()).isEmpty();
+                verify(fixture.networkService).confidentialSend(isA(SendAccountPayloadAndDepositTxMessage.class),
+                        any(), any());
+            }
+        }
+    }
+
+    // store-write-results.md "Failed writes": the failed step is logged with the failure of its write. The message of a
+    // file system error is logged, the one of another cause can carry values of the store
+    @ParameterizedTest(name = "file system error {0}")
+    @ValueSource(booleans = {true, false})
+    void aFailedWriteBeforeThePublishLogsNoValueOfTheStore(boolean isFileSystemError, @TempDir Path dir)
+            throws Exception {
+        String causeMessage = "message of the cause";
+        Exception cause = isFileSystemError
+                ? new IllegalStateException("Couldn't write", new IOException(causeMessage))
+                : new IllegalStateException("Couldn't write", new UnsupportedOperationException(causeMessage));
+        MuSigTrade trade = takerWithSignedDepositTx(System.currentTimeMillis());
+        Logger rootLogger = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        rootLogger.addAppender(appender);
+        try (TradeStoreFile storeFile = new TradeStoreFile(dir);
+             MediationFixture fixture = new MediationFixture(trade, storeFile)) {
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+            storeFile.failWrites(cause);
+            fixture.initialize();
+            awaitCondition(() -> fixture.service.hasStepRetry(trade.getId()));
+            // The failed step is logged under the monitor
+            assertThatThePublishWaitsForItsWrite(fixture.protocol());
+        } finally {
+            rootLogger.detachAppender(appender);
+        }
+
+        List<String> logged = loggedEvents(appender).stream()
+                .map(event -> event.getFormattedMessage() + "\n"
+                        + ThrowableProxyUtil.asString(event.getThrowableProxy()))
+                .toList();
+        assertThat(logged).anySatisfy(text -> assertThat(text)
+                .contains("Handling", MuSigTradePersistenceException.class.getName(),
+                        cause.getCause().getClass().getName(),
+                        // The stack trace of the cause, which is made here
+                        getClass().getName() + ".aFailedWriteBeforeThePublishLogsNoValueOfTheStore("));
+        if (isFileSystemError) {
+            assertThat(logged).anySatisfy(text -> assertThat(text).contains(causeMessage));
+        } else {
+            assertThat(logged).noneSatisfy(text -> assertThat(text).contains(causeMessage));
+        }
+    }
+
+    // peer-error-reports.md rule 8: the marker write which fails and so ends an expired setup is a local failure and no
+    // protocol check, also if the cause is of a class which a check throws. Neither the own error data nor the report
+    // carries the message of the cause
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("causesOfAFailedWriteWhichAreNoFileSystemError")
+    void aFailedMarkerWriteOfAnExpiredSetupReportsALocalFailureWithoutAValueOfTheStore(RuntimeException cause,
+                                                                                       @TempDir Path dir)
+            throws Exception {
+        MuSigTrade trade = withTakersAccountPayload(createMediatedTrade(false, true,
+                MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES, Optional.empty(),
+                expiredTakeOfferDate()));
+        try (TradeStoreFile storeFile = new TradeStoreFile(dir);
+             MediationFixture fixture = new MediationFixture(trade, storeFile)) {
+            // The sweep does not see the end of the setup, so that the failed write ends it
+            fixture.clock.addAndGet(-MuSigStepFailurePolicy.SETUP_TTL.toMillis());
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+            fixture.initialize();
+            awaitNoWritePending(fixture.service);
+            storeFile.failWrites(new IllegalStateException("Couldn't write", cause));
+
+            fixture.service.onMessage(setupTradeMessageD(trade, "message-d"));
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.FAILED);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            ArgumentCaptor<MuSigReportErrorMessage> report = ArgumentCaptor.forClass(MuSigReportErrorMessage.class);
+            verify(fixture.networkService).confidentialSend(report.capture(), any(), any());
+            assertThat(report.getValue().getErrorMessage()).isEqualTo("Local failure: FailedStoreWriteException");
+            assertThat(trade.getErrorMessage()).isEqualTo(cause.getClass().getName());
+            assertThat(List.of(report.getValue().getStackTrace(), trade.getErrorStackTrace()))
+                    .allSatisfy(stackTrace -> assertThat(stackTrace)
+                            .contains("causesOfAFailedWriteWhichAreNoFileSystemError")
+                            .doesNotContain(cause.getMessage()));
+        }
+    }
+
+    private static Stream<RuntimeException> causesOfAFailedWriteWhichAreNoFileSystemError() {
+        return Stream.of(new UnsupportedOperationException("value of the store"),
+                new IllegalStateException("value of the store"));
+    }
+
+    // The disk does not answer: no publish, the monitor and the lane of the trade stay free, and after the bounded wait
+    // the step is kept with RETRY
+    @Test
+    void aWriteWhichDoesNotEndBeforeThePublishBlocksNothingAndPublishesNothing(@TempDir Path dir) throws Exception {
+        MuSigTrade trade = takerWaitingForMessageD();
+        try (TradeStoreFile storeFile = new TradeStoreFile(dir);
+             MediationFixture fixture = new MediationFixture(trade, storeFile)) {
+            deliverMessageD(fixture, storeFile::holdWrites);
+            awaitCompletedWriteOrPublish(fixture, storeFile);
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(0);
+
+            long start = System.nanoTime();
+            synchronized (fixture.protocol()) {
+                assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX);
+            }
+            fixture.service.onMessage(peersReport(trade));
+            awaitCondition(trade::hasPeersErrorReport);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
+            assertThat(trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(0);
+
+            awaitCondition(() -> fixture.service.hasStepRetry(trade.getId())
+                    || fixture.rpc.publishDepositTxCalls.get() > 0, Duration.ofSeconds(15));
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(0);
+            assertThatThePublishWaitsForItsWrite(fixture.protocol());
+            verify(fixture.networkService, never()).confidentialSend(any(), any(), any());
+
+            storeFile.restoreDisk();
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
+                    Duration.ofSeconds(20));
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(1);
+        }
+    }
+
+    // step-failures.md rule 23: the trade is removed while the write waits, and the write then ends
+    @ParameterizedTest(name = "the write fails {0}")
+    @ValueSource(booleans = {false, true})
+    void aTradeRemovedDuringTheWriteBeforeThePublishIsNotPublished(boolean writeFails, @TempDir Path dir)
+            throws Exception {
+        MuSigTrade trade = takerWaitingForMessageD();
+        try (TradeStoreFile storeFile = new TradeStoreFile(dir);
+             MediationFixture fixture = new MediationFixture(trade, storeFile)) {
+            deliverMessageD(fixture, storeFile::holdWrites);
+            MuSigProtocol protocol = fixture.protocol();
+            awaitCompletedWriteOrPublish(fixture, storeFile);
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(0);
+
+            fixture.service.removeTrade(trade);
+            if (writeFails) {
+                storeFile.heldWrite.completeExceptionally(new IllegalStateException("disk full"));
+            }
+            storeFile.restoreDisk();
+            synchronized (protocol) {
+                protocol.awaitNoStepInFlight();
+            }
+
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(0);
+            assertThat(fixture.service.hasStepRetry(trade.getId())).isFalse();
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX);
+            assertThat(trade.findDaemonProblem()).isEmpty();
+        }
+    }
+
+    @Test
+    void aShutdownDuringTheWriteBeforeThePublishKeepsTheStep(@TempDir Path dir) throws Exception {
+        MuSigTrade trade = takerWaitingForMessageD();
+        try (TradeStoreFile storeFile = new TradeStoreFile(dir);
+             MediationFixture fixture = new MediationFixture(trade, storeFile)) {
+            deliverMessageD(fixture, storeFile::holdWrites);
+            MuSigProtocol protocol = fixture.protocol();
+            awaitCompletedWriteOrPublish(fixture, storeFile);
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(0);
+
+            fixture.shutdownService();
+
+            awaitCondition(() -> trade.findDaemonProblem().isPresent());
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(0);
+            assertThatThePublishWaitsForItsWrite(protocol);
+        }
+    }
+
+    // A resume fires the publish of the stored trade by itself and passes the same write. The setup is expired, which
+    // ends only a trade before the commit point
+    @Test
+    void aResumedPublishPassesTheWrite(@TempDir Path dir) throws Exception {
+        MuSigTrade trade = takerWithSignedDepositTx(expiredTakeOfferDate());
+        try (TradeStoreFile storeFile = new TradeStoreFile(dir);
+             MediationFixture fixture = new MediationFixture(trade, storeFile)) {
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+            storeFile.failWrites();
+
+            fixture.initialize();
+
+            awaitCondition(() -> fixture.service.hasStepRetry(trade.getId())
+                    || fixture.rpc.publishDepositTxCalls.get() > 0);
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(0);
+            assertThatThePublishWaitsForItsWrite(fixture.protocol());
+            verify(fixture.networkService, never()).confidentialSend(any(), any(), any());
+
+            storeFile.restoreDisk();
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
+                    Duration.ofSeconds(10));
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(1);
+        }
+    }
+
+    // The answer of the first publish was lost. The run after the reconciliation passes the same write
+    @Test
+    void aPublishInDoubtPassesTheWriteAgain(@TempDir Path dir) throws Exception {
+        MuSigTrade trade = takerWithSignedDepositTx(System.currentTimeMillis());
+        try (TradeStoreFile storeFile = new TradeStoreFile(dir);
+             MediationFixture fixture = new MediationFixture(trade, storeFile)) {
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+            fixture.rpc.publishDepositTxRefusal.set(MusigdTestFailures.maybeApplied());
+            fixture.rpc.atPublishDepositTx.set(storeFile::failWrites);
+            fixture.initialize();
+            awaitCondition(() -> trade.findDaemonProblem()
+                    .filter(problem -> problem.getDecision() == MuSigStepDecision.RECONCILE).isPresent());
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(1);
+            fixture.rpc.publishDepositTxRefusal.set(null);
+            fixture.rpc.atPublishDepositTx.set(NOTHING);
+
+            awaitCondition(() -> trade.findDaemonProblem().isEmpty() || trade.findDaemonProblem()
+                    .filter(problem -> problem.getDecision() == MuSigStepDecision.RETRY).isPresent());
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(1);
+            assertThatThePublishWaitsForItsWrite(fixture.protocol());
+
+            storeFile.restoreDisk();
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
+                    Duration.ofSeconds(10));
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(2);
+        }
+    }
+
+    // The documented limit of a store from before message D (step-failures.md, "A taker whose store is from before message
+    // D"): the marker without message D, while musigd published the DepositTx. The confirmation waits in the queue, as no
+    // transition takes it. Nothing heals the trade and nothing ends it, and no alert shows it while the daemon is live.
+    // Once the daemon is on the Warning path, the trade does not follow it, and the alert tells the user
+    @ParameterizedTest(name = "buyer {0}")
+    @ValueSource(booleans = {true, false})
+    void aStoredTakerAtTheMarkerWithoutMessageDStaysWhenTheDepositConfirms(boolean isBuyer) throws Exception {
+        MuSigTrade trade = takerWaitingForMessageD(isBuyer);
+        trade.markDepositSigningStarted(System.currentTimeMillis());
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            fixture.rpc.tradeStatus.set(liveDepositStatus());
+            fixture.initialize();
+            fixture.service.onDepositTxStatus(trade, new MuSigDepositTxTracker(true),
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_010));
+            fixture.clock.addAndGet(MuSigStepFailurePolicy.SETUP_TTL.plusHours(1).toMillis());
+            assertThat(fixture.sweepExpiredSetups()).isEmpty();
+            fixture.service.resumeTrades("test");
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.getTradeState())
+                    .isEqualTo(MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+            assertThat(trade.isCommitted()).isTrue();
+            assertThat(trade.findDaemonProblem()).isEmpty();
+            assertThat(MuSigTradeAlert.find(trade)).isEmpty();
+            synchronized (fixture.protocol()) {
+                assertThat(trade.getEventQueue()).singleElement().isInstanceOf(DepositTxConfirmedEvent.class);
+            }
+
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live")
+                    .setState(isBuyer ? "SellersWarning" : "BuyersWarning").build());
+            fixture.service.onDepositTxStatus(trade, new MuSigDepositTxTracker(true),
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 10, 800_020));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(MuSigTradeAlert.find(trade)).contains(MuSigTradeAlert.DAEMON_STATUS);
+            assertThat(trade.getTradeState())
+                    .isEqualTo(MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+            assertThat(trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.rpc.signDepositTxCalls).hasValue(0);
+            assertThat(fixture.rpc.publishDepositTxCalls).hasValue(0);
+            assertThat(fixture.rpc.abortedTradeIds).isEmpty();
+            verify(fixture.networkService, never()).confidentialSend(any(), any(), any());
+        }
+    }
+
+    // Message D arrives through the service. SignDepositTx answers when every write of the marker step has ended, so
+    // that only the write of the new state can be the one which is missing
+    private static void deliverMessageD(MediationFixture fixture, Runnable beforeTheSignature) throws Exception {
+        CountDownLatch signatureGoesOn = new CountDownLatch(1);
+        fixture.rpc.tradeStatus.set(liveDepositStatus());
+        fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+        fixture.rpc.signDepositTxGate.set(signatureGoesOn);
+        fixture.initialize();
+        awaitNoWritePending(fixture.service);
+        fixture.service.onMessage(setupTradeMessageD(fixture.trade, "message-d"));
+        awaitCondition(fixture.rpc.signDepositTxInFlight::get);
+        awaitNoWritePending(fixture.service);
+        beforeTheSignature.run();
+        signatureGoesOn.countDown();
+    }
+
+    private static void awaitCompletedWriteOrPublish(MediationFixture fixture, TradeStoreFile storeFile)
+            throws InterruptedException {
+        awaitCondition(() -> storeFile.answeredCompletedWrites.get() > 0
+                || fixture.rpc.publishDepositTxCalls.get() > 0);
+    }
+
+    // Under the monitor, as the problem and its retry are set before the event is queued, and the write follows
+    private static void assertThatThePublishWaitsForItsWrite(MuSigProtocol protocol) {
+        MuSigTrade trade = protocol.getTrade();
+        synchronized (protocol) {
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX);
+            assertThat(trade.findDaemonProblem()).hasValueSatisfying(problem -> {
+                assertThat(problem.getStep()).isEqualTo("PublishDepositTxEvent");
+                assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+                assertThat(problem.getReason()).isEqualTo(MusigdReason.NOT_SENT);
+                assertThat(problem.getOutcome()).isEqualTo(MusigdOutcome.NOT_APPLIED_RETRYABLE);
+            });
+            assertThat(trade.getEventQueue()).singleElement().isInstanceOf(PublishDepositTxEvent.class);
         }
     }
 
@@ -8865,7 +9363,7 @@ class MuSigTradeServiceTest {
             redactAccountData(fixture);
 
             assertThat(trade.getPeer().getAccountPayload()).isEmpty();
-            assertThat(appender.list).map(ILoggingEvent::getFormattedMessage)
+            assertThat(loggedEvents(appender)).map(ILoggingEvent::getFormattedMessage)
                     .contains("We removed the account data of 1 finished trades after 90 days: ["
                             + trade.getShortId() + "]")
                     .noneMatch(message -> Stream.of("my-account", "peer-account", "DE902", "DE903",
@@ -8893,7 +9391,7 @@ class MuSigTradeServiceTest {
             CompletableFuture<Void> failed = fixture.service.redactAccountDataOfFinishedTrades();
 
             assertThatThrownBy(() -> failed.get(5, SECONDS)).isInstanceOf(ExecutionException.class);
-            assertThat(appender.list).map(ILoggingEvent::getFormattedMessage)
+            assertThat(loggedEvents(appender)).map(ILoggingEvent::getFormattedMessage)
                     .contains("The removal of the account data of finished trades failed with "
                             + "IllegalStateException. The next run tries again.")
                     .noneMatch(message -> Stream.of("my-account", "peer-account", "DE902", "DE903",
@@ -9038,7 +9536,7 @@ class MuSigTradeServiceTest {
             assertThat(due.getPeer().getAccountPayload()).isEmpty();
             assertThat(failing.getMyself().getAccountPayload()).isPresent();
             assertThat(failing.getPeer().getAccountPayload()).isPresent();
-            assertThat(appender.list).map(ILoggingEvent::getFormattedMessage)
+            assertThat(loggedEvents(appender)).map(ILoggingEvent::getFormattedMessage)
                     .contains("The removal of the account data of finished trades skips trade "
                             + failing.getShortId() + ", as its gate failed with IllegalStateException");
         } finally {
@@ -9217,6 +9715,7 @@ class MuSigTradeServiceTest {
         private final Persistence<MuSigTradeStore> persistence;
         // The clock of the setup expiry and of the admission dates; it stands still unless a test moves it
         private final AtomicLong clock = new AtomicLong(System.currentTimeMillis());
+        private final AtomicBoolean isServiceShutDown = new AtomicBoolean();
 
         private MediationFixture(boolean isBuyer) throws Exception {
             this(isBuyer, isBuyer ? MuSigTradeState.DEPOSIT_TX_CONFIRMED
@@ -9250,6 +9749,20 @@ class MuSigTradeServiceTest {
                                  boolean initialize,
                                  boolean daemonReported,
                                  boolean walletReported) throws Exception {
+            this(trade, initialize, daemonReported, walletReported, mockedPersistence());
+        }
+
+        // Not initialized, with its store in a file
+        private MediationFixture(MuSigTrade trade, TradeStoreFile storeFile) throws Exception {
+            this(trade, false, true, true, storeFile.persistence);
+            storeFile.service = service;
+        }
+
+        private MediationFixture(MuSigTrade trade,
+                                 boolean initialize,
+                                 boolean daemonReported,
+                                 boolean walletReported,
+                                 Persistence<MuSigTradeStore> persistence) throws Exception {
             this.trade = trade;
             rpc.ofBuyer = trade.isBuyer();
             server = Grpc.newServerBuilderForPort(0, InsecureServerCredentials.create()).addService(rpc)
@@ -9288,10 +9801,7 @@ class MuSigTradeServiceTest {
             SettingsService settingsService = mock(SettingsService.class);
             when(settingsService.getNumDaysAfterRedactingTradeData()).thenReturn(numDaysAfterRedactingTradeData);
             when(settingsService.getCloseMyOfferWhenTaken()).thenReturn(new Observable<>(false));
-            @SuppressWarnings("unchecked")
-            Persistence<MuSigTradeStore> persistence = mock(Persistence.class);
             this.persistence = persistence;
-            when(persistence.persistAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
             PersistenceService persistenceService = mock(PersistenceService.class);
             when(persistenceService.getOrCreatePersistence(any(), any(), any(MuSigTradeStore.class)))
                     .thenReturn(persistence);
@@ -9325,6 +9835,13 @@ class MuSigTradeServiceTest {
                 // The resume of the stored trade compared it with the daemon's status; the tests count their own calls
                 rpc.tradeStatusCalls.set(0);
             }
+        }
+
+        @SuppressWarnings("unchecked")
+        private static Persistence<MuSigTradeStore> mockedPersistence() {
+            Persistence<MuSigTradeStore> persistence = mock(Persistence.class);
+            when(persistence.persistAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
+            return persistence;
         }
 
         // Starts the service and waits for the resume of the stored trade
@@ -9389,13 +9906,104 @@ class MuSigTradeServiceTest {
             channelService.getChannels().add(channel);
         }
 
+        // Once, as a test can shut the service down itself
+        private void shutdownService() throws Exception {
+            if (isServiceShutDown.compareAndSet(false, true)) {
+                service.shutdown().get(5, SECONDS);
+            }
+        }
+
         @Override
         public void close() throws Exception {
             service.getMuSigDaemonInfoProvider().stop();
             server.shutdownNow();
-            service.shutdown().get(5, SECONDS);
+            shutdownService();
             caller.shutdownNow();
             server.awaitTermination(5, SECONDS);
+        }
+    }
+
+    // The trade store in a real file. A test can answer the writes itself, as a failing or a stuck disk does
+    private static final class TradeStoreFile implements AutoCloseable {
+        private final Persistence<MuSigTradeStore> persistence;
+        private final AtomicReference<Supplier<CompletableFuture<Void>>> disk = new AtomicReference<>();
+        // The writes answered by the test whose end a step waits for
+        private final AtomicInteger answeredCompletedWrites = new AtomicInteger();
+        private final CompletableFuture<Void> heldWrite = new CompletableFuture<>();
+        private volatile boolean holdsWritesOfTheClient;
+        private MuSigTradeService service;
+
+        private TradeStoreFile(Path dir) {
+            persistence = spy(open(dir));
+            doAnswer(invocation -> {
+                Supplier<CompletableFuture<Void>> answer = disk.get();
+                if (answer == null || (holdsWritesOfTheClient && isOrderedWrite())) {
+                    return invocation.callRealMethod();
+                }
+                if (isOrderedWrite()) {
+                    answeredCompletedWrites.incrementAndGet();
+                }
+                return answer.get();
+            }).when(persistence).persistAsync(any());
+        }
+
+        private static Persistence<MuSigTradeStore> open(Path dir) {
+            // As PersistenceService does it for the store of a service
+            PersistableStoreResolver.addResolver(new MuSigTradeStore());
+            return new Persistence<>(dir, "MuSigTradeStore", MaxBackupSize.ZERO, new RestoreService());
+        }
+
+        // The client has a second kind of write, which no step waits for
+        private static boolean isOrderedWrite() {
+            return StackWalker.getInstance().walk(frames ->
+                    frames.anyMatch(frame -> frame.getMethodName().equals("persistOrdered")));
+        }
+
+        private void failWrites() {
+            failWrites(new IllegalStateException("disk full"));
+        }
+
+        private void failWrites(Throwable failure) {
+            disk.set(() -> CompletableFuture.failedFuture(failure));
+        }
+
+        private void holdWrites() {
+            disk.set(() -> heldWrite);
+        }
+
+        // Only a write whose end a step waits for reaches the file
+        private void holdWritesOfTheClient() {
+            holdsWritesOfTheClient = true;
+            holdWrites();
+        }
+
+        private void restoreDisk() {
+            disk.set(null);
+            heldWrite.complete(null);
+        }
+
+        // What a kill of the process leaves: a completed rename is visible to the next process
+        private void copyTo(Path dir) {
+            try {
+                Files.createDirectories(dir);
+                Files.copy(persistence.getStorePath(), dir.resolve(persistence.getStorePath().getFileName()));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+
+        private static MuSigTrade readTrade(Path dir, String tradeId) {
+            MuSigTradeStore store = open(dir).read().orElseThrow();
+            return Optional.ofNullable(store.getTradeById().get(tradeId)).orElseThrow();
+        }
+
+        // No write touches the directory anymore, so that it can be deleted
+        @Override
+        public void close() throws Exception {
+            restoreDisk();
+            awaitNoWritePending(service);
+            // Runs on the persistence thread, so it follows the submitted writes
+            persistence.pruneBackups().get(10, SECONDS);
         }
     }
 
@@ -9665,11 +10273,13 @@ class MuSigTradeServiceTest {
         // The taker's PublishDepositTx: a refusal for every call, or null to answer with the first status
         private final AtomicInteger publishDepositTxCalls = new AtomicInteger();
         private final AtomicReference<StatusRuntimeException> publishDepositTxRefusal = new AtomicReference<>();
+        private final AtomicReference<Runnable> atPublishDepositTx = new AtomicReference<>(NOTHING);
 
         @Override
         public void publishDepositTx(PublishDepositTxRequest request,
                                      StreamObserver<TxConfirmationStatus> responseObserver) {
             publishDepositTxCalls.incrementAndGet();
+            atPublishDepositTx.get().run();
             StatusRuntimeException refusal = publishDepositTxRefusal.get();
             if (refusal != null) {
                 responseObserver.onError(refusal);
@@ -9786,7 +10396,7 @@ class MuSigTradeServiceTest {
         private volatile boolean ofBuyer;
         private final AtomicBoolean restartedInDeposit = new AtomicBoolean();
 
-        // The maker's SignDepositTx of message C; it answers only when the partial signatures were answered. A gate
+        // The SignDepositTx of message C or D; it answers only when the partial signatures were answered. A gate
         // holds its answer while it is set
         private final AtomicInteger signDepositTxCalls = new AtomicInteger();
         private final AtomicReference<CountDownLatch> signDepositTxGate = new AtomicReference<>();

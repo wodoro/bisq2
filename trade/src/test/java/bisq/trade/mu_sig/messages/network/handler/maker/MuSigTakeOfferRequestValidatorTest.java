@@ -87,6 +87,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static bisq.common.validation.NetworkDataValidation.TWO_HOURS;
+import static bisq.trade.TestLogs.loggedEvents;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -979,7 +980,7 @@ class MuSigTakeOfferRequestValidatorTest {
             appender.stop();
         }
 
-        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+        assertThat(loggedEvents(appender)).extracting(ILoggingEvent::getFormattedMessage)
                 .singleElement()
                 .asString()
                 .contains("does not support the currency of its side of the market");
@@ -1010,9 +1011,9 @@ class MuSigTakeOfferRequestValidatorTest {
         }
 
         // The offer id only: the trigger price is the private strategy of the maker. A met trigger price stays a warning
-        assertThat(appender.list).singleElement()
+        assertThat(loggedEvents(appender)).singleElement()
                 .satisfies(event -> assertThat(event.getLevel()).isEqualTo(Level.WARN));
-        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+        assertThat(loggedEvents(appender)).extracting(ILoggingEvent::getFormattedMessage)
                 .singleElement()
                 .asString()
                 .contains("trigger price of the offer is met")
@@ -1051,7 +1052,7 @@ class MuSigTakeOfferRequestValidatorTest {
             appender.stop();
         }
 
-        assertThat(appender.list)
+        assertThat(loggedEvents(appender))
                 .hasSize(4)
                 .allSatisfy(event -> {
                     assertThat(event.getLevel()).isEqualTo(Level.INFO);
@@ -1099,7 +1100,7 @@ class MuSigTakeOfferRequestValidatorTest {
             appender.stop();
         }
 
-        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+        assertThat(loggedEvents(appender)).extracting(ILoggingEvent::getFormattedMessage)
                 .hasSize(2)
                 .allSatisfy(message -> assertThat(message)
                         .contains("trigger price of the offer cannot be evaluated")
@@ -1207,7 +1208,7 @@ class MuSigTakeOfferRequestValidatorTest {
         }
 
         // The offer id and the amount, no payment data
-        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+        assertThat(loggedEvents(appender)).extracting(ILoggingEvent::getFormattedMessage)
                 .singleElement()
                 .asString()
                 .contains("not a multiple of the amount step")
@@ -1409,7 +1410,7 @@ class MuSigTakeOfferRequestValidatorTest {
             validatorLogger.detachAppender(appender);
             appender.stop();
         }
-        return appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+        return loggedEvents(appender).stream().map(ILoggingEvent::getFormattedMessage).toList();
     }
 
     private MuSigContract contractOfOfferWithQuoteSideSpec(PaymentMethodSpec<?> quoteSideSpec) {

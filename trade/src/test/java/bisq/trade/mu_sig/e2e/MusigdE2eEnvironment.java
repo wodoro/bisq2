@@ -104,8 +104,10 @@ final class MusigdE2eEnvironment {
         try {
             List<String> command = List.of(readCommandLine(Path.of("/proc", String.valueOf(pid), "cmdline")).split("\0"));
             signal(pid, "KILL");
+            // A killed process loses its command line before its lock of the data directory, and its
+            // entry only after both
             await("the end of the killed musigd of the " + role, CLI_TIMEOUT,
-                    () -> findDaemonPids(role).isEmpty() ? Optional.of(pid) : Optional.empty());
+                    () -> Files.notExists(Path.of("/proc", String.valueOf(pid))) ? Optional.of(pid) : Optional.empty());
             ProcessBuilder builder = new ProcessBuilder(command)
                     .redirectErrorStream(true)
                     .redirectOutput(ProcessBuilder.Redirect.appendTo(

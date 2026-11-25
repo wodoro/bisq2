@@ -108,6 +108,7 @@ class MuSigTradeServiceApiSurfaceTest {
             "void onWalletSyncedChanged(boolean, boolean)",
             "void paymentInitiated(MuSigTrade)",
             "void paymentReceiptConfirmed(MuSigTrade)",
+            "void persistBeforeDepositPublish(MuSigTrade, MuSigStepGuard)",
             "void persistDepositSigningMarker(MuSigTrade, MuSigStepGuard)",
             "void persistDepositSigningMarker(MuSigTrade, MuSigStepGuard, Runnable)",
             "MuSigTradeStore prunePersisted(MuSigTradeStore)",
