@@ -43,6 +43,7 @@ import lombok.Getter;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 
+import javax.annotation.Nullable;
 import java.util.Optional;
 import java.util.Set;
 
@@ -580,7 +581,15 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
      * snapshot and while the daemon cannot watch the chain (INV-0005-28).
      */
     public Optional<MuSigDepositTxNotConfirmedException.Reason> findDepositPaymentBlocker() {
-        MuSigDepositTxStatus status = depositTxStatus.get();
+        return findDepositPaymentBlocker(depositTxStatus.get());
+    }
+
+    /**
+     * {@link #findDepositPaymentBlocker()} on the given snapshot, so that a caller which reads more of the snapshot
+     * checks all of it on one snapshot: the stream thread can replace the snapshot between two reads.
+     */
+    public Optional<MuSigDepositTxNotConfirmedException.Reason> findDepositPaymentBlocker(
+            @Nullable MuSigDepositTxStatus status) {
         if (status == null || !Boolean.TRUE.equals(depositTxObservationAvailable.get())) {
             return Optional.of(MuSigDepositTxNotConfirmedException.Reason.NOT_KNOWN);
         }

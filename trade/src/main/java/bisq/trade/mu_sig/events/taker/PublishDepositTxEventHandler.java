@@ -18,22 +18,20 @@
 package bisq.trade.mu_sig.events.taker;
 
 import bisq.account.accounts.AccountPayload;
-import bisq.common.data.ByteArray;
-import bisq.common.util.StringUtils;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.grpc.MusigdStreams;
 import bisq.trade.mu_sig.handler.MuSigDaemonStep;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandlerAsMessageSender;
 import bisq.trade.mu_sig.messages.grpc.DepositPsbt;
-import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 import bisq.trade.protobuf.PublishDepositTxRequest;
 import lombok.extern.slf4j.Slf4j;
 
 /**
  * The taker publishes the DepositTx which both traders signed, then sends the maker the DepositTx and the payment
  * account data. The request is built from the stored peer PSBT only, so a retry sends the same request. musigd signs
- * nothing for it: it combines the stored signatures and sends the same tx again (step-failures.md rule 3).
+ * nothing for it: it combines the stored signatures and sends the same tx again (step-failures.md rule 3). The trade
+ * service sends copies of the message while the maker's account data is missing (deposit-confirmation.md rule 8c).
  */
 @Slf4j
 public final class PublishDepositTxEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, PublishDepositTxEvent>
@@ -69,18 +67,10 @@ public final class PublishDepositTxEventHandler extends MuSigTradeEventHandlerAs
 
     @Override
     protected void sendMessage() {
-        // We send the deposit transaction even the maker could find it on the blockchain.
-        ByteArray depositTx = new ByteArray(myDepositPsbt.getDepositPsbt());
         // Now we published the deposit transaction we send our payment account data.
         // We require that both peers exchange the account data to allow verification
         // that the buyer used the account defined in the contract to avoid fraud.
-        send(new SendAccountPayloadAndDepositTxMessage(StringUtils.createUid(),
-                trade.getId(),
-                trade.getProtocolVersion(),
-                trade.getMyself().getNetworkId(),
-                trade.getPeer().getNetworkId(),
-                depositTx,
-                accountPayload));
+        send(TakersDepositMessageSender.createMessage(trade, myDepositPsbt, accountPayload));
     }
 
     @Override

@@ -233,6 +233,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
@@ -6609,6 +6610,28 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // The records of the maker's account data copies of a run hold a trade only while the service has it
+    @Test
+    void aRemovedTradeLeavesNoRecordOfTheMakersAccountDataCopies() throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        trade.getMyself().setAccountPayload(MuSigTestTrades.MAKERS_ACCOUNT);
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            fixture.service.onDepositTxStatus(trade, new MuSigDepositTxTracker(true),
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 3, 800_152));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            verify(fixture.networkService, times(1)).confidentialSend(isA(SendAccountPayloadMessage.class),
+                    eq(trade.getPeer().getNetworkId()), any());
+            fixture.service.onMakersAccountPayloadSentAtConfirmation(trade.getId());
+            assertThat(fixture.service.hasAccountDataCopyRecord(trade.getId())).isTrue();
+
+            fixture.service.removeTrade(trade);
+
+            assertThat(fixture.service.hasAccountDataCopyRecord(trade.getId())).isFalse();
+        }
+    }
+
     // A resume before the confirmation sends nothing and does not use up the resend of the run: the confirmation
     // sends, a later snapshot sends nothing more, and a later resume of the same run sends one copy
     @Test
@@ -6901,6 +6924,430 @@ class MuSigTradeServiceTest {
             assertThat(trade.getPeer().getAccountPayload()).isEmpty();
             assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
         }
+    }
+
+    // deposit-confirmation.md rule 8c: a taker without the maker's account data sends its deposit message again, as
+    // the maker can have lost it. The first copy waits 10 minutes after the first snapshot of the run which allows
+    // it, as the maker's data can still wait in the mailbox at a start. Then one copy per 12 hours, with no end while
+    // the conditions hold, as the maker can come back after the mailbox expired
+    @ParameterizedTest(name = "buyer {0}")
+    @ValueSource(booleans = {true, false})
+    void theTakerSendsItsDepositMessageAgainTenMinutesIntoTheRunAndThenEveryTwelveHours(boolean isBuyer)
+            throws Exception {
+        MuSigTrade trade = takerWithoutTheMakersAccountDataForTheCopy(isBuyer);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(true);
+            takersSnapshot(fixture, tracker, 3);
+            fixture.clock.addAndGet(Duration.ofMinutes(9).toMillis());
+            takersSnapshot(fixture, tracker, 4);
+            assertThat(sentDepositMessages(fixture)).isEmpty();
+
+            fixture.clock.addAndGet(Duration.ofMinutes(1).toMillis());
+            takersSnapshot(fixture, tracker, 5);
+            assertThat(sentDepositMessages(fixture)).singleElement().satisfies(copy -> {
+                assertThat(copy.getReceiver()).isEqualTo(trade.getPeer().getNetworkId());
+                assertThat(copy.getAccountPayload()).isEqualTo(MuSigTestTrades.TAKERS_ACCOUNT);
+            });
+
+            fixture.clock.addAndGet(Duration.ofHours(12).minusMinutes(1).toMillis());
+            takersSnapshot(fixture, tracker, 6);
+            assertThat(sentDepositMessages(fixture)).hasSize(1);
+            fixture.clock.addAndGet(Duration.ofMinutes(1).toMillis());
+            takersSnapshot(fixture, tracker, 7);
+            assertThat(sentDepositMessages(fixture)).hasSize(2);
+
+            fixture.clock.addAndGet(Duration.ofDays(10).toMillis());
+            takersSnapshot(fixture, tracker, 8);
+            List<SendAccountPayloadAndDepositTxMessage> sent = sentDepositMessages(fixture);
+            assertThat(sent).hasSize(3);
+            assertThat(sent.stream().map(SendAccountPayloadAndDepositTxMessage::getId).distinct()).hasSize(3);
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        }
+    }
+
+    // A clock which goes back must not stop the copies: a negative difference counts as due. It sends one copy, and
+    // the cadence goes on from it
+    @Test
+    void aClockWhichWentBackSendsOneCopyAndTheCadenceGoesOnFromIt() throws Exception {
+        MuSigTrade trade = takerWithoutTheMakersAccountDataForTheCopy(true);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(true);
+            takersSnapshot(fixture, tracker, 3);
+            fixture.clock.addAndGet(Duration.ofMinutes(10).toMillis());
+            takersSnapshot(fixture, tracker, 4);
+            assertThat(sentDepositMessages(fixture)).hasSize(1);
+
+            fixture.clock.addAndGet(-Duration.ofDays(1).toMillis());
+            takersSnapshot(fixture, tracker, 5);
+            assertThat(sentDepositMessages(fixture)).hasSize(2);
+            takersSnapshot(fixture, tracker, 6);
+            assertThat(sentDepositMessages(fixture)).hasSize(2);
+
+            fixture.clock.addAndGet(Duration.ofHours(12).toMillis());
+            takersSnapshot(fixture, tracker, 7);
+            assertThat(sentDepositMessages(fixture)).hasSize(3);
+        }
+    }
+
+    // The maker's account data which arrives in the first minutes of the run, for example from the mailbox at a
+    // start, ends the copies before the first one
+    @ParameterizedTest(name = "buyer {0}")
+    @ValueSource(booleans = {true, false})
+    void theMakersAccountDataBeforeTheFirstCopyEndsTheCopies(boolean isBuyer) throws Exception {
+        MuSigTrade trade = takerWithoutTheMakersAccountDataForTheCopy(isBuyer);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(true);
+            takersSnapshot(fixture, tracker, 3);
+
+            fixture.service.onMessage(makersAccountPayloadMessage(trade, trade.getPeer().getNetworkId()));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(trade.getPeer().getAccountPayload()).isPresent();
+            fixture.clock.addAndGet(Duration.ofMinutes(10).toMillis());
+            takersSnapshot(fixture, tracker, 4);
+            fixture.clock.addAndGet(Duration.ofHours(12).toMillis());
+            takersSnapshot(fixture, tracker, 5);
+
+            assertThat(sentDepositMessages(fixture)).isEmpty();
+        }
+    }
+
+    // A restricted taker sends no copy, as every other trade message, and the restriction does not use up the slot:
+    // the first snapshot after the lift sends the copy which was due
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"halt", "minimum version"})
+    void aRestrictedTakerSendsNoCopyAndSendsAtTheFirstSnapshotAfterTheLift(String restrictionName) throws Exception {
+        AuthorizedAlertData restriction = restrictionName.equals("halt") ? haltOfTrading() : minimumVersionForTrading();
+        MuSigTrade trade = takerWithoutTheMakersAccountDataForTheCopy(true);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(true);
+            takersSnapshot(fixture, tracker, 3);
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(restriction);
+
+            fixture.clock.addAndGet(Duration.ofMinutes(10).toMillis());
+            takersSnapshot(fixture, tracker, 4);
+            fixture.clock.addAndGet(Duration.ofHours(30).toMillis());
+            takersSnapshot(fixture, tracker, 5);
+            assertThat(sentDepositMessages(fixture)).isEmpty();
+
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(restriction);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(sentDepositMessages(fixture)).isEmpty();
+            takersSnapshot(fixture, tracker, 6);
+
+            assertThat(sentDepositMessages(fixture)).hasSize(1);
+        }
+    }
+
+    // A banned peer or own profile makes the send fail at once, and nothing leaves. The attempt still uses its slot,
+    // so that a ban gives one failed attempt per 12 hours and not one per block
+    @ParameterizedTest(name = "{0} banned")
+    @ValueSource(strings = {"own profile", "peer"})
+    void aSendWhichFailsAtOnceForABannedProfileUsesTheSlotOfTheCopy(String banned) throws Exception {
+        MuSigTrade trade = takerWithoutTheMakersAccountDataForTheCopy(true);
+        NetworkId bannedNetworkId = banned.equals("peer")
+                ? trade.getPeer().getNetworkId()
+                : trade.getMyself().getNetworkId();
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(true);
+            when(fixture.bannedUserService.isUserProfileBanned(eq(bannedNetworkId))).thenReturn(true);
+            takersSnapshot(fixture, tracker, 3);
+            fixture.clock.addAndGet(Duration.ofMinutes(10).toMillis());
+            takersSnapshot(fixture, tracker, 4);
+            assertThat(sentDepositMessages(fixture)).isEmpty();
+
+            when(fixture.bannedUserService.isUserProfileBanned(eq(bannedNetworkId))).thenReturn(false);
+            fixture.clock.addAndGet(Duration.ofHours(1).toMillis());
+            takersSnapshot(fixture, tracker, 5);
+            assertThat(sentDepositMessages(fixture)).isEmpty();
+
+            fixture.clock.addAndGet(Duration.ofHours(11).toMillis());
+            takersSnapshot(fixture, tracker, 6);
+            assertThat(sentDepositMessages(fixture)).hasSize(1);
+        }
+    }
+
+    // A copy which the taker cannot build, as its own deposit PSBT is missing, uses its slot as well, so that the
+    // error repeats once per 12 hours and not at every block
+    @Test
+    void aCopyWhichTheTakerCannotBuildUsesItsSlot() throws Exception {
+        MuSigTrade trade = takersTradeWithoutTheMakersAccountData(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(true);
+            takersSnapshot(fixture, tracker, 3);
+            fixture.clock.addAndGet(Duration.ofMinutes(10).toMillis());
+            takersSnapshot(fixture, tracker, 4);
+            assertThat(sentDepositMessages(fixture)).isEmpty();
+
+            trade.getMyself().setMyDepositPsbt(new DepositPsbt(new byte[]{1, 2, 3}));
+            fixture.clock.addAndGet(Duration.ofHours(1).toMillis());
+            takersSnapshot(fixture, tracker, 5);
+            assertThat(sentDepositMessages(fixture)).isEmpty();
+
+            fixture.clock.addAndGet(Duration.ofHours(11).toMillis());
+            takersSnapshot(fixture, tracker, 6);
+            assertThat(sentDepositMessages(fixture)).hasSize(1);
+        }
+    }
+
+    // A send which throws uses its slot as well: the network layer can hold the copy already, and a fault which
+    // persists must not repeat at every block
+    @Test
+    void aSendWhichThrowsUsesTheSlotOfTheCopy() throws Exception {
+        MuSigTrade trade = takerWithoutTheMakersAccountDataForTheCopy(true);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            AtomicBoolean thrown = new AtomicBoolean();
+            when(fixture.networkService.confidentialSend(isA(SendAccountPayloadAndDepositTxMessage.class), any(),
+                    any())).thenAnswer(invocation -> {
+                if (thrown.compareAndSet(false, true)) {
+                    throw new IllegalStateException("A fault of the test");
+                }
+                return CompletableFuture.completedFuture(new SendMessageResult());
+            });
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(true);
+            takersSnapshot(fixture, tracker, 3);
+            fixture.clock.addAndGet(Duration.ofMinutes(10).toMillis());
+            takersSnapshot(fixture, tracker, 4);
+            assertThat(thrown).isTrue();
+            // The captured sends count the try which threw
+            assertThat(sentDepositMessages(fixture)).hasSize(1);
+
+            fixture.clock.addAndGet(Duration.ofHours(1).toMillis());
+            takersSnapshot(fixture, tracker, 5);
+            assertThat(sentDepositMessages(fixture)).hasSize(1);
+
+            fixture.clock.addAndGet(Duration.ofHours(11).toMillis());
+            takersSnapshot(fixture, tracker, 6);
+            assertThat(sentDepositMessages(fixture)).hasSize(2);
+        }
+    }
+
+    // The copy reads the latest snapshot when its task runs: a full executor delays the task of a confirmed snapshot
+    // until after a snapshot without the confirmation, and then it sends nothing
+    @Test
+    void aCopyWhoseSnapshotLostTheConfirmationBeforeItsTaskRanSendsNothing() throws Exception {
+        MuSigTrade trade = takerWithoutTheMakersAccountDataForTheCopy(true);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(true);
+            takersSnapshot(fixture, tracker, 3);
+            fixture.clock.addAndGet(Duration.ofMinutes(10).toMillis());
+
+            ThreadPoolExecutor executor = (ThreadPoolExecutor) fixture.service.getExecutor();
+            CountDownLatch release = new CountDownLatch(1);
+            try {
+                fillExecutor(executor, release);
+                fixture.service.onDepositTxStatus(trade, tracker,
+                        new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 4, 800_004));
+                assertThat(fixture.service.getWaitingResubmissions()).isPositive();
+                fixture.service.onDepositTxStatus(trade, tracker,
+                        new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 0, 800_005));
+            } finally {
+                release.countDown();
+            }
+            awaitCondition(() -> executor.getQueue().isEmpty());
+            awaitCondition(() -> fixture.service.getWaitingResubmissions() == 0);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(sentDepositMessages(fixture)).isEmpty();
+
+            takersSnapshot(fixture, tracker, 3);
+            assertThat(sentDepositMessages(fixture)).hasSize(1);
+        }
+    }
+
+    // A restart starts a new run, whose first copy waits 10 minutes again, so a restart loop sends no copy per start
+    @Test
+    void aRestartedServiceWaitsTenMinutesAgainForTheFirstCopy() throws Exception {
+        MuSigTrade trade = takerWithoutTheMakersAccountDataForTheCopy(true);
+        long restartDate;
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(true);
+            takersSnapshot(fixture, tracker, 3);
+            fixture.clock.addAndGet(Duration.ofMinutes(10).toMillis());
+            takersSnapshot(fixture, tracker, 4);
+            assertThat(sentDepositMessages(fixture)).hasSize(1);
+            restartDate = fixture.clock.get() + Duration.ofDays(1).toMillis();
+        }
+
+        MuSigTrade restored = MuSigTrade.fromProto(trade.toProto(false));
+        try (MediationFixture fixture = new MediationFixture(restored, true)) {
+            fixture.clock.set(restartDate);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(true);
+            takersSnapshot(fixture, tracker, 3);
+            fixture.clock.addAndGet(Duration.ofMinutes(9).toMillis());
+            takersSnapshot(fixture, tracker, 4);
+            assertThat(sentDepositMessages(fixture)).isEmpty();
+
+            fixture.clock.addAndGet(Duration.ofMinutes(1).toMillis());
+            takersSnapshot(fixture, tracker, 5);
+            assertThat(sentDepositMessages(fixture)).hasSize(1);
+        }
+    }
+
+    // A snapshot which allows no copy does not start the wait for the first copy: it starts at the first snapshot
+    // which allows one, also when trading was restricted from the start of the run
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"2 confirmations", "restricted"})
+    void aSnapshotWhichAllowsNoCopyDoesNotStartTheFirstDelay(String condition) throws Exception {
+        MuSigTrade trade = takerWithoutTheMakersAccountDataForTheCopy(true);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            MuSigDepositTxTracker tracker = new MuSigDepositTxTracker(true);
+            AuthorizedAlertData halt = haltOfTrading();
+            if (condition.equals("restricted")) {
+                fixture.service.getAlertService().getAuthorizedAlertDataSet().add(halt);
+                takersSnapshot(fixture, tracker, 3);
+                fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(halt);
+                fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            } else {
+                takersSnapshot(fixture, tracker, 2);
+            }
+
+            fixture.clock.addAndGet(Duration.ofMinutes(5).toMillis());
+            takersSnapshot(fixture, tracker, 4);
+            fixture.clock.addAndGet(Duration.ofMinutes(9).toMillis());
+            takersSnapshot(fixture, tracker, 5);
+            assertThat(sentDepositMessages(fixture)).isEmpty();
+
+            fixture.clock.addAndGet(Duration.ofMinutes(1).toMillis());
+            takersSnapshot(fixture, tracker, 6);
+            assertThat(sentDepositMessages(fixture)).hasSize(1);
+        }
+    }
+
+    // The record of the taker's copies holds a trade only while the service has it
+    @Test
+    void aRemovedTradeLeavesNoRecordOfTheTakersCopies() throws Exception {
+        MuSigTrade trade = takerWithoutTheMakersAccountDataForTheCopy(true);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            takersSnapshot(fixture, new MuSigDepositTxTracker(true), 3);
+            assertThat(fixture.service.hasAccountDataCopyRecord(trade.getId())).isTrue();
+
+            fixture.service.removeTrade(trade);
+
+            assertThat(fixture.service.hasAccountDataCopyRecord(trade.getId())).isFalse();
+        }
+    }
+
+    // A restricted maker drops the taker's message after the network acknowledged it, so only the taker's copy can
+    // deliver it. The copy with its new id moves the maker on after the lift, and the maker sends its data once
+    @Test
+    void aCopyOfTheTakersMessageMovesOnAMakerWhichDroppedTheFirstUnderAHalt() throws Exception {
+        MuSigTrade created = MuSigTestTrades.createTradeWithAccountData(100_000, 0.25, Direction.SELL, true);
+        MuSigTrade trade = MuSigTrade.fromProto(created.toProto(false).toBuilder()
+                .setState(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX.name()).build());
+        trade.setProtocolVersion(MuSigProtocol.VERSION);
+        trade.getMyself().setAccountPayload(MuSigTestTrades.MAKERS_ACCOUNT);
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit")
+                    .setDepositDeadline(900_000).build());
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            fixture.service.onDepositTxStatus(trade, new MuSigDepositTxTracker(false),
+                    new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 1, 800_150));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            AuthorizedAlertData halt = haltOfTrading();
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(halt);
+
+            fixture.service.onMessage(takersDepositMessage(trade, "deposit-message"));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(trade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            assertThat(trade.getEventQueue()).noneMatch(SendAccountPayloadAndDepositTxMessage.class::isInstance);
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(halt);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            fixture.service.onMessage(takersDepositMessage(trade, "copy-1"));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            verify(fixture.networkService, times(1)).confidentialSend(isA(SendAccountPayloadMessage.class),
+                    eq(trade.getPeer().getNetworkId()), any());
+
+            fixture.service.onMessage(takersDepositMessage(trade, "copy-2"));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(trade.getEventQueue()).isEmpty();
+            verify(fixture.networkService, times(1)).confidentialSend(isA(SendAccountPayloadMessage.class),
+                    eq(trade.getPeer().getNetworkId()), any());
+        }
+    }
+
+    // A copy to another identity of the maker's node is dropped, as every trade message to another identity, and a
+    // valid copy which follows still moves the maker on
+    @Test
+    void aCopyToAnotherIdentityOfTheMakerIsDroppedAndAValidCopyStillApplies() throws Exception {
+        MuSigTrade created = MuSigTestTrades.createTradeWithAccountData(100_000, 0.25, Direction.SELL, true);
+        MuSigTrade trade = MuSigTrade.fromProto(created.toProto(false).toBuilder()
+                .setState(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX.name()).build());
+        trade.setProtocolVersion(MuSigProtocol.VERSION);
+        trade.getMyself().setAccountPayload(MuSigTestTrades.MAKERS_ACCOUNT);
+        trade.setDepositTxId(EXPLORER_DEPOSIT_TX_ID);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("Deposit")
+                    .setDepositDeadline(900_000).build());
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            SendAccountPayloadAndDepositTxMessage valid = takersDepositMessage(trade, "copy-1");
+            SendAccountPayloadAndDepositTxMessage toAnotherIdentity = new SendAccountPayloadAndDepositTxMessage(
+                    "copy-2", valid.getTradeId(), valid.getProtocolVersion(), valid.getSender(),
+                    createNetworkId("other-identity", 9999), valid.getDepositTx(), valid.getAccountPayload());
+
+            fixture.service.onMessage(toAnotherIdentity);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.getTradeState())
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+            assertThat(trade.getEventQueue()).isEmpty();
+
+            fixture.service.onMessage(valid);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
+            assertThat(trade.getPeer().getAccountPayload()).isPresent();
+        }
+    }
+
+    // A taker in DEPOSIT_TX_CONFIRMED without the maker's account data, with its own deposit PSBT
+    private static MuSigTrade takerWithoutTheMakersAccountDataForTheCopy(boolean isBuyer) throws Exception {
+        MuSigTrade trade = takersTradeWithoutTheMakersAccountData(isBuyer, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        trade.getMyself().setMyDepositPsbt(new DepositPsbt(new byte[]{1, 2, 3}));
+        return trade;
+    }
+
+    // A confirmed snapshot without a conflict, and the tasks which it started
+    private static void takersSnapshot(MediationFixture fixture, MuSigDepositTxTracker tracker, int confirmations)
+            throws Exception {
+        fixture.service.onDepositTxStatus(fixture.trade, tracker,
+                new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, confirmations, 800_000 + confirmations));
+        fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+    }
+
+    private static List<SendAccountPayloadAndDepositTxMessage> sentDepositMessages(MediationFixture fixture) {
+        ArgumentCaptor<EnvelopePayloadMessage> sent = ArgumentCaptor.forClass(EnvelopePayloadMessage.class);
+        verify(fixture.networkService, atLeast(0)).confidentialSend(sent.capture(), any(), any());
+        return sent.getAllValues().stream()
+                .filter(SendAccountPayloadAndDepositTxMessage.class::isInstance)
+                .map(SendAccountPayloadAndDepositTxMessage.class::cast)
+                .toList();
+    }
+
+    // The taker's message as the maker gets it
+    private static SendAccountPayloadAndDepositTxMessage takersDepositMessage(MuSigTrade makersTrade, String messageId)
+            throws Exception {
+        return new SendAccountPayloadAndDepositTxMessage(messageId, makersTrade.getId(), MuSigProtocol.VERSION,
+                makersTrade.getPeer().getNetworkId(), makersTrade.getMyself().getNetworkId(),
+                new ByteArray(new byte[]{1}), AccountPayload.fromProto(MuSigTestTrades.TAKERS_ACCOUNT.toProto(false)));
     }
 
     // Only the maker's account data passes the restriction; message E of the buyer moves the seller on, so it waits

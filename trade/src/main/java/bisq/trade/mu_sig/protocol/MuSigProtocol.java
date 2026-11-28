@@ -49,6 +49,7 @@ import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
 import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
+import bisq.trade.mu_sig.events.taker.TakersDepositMessageSender;
 import bisq.trade.mu_sig.events.warning_path.MuSigWarningPathEvent;
 import bisq.trade.mu_sig.events.warning_path.MuSigWarningPathEventHandler;
 import bisq.trade.mu_sig.events.warning_path.OwnClaimClosedEvent;
@@ -80,6 +81,7 @@ import javax.annotation.Nullable;
 
 import java.lang.reflect.InvocationTargetException;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -102,6 +104,16 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     // A committed trade drops a peer message whose type no state of the role takes (queued-trade-messages.md rule 9),
     // so a new message type of a role needs a bump as well and is sent only in trades of the new version.
     public static final String VERSION = "2.0.0";
+    // The states of the taker's copies of its deposit message (deposit-confirmation.md rule 8c). Not
+    // SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE: message E comes only from a maker which took the deposit message
+    private static final Set<MuSigTradeState> TAKERS_DEPOSIT_MESSAGE_COPY_STATES = EnumSet.of(
+            MuSigTradeState.DEPOSIT_TX_CONFIRMED,
+            MuSigTradeState.CUSTOM_PAYOUT_SIGNED,
+            MuSigTradeState.OWN_WARNING_TX_POSTED,
+            MuSigTradeState.PEERS_WARNING_TX_SEEN);
+    // Not derived: about 30 minutes on mainnet, so that a normal trade, whose maker answers within about a block,
+    // sends no copy, and only a reorg of three blocks takes back the DepositTx which a copy names
+    static final int TAKERS_DEPOSIT_MESSAGE_COPY_CONFIRMATIONS = 3;
 
     /**
      * The contract which both traders signed pins the version of the trade (INV-0008-14), so every setup message of the
@@ -609,6 +621,48 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                 log.warn("The resend of the account data of trade {} failed", trade.getShortId(), e);
                 return false;
             }
+        }
+    }
+
+    /**
+     * deposit-confirmation.md rule 8c: whether the taker may send its deposit message again now. Only a taker in a
+     * confirmed state in which the maker can still lack the message, as a received message E proves that the maker
+     * had it and the payment states need the maker's data; only while the taker does not hold the maker's account
+     * data, which the maker sends only after it took the message; only while the latest snapshot of this run shows the
+     * DepositTx confirmed without a conflict, with at least TAKERS_DEPOSIT_MESSAGE_COPY_CONFIRMATIONS confirmations;
+     * and only while trading is not restricted. The trade service adds the cadence.
+     */
+    public boolean isTakersDepositMessageResendable() {
+        synchronized (this) {
+            MuSigTrade trade = getModel();
+            // One read, as the stream thread sets the snapshot outside of this monitor
+            MuSigDepositTxStatus status = trade.depositTxStatusObservable().get();
+            return !retired
+                    && trade.isTaker()
+                    && TAKERS_DEPOSIT_MESSAGE_COPY_STATES.contains(trade.getTradeState())
+                    && trade.getPeer().getAccountPayload().isEmpty()
+                    && trade.findDepositPaymentBlocker(status).isEmpty()
+                    && status.confirmations() >= TAKERS_DEPOSIT_MESSAGE_COPY_CONFIRMATIONS
+                    && !getServiceProvider().getMuSigTradeService().isTradeRestricted();
+        }
+    }
+
+    /**
+     * Sends a copy of the taker's deposit message if {@link #isTakersDepositMessageResendable()} holds. Returns
+     * whether it held, so whether a copy was tried: the try uses the slot of the copy whatever its outcome, so that a
+     * fault which persists logs once per slot and not at every block. A send which fails is logged and fails nothing.
+     */
+    public boolean resendTakersDepositMessage() {
+        synchronized (this) {
+            if (!isTakersDepositMessageResendable()) {
+                return false;
+            }
+            try {
+                new TakersDepositMessageSender(serviceProvider, getModel()).send();
+            } catch (RuntimeException e) {
+                log.warn("The copy of the deposit message of trade {} failed", getModel().getShortId(), e);
+            }
+            return true;
         }
     }
 

@@ -268,6 +268,9 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     // those whose confirmation in this run sent it (deposit-confirmation.md rule 8a)
     private final Set<String> makersAccountPayloadResentTradeIds = ConcurrentHashMap.newKeySet();
     private final Set<String> makersAccountPayloadSentAtConfirmationTradeIds = ConcurrentHashMap.newKeySet();
+    // The taker's copies of its deposit message in this run of the app, per trade (deposit-confirmation.md rule 8c)
+    private final Map<String, MuSigTakersDepositMessageCopies> takersDepositMessageCopiesByTradeId =
+            new ConcurrentHashMap<>();
     // Not derived from a fee model: 12 blocks at the 10 min target. The taker publishes right after it signed, so a
     // DepositTx without a confirmation after that time was not published or pays a fee rate below the market. Until
     // the deposit timeout of ADR-0005 D7 exists, the user is only told (deposit-confirmation.md rule 12)
@@ -1468,6 +1471,9 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         snapshotStatusCheckRequestDateByTradeId.remove(trade.getId());
         lastSnapshotDateByTradeId.remove(trade.getId());
         Optional.ofNullable(tradeProtocolById.remove(trade.getId())).ifPresent(MuSigProtocol::retire);
+        makersAccountPayloadResentTradeIds.remove(trade.getId());
+        makersAccountPayloadSentAtConfirmationTradeIds.remove(trade.getId());
+        takersDepositMessageCopiesByTradeId.remove(trade.getId());
         muSigMediationCustomPayoutService.clearTrade(trade.getId());
     }
 
@@ -1970,6 +1976,13 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                     resendMakersAccountPayloadOnce(protocol);
                 }
             }));
+        }
+        // A taker without the maker's account data sends its deposit message again, as the maker can have lost it
+        // (deposit-confirmation.md rule 8c). The protocol checks the conditions on the latest snapshot
+        if (confirmedWithoutConflict && trade.isTaker() && trade.getTradeState().isAfterDepositConfirmation()
+                && trade.getPeer().getAccountPayload().isEmpty()) {
+            findProtocol(tradeId).ifPresent(protocol ->
+                    submitTradeTaskOrResubmit(tradeId, () -> resendTakersDepositMessageIfDue(protocol)));
         }
         // The stream has no deadline fields, no daemon closure and no Warning path, so the trade status gives them
         // (deposit-confirmation.md rule 13, close-timeouts.md rule 10, step-failures.md rule 13). Every open trade,
@@ -2664,12 +2677,39 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         makersAccountPayloadSentAtConfirmationTradeIds.add(tradeId);
     }
 
+    // In a task of the trade. The first snapshot of the run which allows a copy starts its cadence
+    private void resendTakersDepositMessageIfDue(MuSigProtocol protocol) {
+        String tradeId = protocol.getTrade().getId();
+        if (!protocol.isTakersDepositMessageResendable()) {
+            return;
+        }
+        long now = clock.getAsLong();
+        MuSigTakersDepositMessageCopies copies = takersDepositMessageCopiesByTradeId.computeIfAbsent(tradeId,
+                id -> new MuSigTakersDepositMessageCopies(now));
+        // retireTrade removes the protocol before the record, so a record put after it is removed here
+        if (tradeProtocolById.get(tradeId) != protocol) {
+            takersDepositMessageCopiesByTradeId.remove(tradeId, copies);
+            return;
+        }
+        if (copies.isDue(now) && protocol.resendTakersDepositMessage()) {
+            copies.onCopyTried(now);
+        }
+    }
+
     // In a task of the trade, so that a resume and the snapshots of a run send at most one copy
     private void resendMakersAccountPayloadOnce(MuSigProtocol protocol) {
         String tradeId = protocol.getTrade().getId();
         if (!makersAccountPayloadResentTradeIds.contains(tradeId) && protocol.resendMakersAccountPayload()) {
             makersAccountPayloadResentTradeIds.add(tradeId);
         }
+    }
+
+    // Whether a record of the account data copies of this run holds the trade
+    @VisibleForTesting
+    boolean hasAccountDataCopyRecord(String tradeId) {
+        return makersAccountPayloadResentTradeIds.contains(tradeId)
+                || makersAccountPayloadSentAtConfirmationTradeIds.contains(tradeId)
+                || takersDepositMessageCopiesByTradeId.containsKey(tradeId);
     }
 
     // Returns whether the trade goes on. Called outside of the monitor of the trade

@@ -67,6 +67,7 @@ class MuSigTradeServiceApiSurfaceTest {
             "setupAdmissionDateByTradeId",
             "makersAccountPayloadResentTradeIds",
             "makersAccountPayloadSentAtConfirmationTradeIds",
+            "takersDepositMessageCopiesByTradeId",
             "muSigMediationCustomPayoutService",
             "muSigTradeDisputeService");
 

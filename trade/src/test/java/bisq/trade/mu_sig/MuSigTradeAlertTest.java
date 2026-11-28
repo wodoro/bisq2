@@ -219,6 +219,26 @@ class MuSigTradeAlertTest {
                 .contains(MuSigDepositTxNotConfirmedException.Reason.REORGED_BACK);
     }
 
+    // A caller which reads more of a snapshot checks the blocker on that snapshot, not on the one stored later
+    @Test
+    void theBlockerOfAGivenSnapshotIsTheBlockerOfThatSnapshot() throws Exception {
+        MuSigTrade trade = trade(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        trade.setDepositTxStatus(new MuSigDepositTxStatus(TX_ID, 3, 100));
+
+        assertThat(trade.findDepositPaymentBlocker(null))
+                .contains(MuSigDepositTxNotConfirmedException.Reason.NOT_KNOWN);
+        assertThat(trade.findDepositPaymentBlocker(new MuSigDepositTxStatus(TX_ID, 3, 100, List.of(), true)))
+                .contains(MuSigDepositTxNotConfirmedException.Reason.CONFLICTED);
+        assertThat(trade.findDepositPaymentBlocker(new MuSigDepositTxStatus(TX_ID, 0, 103)))
+                .contains(MuSigDepositTxNotConfirmedException.Reason.REORGED_BACK);
+
+        trade.setDepositTxStatus(new MuSigDepositTxStatus(TX_ID, 3, 100, List.of(), true));
+        assertThat(trade.findDepositPaymentBlocker(new MuSigDepositTxStatus(TX_ID, 4, 100))).isEmpty();
+        trade.setDepositTxObservationAvailable(false);
+        assertThat(trade.findDepositPaymentBlocker(new MuSigDepositTxStatus(TX_ID, 4, 100)))
+                .contains(MuSigDepositTxNotConfirmedException.Reason.NOT_KNOWN);
+    }
+
     private static MuSigDaemonTradeStatus daemonStatus(String depositTimeout) {
         return MuSigDaemonTradeStatus.fromProto(bisq.trade.protobuf.TradeStatus.newBuilder().setStatus("live")
                 .setState("Deposit").setDepositDeadline(800_144).setDepositTimeout(depositTimeout).build());

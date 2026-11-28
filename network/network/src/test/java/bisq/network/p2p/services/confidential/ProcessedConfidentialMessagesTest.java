@@ -55,6 +55,19 @@ class ProcessedConfidentialMessagesTest {
     }
 
     @Test
+    void anEqualMessageWithTheSameIdIsADuplicate() {
+        assertTrue(service.addProcessedMessage(valueMessage("id", "data"), SIZE));
+        assertFalse(service.addProcessedMessage(valueMessage("id", "data"), SIZE));
+    }
+
+    @Test
+    void aMessageWhichDiffersOnlyInItsIdIsNoDuplicate() {
+        assertTrue(service.addProcessedMessage(valueMessage("id", "data"), SIZE));
+        assertTrue(service.addProcessedMessage(valueMessage("other id", "data"), SIZE));
+        assertEquals(List.of(new ValueMessage("id", "data"), new ValueMessage("other id", "data")), replayedMessages());
+    }
+
+    @Test
     void oldestMessageIsDroppedAtTheBound() {
         List<EnvelopePayloadMessage> messages = new ArrayList<>();
         for (int i = 0; i <= MAX_PROCESSED_MESSAGES; i++) {
@@ -130,6 +143,10 @@ class ProcessedConfidentialMessagesTest {
         return new EnvelopePayloadMessageAndPublicKey(mock(EnvelopePayloadMessage.class), senderPublicKey, "receiverKeyId");
     }
 
+    private EnvelopePayloadMessageAndPublicKey valueMessage(String id, String data) {
+        return new EnvelopePayloadMessageAndPublicKey(new ValueMessage(id, data), senderPublicKey, "receiverKeyId");
+    }
+
     // The messages which a listener receives when it subscribes, in the order of processing
     private List<EnvelopePayloadMessage> replayedMessages() {
         List<EnvelopePayloadMessage> replayed = new ArrayList<>();
@@ -140,6 +157,23 @@ class ProcessedConfidentialMessagesTest {
             }
         });
         return replayed;
+    }
+
+    // Equal by value, as a received message is, unlike a mock
+    private record ValueMessage(String id, String data) implements EnvelopePayloadMessage {
+        @Override
+        public bisq.network.protobuf.EnvelopePayloadMessage.Builder getBuilder(boolean serializeForHash) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Message.Builder getValueBuilder(boolean serializeForHash) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void verify() {
+        }
     }
 
     private static class MessageWhoseHashCodeThrows implements EnvelopePayloadMessage {

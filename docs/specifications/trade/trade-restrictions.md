@@ -118,9 +118,14 @@ a node does while such an alert exists.
   - What would remove it: the offer lists hide or mark these offers, with the check of rule 3.
   - Who decides: the developers.
 - **Open trades across versions.** A node which rules 1 or 2 restrict drops the trade messages of its open trades after
-  it acknowledged them. The trade peer does not send an acknowledged message again. So when the alert ends or the user
-  updates, the trade still waits for the dropped message. Trade chat and mediation still work.
+  it acknowledged them. The trade peer does not send an acknowledged message again, except the MuSig maker's account
+  data (rule 8a of `mu-sig/deposit-confirmation.md`) and the MuSig taker's deposit message (rule 8c there). So when
+  the alert ends or the user updates, the trade still waits for any other dropped message. Trade chat and mediation
+  still work.
   - Why it remains: rules 1 and 2 stop the handlers of the protocol during an emergency. Whether a node may process
-    such messages after the restriction ends is a security decision.
+    such messages after the restriction ends is a security decision. For the two resent messages it is taken by
+    design: the copy which follows the end of the restriction runs through the handlers as they are then, with no
+    user action. An operator who needs these handlers changed before they run again uses a minimum version (rule 2),
+    which forces the update, and not a plain halt (rule 1). This part needs maintainer ratification.
   - What would remove it: a restricted node keeps such messages and processes them when the restriction ends.
   - Who decides: the developers.
