@@ -21,11 +21,13 @@ import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
+import bisq.common.observable.Observable;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.musigd.protobuf.Outcome;
 import bisq.musigd.protobuf.Reason;
 import bisq.network.NetworkService;
 import bisq.offer.Direction;
+import bisq.settings.SettingsService;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
@@ -37,6 +39,7 @@ import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.MusigdTestFailures;
+import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.messages.grpc.ContractualTxIds;
 import bisq.trade.mu_sig.messages.grpc.PartialSignaturesMessage;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsMakerProtocol;
@@ -57,6 +60,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -108,6 +112,9 @@ class PublishOwnWarningTxStepTest {
         when(openTradeChannelService.findChannelByTradeId(any())).thenReturn(Optional.empty());
         when(tradeService.getMusigBlockingStub()).thenReturn(blockingStub);
         when(tradeService.findDaemonNetwork()).thenReturn(Optional.of(BitcoinNetwork.REGTEST));
+        SettingsService settingsService = mock(SettingsService.class);
+        when(serviceProvider.getSettingsService()).thenReturn(settingsService);
+        when(settingsService.getCloseMyOfferWhenTaken()).thenReturn(new Observable<>(false));
     }
 
     // The states from which musigd moves to the own Warning state (state.rs): a seller who released its key share
@@ -144,6 +151,25 @@ class PublishOwnWarningTxStepTest {
         }
         assertThat(posted).containsExactlyInAnyOrderElementsOf(expected);
         assertThat(expected).doesNotContain(MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT);
+    }
+
+    // A maker whose taker withheld its message moves on with its own confirmation alone (deposit-confirmation.md rule
+    // 8), so it can post its own Warning Tx from the first tip of the Warning Tx without the taker's account data
+    @ParameterizedTest(name = "buyer {0}")
+    @ValueSource(booleans = {true, false})
+    void aMakerWithoutTheTakersMessagePostsItsOwnWarningTxAfterItsConfirmation(boolean isBuyer)
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = eligibleTrade(isBuyer, false,
+                MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+        MuSigProtocol protocol = createProtocol(trade, isBuyer, false);
+        stubPostedWarningTx();
+
+        protocol.handle(new DepositTxConfirmedEvent());
+        protocol.handle(new PublishOwnWarningTxEvent());
+
+        assertThat(trade.getPeer().getAccountPayload()).isEmpty();
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.OWN_WARNING_TX_POSTED);
+        verify(blockingStub).publishWarningTx(PublishWarningTxRequest.newBuilder().setTradeId(trade.getId()).build());
     }
 
     @Test

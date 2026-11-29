@@ -21,10 +21,13 @@ import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.common.data.ByteArray;
 import bisq.common.fsm.Event;
+import bisq.common.observable.Observable;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.network.NetworkService;
 import bisq.network.SendMessageResult;
 import bisq.network.identity.NetworkId;
+import bisq.settings.SettingsService;
+import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.MuSigTestPsbts;
@@ -39,6 +42,7 @@ import bisq.trade.mu_sig.messages.grpc.CloseTradeResponse;
 import bisq.trade.mu_sig.messages.grpc.CustomCloseTradeResponse;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
+import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
@@ -184,6 +188,9 @@ final class MuSigSettlementDriver {
         when(tradeService.getMusigBlockingStub()).thenReturn(blockingStub);
         when(networkService.confidentialSend(any(), any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(new SendMessageResult()));
+        SettingsService settingsService = mock(SettingsService.class);
+        when(serviceProvider.getSettingsService()).thenReturn(settingsService);
+        when(settingsService.getCloseMyOfferWhenTaken()).thenReturn(new Observable<>(false));
         stubDaemon();
     }
 
@@ -256,6 +263,15 @@ final class MuSigSettlementDriver {
             case G -> new CooperativeClosureMessage_G(messageId, trade.getId(), trade.getProtocolVersion(), sender,
                     receiver, new ByteArray(MuSigTestKeys.scalar(otherPayload ? 7 : 5)));
         };
+    }
+
+    // The peer's custom payout PSBT of the closed mediation of the trade
+    MuSigCustomPayoutPsbtMessage peersCustomPayoutPsbtMessage(MuSigTrade trade) {
+        return new MuSigCustomPayoutPsbtMessage("peers-custom-payout", trade.getId(), MuSigProtocol.VERSION,
+                trade.getPeer().getNetworkId(), trade.getMyself().getNetworkId(),
+                MuSigMediationResultService.getMediationResultHash(
+                        trade.getTradeDispute().getMuSigMediationResult().orElseThrow()),
+                MuSigTestPsbts.TX_ID, MuSigTestPsbts.psbtOfOtherSigner());
     }
 
     static Event localEvent(LocalStep step) {

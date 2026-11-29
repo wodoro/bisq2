@@ -62,7 +62,7 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
    (`MuSigCustomPayoutPsbtMessage`, `MuSigMediationResultRejectionMessage`, `PaymentReceivedMessage_F` of the buyer
    and `CooperativeClosureMessage_G` of the seller on the Warning path, the maker's late
    `SendAccountPayloadMessage` at the taker from `DEPOSIT_TX_CONFIRMED` on, and the taker's late
-   `SendAccountPayloadAndDepositTxMessage` at the maker on the Warning path): Proposed (needs maintainer
+   `SendAccountPayloadAndDepositTxMessage` at the maker from `DEPOSIT_TX_CONFIRMED` on): Proposed (needs maintainer
    ratification).
    The bound holds for an event which the failure policy of a MuSig trade keeps as well ([Step failures](mu-sig/step-failures.md) rule 8), at each commit position. When the policy decides RETRY, RECONCILE or ALERT for an event which is not queued itself while another event of its type is queued, the protocol drops the new event, with no daemon problem and no change of the timer. The first event stays queued; the write-ahead below is the one exception. The record and the timer stay as they are: they can be those of the first event, or those of another kept step which took the one record of the trade (limitation "Kept events of a MuSig trade"). A run of the queue which finds a copy of its type in flight or waiting runs the first event after it (rule 25 of Step failures), so a dropped copy does not cost the first event its retry. An event which is queued itself stays kept. A failure which fails the trade or refuses the event does so first, also with another event of the type in the queue. A new event whose step succeeds is applied. The bound holds for local events as well, where it changes nothing today. Two events of a local type are equal, so the queue holds one of them. The one exception among the local events which can be kept is the peer's error report at the marker (`MuSigPeerErrorReportAfterMarkerEvent`), which has content. A failure which would keep it can only come after its handler recorded the report, and the handler does nothing for a later report, so a second one is never kept. `FsmErrorEvent` has content as well, but a failure of it is never kept. Proposed (needs maintainer ratification).
    The owner of a protocol can also put the event of a running handler into the queue, as a write-ahead before an
@@ -143,7 +143,7 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
   (`SendAccountPayloadMessage_AfterDepositConfirmationHandler`, rule 8 of
   [Deposit confirmation](mu-sig/deposit-confirmation.md)) checks the data against the salted hash in the contract
   and keeps the first valid data. So does the maker's handler of the taker's late account data
-  (`SendAccountPayloadAndDepositTxMessage_OnTheWarningPathHandler`, rule 8b there). The mediation result which they are checked against cannot change once it is set
+  (`SendAccountPayloadAndDepositTxMessage_AfterDepositConfirmationHandler`, rule 8b there). The mediation result which they are checked against cannot change once it is set
   (`MuSigTradeDisputeService`). All queued copies of a type are applied in the same state and with the same data of
   the trade, so a later copy gives a peer which follows the protocol no other result. Only the trade peer can send
   these messages, and it can withhold them anyway, so a dropped later copy gives it no new capability. The local
@@ -277,7 +277,7 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
     (`QueuedTradeMessageTableTest`) checks this rule; a new transition which breaks it fails the test. Two exceptions
     are decided, the late account data of each MuSig trader. The taker takes the maker's `SendAccountPayloadMessage` before the confirmation with a change
     of the state, and from `DEPOSIT_TX_CONFIRMED` on with an internal transition (rule 8 of
-    [Deposit confirmation](mu-sig/deposit-confirmation.md)). The maker takes the taker's `SendAccountPayloadAndDepositTxMessage` in its setup with a change of the state, and in the two Warning states with an internal transition (rule 8b there). A stale copy is applied again there, and its handler
+    [Deposit confirmation](mu-sig/deposit-confirmation.md)). The maker takes the taker's `SendAccountPayloadAndDepositTxMessage` in its setup with a change of the state, and from `DEPOSIT_TX_CONFIRMED` on with an internal transition (rule 8b there). A stale copy is applied again there, and its handler
     keeps the stored data, or stores it when the write did not hold it. So the copy changes nothing that the first
     message did not change; the maker's copy stores the account data and nothing else of the message. The table test allows each type only in the tables of its receiver and only with that handler. Proposed (needs
     maintainer ratification).

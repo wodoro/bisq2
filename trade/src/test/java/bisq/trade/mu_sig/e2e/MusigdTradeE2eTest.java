@@ -128,6 +128,7 @@ import bisq.trade.protobuf.PublishWarningTxRequest;
 import bisq.trade.protobuf.PublishWarningTxResponse;
 import bisq.trade.protobuf.ReceiverAddressAndAmount;
 import bisq.trade.protobuf.Role;
+import bisq.trade.protobuf.SwapTxSignatureRequest;
 import bisq.trade.protobuf.TxConfirmationStatus;
 import bisq.trade.protocol.messages.TradeMessage;
 import bisq.user.UserService;
@@ -201,7 +202,8 @@ import static org.mockito.Mockito.when;
  * chat, settings, and the {@link MuSigTradeService} whose stub getters return the real stubs). The network messages
  * between the traders go through their protobuf encoding. Stages 21 and 22 kill and restart the maker's musigd, one of
  * them with a buyer as maker. Stage 23 runs the production trade service. Stages 24 and 25 kill and restart the taker's
- * musigd after it broadcast the DepositTx, with each role of a taker.
+ * musigd after it broadcast the DepositTx, with each role of a taker. Stage 26 withholds the taker's message from a
+ * maker, which moves on with its own confirmation and posts its own Warning Tx.
  * <p>
  * It runs only when {@value MusigdE2eEnvironment#DIR_VARIABLE} names a run of the toolchain script
  * {@code e2e-java-musigd.sh}, which starts the node and the daemons. That script is the only supported entry: it
@@ -1557,6 +1559,70 @@ class MusigdTradeE2eTest {
     @Order(25)
     void aSellerAsTakerPublishesAgainWhenTheDepositConfirmedBeforeTheRestart() throws Exception {
         stage("crash of a seller as taker and the confirmation", () -> crashTheTakerAfterThePublish(Direction.BUY, true));
+    }
+
+    // deposit-confirmation.md rule 8 against two real musigd: a buyer taker which published the DepositTx and withholds
+    // its message leaves the seller maker without its data. The maker's own confirmation moves it to
+    // DEPOSIT_TX_CONFIRMED without a send, its daemon posts the maker's own Warning Tx from the first tip after the
+    // warning lock, and the taker follows its daemon to it. The message which then comes late stores the taker's data
+    // and moves no state (rule 8b); the trade service, which sends the maker's data after such a store, is covered by
+    // MuSigTradeServiceTest
+    @Test
+    @Order(26)
+    void aMakerWhoseTakerWithholdsTheDepositMessageReachesItsOwnWarningTx() throws Exception {
+        stage("maker without the taker's message", () -> {
+            openTradesUntilTheTakerPublishedTheDeposit(Direction.SELL);
+            String depositTxId = taker.trade.getDepositTxId();
+            TradeMessage withheld = maker.inbox.poll();
+            assertThat(withheld).as("the taker's message to the maker")
+                    .isInstanceOf(SendAccountPayloadAndDepositTxMessage.class);
+            assertThat(maker.inbox).isEmpty();
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
+            assertThat(maker.trade.getDepositTxId()).isEqualTo(depositTxId);
+            int partialSignaturesCalls = maker.sentRequests("GetPartialSignatures", PartialSignaturesRequest.class)
+                    .size();
+            int signDepositTxCalls = maker.sentRequests("SignDepositTx", DepositTxSignatureRequest.class).size();
+
+            for (Trader trader : List.of(maker, taker)) {
+                trader.startChainStatusSubscription();
+            }
+            env.mine(1);
+            int depositHeight = env.blockCount();
+            for (Trader trader : List.of(maker, taker)) {
+                MusigdE2eEnvironment.await(trader.role + " deposit confirmed", WAIT,
+                        () -> trader.depositStatuses.stream()
+                                .filter(status -> status.txId().equals(depositTxId))
+                                .filter(MuSigDepositTxStatus::isConfirmed)
+                                .findAny());
+                trader.protocol.handle(new DepositTxConfirmedEvent());
+                assertThat(trader.trade.getTradeState()).as(describe(trader))
+                        .isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+                assertThat(trader.trade.getPeer().getAccountPayload()).as(describe(trader)).isEmpty();
+            }
+            assertThat(taker.inbox).as("messages of the maker to the taker").isEmpty();
+
+            postTheOwnWarningTxAtTheFirstTip(maker, depositHeight, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            env.mine(1);
+            MusigdE2eEnvironment.await("maker daemon in SellersWarning", WAIT,
+                    () -> Optional.of(maker.tradeStatus()).filter(status -> status.state().equals("SellersWarning")));
+            followTheDaemon(taker, "SellersWarning", MuSigTradeState.PEERS_WARNING_TX_SEEN);
+
+            maker.protocol.handle(withheld);
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.OWN_WARNING_TX_POSTED);
+            assertThat(maker.trade.getPeer().getAccountPayload()).as(describe(maker)).isPresent();
+            assertThat(taker.inbox).as("messages of the maker to the taker").isEmpty();
+            for (Trader trader : List.of(maker, taker)) {
+                assertThat(trader.sentRequests("CloseTrade", CloseTradeRequest.class)).as(trader.role).isEmpty();
+            }
+            // Moving on without the taker's message and storing it late make no signing call to the maker's daemon
+            assertThat(maker.sentRequests("GetPartialSignatures", PartialSignaturesRequest.class))
+                    .hasSize(partialSignaturesCalls);
+            assertThat(maker.sentRequests("SignDepositTx", DepositTxSignatureRequest.class))
+                    .hasSize(signDepositTxCalls);
+            assertThat(maker.sentRequests("SignSwapTx", SwapTxSignatureRequest.class)).isEmpty();
+        });
     }
 
     // The stored trade is the one of the write before the first publish. The message of the first run to the maker is

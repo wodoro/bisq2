@@ -69,7 +69,7 @@ import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.mu_sig.messages.network.handler.buyer.PaymentReceivedMessage_F_OnTheWarningPathHandler;
-import bisq.trade.mu_sig.messages.network.handler.maker.SendAccountPayloadAndDepositTxMessage_OnTheWarningPathHandler;
+import bisq.trade.mu_sig.messages.network.handler.maker.SendAccountPayloadAndDepositTxMessage_AfterDepositConfirmationHandler;
 import bisq.trade.mu_sig.messages.network.handler.seller.CooperativeClosureMessage_G_OnTheWarningPathHandler;
 import bisq.trade.mu_sig.messages.network.handler.taker.SendAccountPayloadMessage_AfterDepositConfirmationHandler;
 import bisq.trade.protocol.TradeProtocol;
@@ -209,18 +209,19 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     }
 
     /**
-     * The taker's account data of a maker which followed the Warning path before the message arrived
-     * (deposit-confirmation.md rule 8b). The trade keeps its state and stores the data once. Maker tables only: the
-     * taker sends this message and takes none (QueuedTradeMessageTableTest).
+     * The taker's late account data of the maker (deposit-confirmation.md rule 8b). The maker moves to
+     * DEPOSIT_TX_CONFIRMED on its own confirmation of the DepositTx, and can follow the Warning path before, so the
+     * taker's message can arrive in any open state from there on. The trade keeps its state and stores the account data
+     * once. Maker tables only: the taker sends this message and takes none (QueuedTradeMessageTableTest).
      */
     protected void configMakersLateAccountPayload() {
-        checkState(getModel().isMaker(), "Only a maker takes the taker's account data on the Warning path");
+        checkState(getModel().isMaker(), "Only a maker takes the taker's account data after the confirmation");
         MuSigTradeState[] sources = Arrays.stream(MuSigTradeState.values())
-                .filter(MuSigTradeState::isWarningState)
+                .filter(MuSigTradeState::isAfterDepositConfirmation)
                 .toArray(MuSigTradeState[]::new);
         fromStates(sources)
                 .on(SendAccountPayloadAndDepositTxMessage.class)
-                .run(SendAccountPayloadAndDepositTxMessage_OnTheWarningPathHandler.class)
+                .run(SendAccountPayloadAndDepositTxMessage_AfterDepositConfirmationHandler.class)
                 .stay();
     }
 
@@ -598,12 +599,13 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     /**
      * deposit-confirmation.md rule 8a: the maker sends its account data again, as the message of its confirmation can
      * be lost, for example by a restart before the network took it, or held back by a trading restriction. Only a
-     * maker in an open state from its confirmation on which holds the taker's account data: the confirmation sends
-     * only after the taker's message, so a maker which never got that message never sends. Only while the chain watch
-     * of this run shows the DepositTx confirmed without a conflict, so that a reorg back or a conflicting spend after
-     * the confirmation does not release the data. The trade service calls it at a resume and on a confirmed snapshot,
-     * at most once per run of the app and trade. Returns whether the data was handed to the network; a failed send is
-     * logged and does not hold the kept step back.
+     * maker in an open state from its confirmation on which holds the taker's account data: a maker moves on with its
+     * confirmation also without the taker's message, and a taker which withholds the message must get nothing of the
+     * maker. Only while the chain watch of this run shows the DepositTx confirmed without a conflict, so that a reorg
+     * back or a conflicting spend after the confirmation does not release the data. The trade service calls it at a
+     * resume, on a confirmed snapshot and after the taker's late message stored the data (rule 8b), at most once per
+     * run of the app and trade. Returns whether the data was handed to the network; a failed send is logged and does
+     * not hold the kept step back.
      */
     public boolean resendMakersAccountPayload() {
         synchronized (this) {

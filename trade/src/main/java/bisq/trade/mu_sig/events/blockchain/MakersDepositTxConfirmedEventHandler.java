@@ -23,9 +23,11 @@ import bisq.trade.mu_sig.handler.MuSigTradeEventHandlerAsMessageSender;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * The maker's confirmation of the DepositTx. The maker sends its payment account data only now: the DepositTx of the
- * taker's message is not checked, and a DepositTx which never confirms must not give the taker the maker's data
- * (deposit-confirmation.md rule 8a). The takers use {@link DepositTxConfirmedEventHandler}.
+ * The maker's confirmation of the DepositTx after the taker's message. The maker sends its payment account data only
+ * now: the DepositTx of the taker's message is not checked, and a DepositTx which never confirms must not give the
+ * taker the maker's data (deposit-confirmation.md rule 8a). A confirmation before the taker's message runs
+ * {@link MakersDepositTxConfirmedBeforeTheTakersMessageEventHandler}; the takers use
+ * {@link DepositTxConfirmedEventHandler}.
  */
 @Slf4j
 public final class MakersDepositTxConfirmedEventHandler extends MuSigTradeEventHandlerAsMessageSender<MuSigTrade, DepositTxConfirmedEvent> {

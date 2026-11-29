@@ -22,7 +22,7 @@ import bisq.common.fsm.State;
 import bisq.common.fsm.Transition;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
-import bisq.trade.mu_sig.messages.network.handler.maker.SendAccountPayloadAndDepositTxMessage_OnTheWarningPathHandler;
+import bisq.trade.mu_sig.messages.network.handler.maker.SendAccountPayloadAndDepositTxMessage_AfterDepositConfirmationHandler;
 import bisq.trade.mu_sig.messages.network.handler.taker.SendAccountPayloadMessage_AfterDepositConfirmationHandler;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsTakerProtocol;
@@ -50,8 +50,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The two decided exceptions are the account data of the MuSig traders, each in the tables of its receiver. The taker
  * takes the maker's data early, with a change of the state, and late, from DEPOSIT_TX_CONFIRMED on, with an internal
  * transition (deposit-confirmation.md rule 8). The maker takes the taker's data in its setup, with a change of the
- * state, and on the Warning path with an internal transition (rule 8b). Both late handlers keep the first valid data,
- * so a stale copy which they apply again changes nothing (MuSigAccountPayloadExchangeTest).
+ * state, and from DEPOSIT_TX_CONFIRMED on with an internal transition (rule 8b). Both late handlers keep the first
+ * valid data, so a stale copy which they apply again changes nothing (MuSigAccountPayloadExchangeTest).
  */
 class QueuedTradeMessageTableTest {
     private record LateAccountData(Class<? extends Event> eventClass, Class<?> handlerClass) {
@@ -60,7 +60,7 @@ class QueuedTradeMessageTableTest {
     private static final LateAccountData OF_THE_MAKER = new LateAccountData(SendAccountPayloadMessage.class,
             SendAccountPayloadMessage_AfterDepositConfirmationHandler.class);
     private static final LateAccountData OF_THE_TAKER = new LateAccountData(SendAccountPayloadAndDepositTxMessage.class,
-            SendAccountPayloadAndDepositTxMessage_OnTheWarningPathHandler.class);
+            SendAccountPayloadAndDepositTxMessage_AfterDepositConfirmationHandler.class);
     private static final Map<String, LateAccountData> EXCEPTION_BY_TABLE = Map.of(
             MuSigBuyerAsTakerProtocol.class.getSimpleName(), OF_THE_MAKER,
             MuSigSellerAsTakerProtocol.class.getSimpleName(), OF_THE_MAKER,

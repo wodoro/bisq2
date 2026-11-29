@@ -23,21 +23,23 @@ import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 
 /**
- * The taker's account data at a maker which followed the Warning path before the message arrived
- * (deposit-confirmation.md rule 8b). It only stores the verified data: the answer to the payment details request of the
- * mediator or the arbitrator needs it. The Warning path does not need the DepositTx bytes, which the maker never
- * checks. The maker's offer stays, as the removal would rest on the unchecked DepositTx of the message (Residual risks
- * there). The maker's own data goes out only under rule 8a. A copy is verified and then ignored: the first data stays.
+ * The taker's account data at a maker past its confirmation of the DepositTx, which moved on with the confirmation
+ * before the message arrived or followed the Warning path (deposit-confirmation.md rule 8b). It only stores the
+ * verified data: the release of the maker's own data (rule 8a), the payment steps and the answer to the payment details
+ * request of the mediator or the arbitrator need it. Nothing reads the DepositTx bytes, which the maker never checks,
+ * so they stay out. The offer stays as it is: the maker's confirmation removed it (rule 8), and a maker which followed
+ * the Warning path from its setup keeps it (Residual risks there). The trade service sends the maker's own data after
+ * the first store. A copy is verified and then ignored: the first data stays.
  * <p>
  * Process and commit do not call super: the base class removes the maker's offer and stores the DepositTx bytes.
  */
-public final class SendAccountPayloadAndDepositTxMessage_OnTheWarningPathHandler
+public final class SendAccountPayloadAndDepositTxMessage_AfterDepositConfirmationHandler
         extends BaseSendAccountPayloadAndDepositTxMessage_Handler {
     private boolean isCopy;
     private AccountPayload<?> accountPayload;
 
-    public SendAccountPayloadAndDepositTxMessage_OnTheWarningPathHandler(ServiceProvider serviceProvider,
-                                                                         MuSigTrade model) {
+    public SendAccountPayloadAndDepositTxMessage_AfterDepositConfirmationHandler(ServiceProvider serviceProvider,
+                                                                                 MuSigTrade model) {
         super(serviceProvider, model);
     }
 
@@ -58,7 +60,7 @@ public final class SendAccountPayloadAndDepositTxMessage_OnTheWarningPathHandler
     @Override
     protected void sendLogMessage() {
         if (!isCopy) {
-            sendLogMessage("Maker received the peers account payload on the Warning path.");
+            sendLogMessage("Maker received the peers account payload after the deposit confirmation.");
         }
     }
 }

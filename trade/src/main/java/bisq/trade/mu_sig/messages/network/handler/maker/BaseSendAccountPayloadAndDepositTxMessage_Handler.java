@@ -19,17 +19,15 @@ package bisq.trade.mu_sig.messages.network.handler.maker;
 
 import bisq.account.accounts.AccountPayload;
 import bisq.common.data.ByteArray;
-import bisq.offer.mu_sig.MuSigOffer;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeUtils;
+import bisq.trade.mu_sig.handler.MuSigMakersOfferRemoval;
 import bisq.trade.mu_sig.handler.MuSigTradeMessageHandler;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
-import lombok.extern.slf4j.Slf4j;
 
 import static com.google.common.base.Preconditions.checkArgument;
 
-@Slf4j
 public abstract class BaseSendAccountPayloadAndDepositTxMessage_Handler extends MuSigTradeMessageHandler<MuSigTrade, SendAccountPayloadAndDepositTxMessage> {
     private ByteArray depositTx;
     private AccountPayload<?> accountPayload;
@@ -51,18 +49,7 @@ public abstract class BaseSendAccountPayloadAndDepositTxMessage_Handler extends 
         depositTx = message.getDepositTx();
         accountPayload = message.getAccountPayload();
 
-        // Maybe remove makers offer
-        if (serviceProvider.getSettingsService().getCloseMyOfferWhenTaken().get()) {
-            MuSigOffer offer = trade.getContract().getOffer();
-            serviceProvider.getOfferService().getMuSigOfferService().removeOffer(offer)
-                    .whenComplete((deleteChatMessageResult, throwable) -> {
-                        if (throwable == null) {
-                            log.info("Offer with ID {} removed", offer.getId());
-                        } else {
-                            log.error("We got an error when removing offer with ID {}", offer.getId(), throwable);
-                        }
-                    });
-        }
+        MuSigMakersOfferRemoval.removeIfCloseWhenTaken(serviceProvider, trade);
 
         // No publish of the DepositTx here: the maker holds the taker's signed deposit PSBT only from this message on,
         // which the taker sends after its own publish, so a publish would be a rebroadcast. The received depositTx is

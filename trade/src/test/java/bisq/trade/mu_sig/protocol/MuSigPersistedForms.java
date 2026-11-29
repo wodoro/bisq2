@@ -33,6 +33,7 @@ import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTestPsbts;
 import bisq.trade.mu_sig.MuSigTestTrades;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.EnumDescriptor;
@@ -612,7 +613,11 @@ public final class MuSigPersistedForms {
         return currentTable(role).stream().map(Row::parse).toList();
     }
 
-    // The event types of the shortest way from INIT to the state over the transitions which change the state
+    // The event types of the shortest way from INIT to the state over the transitions which change the state. The
+    // maker's confirmation before the taker's message is left out: the usual way of a maker goes through the message,
+    // and the trades built here hold the taker's data, so their history names the message as before. So no generated
+    // form, settlement case or full trade is a maker which moved on by its confirmation: MuSigTradeServiceTest stores
+    // and reads that shape back, and MuSigAccountPayloadExchangeTest closes it after the taker's late message
     static List<String> eventTypesOnTheWayTo(List<Row> rows, String target) {
         Map<String, Optional<Row>> reachedBy = new HashMap<>();
         reachedBy.put(MuSigTradeState.INIT.name(), Optional.empty());
@@ -620,7 +625,8 @@ public final class MuSigPersistedForms {
         while (!open.isEmpty() && !reachedBy.containsKey(target)) {
             String state = open.removeFirst();
             for (Row row : rows) {
-                if (row.source().equals(state) && !row.internal() && !reachedBy.containsKey(row.target())) {
+                if (row.source().equals(state) && !row.internal() && !isMakersConfirmationBeforeTheTakersMessage(row)
+                        && !reachedBy.containsKey(row.target())) {
                     reachedBy.put(row.target(), Optional.of(row));
                     open.addLast(row.target());
                 }
@@ -635,6 +641,11 @@ public final class MuSigPersistedForms {
             throw new IllegalStateException("No way from INIT to " + target);
         }
         return types;
+    }
+
+    private static boolean isMakersConfirmationBeforeTheTakersMessage(Row row) {
+        return row.source().equals(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX.name())
+                && row.eventClassName().equals(DepositTxConfirmedEvent.class.getName());
     }
 
     private static String tablePath(Role role) {

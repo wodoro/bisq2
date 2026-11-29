@@ -169,7 +169,7 @@ with a direct call of `PublishWarningTx` (stages 12 and 13), and the own Warning
 20. The user can post the own Warning Tx when the peer stops answering. It is offered only where musigd moves to the
     trader's own Warning state (bisq-musig `protocol/src/state.rs`, `MuSigOwnWarningTxEligibility`): the buyer in
     `DEPOSIT_TX_CONFIRMED`, `BUYER_INITIATED_PAYMENT` and `CUSTOM_PAYOUT_SIGNED`, the seller in `DEPOSIT_TX_CONFIRMED`,
-    `SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE` and `CUSTOM_PAYOUT_SIGNED`. A seller who confirmed the receipt
+    `SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE` and `CUSTOM_PAYOUT_SIGNED`. The account data of the peer is no condition: a maker which moved to `DEPOSIT_TX_CONFIRMED` on its own confirmation before the taker's `SendAccountPayloadAndDepositTxMessage` (`deposit-confirmation.md` rule 8) is offered it there as well, as the taker without the maker's data is; it is the maker's own exit when the taker withholds that message. A seller who confirmed the receipt
     released its key share with message F and never posts it: the buyer would hold the full key of the escrow and take
     it with the Penalty Tx (ADR-0002 D4). It is offered from the first tip at which musigd takes the Warning Tx,
     h_D + W - 1 (`MuSigTimelocks.firstWarningTip`, from the chain snapshot of the DepositTx), and the screen shows that

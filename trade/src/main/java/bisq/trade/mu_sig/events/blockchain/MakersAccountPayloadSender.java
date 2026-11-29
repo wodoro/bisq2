@@ -31,10 +31,11 @@ import static com.google.common.base.Preconditions.checkState;
 
 /**
  * Sends the maker's account data to the taker: at the maker's confirmation of the DepositTx
- * ({@link MakersDepositTxConfirmedEventHandler}) and once more per run of the app, at a resume or a confirmed snapshot
- * (MuSigProtocol.resendMakersAccountPayload), deposit-confirmation.md rule 8a. The taker keeps the first data which
- * matches the contract and ignores a copy. A maker without its own data, which only a damaged store can cause, and a
- * maker while trading is restricted send nothing and keep the state, so that the trade keeps its other steps.
+ * ({@link MakersDepositTxConfirmedEventHandler}) and once more per run of the app, at a resume, a confirmed snapshot or
+ * the store of the taker's late message (MuSigProtocol.resendMakersAccountPayload), deposit-confirmation.md rule 8a.
+ * The taker keeps the first data which matches the contract and ignores a copy. A maker without its own data, which
+ * only a damaged store can cause, and a maker while trading is restricted send nothing and keep the state, so that the
+ * trade keeps its other steps.
  */
 @Slf4j
 public final class MakersAccountPayloadSender implements TradeMessageSender<MuSigTrade> {
