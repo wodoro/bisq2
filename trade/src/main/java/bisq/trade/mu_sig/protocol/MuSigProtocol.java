@@ -24,6 +24,7 @@ import bisq.common.fsm.FsmErrorEvent;
 import bisq.common.fsm.FsmException;
 import bisq.common.fsm.Transition;
 import bisq.common.mu_sig.MusigdException;
+import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.common.util.StringUtils;
 import bisq.trade.ServiceProvider;
@@ -168,6 +169,18 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     private PreparedStep stepInFlight;
     // Guarded by this. The daemon steps which arrived under the monitor or while a step was in flight, in their order
     private final Set<Event> deferredSteps = new LinkedHashSet<>();
+    // Guarded by this. The messages whose step ran and which wait behind an acceptance in doubt without a record of
+    // their own (step-failures.md rule 8a), so that a later ban does not hold them. Memory only
+    private final Set<Event> messagesKeptBehindTheDoubt = new LinkedHashSet<>();
+    // Guarded by this. The queued steps whose refusal behind an acceptance in doubt was logged as an error. The
+    // reconciliation runs the queue once per minute while the doubt lasts, so a refusal of a later run is logged at
+    // info. Memory only
+    private final Set<Event> refusalsLoggedBehindTheDoubt = new LinkedHashSet<>();
+    // Under the monitor. Every entry of an acceptance of the mediation result into the protocol counts (the user's, the
+    // replay, a queued one, and one whose result was discarded; a deferred one counts again when it runs), so that the
+    // reconciliation of an acceptance in doubt sees one which ran between its status reads, also one which left no
+    // record. A second count of one acceptance only starts the wait of the fence again
+    private long mediationResultAcceptanceRuns;
     // Guarded by this. The handler which Fsm.handle uses for the transition of the event in applyEvent
     @Nullable
     private EventHandler<? extends Event> preparedHandler;
@@ -398,6 +411,9 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     // Under the monitor. Handles the event, defers it, or returns the step whose daemon calls the caller runs next. A
     // peer's message passes the gate first, before a handler without daemon calls applies it at once
     private Optional<PreparedStep> handleOrPrepare(Event event, boolean nested) {
+        if (event instanceof MediationResultAcceptedEvent) {
+            mediationResultAcceptanceRuns++;
+        }
         Event routedEvent = toEventOfCommitPosition(event);
         if (event instanceof TradeMessage && retired) {
             // A late task must not write into a trade which the trade service removed
@@ -631,7 +647,8 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
 
     // Under the monitor. The ban stops a message which never ran. A step of this node which started goes on, so that a
     // ban, which can be hostile, does not decide whether a committed trade keeps its exit: the message C or D which
-    // the write-ahead marker belongs to, and the kept step which the daemon problem record names (one per type)
+    // the write-ahead marker belongs to, the kept step which the daemon problem record names (one per type), and a
+    // message kept behind an acceptance in doubt, which has no record of its own
     private boolean hasStarted(TradeMessage message, boolean isQueued) {
         MuSigTrade trade = getModel();
         if (!isQueued) {
@@ -642,7 +659,7 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         boolean isKept = trade.findDaemonProblem()
                 .filter(problem -> problem.getStep().equals(describe(message)))
                 .isPresent();
-        return isWrittenAhead || isKept;
+        return isWrittenAhead || isKept || messagesKeptBehindTheDoubt.contains(message);
     }
 
     /**
@@ -713,6 +730,11 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     // Under the monitor. Whether an acceptance of the mediation result runs, waits or is kept for its retry
     public boolean isMediationResultAcceptancePending() {
         return isPending(MediationResultAcceptedEvent.class);
+    }
+
+    // Under the monitor. The number of acceptances of the mediation result which entered the protocol
+    public long getMediationResultAcceptanceRuns() {
+        return mediationResultAcceptanceRuns;
     }
 
     // Under the monitor. Whether a request of the own Warning Tx runs or waits
@@ -1026,6 +1048,11 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         if (decision == MuSigStepDecision.FAIL) {
             return FailedEventHandling.FAIL;
         }
+        // A rerun of an acceptance whose earlier signing call is in doubt: that call can still sign in musigd, so no
+        // failure of the rerun ends the doubt by itself (step-failures.md rule 11b)
+        boolean rerunOverDoubt = event instanceof MediationResultAcceptedEvent
+                && (MuSigCustomPayoutEligibility.isAcceptanceKeptInDoubt(trade)
+                || MuSigCustomPayoutEligibility.isAcceptanceAlertInDoubt(trade));
         if (decision == MuSigStepDecision.DROP) {
             log.warn("We drop the {} of trade {}, which failed its checks past the commit point. The trade keeps its "
                     + "state and reports nothing to the peer.", event.getClass().getSimpleName(), trade.getId());
@@ -1041,6 +1068,13 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
             if (event instanceof PublishOwnWarningTxEvent) {
                 onOwnWarningTxRefused(trade, exception);
             }
+            if (rerunOverDoubt) {
+                // The rerun signed nothing; the record counts it, so that a status read from before it does not
+                // count after it, and arms the reconciliation
+                MuSigDaemonProblem kept = trade.findDaemonProblem().orElseThrow().withAnotherAttempt(now);
+                trade.setDaemonProblem(kept);
+                getServiceProvider().getMuSigTradeService().onStepKept(trade, kept);
+            }
             return FailedEventHandling.DROP;
         }
         if (isOtherEventOfTypeQueued(event)) {
@@ -1052,6 +1086,10 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                             .map(Enum::name)
                             .orElse("none"));
             return FailedEventHandling.DROP;
+        }
+        if (!(event instanceof MediationResultAcceptedEvent) && isAcceptanceHeldInDoubt(trade)) {
+            keepBehindAcceptanceInDoubt(trade, event, exception, decision);
+            return FailedEventHandling.KEEP;
         }
         // A trade has one problem slot, so an alert replaces the record and the retry of another kept step; that
         // step runs again at the next resume (a restart, a new daemon instance or the open wallet)
@@ -1067,6 +1105,25 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                 MuSigStepFailurePolicy.findMusigdException(exception),
                 decision,
                 now);
+        if (rerunOverDoubt && decision == MuSigStepDecision.RETRY) {
+            // Reason, attempts and delay follow this failure. The outcome stays the doubt's, so that the reconciliation
+            // does not take the step as refused (DEPOSIT_TIMED_OUT is permanent and kept with RETRY)
+            problem = problem.withDecisionAndOutcome(MuSigStepDecision.RECONCILE, MusigdOutcome.MAYBE_APPLIED);
+        } else if (rerunOverDoubt && decision == MuSigStepDecision.ALERT
+                && problem.getReason() != MusigdReason.CONFLICTING_REPLAY) {
+            // bisq2 cannot tell an answer from behind the wallet lock from a failure before it, and over a stored row
+            // in doubt even such an answer can come while musigd holds the signature
+            problem = problem.withDecisionAndOutcome(MuSigStepDecision.ALERT, MusigdOutcome.MAYBE_APPLIED);
+        }
+        if (event instanceof MediationResultAcceptedEvent
+                && MuSigCustomPayoutEligibility.isAlertInDoubt(problem)
+                && MuSigCustomPayoutEligibility.hasUnrecordableSignature(trade)) {
+            // musigd reports the one signature which it holds, and no replay can record it, so nothing is in doubt.
+            // The alert stays without the hold, as the reconciliation's alert of a signature which the trade can
+            // never use; an alert in doubt would hold the rejection for good, as each replay fails the same way
+            problem = problem.withDecisionAndOutcome(MuSigStepDecision.ALERT, MusigdOutcome.NOT_APPLIED_PERMANENT);
+        }
+        boolean alertInDoubt = MuSigCustomPayoutEligibility.isAlertInDoubt(problem);
         // A broadcast in doubt of another tx than the own daemon's DepositTx is a daemon fault; the trade still
         // reconciles with the daemon, which is the authority on what it broadcast
         String depositTxId = trade.getDepositTxId();
@@ -1076,7 +1133,60 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         }
         trade.setDaemonProblem(problem);
         getServiceProvider().getMuSigTradeService().onStepKept(trade, problem);
-        return FailedEventHandling.KEEP;
+        if (!alertInDoubt) {
+            return FailedEventHandling.KEEP;
+        }
+        // The reconciliation which onStepKept armed ends the alert in doubt. A kept event would run again with each of
+        // its passes, and a pending acceptance keeps the fence of step-failures.md rule 11c from ending the doubt. The
+        // dropped event signs nothing any more; the record tells the user about the doubt
+        trade.setCustomPayoutAcceptance(MuSigCustomPayoutAcceptance.NONE);
+        return FailedEventHandling.DROP;
+    }
+
+    // The record of an acceptance whose signature musigd may hold, which holds back the rejection and the receipt
+    // confirmation, while the trader can still sign (step-failures.md rule 8a). Past the signing states it means
+    // nothing
+    private static boolean isAcceptanceHeldInDoubt(MuSigTrade trade) {
+        return MuSigCustomPayoutEligibility.SIGNING_STATES.contains(trade.getTradeState())
+                && (MuSigCustomPayoutEligibility.isAcceptanceKeptInDoubt(trade)
+                || MuSigCustomPayoutEligibility.isAcceptanceAlertInDoubt(trade));
+    }
+
+    // The step stays queued without a record of its own, so the record and its hold stay. A step which can run again
+    // gets a retry if none is armed, which runs the reconciliation of the record and then the queue
+    private void keepBehindAcceptanceInDoubt(MuSigTrade trade,
+                                             Event event,
+                                             Exception exception,
+                                             MuSigStepDecision decision) {
+        String reason = MuSigStepFailurePolicy.findMusigdException(exception)
+                .map(MusigdException::getReason)
+                .map(Enum::name)
+                .orElse("none");
+        boolean armsRetry = decision != MuSigStepDecision.ALERT;
+        if (decision == MuSigStepDecision.ALERT) {
+            refusalsLoggedBehindTheDoubt.retainAll(getModel().getEventQueue());
+            if (refusalsLoggedBehindTheDoubt.add(event)) {
+                log.error("The {} of trade {} cannot complete past the commit point (reason {}). It stays queued and "
+                                + "does not replace the kept acceptance of the mediation result, whose signature "
+                                + "musigd may hold.",
+                        event.getClass().getSimpleName(), trade.getId(), reason);
+            } else {
+                log.info("The {} of trade {} was refused again (reason {}). It stays queued behind the kept acceptance "
+                        + "of the mediation result.", event.getClass().getSimpleName(), trade.getId(), reason);
+            }
+        } else {
+            log.warn("The {} of trade {} failed (decision {}, reason {}). It stays queued behind the kept acceptance "
+                            + "of the mediation result, whose signature musigd may hold.",
+                    event.getClass().getSimpleName(), trade.getId(), decision, reason);
+        }
+        if (armsRetry) {
+            getServiceProvider().getMuSigTradeService().armKeptStepRetryIfNone(trade);
+        }
+        if (event instanceof TradeMessage) {
+            // Only a queued message is asked for, so one which left the queue is no longer needed
+            messagesKeptBehindTheDoubt.retainAll(getModel().getEventQueue());
+            messagesKeptBehindTheDoubt.add(event);
+        }
     }
 
     // Fsm adds a kept event to the queue without its bound (queued-trade-messages.md rule 6). An event which is queued

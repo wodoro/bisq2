@@ -123,6 +123,7 @@ class MusigdDaemonInfosTest {
     private static GetInfoResponse answer(Network network, String version, boolean tradeWallet, boolean tradesAllowed) {
         return GetInfoResponse.newBuilder()
                 .setApiMajor(1)
+                .setApiMinor(MusigdChannel.REQUIRED_API_MINOR)
                 .setNetwork(network)
                 .addSupportedProtocolVersions(version)
                 .setReadiness(Readiness.newBuilder().setTradeWalletConfigured(tradeWallet).setTradesAllowed(tradesAllowed))

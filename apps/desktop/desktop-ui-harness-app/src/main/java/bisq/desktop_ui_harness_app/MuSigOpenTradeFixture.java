@@ -187,6 +187,9 @@ final class MuSigOpenTradeFixture {
         // The buyer accepted the mediation result, and the signing step is kept with the alert: musigd refused it for
         // good for a reason of the trade (TRADE_DEGRADED), so it runs again only at the next start
         MEDIATION_RESULT_ALERT(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED, MediationResultAcceptedEvent.class),
+        // The same alert while musigd may still hold the signature of an earlier signing call of the acceptance (its
+        // outcome stays in doubt), before its reconciliation ends the doubt: the rejection waits
+        MEDIATION_RESULT_ALERT_IN_DOUBT(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED, MediationResultAcceptedEvent.class),
         // The buyer signed the custom payout, and the seller's PSBT is of another transaction, which cannot complete it
         CUSTOM_PAYOUT_MISMATCH(true, MuSigTradeState.CUSTOM_PAYOUT_SIGNED, MediationResultAcceptedEvent.class),
         // The trade closed with the custom payout
@@ -254,7 +257,8 @@ final class MuSigOpenTradeFixture {
         }
 
         boolean isMediationClosed() {
-            return this == MEDIATION_RESULT || this == MEDIATION_RESULT_ALERT || this == MEDIATION_RESULT_RATES_DAMAGED;
+            return this == MEDIATION_RESULT || this == MEDIATION_RESULT_ALERT || this == MEDIATION_RESULT_ALERT_IN_DOUBT
+                    || this == MEDIATION_RESULT_RATES_DAMAGED;
         }
 
         boolean isCommitted() {
@@ -562,6 +566,17 @@ final class MuSigOpenTradeFixture {
                     MusigdOutcome.NOT_APPLIED_PERMANENT,
                     MuSigStepDecision.ALERT,
                     1,
+                    now - TimeUnit.MINUTES.toMillis(2),
+                    now,
+                    Optional.empty(),
+                    Optional.empty()));
+        }
+        if (stage == Stage.MEDIATION_RESULT_ALERT_IN_DOUBT) {
+            trade.setDaemonProblem(new MuSigDaemonProblem(stage.keptStep,
+                    MusigdReason.STORE_FAILURE,
+                    MusigdOutcome.MAYBE_APPLIED,
+                    MuSigStepDecision.ALERT,
+                    2,
                     now - TimeUnit.MINUTES.toMillis(2),
                     now,
                     Optional.empty(),

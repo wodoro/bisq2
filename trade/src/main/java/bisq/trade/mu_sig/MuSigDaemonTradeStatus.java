@@ -70,11 +70,20 @@ public record MuSigDaemonTradeStatus(Status status,
     private static final String CONFLICTING_CUSTOM_PAYOUT = "ConflictingCustomPayout";
     private static final String CONFLICTING_SWAP = "ConflictingSwap";
     private static final String CLOSED_STATE_PREFIX = "TradeClosed";
+    // musigd names every closure TradeClosed:<closure>. MuSigDaemonClosure and isPastCustomPayoutSigning read this
+    // full prefix, so that a bare TradeClosed, which musigd does not send, is an unknown state for them and changes
+    // nothing (fail closed); isClosed reads the shorter one
+    static final String CLOSURE_STATE_PREFIX = CLOSED_STATE_PREFIX + ":";
     // The states which follow a Warning Tx (ADR-0004, musigd state.rs). musigd posts, answers and claims by itself, and
     // the trade follows these states (MuSigDaemonClosure, warning-path.md)
     public static final Set<String> WARNING_PATH_STATES = Set.of("BuyersWarning", "SellersWarning",
             "TradeClosed:BuyersRedirect", "TradeClosed:SellersRedirect", "TradeClosed:BuyersClaim",
             "TradeClosed:SellersClaim", "TradeClosed:Penalty");
+    // The states in which musigd can still sign a custom payout (SignCustomPayoutTx, bisq-musig protocol state.rs)
+    private static final Set<String> CUSTOM_PAYOUT_SIGNABLE_STATES = Set.of("Deposit", "BuyerReadyToRelease");
+    // Open states which follow the signable ones and from which musigd signs no custom payout
+    private static final Set<String> PAST_CUSTOM_PAYOUT_SIGNING_OPEN_STATES = Set.of(SELLER_READY_TO_RELEASE_STATE,
+            "BuyersWarning", "SellersWarning");
 
     public MuSigDaemonTradeStatus {
         checkArgument(stateSeq >= 0, "stateSeq must not be negative");
@@ -291,6 +300,21 @@ public record MuSigDaemonTradeStatus(Status status,
      */
     public boolean isClosed() {
         return state.startsWith(CLOSED_STATE_PREFIX);
+    }
+
+    /**
+     * Whether musigd can still sign a custom payout of the trade in its state.
+     */
+    public boolean isCustomPayoutSignable() {
+        return CUSTOM_PAYOUT_SIGNABLE_STATES.contains(state);
+    }
+
+    /**
+     * Whether musigd signs no custom payout of the trade any more: it closed the trade (a state named
+     * TradeClosed:&lt;closure&gt;), or the trade is in an open state which follows the signable ones.
+     */
+    public boolean isPastCustomPayoutSigning() {
+        return state.startsWith(CLOSURE_STATE_PREFIX) || PAST_CUSTOM_PAYOUT_SIGNING_OPEN_STATES.contains(state);
     }
 
     /**

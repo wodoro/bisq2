@@ -23,6 +23,7 @@ import bisq.musigd.protobuf.GetInfoResponse;
 import bisq.musigd.protobuf.Network;
 import bisq.musigd.protobuf.Readiness;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
+import bisq.wallet.musigd.MusigdChannel;
 import com.google.protobuf.ByteString;
 import io.grpc.stub.StreamObserver;
 
@@ -59,6 +60,7 @@ public final class TestMusigdCookie {
             public void getInfo(GetInfoRequest request, StreamObserver<GetInfoResponse> observer) {
                 observer.onNext(GetInfoResponse.newBuilder()
                         .setApiMajor(1)
+                        .setApiMinor(MusigdChannel.REQUIRED_API_MINOR)
                         .setNetwork(network.get())
                         .addSupportedProtocolVersions(MuSigProtocol.VERSION)
                         .setInstanceId(ByteString.copyFrom(INSTANCE_ID))

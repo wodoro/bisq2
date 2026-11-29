@@ -31,6 +31,7 @@ import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
+import bisq.trade.mu_sig.MuSigCustomPayoutEligibility;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
@@ -456,6 +457,23 @@ class MuSigOpenTradeFixtureTest {
         assertThat(MuSigTradeAlert.find(trade)).contains(MuSigTradeAlert.STEP_REFUSED);
     }
 
+    // The alert while the signature of an earlier call may exist: the rejection is held until the reconciliation ends
+    // the doubt, and a stored live status without a payout does not lift it
+    @Test
+    void theAlertInDoubtStageHoldsTheRejection() throws Exception {
+        MuSigTrade trade = load(MuSigOpenTradeFixture.Stage.MEDIATION_RESULT_ALERT_IN_DOUBT, Optional.empty());
+
+        assertThat(trade.getTradeDispute().getDisputeState()).isEqualTo(MuSigDisputeState.MEDIATION_CLOSED);
+        assertThat(MuSigCustomPayoutEligibility.isAcceptanceAlertInDoubt(trade)).isTrue();
+        assertThat(MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult(trade)).isTrue();
+        trade.setDaemonTradeStatus(new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "Deposit",
+                Optional.empty(), 1, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0));
+        assertThat(MuSigCustomPayoutEligibility.isAcceptanceAlertInDoubt(trade)).isTrue();
+        assertThat(MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult(trade)).isTrue();
+        assertThat(MuSigCustomPayoutEligibility.isAcceptanceAlertInDoubt(
+                load(MuSigOpenTradeFixture.Stage.MEDIATION_RESULT_ALERT, Optional.empty()))).isFalse();
+    }
+
     // The payment steps of a crypto market: the buyer of Bitcoin pays in XMR, and both traders have Monero accounts
     @Test
     void theXmrMarketStoresAnXmrTradeWithMoneroAccounts() throws Exception {
@@ -699,7 +717,8 @@ class MuSigOpenTradeFixtureTest {
                  MAKER_SETUP_CONFIRMED, MAKER_SELLER, MAKER_SELLER_HELD_PAYMENT, MAKER_SELLER_BANNED_PEER, BUYER_PAID,
                  BUYER_PAID_OWN_BAN ->
                     DepositTxConfirmedEvent.class;
-            case CUSTOM_PAYOUT_SIGNED, MEDIATION_RESULT, MEDIATION_RESULT_ALERT, CUSTOM_PAYOUT_MISMATCH,
+            case CUSTOM_PAYOUT_SIGNED, MEDIATION_RESULT, MEDIATION_RESULT_ALERT, MEDIATION_RESULT_ALERT_IN_DOUBT,
+                 CUSTOM_PAYOUT_MISMATCH,
                  CUSTOM_PAYOUT_CLOSED, MEDIATION_RESULT_RATES_DAMAGED -> MediationResultAcceptedEvent.class;
         };
         assertThat(trade.findDaemonProblem().map(MuSigDaemonProblem::getStep))

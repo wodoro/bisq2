@@ -25,6 +25,7 @@ import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.desktop.testutil.ViewSnapshots;
 import bisq.i18n.Res;
 import bisq.settings.SettingsService;
+import bisq.trade.TradeRestrictedException;
 import bisq.trade.mu_sig.MuSigArbitrationRequestFailedException;
 import bisq.trade.mu_sig.MuSigCustomPayoutSignaturePendingException;
 import bisq.trade.mu_sig.MuSigTrade;
@@ -300,6 +301,23 @@ class MuSigPendingTTradesUtilsTest {
                 rejected::incrementAndGet));
         WaitForAsyncUtils.waitForFxEvents();
         assertThat(rejected).hasValue(1);
+    }
+
+    // A rejection which waits for the signature under a trading restriction names the restriction, as only its end
+    // lets the wallet check or record the signature
+    @Test
+    void aRejectionRefusedUnderARestrictionNamesTheRestriction() {
+        AtomicInteger rejected = new AtomicInteger();
+
+        onFx(() -> MuSigPendingTTradesUtils.reject(() -> {
+            throw TradeRestrictedException.haltTrading();
+        }, rejected::incrementAndGet));
+        onFx(() -> ViewSnapshots.writePopupIfRequested(popupButton(Res.get("action.close")).getScene(),
+                "mu-sig-reject-restricted-popup"));
+
+        assertThat(popupTexts()).contains(Res.get("trade.error.tradingHalted"))
+                .doesNotContain(Res.get("muSig.mediation.result.reject.failed"));
+        assertThat(rejected).hasValue(0);
     }
 
     // The rejection handler checks again under the trade's monitor. Its refusal is shown, and what follows a stored

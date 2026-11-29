@@ -165,29 +165,42 @@ class MuSigTradeStateControllerTest {
     @Test
     void theAcceptanceTextTellsSigningAndRefusal() {
         assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.NONE,
-                Optional.empty())).isEmpty();
+                Optional.empty(), false)).isEmpty();
         assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.SIGNING,
-                Optional.empty())).contains(Res.get("muSig.trade.pending.customPayout.acceptance.signing"));
+                Optional.empty(), false)).contains(Res.get("muSig.trade.pending.customPayout.acceptance.signing"));
         for (MuSigStepDecision decision : List.of(MuSigStepDecision.RETRY, MuSigStepDecision.RECONCILE)) {
             assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.NONE,
-                    Optional.of(decision)))
+                    Optional.of(decision), false))
                     .as("kept with %s, also from before a restart", decision)
                     .contains(Res.get("muSig.trade.pending.customPayout.acceptance.signing"));
         }
         assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.NONE,
-                Optional.of(MuSigStepDecision.ALERT)))
+                Optional.of(MuSigStepDecision.ALERT), false))
                 .as("kept with the alert, which runs again only at the next start")
                 .contains(Res.get("muSig.trade.pending.customPayout.acceptance.alert"));
         assertThat(Res.get("muSig.trade.pending.customPayout.acceptance.alert")).doesNotContain("by itself");
         assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.REFUSED,
-                Optional.empty())).contains(Res.get("muSig.trade.pending.customPayout.acceptance.refused"));
+                Optional.empty(), false)).contains(Res.get("muSig.trade.pending.customPayout.acceptance.refused"));
         // The trade never replaces a stored mediation result (ADR-0006 D2), so the text points to the rejection with
         // arbitration and not to a changed suggestion (WP-14 S2-5)
         assertThat(Res.get("muSig.trade.pending.customPayout.acceptance.refused"))
                 .doesNotContain("adjust").contains("Reject it and request arbitration");
         assertThat(MuSigTradeStateController.customPayoutAcceptanceText(
-                MuSigCustomPayoutAcceptance.REFUSED_FEE_TOO_LOW, Optional.empty()))
+                MuSigCustomPayoutAcceptance.REFUSED_FEE_TOO_LOW, Optional.empty(), false))
                 .contains(Res.get("muSig.trade.pending.customPayout.acceptance.refusedFeeTooLow"));
+        // An alert while musigd may hold a signature of an earlier call: the rejection waits for a daemon status, and
+        // the user is pointed to the log of musigd instead of the rejection
+        assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.NONE,
+                Optional.of(MuSigStepDecision.ALERT), true))
+                .contains(Res.get("muSig.trade.pending.customPayout.acceptance.alertInDoubt"));
+        assertThat(Res.get("muSig.trade.pending.customPayout.acceptance.alertInDoubt"))
+                .contains("log of musigd").doesNotContain("You can also reject");
+        // Under a trading restriction the app does not ask the wallet, so the text names the restriction as a cause
+        assertThat(Res.get("muSig.trade.pending.customPayout.acceptance.alertInDoubt"))
+                .contains("restricted by an alert of the Bisq security manager", "until the restriction has ended");
+        assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.NONE,
+                Optional.of(MuSigStepDecision.RECONCILE), true))
+                .contains(Res.get("muSig.trade.pending.customPayout.acceptance.signing"));
     }
 
     // One acceptance at a time: Accept is off while one is signed or kept

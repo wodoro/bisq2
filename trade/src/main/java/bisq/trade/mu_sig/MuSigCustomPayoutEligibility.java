@@ -17,6 +17,7 @@
 
 package bisq.trade.mu_sig;
 
+import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.mu_sig.MuSigMediationPayoutResolver;
@@ -128,9 +129,9 @@ public final class MuSigCustomPayoutEligibility {
      * Whether musigd may hold the trader's signature of the custom payout of the current mediation result which the
      * trade has not recorded: its status reports the custom payout which the replay of this result would sign, which
      * the replay records ({@link #hasUnrecordedSignature}), or the signing step is kept with an outcome in doubt
-     * (RECONCILE). musigd then closes the trade only with this payout or on the Warning path (its state
-     * CustomPayoutSigned refuses the Swap Tx), so a rejection, which would end the replay for good, waits until the
-     * signature is recorded or the doubt is resolved.
+     * (RECONCILE, or the alert of {@link #isAcceptanceAlertInDoubt}). musigd then closes the trade only with this
+     * payout or on the Warning path (its state CustomPayoutSigned refuses the Swap Tx), so a rejection, which would end
+     * the replay for good, waits until the signature is recorded or the doubt is resolved.
      * <p>
      * Only a payout which the replay can record counts: the result's payouts at the agreed prepared fee rate, which is
      * the rate of the replay's request. musigd refuses a replay with another request (CONFLICTING_REPLAY), so a payout
@@ -140,13 +141,15 @@ public final class MuSigCustomPayoutEligibility {
      * not count either: it is kept with the alert and can never record the signature. For all of these the rejection
      * is the trader's way on in bisq2, as accepting again gives the same refusal. It does not finish the trade: musigd
      * in CustomPayoutSigned closes only with the signed payout or on the Warning path, and bisq2 does not post a
-     * Warning Tx yet (warning-path.md), so such a trade waits for that step or for support.
+     * Warning Tx yet (warning-path.md), so such a trade waits for that step or for support. A doubt does not outlast
+     * such a payout either: once musigd reports it, the reconciliation ends the doubt, and a failed replay of it is no
+     * alert in doubt ({@link #hasUnrecordableSignature}).
      */
     public static boolean mayHoldUnrecordedSignatureOfTheResult(MuSigTrade trade) {
         if (trade.getMyself().getCustomPayoutData().isPresent()) {
             return false;
         }
-        if (isAcceptanceKeptInDoubt(trade)) {
+        if (isAcceptanceKeptInDoubt(trade) || isAcceptanceAlertInDoubt(trade)) {
             return true;
         }
         if (isReplayRefusedAsConflicting(trade)) {
@@ -160,6 +163,16 @@ public final class MuSigCustomPayoutEligibility {
             return false;
         }
         return isReplayableDaemonPayout(trade);
+    }
+
+    /**
+     * Whether musigd reports a custom payout which the trade could sign but which no replay can record: another rate,
+     * other payouts, payouts which fail the checks of this build, or damaged stored rates. musigd keeps one custom
+     * payout signature per trade, so it holds no other one which a replay could record, and no signature of the result
+     * is in doubt.
+     */
+    public static boolean hasUnrecordableSignature(MuSigTrade trade) {
+        return hasUnrecordedSignature(trade) && !isReplayableDaemonPayout(trade);
     }
 
     // The daemon's payout is the one the replay of this result would sign: the result's payouts at the agreed prepared
@@ -177,12 +190,13 @@ public final class MuSigCustomPayoutEligibility {
 
     /**
      * Whether musigd may hold a custom payout signature of the trader: its status reports one (of any result), or the
-     * signing step is kept with an outcome in doubt. musigd then refuses the Swap Tx signature (SignSwapTx is
-     * ILLEGAL_STATE once the trader signed a custom payout), so the seller's payment receipt confirmation could not
-     * complete.
+     * signing step is kept with an outcome in doubt (also the alert of {@link #isAcceptanceAlertInDoubt}). musigd then
+     * refuses the Swap Tx signature (SignSwapTx is ILLEGAL_STATE once the trader signed a custom payout), so the
+     * seller's payment receipt confirmation could not complete.
      */
     public static boolean mayHoldSignature(MuSigTrade trade) {
-        return findDaemonsCustomPayout(trade).isPresent() || isAcceptanceKeptInDoubt(trade);
+        return findDaemonsCustomPayout(trade).isPresent() || isAcceptanceKeptInDoubt(trade)
+                || isAcceptanceAlertInDoubt(trade);
     }
 
     private static Optional<MuSigDaemonTradeStatus.CustomPayout> findDaemonsCustomPayout(MuSigTrade trade) {
@@ -190,13 +204,37 @@ public final class MuSigCustomPayoutEligibility {
                 .flatMap(MuSigDaemonTradeStatus::customPayout);
     }
 
-    // The signing call may have reached musigd: the step failed with an outcome in doubt and waits for its
-    // reconciliation with the daemon's status
-    private static boolean isAcceptanceKeptInDoubt(MuSigTrade trade) {
+    /**
+     * Whether the signing call may have reached musigd: the step failed with an outcome in doubt and waits for its
+     * reconciliation with the daemon's status.
+     */
+    public static boolean isAcceptanceKeptInDoubt(MuSigTrade trade) {
         return trade.findDaemonProblem()
                 .filter(problem -> problem.getStep().equals(MediationResultAcceptedEvent.class.getSimpleName()))
                 .filter(problem -> problem.getDecision() == MuSigStepDecision.RECONCILE)
                 .isPresent();
+    }
+
+    /**
+     * Whether the signing step is kept with the alert while its signature may exist ({@link #isAlertInDoubt}). Only
+     * the reconciliation of the record ends it, by clearing or rewriting the record (step-failures.md rules 11b and
+     * 11c): its read is sent after the record was written and is applied only to that record, while a stored status
+     * can come from a read sent before the failure.
+     */
+    public static boolean isAcceptanceAlertInDoubt(MuSigTrade trade) {
+        return trade.findDaemonProblem().filter(MuSigCustomPayoutEligibility::isAlertInDoubt).isPresent();
+    }
+
+    /**
+     * Whether the record is an alert of the signing step whose signature may exist: it replaced a step in doubt and
+     * keeps that outcome, or a local failure after the call left it in doubt. A replay refused as conflicting has its
+     * own rule.
+     */
+    public static boolean isAlertInDoubt(MuSigDaemonProblem problem) {
+        return problem.getStep().equals(MediationResultAcceptedEvent.class.getSimpleName())
+                && problem.getDecision() == MuSigStepDecision.ALERT
+                && problem.getOutcome() == MusigdOutcome.MAYBE_APPLIED
+                && problem.getReason() != MusigdReason.CONFLICTING_REPLAY;
     }
 
     private static boolean isReplayRefusedAsConflicting(MuSigTrade trade) {

@@ -358,6 +358,10 @@ final class MuSigSettlementDriver {
         };
     }
 
+    void failPartialSignaturesOfThePayment(RuntimeException failure) {
+        doThrow(failure).when(blockingStub).getPartialSignatures(any(PartialSignaturesRequest.class));
+    }
+
     void failSigningOfTheCustomPayout(RuntimeException failure) {
         doThrow(failure).when(blockingStub).signCustomPayoutTx(any(CustomPayoutPsbtRequest.class));
     }

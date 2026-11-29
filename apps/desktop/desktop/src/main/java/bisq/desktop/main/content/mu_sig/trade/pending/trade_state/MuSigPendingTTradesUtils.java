@@ -6,9 +6,11 @@ import bisq.common.monetary.Monetary;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.FileChooserUtil;
+import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.AmountFormatter;
+import bisq.trade.TradeRestrictedException;
 import bisq.trade.mu_sig.MuSigArbitrationRequestFailedException;
 import bisq.trade.mu_sig.MuSigClosedTrade;
 import bisq.trade.mu_sig.MuSigCustomPayoutSignaturePendingException;
@@ -204,6 +206,10 @@ public class MuSigPendingTTradesUtils {
             isRejected = rejection.get();
         } catch (MuSigCustomPayoutSignaturePendingException e) {
             new Popup().warning(Res.get("muSig.mediation.result.reject.signaturePending")).show();
+            return;
+        } catch (TradeRestrictedException e) {
+            // A rejection which waits for the signature waits for the end of the restriction
+            new Popup().warning(TradeExceptionHandler.localizedMessage(e)).show();
             return;
         } catch (RuntimeException e) {
             // For example the executor refused the task while the application shuts down

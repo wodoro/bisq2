@@ -60,6 +60,7 @@ import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
+import bisq.trade.mu_sig.MuSigCustomPayoutEligibility;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigDaemonClosure;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
@@ -474,12 +475,17 @@ public class MuSigTradeStateController implements Controller {
 
     // What the user learns after Accept and before the signature: it is being signed (also while the step waits for its
     // retry or its reconciliation), the wallet cannot sign now (a kept step with the alert, which runs again only at the
-    // next start or with a new daemon), or why nothing was signed
+    // next start or with a new daemon), or why nothing was signed. An alert while musigd may still hold a signature of
+    // an earlier call holds the rejection back until its reconciliation ends the doubt (step-failures.md rules 11b and
+    // 11c)
     @VisibleForTesting
     static Optional<String> customPayoutAcceptanceText(MuSigCustomPayoutAcceptance acceptance,
-                                                       Optional<MuSigStepDecision> keptDecision) {
+                                                       Optional<MuSigStepDecision> keptDecision,
+                                                       boolean alertInDoubt) {
         if (keptDecision.filter(decision -> decision == MuSigStepDecision.ALERT).isPresent()) {
-            return Optional.of(Res.get("muSig.trade.pending.customPayout.acceptance.alert"));
+            return Optional.of(Res.get(alertInDoubt
+                    ? "muSig.trade.pending.customPayout.acceptance.alertInDoubt"
+                    : "muSig.trade.pending.customPayout.acceptance.alert"));
         }
         if (keptDecision.isPresent() || acceptance == MuSigCustomPayoutAcceptance.SIGNING) {
             return Optional.of(Res.get("muSig.trade.pending.customPayout.acceptance.signing"));
@@ -702,7 +708,8 @@ public class MuSigTradeStateController implements Controller {
             if (disputeState == MuSigDisputeState.MEDIATION_CLOSED) {
                 String details = result != null ? getMediationResultDetailsText(trade, result) : Res.get("data.na");
                 model.getMediationBannerText().set(customPayoutAcceptanceText(model.getCustomPayoutAcceptance().get(),
-                        Optional.ofNullable(model.getKeptCustomPayoutAcceptanceDecision().get()))
+                        Optional.ofNullable(model.getKeptCustomPayoutAcceptanceDecision().get()),
+                        MuSigCustomPayoutEligibility.isAcceptanceAlertInDoubt(trade))
                         .map(acceptance -> Res.get("muSig.trade.pending.inMediation.closed.withAcceptance", details,
                                 acceptance))
                         .orElseGet(() -> Res.get("muSig.trade.pending.inMediation.closed", details)));

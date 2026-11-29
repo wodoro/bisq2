@@ -55,7 +55,7 @@ import java.util.Set;
  * A function of the state, the role and the status only, so that the trade service and the tests share it.
  */
 public final class MuSigDaemonClosure {
-    private static final String CLOSED = "TradeClosed:";
+    private static final String CLOSED = MuSigDaemonTradeStatus.CLOSURE_STATE_PREFIX;
     // The closures which a later closure of the Warning path can replace (ADR-0004 D6): a Swap Tx or a Custom Payout Tx
     // which did not confirm before the peer's Warning Tx, or a key share which the peer used after its own Warning Tx
     private static final Set<MuSigTradeState> CHANGEABLE_CLOSURES = EnumSet.of(

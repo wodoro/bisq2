@@ -179,6 +179,7 @@ class WalletTransactionListSizeTest {
         public void getInfo(GetInfoRequest request, StreamObserver<GetInfoResponse> responseObserver) {
             reply(responseObserver, GetInfoResponse.newBuilder()
                     .setApiMajor(MusigdChannel.SUPPORTED_API_MAJOR)
+                    .setApiMinor(MusigdChannel.REQUIRED_API_MINOR)
                     .setInstanceId(ByteString.copyFrom(INSTANCE_ID))
                     .setDaemonVersion("v".repeat(infoPadding))
                     .build());

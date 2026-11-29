@@ -69,10 +69,21 @@ service Musig {
   // the payout's virtual size, rounded up (FEE_TOO_LOW, field feeRate), and a node that gives no
   // floor, or a chain status marked stale, is CHAIN_BACKEND_UNAVAILABLE (retryable).
   // INTERNAL_ERROR if the wallet's own signature does not verify. A request that fails changes
-  // nothing, so a corrected split or rate may follow (RP-17). Once signed, in any later state, a
-  // request with the same values returns the stored PSBT, also after a restart, and one
-  // with other values is CONFLICTING_REPLAY: every further signed version would be a payout the
-  // peer could still broadcast.
+  // nothing, so a corrected split or rate may follow (RP-17), except that the signature of one
+  // that fails with STORE_FAILURE may be stored (see TradeStatus.status): a refusal of its repeat
+  // does not say that it is not. Once signed, in any later state, a request with the same values
+  // returns the stored PSBT, also after a restart, and one with other values is
+  // CONFLICTING_REPLAY: every further signed version would be a payout the peer could still
+  // broadcast.
+  // A call runs on when its client gives up, but makes a new signature only within 60 s of its
+  // arrival: the start of its handling, after the token check and once the request is read in
+  // full. Every wait is in the 60 s, for the node, the wallet, the trade or a thread. From then on
+  // it signs nothing, also later: if nothing else refuses it, it is DAEMON_NOT_READY (retryable).
+  // The wait for the wallet or the trade store ends sooner, 50 s after the arrival, with
+  // DAEMON_NOT_READY and nothing done (ADR-0009 D4). A request for the stored PSBT has no such
+  // limit. So while the wallet is held for longer, as by a long sync, no payout is signed until a
+  // call gets the wallet within 50 s of its own arrival.
+  // Since API minor 1.
   rpc SignCustomPayoutTx (CustomPayoutPsbtRequest) returns (CustomPayoutPsbt);
 
   // Finalizes the Custom Payout Tx with the peer's two signatures and sends it (ADR-0006 D5).
@@ -141,6 +152,10 @@ service Musig {
 
   // The trade as the daemon holds it (ADR-0004 D7), with no secret, for a client to compare with
   // its own view after either side restarted. NOT_FOUND for a trade the daemon never stored.
+  // It waits for a step that holds the trade. An answer with status "live" or "degraded", in state
+  // Deposit or BuyerReadyToRelease and without customPayout, tells that the trade is not signed in
+  // the store either, and that no SignCustomPayoutTx that came more than 60 s before the answer
+  // was made signs it any more (since API minor 1, daemon.proto). A later call can sign it.
   rpc GetTradeStatus (GetTradeStatusRequest) returns (TradeStatus);
 
   // The client's fee estimate (ADR-0003 D1), the source of the daemon's fee rate ranges, a lower
@@ -159,7 +174,10 @@ service Musig {
   // Ends a trade setup that its own SignDepositTx has not committed, and releases the coins it
   // reserved (ADR-0004 D5, RP-04): the client calls it as soon as it gives up a trade with no
   // successful SignDepositTx answer, for a refused take, a peer gone, a user cancel, or a refused
-  // SignDepositTx (ADR-0004 D7). Decided from the daemon's own record under the trade's lock, never
+  // SignDepositTx (ADR-0004 D7). Past its write-ahead marker the client calls it before it gives up
+  // the trade, once SignDepositTx was refused for good while GetTradeStatus reads "setup": of the
+  // answers of this call only OK ends the trade then (proposed, needs maintainer ratification).
+  // Decided from the daemon's own record under the trade's lock, never
   // from the client's word: a trade whose SignDepositTx committed is TRADE_COMMITTED and keeps its
   // coins reserved until its Deposit Tx or a conflicting spend is final (ADR-0003 D4 (e)); the
   // deposit timeout reclaims them (ADR-0005 D7). The abort is stored before any coin is unlocked;
@@ -167,7 +185,8 @@ service Musig {
   // Idempotent: a repeat after a successful abort, also after a restart or after the SETUP_TTL
   // sweep aborted the setup, answers alreadyAborted and releases what is still pending.
   // TRADE_NOT_FOUND for an id the daemon never had (nothing is reserved for it), TRADE_QUARANTINED
-  // for a stored trade whose record does not load (it is not a setup), STORE_FAILURE (maybe
+  // for a stored trade whose row or record does not load (it is not a setup, as far as is known)
+  // and for an unknown id while the trade id of a row cannot be read, STORE_FAILURE (maybe
   // applied) when the abort could not be stored: from then on no step of the trade runs anew
   // (SETUP_ABORTED; a replay of a step answered before and GetTradeStatus may still answer), and a
   // repeat completes the abort, whether or not the failed write was applied, and answers as a first
@@ -340,13 +359,33 @@ message GetTradeStatusRequest {
 message TradeStatus {
   string tradeId = 1;
   // "setup" until SignDepositTx is committed, "live" from then on (closed trades included),
+  // "unsettled" (since API minor 1) instead of "live" while the stored row of a trade in Deposit or
+  // BuyerReadyToRelease is in doubt (see below),
   // "degraded" for a live trade that a restart left unwatched, with a stored tx that does not
   // load and is not sent, or with locks that miss this binary's margins (see the daemon log): it
   // is answered with its stored txs, and every step that signs or releases a key share is
   // TRADE_DEGRADED; "aborted" for a setup that a restart ended, or
-  // "unloadable" for a stored trade whose record does not load.
+  // "unloadable" for a stored trade whose row or record does not load, and for every id that the
+  // daemon does not know while the trade id of a row cannot be read.
   // An aborted or unloadable trade has no state, and every other call on it is
   // FAILED_PRECONDITION. New values may be added.
+  // "unsettled" says that, in the states in which a custom payout can be signed, the stored row of
+  // the trade is not the one that the daemon committed last, or cannot be read. A step that
+  // answered STORE_FAILURE, or a change that the daemon made itself after a block, may have been
+  // stored all the same, and a restart would then load what this answer does not show. Every other
+  // field is as it is for "live", except that warningObligationsEnded is false.
+  // The identical request of the step (the next sync for a change of the daemon) settles it, if it
+  // is not refused and makes the same change again; a refusal, a not applied one too, says nothing
+  // about the earlier call. A restart loads a row that such a change wrote, which settles it too,
+  // and is needed if the status stays: until then the daemon may be unable to store any change of
+  // the trade, so that its steps fail and it does not close. The daemon's answer to a Warning Tx of
+  // the peer does not wait for it, unless the store takes no queue entry for the answer either (the
+  // daemon log then says that a trade tx is not queued): the peer's Claim Tx can then take the
+  // escrow once its lock ends.
+  // With a store that is damaged or was replaced a restart can do harm instead: what the daemon
+  // still knows of a trade whose row is missing, replaced or damaged is gone after it, and a trade
+  // whose row cannot be read is "unloadable" then. This status is the same for all of them: the
+  // daemon log names what it found and says whether to restart, and it has to be read first.
   string status = 2;
   // The trade state's stable name, as the store keeps it: Init, Deposit, BuyerReadyToRelease,
   // SellerReadyToRelease, CustomPayoutSigned, BuyersWarning, SellersWarning,
@@ -362,9 +401,10 @@ message TradeStatus {
   uint64 stateSeq = 5;
   // The deposit timeout (ADR-0005 D7): the first tip at which the daemon reclaims this trader's
   // deposit inputs if the Deposit Tx was in no block until then. 0 before SignDepositTx, once the
-  // Deposit Tx was in a block (the timeout then never applies again), for a trade signed by an
-  // older daemon, on a daemon without a chain engine, which reclaims nothing, and once this
-  // trader moved the trade on by its own step (its own E or F, a Custom Payout, its Warning Tx).
+  // Deposit Tx was in a block (the timeout then stops in that run; a restart before this is stored
+  // can forget it, ADR-0004 D7), for a trade signed by an older daemon, on a daemon without a
+  // chain engine, which reclaims nothing, and once this trader moved the trade on by its own step
+  // (its own E or F, a Custom Payout, its Warning Tx).
   // A seller moved to BuyerReadyToRelease by the buyer's E alone keeps its deadline.
   uint32 depositDeadline = 6;
   // Empty, "RECLAIMING" from the deadline, or once a tx other than the Deposit Tx spends or is
@@ -567,8 +607,8 @@ message AbortTradeSetupResponse {
   // The coins this call unlocked, as "txid:vout".
   repeated string releasedCoins = 2;
   // The coins that stay locked for now, as "txid:vout": the wallet refused the unlock, which the
-  // daemon retries at every SETUP_TTL sweep and at its next start, or a stored record does not
-  // load, which holds them back until a start at which every record loads. A later call reports
-  // them.
+  // daemon retries at every SETUP_TTL sweep and at its next start, or a stored row or outbox entry
+  // does not load, which holds them back until a start at which all of them load. A later call
+  // reports them.
   repeated string pendingCoins = 3;
 }

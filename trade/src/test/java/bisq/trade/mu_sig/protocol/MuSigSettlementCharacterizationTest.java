@@ -21,11 +21,14 @@ import bisq.common.fsm.Event;
 import bisq.common.fsm.Transition;
 import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
+import bisq.musigd.protobuf.Outcome;
+import bisq.musigd.protobuf.Reason;
 import bisq.trade.mu_sig.MuSigCustomPayoutEligibility;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MusigdTestFailures;
+import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultRejectedEvent;
 import bisq.trade.mu_sig.protocol.MuSigSettlementDriver.LocalStep;
@@ -35,11 +38,17 @@ import bisq.trade.mu_sig.protocol.MuSigSettlementDriver.Role;
 import bisq.trade.mu_sig.protocol.MuSigSettlementDriver.Run;
 import bisq.trade.protocol.TradeProtocolTables;
 import bisq.trade.protocol.messages.TradeMessage;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import io.grpc.Status;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.slf4j.LoggerFactory;
 
 import java.util.Arrays;
 import java.util.List;
@@ -50,9 +59,11 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static bisq.trade.TestLogs.loggedEvents;
 import static bisq.trade.mu_sig.protocol.MuSigTradeState.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -412,58 +423,171 @@ class MuSigSettlementCharacterizationTest {
         return withEachFailure(SCENARIOS.stream());
     }
 
-    // E and F arrive in states from which the trader can accept the mediation result; G arrives after the receipt
-    static Stream<Arguments> keptDaemonStepsAfterAnAcceptance() {
-        return withEachFailure(SCENARIOS.stream().filter(scenario -> scenario.role().table()
-                .hasTransitionFrom(scenario.eligibleState(), MediationResultAcceptedEvent.class)));
-    }
-
     private static Stream<Arguments> withEachFailure(Stream<Scenario> scenarios) {
         return scenarios.flatMap(scenario -> Arrays.stream(DaemonFailure.values())
                 .map(failure -> Arguments.of(scenario, failure)));
     }
 
-    // Found behavior, characterized and not intended (step-failures.md, "A trade has one daemon problem slot"): a trade
-    // has one daemon problem record, and every kept step takes it. The trader accepted the mediation result and musigd
-    // left the outcome of the signature in doubt, so the rejection of the result and the receipt confirmation are held
-    // back. Then the next message of an honest peer arrives and its daemon step is kept, as musigd is down, leaves the
-    // outcome in doubt or refuses the call. The acceptance still waits in the queue, but the hold reads the record
-    // only. So the trader's rejection goes through and ends the replay of the signature which musigd may hold
+    // The failures of the daemon call of another kept step over the doubt, with what the failure policy decides: the
+    // three classes, and a permanent refusal of the peer's data
+    static Stream<Arguments> keptDaemonStepsAfterAnAcceptance() {
+        return SCENARIOS.stream()
+                .filter(scenario -> scenario.role().table()
+                        .hasTransitionFrom(scenario.eligibleState(), MediationResultAcceptedEvent.class))
+                .flatMap(scenario -> Stream.of(
+                        Arguments.of(scenario, "NOT_REACHED", MusigdTestFailures.retryable(), MuSigStepDecision.RETRY),
+                        Arguments.of(scenario, "IN_DOUBT", MusigdTestFailures.maybeApplied(),
+                                MuSigStepDecision.RECONCILE),
+                        Arguments.of(scenario, "ILLEGAL_STATE", MusigdTestFailures.permanent(),
+                                MuSigStepDecision.ALERT),
+                        Arguments.of(scenario, "INVALID_PEER_DATA", MusigdTestFailures.failure(
+                                Status.Code.INVALID_ARGUMENT, Reason.REASON_INVALID_PEER_DATA,
+                                Outcome.OUTCOME_NOT_APPLIED_PERMANENT), MuSigStepDecision.ALERT)));
+    }
+
+    // step-failures.md rule 8a: a trade has one daemon problem record, and while it holds an acceptance of the
+    // mediation result in doubt, which holds back the rejection and the receipt confirmation, a kept step of another
+    // type does not take it. Here musigd left the signature in doubt, and then the next message of an honest peer
+    // arrives and its daemon step is kept, as musigd is down, leaves the outcome in doubt or refuses the call. The
+    // message stays queued without a record of its own; a retryable or doubtful one gets a retry if none is armed (the
+    // acceptance's timer runs the queue), a refused one is only logged. An identical copy and a run of the queue change
+    // nothing, and the rejection stays held. Before, the message took the record and the rejection went through
     @ParameterizedTest(name = "{0} {1}")
     @MethodSource("keptDaemonStepsAfterAnAcceptance")
-    void anotherKeptStepTakesTheRecordOfAnAcceptanceInDoubt(Scenario scenario, DaemonFailure failure)
-            throws Exception {
+    void anotherKeptStepLeavesTheRecordOfAnAcceptanceInDoubt(Scenario scenario,
+                                                              String failureName,
+                                                              RuntimeException failure,
+                                                              MuSigStepDecision decision) throws Exception {
         MuSigSettlementDriver driver = new MuSigSettlementDriver();
         MuSigTrade trade = driver.newMediatedTrade(scenario.role(), scenario.eligibleState());
         MuSigProtocol protocol = driver.protocol(scenario.role(), trade);
         driver.failSigningOfTheCustomPayout(MusigdTestFailures.maybeApplied());
         Event acceptance = MuSigSettlementDriver.localEvent(LocalStep.MEDIATION_RESULT_ACCEPTED);
         protocol.handle(acceptance);
-        assertThat(trade.findDaemonProblem()).hasValueSatisfying(problem -> {
-            assertThat(problem.getStep()).isEqualTo(MediationResultAcceptedEvent.class.getSimpleName());
-            assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RECONCILE);
-        });
-        protocol.handle(new MediationResultRejectedEvent());
-        assertThat(trade.getMyself().isMediationResultRejected()).isFalse();
-        assertThat(MuSigCustomPayoutEligibility.mayHoldSignature(trade)).isTrue();
+        MuSigDaemonProblem inDoubt = trade.findDaemonProblem().orElseThrow();
+        assertThat(inDoubt.getStep()).isEqualTo(MediationResultAcceptedEvent.class.getSimpleName());
+        assertThat(inDoubt.getDecision()).isEqualTo(MuSigStepDecision.RECONCILE);
+        String messageStep = scenario.message().type.getSimpleName();
 
         TradeMessage message = driver.peerMessage(scenario.message(), trade, "first");
-        driver.failDaemonCallOf(scenario.message(), failure.exception());
+        driver.failDaemonCallOf(scenario.message(), failure);
         protocol.handle(message);
 
         assertThat(trade.getTradeState()).isEqualTo(scenario.eligibleState());
         assertThat(trade.getEventQueue()).containsExactlyInAnyOrder(acceptance, message);
+        assertThat(trade.findDaemonProblem()).contains(inDoubt);
+        verify(driver.tradeService, decision == MuSigStepDecision.ALERT ? never() : times(1))
+                .armKeptStepRetryIfNone(trade);
+        verify(driver.tradeService, never()).onStepKept(any(), argThat(kept -> kept.getStep().equals(messageStep)));
+        assertThat(MuSigCustomPayoutEligibility.mayHoldSignature(trade)).isTrue();
+        assertThat(MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult(trade)).isTrue();
+
+        protocol.handle(driver.peerMessage(scenario.message(), trade, "first"));
+        protocol.handleQueuedEvents();
+
+        assertThat(trade.getEventQueue()).containsExactlyInAnyOrder(acceptance, message);
         assertThat(trade.findDaemonProblem()).hasValueSatisfying(problem -> {
-            assertThat(problem.getStep()).isEqualTo(scenario.message().type.getSimpleName());
-            assertThat(problem.getDecision()).isEqualTo(failure.decision);
-            assertThat(problem.getAttempts()).isEqualTo(1);
+            assertThat(problem.getStep()).isEqualTo(MediationResultAcceptedEvent.class.getSimpleName());
+            assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RECONCILE);
         });
-        assertThat(MuSigCustomPayoutEligibility.mayHoldSignature(trade)).isFalse();
-        assertThat(MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult(trade)).isFalse();
-
+        verify(driver.tradeService, never()).onStepKept(any(), argThat(kept -> kept.getStep().equals(messageStep)));
         protocol.handle(new MediationResultRejectedEvent());
+        assertThat(trade.getMyself().isMediationResultRejected()).isFalse();
+    }
 
-        assertThat(trade.getMyself().isMediationResultRejected()).isTrue();
+    // A restart lost the acceptance event and its timer, and the record stays. The protection reads the record, not a
+    // queued event, so it holds here too, and a retryable failure arms the retry which nothing else would arm
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = DaemonFailure.class)
+    void anotherKeptStepLeavesTheRecordOfAnAcceptanceInDoubtAfterARestart(DaemonFailure failure) throws Exception {
+        MuSigSettlementDriver driver = new MuSigSettlementDriver();
+        Role role = Role.BUYER_AS_TAKER;
+        MuSigTrade created = driver.newMediatedTrade(role, MuSigTradeState.BUYER_INITIATED_PAYMENT);
+        created.setDaemonProblem(ACCEPTANCE_IN_DOUBT);
+        MuSigSettlementDriver.Run restarted = driver.restart(role, created);
+        MuSigTrade trade = restarted.trade();
+        driver.failDaemonCallOf(PeerMessage.F, failure.exception());
+
+        restarted.protocol().handle(driver.peerMessage(PeerMessage.F, trade, "first"));
+
+        assertThat(trade.findDaemonProblem()).contains(ACCEPTANCE_IN_DOUBT);
+        assertThat(trade.getEventQueue()).hasSize(1);
+        verify(driver.tradeService, failure == DaemonFailure.REFUSED ? never() : times(1))
+                .armKeptStepRetryIfNone(trade);
+        verify(driver.tradeService, never()).onStepKept(any(), any());
+    }
+
+    // A failed step of the trader, not only a peer message, leaves the record too
+    @Test
+    void aFailedLocalStepLeavesTheRecordOfAnAcceptanceInDoubt() throws Exception {
+        MuSigSettlementDriver driver = new MuSigSettlementDriver();
+        Role role = Role.BUYER_AS_TAKER;
+        MuSigTrade trade = driver.newMediatedTrade(role, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        MuSigProtocol protocol = driver.protocol(role, trade);
+        trade.setDaemonProblem(ACCEPTANCE_IN_DOUBT);
+        driver.failPartialSignaturesOfThePayment(MusigdTestFailures.retryable());
+
+        protocol.handle(MuSigSettlementDriver.localEvent(LocalStep.PAYMENT_INITIATED));
+
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        assertThat(trade.findDaemonProblem()).contains(ACCEPTANCE_IN_DOUBT);
+        assertThat(trade.getEventQueue()).containsExactly(new PaymentInitiatedEvent());
+        verify(driver.tradeService, times(1)).armKeptStepRetryIfNone(trade);
+    }
+
+    // An alert which replaced the doubt keeps the step in doubt until its reconciliation decides it, and holds the
+    // rejection that long (step-failures.md rule 11b). A kept message leaves that record too and arms the retry if
+    // none is armed, which runs the reconciliation and the queue
+    @Test
+    void anotherKeptStepLeavesTheAlertOfAnAcceptanceInDoubt() throws Exception {
+        MuSigSettlementDriver driver = new MuSigSettlementDriver();
+        Role role = Role.BUYER_AS_TAKER;
+        MuSigTrade trade = driver.newMediatedTrade(role, MuSigTradeState.BUYER_INITIATED_PAYMENT);
+        MuSigProtocol protocol = driver.protocol(role, trade);
+        MuSigDaemonProblem alertInDoubt = ACCEPTANCE_IN_DOUBT.withDecisionAndOutcome(MuSigStepDecision.ALERT,
+                MusigdOutcome.MAYBE_APPLIED);
+        trade.setDaemonProblem(alertInDoubt);
+        driver.failDaemonCallOf(PeerMessage.F, MusigdTestFailures.retryable());
+
+        protocol.handle(driver.peerMessage(PeerMessage.F, trade, "first"));
+
+        assertThat(trade.findDaemonProblem()).contains(alertInDoubt);
+        assertThat(trade.getEventQueue()).hasSize(1);
+        verify(driver.tradeService, times(1)).armKeptStepRetryIfNone(trade);
+        verify(driver.tradeService, never()).onStepKept(any(), any());
+        assertThat(MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult(trade)).isTrue();
+    }
+
+    // A refused step behind the doubt runs again with each run of the queue, and the reconciliation runs the queue
+    // once per minute while the doubt lasts. Its first refusal is an error, a repeated one of the same queued step is
+    // logged at info, so that an expected wait does not fill the log with errors
+    @Test
+    void aRepeatedRefusalOfAStepBehindTheDoubtIsLoggedOnceAsAnError() throws Exception {
+        MuSigSettlementDriver driver = new MuSigSettlementDriver();
+        Role role = Role.BUYER_AS_TAKER;
+        MuSigTrade trade = driver.newMediatedTrade(role, MuSigTradeState.BUYER_INITIATED_PAYMENT);
+        MuSigProtocol protocol = driver.protocol(role, trade);
+        trade.setDaemonProblem(ACCEPTANCE_IN_DOUBT);
+        driver.failDaemonCallOf(PeerMessage.F, MusigdTestFailures.permanent());
+        Logger logger = (Logger) LoggerFactory.getLogger(MuSigProtocol.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            protocol.handle(driver.peerMessage(PeerMessage.F, trade, "first"));
+            protocol.handleQueuedEvents();
+            protocol.handleQueuedEvents();
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        List<Level> refusals = loggedEvents(appender).stream()
+                .filter(event -> event.getFormattedMessage().contains("PaymentReceivedMessage_F")
+                        && event.getFormattedMessage().contains("stays queued"))
+                .map(ILoggingEvent::getLevel)
+                .toList();
+        assertThat(refusals).containsExactly(Level.ERROR, Level.INFO, Level.INFO);
+        assertThat(trade.findDaemonProblem()).contains(ACCEPTANCE_IN_DOUBT);
     }
 
     // The same record after the payment receipt, where it has no meaning any more: the seller cannot sign the custom

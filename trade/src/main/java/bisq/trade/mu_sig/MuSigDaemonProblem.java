@@ -171,6 +171,14 @@ public final class MuSigDaemonProblem implements PersistableProto {
     }
 
     /**
+     * The problem with another decision and outcome, for example a failure over a step in doubt which keeps the doubt.
+     */
+    public MuSigDaemonProblem withDecisionAndOutcome(MuSigStepDecision decision, MusigdOutcome outcome) {
+        return new MuSigDaemonProblem(step, reason, outcome, decision, attempts, firstDate, reasonFirstDate, lastDate,
+                txId, reserveShortfall);
+    }
+
+    /**
      * The problem after a reconciliation which did not decide, so that the trade still waits for its daemon.
      */
     public MuSigDaemonProblem withAnotherAttempt(long now) {

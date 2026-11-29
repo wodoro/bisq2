@@ -102,6 +102,7 @@ import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.messages.network.handler.maker.MuSigTakeOfferRequestValidator;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsTakerProtocol;
+import bisq.trade.mu_sig.protocol.MuSigAcceptanceDoubt;
 import bisq.trade.mu_sig.protocol.MuSigHeldPeerMessages;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigSellerAsMakerProtocol;
@@ -265,6 +266,9 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     private final Map<String, Scheduler> closeTradeTimeoutSchedulerByTradeId = new ConcurrentHashMap<>();
     // The retry of a kept step per trade (ADR-0009 R3)
     private final Map<String, StepRetry> stepRetryByTradeId = new ConcurrentHashMap<>();
+    // The first status read without a payout of an unbroken run, per trade whose acceptance is in doubt. Memory only:
+    // a restart of the app starts a new run with its first read
+    private final Map<String, MuSigAcceptanceDoubt.AbsentRead> absentReadByTradeId = new ConcurrentHashMap<>();
     private final Map<String, TradeChainStatusSubscription> depositObservationByTradeId = new ConcurrentHashMap<>();
     // The trades whose maker's account data a resume or a confirmed snapshot of this run of the app sent again, and
     // those whose confirmation in this run sent it (deposit-confirmation.md rule 8a)
@@ -334,6 +338,9 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     // The clock of the setup expiry, of the admission dates, of the start date, of the bound of pending setups and of
     // the dates and the age of the chain snapshots
     private volatile LongSupplier clock = System::currentTimeMillis;
+    // The monotonic clock of the status reads which prove that musigd holds no signature of an acceptance in doubt
+    // (MuSigAcceptanceDoubt.FENCE): a suspended host or a stepped wall clock cannot shorten their distance
+    private volatile LongSupplier nanoClock = System::nanoTime;
     // Not derived: a setup ends at most this long after SETUP_TTL, at the cost of one lock-free pass over the trades
     static final Duration SETUP_EXPIRY_SWEEP_INTERVAL = Duration.ofMinutes(10);
     private volatile Duration setupExpirySweepInterval = SETUP_EXPIRY_SWEEP_INTERVAL;
@@ -1180,10 +1187,12 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
      *                          late stage, so the call then runs only while the current stage needs no acknowledgement
      * @throws MuSigPeerAccountDataMissingException without the buyer's account data, as the seller cannot check who paid
      * @throws MuSigWarningPathException            while the daemon reports the trade on the Warning path
+     * @throws TradeRestrictedException             while trading is halted or a newer version is required, before the
+     *                                              stage, so that a restricted seller acknowledges nothing for nothing,
+     *                                              and before a signature which musigd may hold, as the app neither
+     *                                              checks nor records that signature while trading is restricted
      * @throws MuSigCustomPayoutSignaturePendingException while musigd may hold the seller's custom payout signature,
      *                                                    which makes it refuse the Swap Tx signature
-     * @throws TradeRestrictedException             while trading is halted or a newer version is required, before the
-     *                                              stage, so that a restricted seller acknowledges nothing for nothing
      * @throws MuSigDepositTxNotConfirmedException  while a current snapshot shows the DepositTx in no block or with a
      *                                              conflicted input, whatever was acknowledged
      * @throws MuSigLateReleaseException            in a late stage or without current chain data, unless exactly that
@@ -1192,12 +1201,12 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     public void paymentReceiptConfirmed(MuSigTrade trade, MuSigSellerReleaseTiming.Stage acknowledgedStage) {
         checkPeersAccountData(trade);
         checkNotOnTheWarningPath(trade);
+        verifyTradingAllowed();
         if (MuSigCustomPayoutEligibility.mayHoldSignature(trade)) {
             recordUnrecordedCustomPayoutSignature(trade);
             throw new MuSigCustomPayoutSignaturePendingException("musigd may hold the custom payout signature of "
                     + "trade " + trade.getId() + ", so it would refuse the Swap Tx. The receipt confirmation waits.");
         }
-        verifyTradingAllowed();
         MuSigSellerReleaseTiming.Assessment timing = assessSellerRelease(trade);
         MuSigSellerReleaseTiming.Stage stage = timing.stage();
         if (stage.refusesRelease()) {
@@ -1414,6 +1423,10 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
      * hold one), or when the trade was closed already
      * @throws MuSigCustomPayoutSignaturePendingException while musigd may hold the trader's signature of this result's
      *                                                    custom payout, which the trade has not recorded yet
+     * @throws TradeRestrictedException                   instead, in that case, while trading is restricted: the app
+     *                                                    then neither checks nor records the signature, so only the
+     *                                                    end of the restriction ends the wait. A rejection which does
+     *                                                    not wait is not refused
      */
     public CompletableFuture<Boolean> rejectMediationResult(MuSigTrade trade) {
         return rejectMediationResult(trade, false);
@@ -1436,6 +1449,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     // it again under the monitor, and the returned outcome tells the caller when that check refused it
     private CompletableFuture<Boolean> rejectMediationResult(MuSigTrade trade, boolean requestArbitration) {
         if (MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult(trade)) {
+            verifyTradingAllowed();
             recordUnrecordedCustomPayoutSignature(trade);
             throw new MuSigCustomPayoutSignaturePendingException("musigd may hold the custom payout signature of "
                     + "trade " + trade.getId() + ". The rejection waits until it is recorded.");
@@ -1569,6 +1583,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
 
     private void retireTrade(MuSigTrade trade) {
         cancelStepRetry(trade.getId());
+        absentReadByTradeId.remove(trade.getId());
         stopDepositObservation(trade.getId());
         stopCloseTradeTimeout(trade);
         Optional.ofNullable(tradeStatePinByTradeId.remove(trade.getId())).ifPresent(Pin::unbind);
@@ -2699,15 +2714,21 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
 
     /**
      * Called by the protocol of the trade under its monitor after it kept a failed step, so it only schedules the retry.
-     * An alert waits for a new daemon instance or the next start (ADR-0009 R2).
+     * An alert waits for a new daemon instance or the next start (ADR-0009 R2), except the alert of an acceptance in
+     * doubt, which its reconciliation ends (step-failures.md rule 11b).
      */
     public void onStepKept(MuSigTrade trade, MuSigDaemonProblem problem) {
         String tradeId = trade.getId();
         if (problem.getDecision() == MuSigStepDecision.ALERT) {
-            cancelStepRetry(tradeId);
             log.error("The step {} of trade {} cannot complete past the commit point (reason {}, outcome {}). " +
                             "The trade keeps its state and asks the trader to report it to the mediator.",
                     problem.getStep(), tradeId, problem.getReason(), problem.getOutcome());
+            if (MuSigCustomPayoutEligibility.isAlertInDoubt(problem)) {
+                scheduleStepRetry(tradeId, MuSigStepFailurePolicy.retryDelay(problem.getReason(),
+                        problem.getAttempts()));
+            } else {
+                cancelStepRetry(tradeId);
+            }
             return;
         }
         Duration delay = MuSigStepFailurePolicy.retryDelay(problem.getReason(), problem.getAttempts());
@@ -2718,8 +2739,20 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         scheduleStepRetry(tradeId, delay);
     }
 
-    // The timer of a kept step and the delay it was armed with
-    private record StepRetry(Scheduler scheduler, Duration delay) {
+    /**
+     * Arms the retry of the kept steps of the trade with the longest delay, unless a retry is armed. For a step which
+     * the protocol keeps without its own record, as the record of an acceptance in doubt holds the slot
+     * (step-failures.md rule 8a): an armed retry runs the queue, which runs the step too. Under the monitor of the
+     * trade.
+     */
+    public void armKeptStepRetryIfNone(MuSigTrade trade) {
+        if (!stepRetryByTradeId.containsKey(trade.getId())) {
+            scheduleStepRetry(trade.getId(), MuSigStepFailurePolicy.retryDelay(Integer.MAX_VALUE));
+        }
+    }
+
+    // The timer of a kept step, the delay it was armed with and when it is due on the monotonic clock
+    private record StepRetry(Scheduler scheduler, Duration delay, long dueNanos) {
     }
 
     private void scheduleStepRetry(String tradeId, Duration delay) {
@@ -2734,9 +2767,17 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                 .host(this)
                 .runnableName("retryKeptStep")
                 .after(delay.toMillis());
-        StepRetry retry = new StepRetry(scheduler, delay);
+        StepRetry retry = new StepRetry(scheduler, delay, nanoClock.getAsLong() + delay.toNanos());
         self.set(retry);
         Optional.ofNullable(stepRetryByTradeId.put(tradeId, retry)).ifPresent(old -> old.scheduler().stop());
+    }
+
+    // By the time the armed retry is due, not by its delay: a long retry which is due soon stays
+    private void armStepRetryUnlessSooner(String tradeId, Duration delay) {
+        StepRetry armed = stepRetryByTradeId.get(tradeId);
+        if (armed == null || armed.dueNanos() - (nanoClock.getAsLong() + delay.toNanos()) > 0) {
+            scheduleStepRetry(tradeId, delay);
+        }
     }
 
     @VisibleForTesting
@@ -2757,6 +2798,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     public void cancelKeptStep(MuSigTrade trade) {
         trade.clearDaemonProblem();
         cancelStepRetry(trade.getId());
+        absentReadByTradeId.remove(trade.getId());
     }
 
     private void cancelStepRetry(String tradeId) {
@@ -2942,7 +2984,8 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             return;
         }
         Optional<MuSigDaemonProblem> problemToReconcile = trade.findDaemonProblem()
-                .filter(problem -> problem.getDecision() == MuSigStepDecision.RECONCILE);
+                .filter(problem -> problem.getDecision() == MuSigStepDecision.RECONCILE
+                        || MuSigCustomPayoutEligibility.isAlertInDoubt(problem));
         if (problemToReconcile.isPresent() && !reconcileKeptStep(protocol, problemToReconcile.get())) {
             return;
         }
@@ -3030,15 +3073,42 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     private boolean reconcileKeptStep(MuSigProtocol protocol, MuSigDaemonProblem problem) {
         MuSigTrade trade = protocol.getTrade();
         String tradeId = trade.getId();
+        boolean isAcceptance = isAcceptance(problem);
+        long acceptanceRunsBeforeSend = 0;
+        boolean acceptancePendingBeforeSend = false;
+        if (isAcceptance) {
+            synchronized (protocol) {
+                if (trade.getTradeState().isFinalState()) {
+                    return false;
+                }
+                if (!trade.findDaemonProblem().filter(problem::equals).isPresent()) {
+                    return true;
+                }
+                // Uses no daemon fact, so neither a daemon which cannot answer nor an unsettled row holds a record
+                // which nothing needs any more (step-failures.md rule 11c)
+                if (MuSigAcceptanceDoubt.isImpossibleForGood(trade)) {
+                    releaseAcceptanceInDoubt(trade, "it can no longer be signed");
+                    return true;
+                }
+                acceptanceRunsBeforeSend = protocol.getMediationResultAcceptanceRuns();
+                acceptancePendingBeforeSend = protocol.isMediationResultAcceptancePending();
+            }
+        }
+        long sentNanos = nanoClock.getAsLong();
         Optional<MuSigDaemonTradeStatus> status;
         try {
             status = requestDaemonTradeStatus(tradeId);
         } catch (RuntimeException e) {
             log.warn("GetTradeStatus for trade {} failed. We reconcile the kept step later: {}", tradeId,
                     e.getClass().getSimpleName());
-            scheduleStepRetry(tradeId, MuSigStepFailurePolicy.retryDelay(problem.getAttempts()));
+            // The attempts do not grow here, so an acceptance in doubt, which holds the rejection until the status
+            // answers, asks once per minute and not at the first step of the backoff
+            scheduleStepRetry(tradeId, isAcceptance
+                    ? MuSigStepFailurePolicy.retryDelay(Integer.MAX_VALUE)
+                    : MuSigStepFailurePolicy.retryDelay(problem.getAttempts()));
             return false;
         }
+        long answeredNanos = nanoClock.getAsLong();
         synchronized (protocol) {
             protocol.awaitNoStepInFlight();
             if (trade.getTradeState().isFinalState()) {
@@ -3049,6 +3119,9 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                 // The trade went on meanwhile, so the status belongs to an older step
                 return true;
             }
+            // As at the resume: a custom payout which the status reports holds the rejection and is replayed in this
+            // pass (fireAutomaticStep), and the rerun skips its preview
+            status.ifPresent(trade::setDaemonTradeStatus);
             MuSigStepDecision decision = MuSigStepFailurePolicy.decideAfterStatus(trade.getCommitPosition(),
                     status,
                     problem.getOutcome() == MusigdOutcome.NOT_APPLIED_PERMANENT);
@@ -3079,17 +3152,93 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                     return false;
                 }
                 case ALERT -> {
-                    MuSigDaemonProblem alert = problem.withDecision(MuSigStepDecision.ALERT);
+                    // For the acceptance the daemon has not signed in a form which the trade can ever use: it does
+                    // not know the trade, cannot load it, aborted it or refused the step. Its alert does not hold the
+                    // rejection, which is the way to an agent (MuSigCustomPayoutEligibility.isAlertInDoubt)
+                    MuSigDaemonProblem alert = isAcceptance
+                            ? problem.withDecisionAndOutcome(MuSigStepDecision.ALERT,
+                            MusigdOutcome.NOT_APPLIED_PERMANENT)
+                            : problem.withDecision(MuSigStepDecision.ALERT);
                     trade.setDaemonProblem(alert);
                     persist();
                     onStepKept(trade, alert);
                     return false;
                 }
                 default -> {
+                    // decideAfterStatus gives RETRY only for a known trade. Every outcome lets the queue run, so that
+                    // a step which waits behind the doubt runs in this pass
+                    if (isAcceptance) {
+                        decideAcceptanceInDoubt(protocol, problem, new MuSigAcceptanceDoubt.Read(status.orElseThrow(),
+                                sentNanos, answeredNanos, acceptanceRunsBeforeSend, acceptancePendingBeforeSend));
+                    }
                     return true;
                 }
             }
         }
+    }
+
+    // Under the monitor of the trade, with the record still the one the read reconciled (step-failures.md rule 11c)
+    private void decideAcceptanceInDoubt(MuSigProtocol protocol,
+                                         MuSigDaemonProblem record,
+                                         MuSigAcceptanceDoubt.Read read) {
+        MuSigTrade trade = protocol.getTrade();
+        String tradeId = trade.getId();
+        // The status was stored before. A payout which no replay can record is the one signature musigd holds, so
+        // nothing is in doubt and the rejection is the way on; the replay of it in this pass leaves an alert only
+        MuSigDaemonTradeStatus.Status readStatus = read.status().status();
+        boolean isRead = readStatus == MuSigDaemonTradeStatus.Status.LIVE
+                || readStatus == MuSigDaemonTradeStatus.Status.DEGRADED;
+        if (isRead && read.status().customPayout().isPresent()
+                && MuSigCustomPayoutEligibility.hasUnrecordableSignature(trade)) {
+            releaseAcceptanceInDoubt(trade, "musigd holds a custom payout signature which no replay can record");
+            return;
+        }
+        MuSigAcceptanceDoubt.Decision decision = MuSigAcceptanceDoubt.decide(read,
+                record,
+                protocol.getMediationResultAcceptanceRuns(),
+                protocol.isMediationResultAcceptancePending(),
+                Optional.ofNullable(absentReadByTradeId.get(tradeId)));
+        log.info("The acceptance in doubt of trade {} with daemon status {} in state {}: {}", tradeId,
+                read.status().status(), read.status().state(), decision);
+        if (decision == MuSigAcceptanceDoubt.Decision.KEEP && isRead && read.status().customPayout().isEmpty()
+                && !read.status().isCustomPayoutSignable() && !read.status().isPastCustomPayoutSigning()) {
+            // Fail closed, for example CustomPayoutSigned, which musigd sends with the payout only when it can build
+            // the PSBT: nothing in such a read ends the doubt, so the wait would otherwise look like an ordinary one
+            log.info("The acceptance in doubt of trade {} waits, as musigd reports state {} without a custom payout, "
+                    + "from which bisq2 cannot tell whether musigd holds a signature. A later read decides.", tradeId,
+                    read.status().state());
+        }
+        switch (decision) {
+            case RELEASE -> {
+                releaseAcceptanceInDoubt(trade, "musigd holds no signature of it and signs none any more");
+                return;
+            }
+            case KEEP_AS_FIRST_ABSENT_READ -> absentReadByTradeId.put(tradeId, new MuSigAcceptanceDoubt.AbsentRead(
+                    read.answeredNanos(), read.acceptanceRunsBeforeSend(), record));
+            case KEEP_AND_FORGET_ABSENT_READ -> absentReadByTradeId.remove(tradeId);
+            case KEEP -> {
+            }
+        }
+        // A queued acceptance or the replay of a reported payout runs in this pass and arms its own timer if it fails.
+        // Otherwise the next read comes after the longest delay, also after a restart, which lost the timer
+        boolean acceptanceRunsInThisPass = protocol.isMediationResultAcceptancePending()
+                || MuSigCustomPayoutEligibility.hasUnrecordedSignature(trade);
+        if (!acceptanceRunsInThisPass) {
+            armStepRetryUnlessSooner(tradeId, MuSigStepFailurePolicy.retryDelay(Integer.MAX_VALUE));
+        }
+    }
+
+    // Under the monitor of the trade. The user may accept again or reject, and a step which waited behind the doubt
+    // records its own failure again. An alert in doubt ends as RECONCILE does: its event is gone and nothing is
+    // signed, so a kept record would only keep Accept off and promise a retry which nothing runs
+    private void releaseAcceptanceInDoubt(MuSigTrade trade, String why) {
+        log.info("We end the doubt of the acceptance of the mediation result of trade {}, as {}.", trade.getId(), why);
+        cancelKeptStep(trade);
+        persist();
+    }
+
+    private static boolean isAcceptance(MuSigDaemonProblem problem) {
+        return problem.getStep().equals(MediationResultAcceptedEvent.class.getSimpleName());
     }
 
     // Asks musigd for its word on the commit point (step-failures.md rule 11a): the abort takes the locks of
@@ -3268,6 +3417,11 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     @VisibleForTesting
     void setClock(LongSupplier clock) {
         this.clock = clock;
+    }
+
+    @VisibleForTesting
+    void setNanoClock(LongSupplier nanoClock) {
+        this.nanoClock = nanoClock;
     }
 
     // Before initialize(), which creates the release of ended setups

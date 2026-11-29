@@ -77,6 +77,7 @@ class MuSigTradeServiceApiSurfaceTest {
     // getter
     private static final List<String> PUBLIC_METHODS = List.of(
             "void acceptMediationResult(MuSigTrade)",
+            "void armKeptStepRetryIfNone(MuSigTrade)",
             "MuSigSellerReleaseTiming$Assessment assessSellerRelease(MuSigTrade)",
             "void cancelKeptStep(MuSigTrade)",
             "void closeTrade(MuSigTrade, UserProfile, UserProfile)",

@@ -61,10 +61,10 @@ import static com.google.common.base.Preconditions.checkArgument;
  * Stubs created once on this channel therefore follow daemon restarts.
  * <p>
  * On every connection the channel first calls GetInfo and sends nothing else on it until the daemon's instance id
- * equals the cookie's and its API major version is {@link #SUPPORTED_API_MAJOR} (daemon.proto). The check is bound to
- * the connection, not to the port: after a lost connection gRPC connects again, and another process may then listen
- * at the port, so a new connection is checked again. A daemon which fails the check gets no call; the next call reads
- * the cookie again.
+ * equals the cookie's, its API major version is {@link #SUPPORTED_API_MAJOR} and its API minor version is at least
+ * {@link #REQUIRED_API_MINOR} (daemon.proto). The check is bound to the connection, not to the port: after a lost
+ * connection gRPC connects again, and another process may then listen at the port, so a new connection is checked
+ * again. A daemon which fails the check gets no call; the next call reads the cookie again.
  * <p>
  * Waiting for the check never blocks the thread which starts a call: a call waits inside gRPC (as for call
  * credentials) until the GetInfo answer arrived, then it is sent or fails as never sent.
@@ -76,6 +76,10 @@ import static com.google.common.base.Preconditions.checkArgument;
 public final class MusigdChannel extends Channel {
     public static final String LOOPBACK_HOST = "127.0.0.1";
     public static final int SUPPORTED_API_MAJOR = 1;
+    // Minor 1 adds two behaviours without a schema change: no custom payout signature later than 60 s after the call
+    // arrived, and the status "unsettled" for a stored row in doubt. The trade service takes a status without a payout
+    // as proof only from such a daemon, so an older one is refused like another major (ADR-0009 D5)
+    public static final int REQUIRED_API_MINOR = 1;
     // GetInfo is answered from memory; on the loopback interface it takes milliseconds
     private static final Duration GET_INFO_DEADLINE = Duration.ofSeconds(5);
     public static final Metadata.Key<String> AUTHORIZATION =
@@ -315,11 +319,14 @@ public final class MusigdChannel extends Channel {
             throw new MusigdCookieException(MusigdCookieException.Reason.INSTANCE_MISMATCH,
                     "The daemon at port " + current.cookie.getPort() + " is not the one of the cookie");
         }
-        if (info.getApiMajor() != SUPPORTED_API_MAJOR) {
+        if (info.getApiMajor() != SUPPORTED_API_MAJOR || Integer.compareUnsigned(info.getApiMinor(),
+                REQUIRED_API_MINOR) < 0) {
             forget(current);
             throw new MusigdCookieException(MusigdCookieException.Reason.API_VERSION_UNSUPPORTED,
-                    "musigd API " + info.getApiMajor() + "." + info.getApiMinor() + " is not supported; bisq2 needs "
-                            + SUPPORTED_API_MAJOR + ".x");
+                    "musigd API " + Integer.toUnsignedString(info.getApiMajor()) + "."
+                            + Integer.toUnsignedString(info.getApiMinor()) + " is not supported; bisq2 needs "
+                            + SUPPORTED_API_MAJOR + "." + REQUIRED_API_MINOR + " or a later " + SUPPORTED_API_MAJOR
+                            + ".x");
         }
     }
 

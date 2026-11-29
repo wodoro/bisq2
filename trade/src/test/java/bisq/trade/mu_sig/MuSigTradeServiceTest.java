@@ -444,6 +444,1284 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // The reconciliation of an acceptance in doubt keeps the status which it read, as the resume does: a payout of this
+    // result which musigd reports is replayed in the same pass, without a preview, and still holds the rejection when
+    // the replay fails again
+    @Test
+    void aReconciledAcceptanceInDoubtKeepsTheStatusAndReplaysTheReportedPayout() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.rpc.tradeStatus.set(liveStatusWithThePayoutOfTheResult());
+            keepStep(fixture, acceptanceInDoubt());
+
+            Future<?> pass = startPass(fixture);
+            StreamObserver<bisq.trade.protobuf.CustomPayoutPsbt> replay = fixture.rpc.signing.get(5, SECONDS);
+
+            assertThat(fixture.trade.daemonTradeStatusObservable().get().customPayout()).isPresent();
+            assertThat(fixture.rpc.previewCalls).hasValue(0);
+            replay.onError(MusigdTestFailures.retryable());
+            pass.get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isFalse();
+            assertThat(fixture.rpc.signingCalls).hasValue(1);
+        }
+    }
+
+    // musigd reports a custom payout which the replay can never record: its fee is above the bound of this build, as
+    // after an update which tightened the rules, and musigd answers the replay with these payouts or, as a defect, with
+    // a PSBT whose outputs are other ones. musigd keeps one custom payout signature per trade, so it holds no other
+    // one: the first pass ends the doubt, the failed replay is an alert which holds nothing and arms no retry, and the
+    // rejection goes through
+    @Test
+    void aPayoutWhichTheReplayCannotRecordEndsTheDoubtAtTheFirstPass() throws Exception {
+        for (MuSigDaemonProblem record : List.of(acceptanceInDoubt(), alertInDoubt())) {
+            for (boolean answerAsReported : List.of(true, false)) {
+                try (MediationFixture fixture = new MediationFixture(true)) {
+                    String as = record.getDecision() + (answerAsReported ? ", answer as reported" : ", other outputs");
+                    TradeStatus reported = liveStatusWithAPayoutAboveTheFeeBound(fixture.trade);
+                    fixture.rpc.tradeStatus.set(reported);
+                    keepStep(fixture, record);
+
+                    Future<?> pass = startPass(fixture);
+                    answerTheReplay(fixture.rpc.signing.get(5, SECONDS), reported, answerAsReported);
+                    pass.get(10, SECONDS);
+                    fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+                    MuSigDaemonProblem alert = fixture.trade.findDaemonProblem().orElseThrow();
+                    assertThat(alert.getDecision()).as(as).isEqualTo(MuSigStepDecision.ALERT);
+                    assertThat(MuSigCustomPayoutEligibility.isAlertInDoubt(alert)).as(as).isFalse();
+                    assertThat(MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult(fixture.trade))
+                            .as(as).isFalse();
+                    assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).as(as).isFalse();
+                    assertThat(fixture.rpc.signingCalls).as(as).hasValue(1);
+                    fixture.service.rejectMediationResult(fixture.trade);
+                    fixture.finishProcessing();
+                    assertThat(fixture.trade.getMyself().isMediationResultRejected()).as(as).isTrue();
+                }
+            }
+        }
+    }
+
+    // The doubt ends before the replay runs: a replay of such a payout which fails with a retryable error is a plain
+    // retry of the step and no longer the doubt, so it does not hold the rejection
+    @Test
+    void aPayoutWhichTheReplayCannotRecordReleasesTheDoubtBeforeTheReplay() throws Exception {
+        for (MuSigDaemonProblem record : List.of(acceptanceInDoubt(), alertInDoubt())) {
+            try (MediationFixture fixture = new MediationFixture(true)) {
+                String as = record.getDecision().name();
+                fixture.rpc.tradeStatus.set(liveStatusWithAPayoutAboveTheFeeBound(fixture.trade));
+                keepStep(fixture, record);
+
+                Future<?> pass = startPass(fixture);
+                fixture.rpc.signing.get(5, SECONDS).onError(MusigdTestFailures.retryable());
+                pass.get(10, SECONDS);
+                fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+                MuSigDaemonProblem kept = fixture.trade.findDaemonProblem().orElseThrow();
+                assertThat(kept.getDecision()).as(as).isEqualTo(MuSigStepDecision.RETRY);
+                assertThat(MuSigCustomPayoutEligibility.isAcceptanceKeptInDoubt(fixture.trade)).as(as).isFalse();
+                fixture.service.rejectMediationResult(fixture.trade);
+                fixture.finishProcessing();
+                assertThat(fixture.trade.getMyself().isMediationResultRejected()).as(as).isTrue();
+            }
+        }
+    }
+
+    // The trader's own acceptance of a result whose payout musigd signed in a form which this build cannot record (no
+    // record before): the failed replay is an alert which holds nothing, so the rejection stays the way on
+    @Test
+    void anAcceptanceOfAPayoutWhichTheReplayCannotRecordLeavesNoAlertInDoubt() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            TradeStatus reported = liveStatusWithAPayoutAboveTheFeeBound(fixture.trade);
+            fixture.trade.setDaemonTradeStatus(MuSigDaemonTradeStatus.fromProto(reported));
+
+            fixture.service.acceptMediationResult(fixture.trade);
+            answerTheReplay(fixture.rpc.signing.get(5, SECONDS), reported, true);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            MuSigDaemonProblem alert = fixture.trade.findDaemonProblem().orElseThrow();
+            assertThat(alert.getDecision()).isEqualTo(MuSigStepDecision.ALERT);
+            assertThat(MuSigCustomPayoutEligibility.isAlertInDoubt(alert)).isFalse();
+            assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isFalse();
+            fixture.service.rejectMediationResult(fixture.trade);
+            fixture.finishProcessing();
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isTrue();
+        }
+    }
+
+    // A reopened mediation can close again with the stored result, and the trade cannot sign while it is open, so a
+    // reported payout which the replay cannot record now does not end the doubt there
+    @Test
+    void aPayoutWhichTheReplayCannotRecordKeepsTheDoubtOfAReopenedMediation() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.rpc.tradeStatus.set(liveStatusWithAPayoutAboveTheFeeBound(fixture.trade));
+            keepStep(fixture, acceptanceInDoubt());
+            synchronized (fixture.protocol()) {
+                fixture.trade.getTradeDispute().setDisputeState(MuSigDisputeState.MEDIATION_RE_OPENED);
+            }
+
+            runPass(fixture);
+
+            assertThat(MuSigCustomPayoutEligibility.isAcceptanceKeptInDoubt(fixture.trade)).isTrue();
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+        }
+    }
+
+    // A rerun of an acceptance in doubt which fails with a retryable error leaves the earlier call in doubt: musigd can
+    // still sign with it, so the record stays RECONCILE with the outcome of the doubt, and the rejection stays held
+    @Test
+    void aRetryableFailureOfTheRerunKeepsTheAcceptanceInDoubt() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            keepStep(fixture, acceptanceInDoubt());
+
+            fixture.service.acceptMediationResult(fixture.trade);
+            fixture.rpc.signing.get(5, SECONDS).onError(MusigdTestFailures.failure(Status.Code.UNAVAILABLE,
+                    Reason.REASON_DAEMON_NOT_READY, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE));
+            awaitCondition(() -> fixture.trade.findDaemonProblem().map(MuSigDaemonProblem::getAttempts).orElse(0) > 20);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            MuSigDaemonProblem kept = fixture.trade.findDaemonProblem().orElseThrow();
+            assertThat(kept.getDecision()).isEqualTo(MuSigStepDecision.RECONCILE);
+            assertThat(kept.getOutcome()).isEqualTo(MusigdOutcome.MAYBE_APPLIED);
+            assertThat(kept.getReason()).isEqualTo(MusigdReason.DAEMON_NOT_READY);
+            assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isTrue();
+            verify(fixture.networkService, never()).confidentialSend(any(MuSigCustomPayoutPsbtMessage.class), any(),
+                    any());
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+        }
+    }
+
+    // DEPOSIT_TIMED_OUT is a permanent refusal which the policy keeps with RETRY past the commit point. Over a doubt it
+    // must not turn the next reconciliation into an alert (a refused step), which would lift the hold: the record
+    // keeps the outcome of the doubt, the delay of the deposit timeout and the hold
+    @Test
+    void aRerunRefusedForTheDepositTimeoutKeepsTheDoubtAndItsDelay() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            keepStep(fixture, acceptanceInDoubt());
+
+            fixture.service.acceptMediationResult(fixture.trade);
+            fixture.rpc.signing.get(5, SECONDS).onError(MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                    Reason.REASON_DEPOSIT_TIMED_OUT, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+            awaitCondition(() -> fixture.trade.findDaemonProblem().map(MuSigDaemonProblem::getAttempts).orElse(0) > 20);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.trade.findDaemonProblem()).map(MuSigDaemonProblem::getOutcome)
+                    .contains(MusigdOutcome.MAYBE_APPLIED);
+            assertThat(fixture.service.findStepRetryDelay(fixture.trade.getId()))
+                    .contains(Duration.ofMinutes(10));
+
+            // The pass runs the kept acceptance again instead of raising the alert
+            fixture.rpc.tradeStatus.set(liveStatusIn("Deposit"));
+            Future<?> pass = startPass(fixture);
+            awaitCondition(() -> fixture.rpc.signingCalls.get() == 2);
+            fixture.rpc.latestSigning.get().onError(MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                    Reason.REASON_DEPOSIT_TIMED_OUT, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+            pass.get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.trade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision)
+                    .contains(MuSigStepDecision.RECONCILE);
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+        }
+    }
+
+    // A rerun which the preview refuses for its values signs nothing, but the earlier call can still sign: the record
+    // stays, counts the attempt and arms the reconciliation, which decides after a fresh status read
+    @Test
+    void aDroppedRerunKeepsTheAcceptanceInDoubtAndArmsTheReconciliation() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            MuSigDaemonProblem inDoubt = acceptanceInDoubt();
+            keepStep(fixture, inDoubt);
+            fixture.rpc.previewRefusal.set(MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                    Reason.REASON_FEE_TOO_LOW, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+
+            fixture.service.acceptMediationResult(fixture.trade);
+            awaitCondition(() -> fixture.trade.customPayoutAcceptanceObservable().get()
+                    == MuSigCustomPayoutAcceptance.REFUSED_FEE_TOO_LOW);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            MuSigDaemonProblem kept = fixture.trade.findDaemonProblem().orElseThrow();
+            assertThat(kept.getDecision()).isEqualTo(MuSigStepDecision.RECONCILE);
+            assertThat(kept.getAttempts()).isEqualTo(inDoubt.getAttempts() + 1);
+            assertThat(kept).isNotEqualTo(inDoubt);
+            assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isTrue();
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+            verify(fixture.networkService, never()).confidentialSend(any(MuSigCustomPayoutPsbtMessage.class), any(),
+                    any());
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+        }
+    }
+
+    // An alert which replaces the doubt can come back from behind the wallet lock while musigd holds the signature in
+    // a row in doubt (status "unsettled" without the payout), or from a failure before the lock while the earlier call
+    // still waits in musigd. So the record keeps the doubt and the reconciliation ends it as for RECONCILE: the event
+    // is not kept, one live status lifts nothing, and two reads without a payout, 75 s apart, end the doubt. The end
+    // clears the record, as nothing is signed and nothing runs the step again, so Accept and Reject come back
+    @Test
+    void anAlertOverAnAcceptanceInDoubtHoldsTheRejectionUntilTheFence() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.trade.setDaemonTradeStatus(MuSigDaemonTradeStatus.fromProto(liveStatusIn("Deposit")));
+            keepStep(fixture, acceptanceInDoubt());
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("unsettled").setState("Deposit").build());
+
+            fixture.service.acceptMediationResult(fixture.trade);
+            fixture.rpc.signing.get(5, SECONDS).onError(MusigdTestFailures.permanent());
+            awaitCondition(() -> fixture.trade.findDaemonProblem().map(MuSigDaemonProblem::getDecision)
+                    .filter(MuSigStepDecision.ALERT::equals).isPresent());
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.trade.findDaemonProblem()).map(MuSigDaemonProblem::getOutcome)
+                    .contains(MusigdOutcome.MAYBE_APPLIED);
+            assertThat(fixture.trade.getEventQueue()).isEmpty();
+            // The event left the queue, so nothing signs any more; the record alone tells the user about the doubt
+            assertThat(fixture.trade.customPayoutAcceptanceObservable().get())
+                    .isEqualTo(MuSigCustomPayoutAcceptance.NONE);
+            assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isTrue();
+            verify(fixture.networkService, never()).confidentialSend(any(MuSigCustomPayoutPsbtMessage.class), any(),
+                    any());
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+
+            runPass(fixture);
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+
+            fixture.rpc.tradeStatus.set(liveStatusIn("Deposit"));
+            fixture.service.requestTradeStatusCheck(fixture.trade);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            runPass(fixture);
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+
+            fixture.nanos.set(SECONDS.toNanos(75));
+            runPass(fixture);
+
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.trade.customPayoutAcceptanceObservable().get())
+                    .isEqualTo(MuSigCustomPayoutAcceptance.NONE);
+            assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isFalse();
+            assertThat(fixture.rpc.signingCalls).hasValue(1);
+            fixture.service.rejectMediationResult(fixture.trade);
+            fixture.finishProcessing();
+
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isTrue();
+        }
+    }
+
+    // Once the fence ended an alert in doubt, the user's next Accept signs anew: no record and no signing state is
+    // left over which keeps Accept off or makes the click a rerun over the doubt
+    @Test
+    void anAcceptanceAfterTheFenceEndedItsAlertInDoubtSignsAnew() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            keepStep(fixture, acceptanceInDoubt());
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("unsettled").setState("Deposit").build());
+            fixture.service.acceptMediationResult(fixture.trade);
+            fixture.rpc.signing.get(5, SECONDS).onError(MusigdTestFailures.permanent());
+            awaitCondition(() -> fixture.trade.findDaemonProblem().map(MuSigDaemonProblem::getDecision)
+                    .filter(MuSigStepDecision.ALERT::equals).isPresent());
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            fixture.rpc.tradeStatus.set(liveStatusIn("Deposit"));
+            runPass(fixture);
+            fixture.nanos.set(SECONDS.toNanos(75));
+            runPass(fixture);
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+
+            fixture.service.acceptMediationResult(fixture.trade);
+            awaitCondition(() -> fixture.rpc.signingCalls.get() == 2);
+
+            assertThat(fixture.trade.customPayoutAcceptanceObservable().get())
+                    .isEqualTo(MuSigCustomPayoutAcceptance.SIGNING);
+            fixture.rpc.latestSigning.get().onError(MusigdTestFailures.permanent());
+            awaitCondition(() -> fixture.trade.findDaemonProblem().isPresent());
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(MuSigCustomPayoutEligibility.isAcceptanceAlertInDoubt(fixture.trade)).isFalse();
+        }
+    }
+
+    // A rerun of the acceptance over its alert in doubt fails as a rerun over RECONCILE does: the earlier call can
+    // still sign, so a retryable failure keeps the record RECONCILE in doubt and a permanent one keeps the alert in
+    // doubt, without its event. Either way the rejection stays held and no PSBT goes out
+    @Test
+    void aFailureOfARerunOverAnAlertInDoubtKeepsTheDoubt() throws Exception {
+        for (boolean retryable : List.of(true, false)) {
+            try (MediationFixture fixture = new MediationFixture(true)) {
+                keepStep(fixture, alertInDoubt());
+
+                fixture.service.acceptMediationResult(fixture.trade);
+                fixture.rpc.signing.get(5, SECONDS).onError(retryable
+                        ? MusigdTestFailures.retryable()
+                        : MusigdTestFailures.permanent());
+                awaitCondition(() -> fixture.trade.findDaemonProblem().map(MuSigDaemonProblem::getAttempts)
+                        .orElse(0) > 20);
+                fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+                MuSigDaemonProblem kept = fixture.trade.findDaemonProblem().orElseThrow();
+                assertThat(kept.getDecision()).as("retryable %s", retryable)
+                        .isEqualTo(retryable ? MuSigStepDecision.RECONCILE : MuSigStepDecision.ALERT);
+                assertThat(kept.getOutcome()).as("retryable %s", retryable).isEqualTo(MusigdOutcome.MAYBE_APPLIED);
+                if (!retryable) {
+                    assertThat(MuSigCustomPayoutEligibility.isAcceptanceAlertInDoubt(fixture.trade)).isTrue();
+                    assertThat(fixture.trade.getEventQueue()).isEmpty();
+                }
+                verify(fixture.networkService, never()).confidentialSend(any(MuSigCustomPayoutPsbtMessage.class),
+                        any(), any());
+                assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                        .as("retryable %s", retryable)
+                        .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+            }
+        }
+    }
+
+    // A status read which was sent before the alert can be stored after it, as a snapshot check runs beside the step.
+    // The hold therefore reads no stored status: a live status without a payout which a snapshot check stores after
+    // the alert does not lift it
+    @Test
+    void aStatusStoredAfterTheAlertOfAnAcceptanceInDoubtDoesNotLiftItsHold() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            keepStep(fixture, alertInDoubt());
+            fixture.rpc.tradeStatus.set(liveStatusIn("Deposit"));
+
+            fixture.service.requestTradeStatusCheck(fixture.trade);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.trade.daemonTradeStatusObservable().get()).isNotNull();
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+            assertThat(MuSigCustomPayoutEligibility.mayHoldSignature(fixture.trade)).isTrue();
+        }
+    }
+
+    // A status from before the alert does not count, also while the new read fails: the hold stays and the
+    // reconciliation asks again after 60 s
+    @Test
+    void anOldStatusDoesNotEndAnAlertInDoubtWhileTheNewReadFails() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.trade.setDaemonTradeStatus(MuSigDaemonTradeStatus.fromProto(liveStatusIn("Deposit")));
+            keepStep(fixture, acceptanceInDoubt());
+            fixture.rpc.tradeStatus.set(null);
+
+            fixture.service.acceptMediationResult(fixture.trade);
+            fixture.rpc.signing.get(5, SECONDS).onError(MusigdTestFailures.permanent());
+            awaitCondition(() -> fixture.trade.findDaemonProblem().map(MuSigDaemonProblem::getDecision)
+                    .filter(MuSigStepDecision.ALERT::equals).isPresent());
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            runPass(fixture);
+
+            assertThat(fixture.service.findStepRetryDelay(fixture.trade.getId())).contains(Duration.ofSeconds(60));
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+        }
+    }
+
+    // A daemon which knows no such trade, cannot load it or aborted it serves no path of the trade, so the
+    // reconciliation ends an alert in doubt as it ends a RECONCILE record: the alert stays without the hold
+    @Test
+    void anAlertInDoubtEndsWhenTheDaemonServesNoPathOfTheTrade() throws Exception {
+        for (Object answer : List.of(MusigdTestFailures.failure(Status.Code.NOT_FOUND, Reason.REASON_TRADE_NOT_FOUND,
+                        Outcome.OUTCOME_NOT_APPLIED_PERMANENT),
+                TradeStatus.newBuilder().setStatus("unloadable").build(),
+                TradeStatus.newBuilder().setStatus("aborted").build())) {
+            try (MediationFixture fixture = new MediationFixture(true)) {
+                keepStep(fixture, alertInDoubt());
+                fixture.rpc.tradeStatus.set(answer);
+
+                runPass(fixture);
+
+                assertThat(fixture.trade.findDaemonProblem()).as(answer.toString())
+                        .map(MuSigDaemonProblem::getOutcome).contains(MusigdOutcome.NOT_APPLIED_PERMANENT);
+                fixture.service.rejectMediationResult(fixture.trade);
+                fixture.finishProcessing();
+                assertThat(fixture.trade.getMyself().isMediationResultRejected()).as(answer.toString()).isTrue();
+            }
+        }
+    }
+
+    // A rerun which musigd answers without the trade becomes an alert in doubt, and the next reconciliation reads the
+    // same daemon fact and lifts the hold, so the rerun and the reconciliation decide that fact alike
+    @Test
+    void aRerunWhichMusigdAnswersWithoutTheTradeEndsTheDoubtAtTheReconciliation() throws Exception {
+        StatusRuntimeException tradeNotFound = MusigdTestFailures.failure(Status.Code.NOT_FOUND,
+                Reason.REASON_TRADE_NOT_FOUND, Outcome.OUTCOME_NOT_APPLIED_PERMANENT);
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            keepStep(fixture, acceptanceInDoubt());
+
+            fixture.service.acceptMediationResult(fixture.trade);
+            fixture.rpc.signing.get(5, SECONDS).onError(tradeNotFound);
+            awaitCondition(() -> fixture.trade.findDaemonProblem().map(MuSigDaemonProblem::getDecision)
+                    .filter(MuSigStepDecision.ALERT::equals).isPresent());
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isTrue();
+
+            fixture.rpc.tradeStatus.set(tradeNotFound);
+            runPass(fixture);
+
+            fixture.service.rejectMediationResult(fixture.trade);
+            fixture.finishProcessing();
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isTrue();
+        }
+    }
+
+    // An alert in doubt whose acceptance can never be signed any more (here the peer rejected the result) ends
+    // without a status and clears the record, as a RECONCILE record does
+    @Test
+    void anAlertInDoubtWhichCanNoLongerBeSignedEndsWithoutAStatus() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+            keepStep(fixture, alertInDoubt());
+            synchronized (fixture.protocol()) {
+                fixture.trade.getPeer().setMediationResultRejected();
+            }
+
+            runPass(fixture);
+
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(0);
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+            assertThat(MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult(fixture.trade)).isFalse();
+        }
+    }
+
+    // The seller's receipt confirmation waits while the acceptance is in doubt, as RECONCILE or as its alert, and goes
+    // through once the fence ended the doubt
+    @Test
+    void theReceiptConfirmationWaitsWhileTheAcceptanceIsInDoubt() throws Exception {
+        for (MuSigDaemonProblem record : List.of(acceptanceInDoubt(), alertInDoubt())) {
+            try (MediationFixture fixture = new MediationFixture(false)) {
+                keepStep(fixture, record);
+                fixture.rpc.tradeStatus.set(liveStatusIn("BuyerReadyToRelease"));
+
+                assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade,
+                        NO_LATE_ACKNOWLEDGEMENT))
+                        .as(record.getDecision().name())
+                        .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+                runPass(fixture);
+                assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade,
+                        NO_LATE_ACKNOWLEDGEMENT))
+                        .as(record.getDecision().name())
+                        .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+
+                fixture.nanos.set(SECONDS.toNanos(75));
+                runPass(fixture);
+                showTheDepositConfirmedOnRegtest(fixture.trade);
+                fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT);
+
+                fixture.rpc.swapSigning.get(5, SECONDS).onError(MusigdTestFailures.retryable());
+                fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            }
+        }
+    }
+
+    // A message F kept behind an alert in doubt arms the retry, which runs the reconciliation and the queue. Once the
+    // fence ends the doubt, F runs in the same pass, without a restart, and records its own failure again
+    @Test
+    void aMessageFKeptBehindAnAlertInDoubtRunsOnceTheFenceEndsTheDoubt() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+            MuSigTrade trade = fixture.trade;
+            keepStep(fixture, alertInDoubt());
+            fixture.rpc.closeTradeRefusal.set(MusigdTestFailures.retryable());
+            PaymentReceivedMessage_F message = messageF(trade, "first");
+
+            fixture.service.getExecutor().submit(() -> fixture.protocol().handle(message)).get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.findDaemonProblem()).contains(alertInDoubt());
+            assertThat(trade.getEventQueue()).containsExactly(message);
+            assertThat(fixture.service.hasStepRetry(trade.getId())).isTrue();
+
+            fixture.rpc.tradeStatus.set(liveStatusIn("BuyerReadyToRelease"));
+            runPass(fixture);
+            assertThat(fixture.rpc.closeTradeCalls).hasValue(2);
+            assertThat(trade.getEventQueue()).containsExactly(message);
+
+            fixture.nanos.set(SECONDS.toNanos(75));
+            runPass(fixture);
+
+            // F ran in the pass which ended the doubt and, failing again, takes the slot with its own retry
+            assertThat(fixture.rpc.closeTradeCalls).hasValue(3);
+            assertThat(trade.findDaemonProblem()).hasValueSatisfying(problem -> {
+                assertThat(problem.getStep()).isEqualTo(PaymentReceivedMessage_F.class.getSimpleName());
+                assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+            });
+            assertThat(fixture.service.hasStepRetry(trade.getId())).isTrue();
+        }
+    }
+
+    // A rerun over the doubt which musigd refuses as a conflicting replay can never be recorded, so it does not keep
+    // the doubt: its alert holds nothing, and the rejection goes through
+    @Test
+    void aConflictingReplayOfTheRerunOverADoubtLiftsTheHold() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            keepStep(fixture, acceptanceInDoubt());
+
+            fixture.service.acceptMediationResult(fixture.trade);
+            fixture.rpc.signing.get(5, SECONDS).onError(MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                    Reason.REASON_CONFLICTING_REPLAY, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+            awaitCondition(() -> fixture.trade.findDaemonProblem().map(MuSigDaemonProblem::getDecision)
+                    .filter(MuSigStepDecision.ALERT::equals).isPresent());
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.trade.findDaemonProblem()).hasValueSatisfying(problem -> {
+                assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.ALERT);
+                assertThat(problem.getReason()).isEqualTo(MusigdReason.CONFLICTING_REPLAY);
+                assertThat(problem.getOutcome()).isEqualTo(MusigdOutcome.NOT_APPLIED_PERMANENT);
+            });
+            assertThat(MuSigCustomPayoutEligibility.isAcceptanceAlertInDoubt(fixture.trade)).isFalse();
+            fixture.service.rejectMediationResult(fixture.trade);
+            fixture.finishProcessing();
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isTrue();
+        }
+    }
+
+    // The record itself tells a conflicting replay apart, also one which keeps the outcome in doubt: such an alert
+    // can never be recorded by the replay, so it holds nothing
+    @Test
+    void aStoredConflictingReplayWithAnOutcomeInDoubtHoldsNothing() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            keepStep(fixture, new MuSigDaemonProblem(MediationResultAcceptedEvent.class.getSimpleName(),
+                    MusigdReason.CONFLICTING_REPLAY, MusigdOutcome.MAYBE_APPLIED, MuSigStepDecision.ALERT, 1, 0, 0,
+                    Optional.empty()));
+
+            assertThat(MuSigCustomPayoutEligibility.isAcceptanceAlertInDoubt(fixture.trade)).isFalse();
+            fixture.service.rejectMediationResult(fixture.trade);
+            fixture.finishProcessing();
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isTrue();
+        }
+    }
+
+    // A degraded status reports the trade as a live one does, so without a payout it counts as an absent read
+    @Test
+    void aDegradedStatusWithoutAPayoutEndsTheDoubtAsALiveOneDoes() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(storedWithAcceptanceInDoubt(), false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("degraded").setState("BuyerReadyToRelease")
+                    .build());
+
+            fixture.initialize();
+            assertThat(fixture.trade.findDaemonProblem()).isPresent();
+            fixture.nanos.set(SECONDS.toNanos(75));
+            runPass(fixture);
+
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+        }
+    }
+
+    // The wait is measured on the monotonic clock: a jump of the wall clock by a day between the reads, which also
+    // moves the stored dates of the record into the past, does not shorten it
+    @Test
+    void aWallClockJumpDoesNotShortenTheWaitOfAnAcceptanceInDoubt() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(storedWithAcceptanceInDoubt(), false)) {
+            fixture.rpc.tradeStatus.set(liveStatusIn("BuyerReadyToRelease"));
+            fixture.initialize();
+
+            fixture.clock.addAndGet(Duration.ofDays(1).toMillis());
+            fixture.nanos.set(SECONDS.toNanos(10));
+            runPass(fixture);
+
+            assertThat(fixture.trade.findDaemonProblem()).isPresent();
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+
+            fixture.nanos.set(SECONDS.toNanos(75));
+            runPass(fixture);
+
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+        }
+    }
+
+    // Under a trading restriction the reconciliation of the doubt does not run, so only the end of the restriction
+    // can end the wait: the receipt confirmation and the rejection report the restriction as the cause, not the
+    // signature which musigd may hold
+    @Test
+    void aRestrictionIsReportedBeforeTheAcceptanceInDoubt() throws Exception {
+        for (MuSigDaemonProblem record : List.of(acceptanceInDoubt(), alertInDoubt())) {
+            try (MediationFixture seller = new MediationFixture(false)) {
+                keepStep(seller, record);
+                showTheDepositConfirmedOnRegtest(seller.trade);
+                seller.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading());
+
+                assertThatThrownBy(() -> seller.service.paymentReceiptConfirmed(seller.trade,
+                        NO_LATE_ACKNOWLEDGEMENT))
+                        .as(record.getDecision().name())
+                        .isInstanceOf(TradeRestrictedException.class);
+                seller.service.awaitTradeTasks(Duration.ofSeconds(5));
+                assertThat(seller.rpc.swapSigningCalls).hasValue(0);
+            }
+            try (MediationFixture buyer = new MediationFixture(true)) {
+                keepStep(buyer, record);
+                buyer.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading());
+
+                assertThatThrownBy(() -> buyer.service.rejectMediationResult(buyer.trade))
+                        .as(record.getDecision().name())
+                        .isInstanceOf(TradeRestrictedException.class);
+                buyer.service.awaitTradeTasks(Duration.ofSeconds(5));
+                assertThat(buyer.trade.getMyself().isMediationResultRejected()).isFalse();
+                assertThat(buyer.trade.findDaemonProblem()).contains(record);
+            }
+        }
+    }
+
+    // The restriction refuses only a rejection which waits anyway: without a hold the rejection, which signs nothing,
+    // is stored under a restriction as before
+    @Test
+    void aRejectionWithoutAHoldIsStoredUnderARestriction() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading());
+
+            assertThat(fixture.service.rejectMediationResult(fixture.trade).get(5, SECONDS)).isTrue();
+            fixture.finishProcessing();
+
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isTrue();
+        }
+    }
+
+    // While only the status read fails, the seller's receipt confirmation is refused at each pass, the next read
+    // comes after 60 s, and nothing is signed. Once the daemon answers, the fence ends the doubt and the confirmation
+    // goes through
+    @Test
+    void theReceiptConfirmationWaitsWhileTheStatusOfAnAcceptanceInDoubtFails() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            keepStep(fixture, acceptanceInDoubt());
+            fixture.rpc.tradeStatus.set(null);
+
+            for (int pass = 1; pass <= 3; pass++) {
+                runPass(fixture);
+
+                assertThat(fixture.service.findStepRetryDelay(fixture.trade.getId())).as("pass %d", pass)
+                        .contains(Duration.ofSeconds(60));
+                assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade,
+                        NO_LATE_ACKNOWLEDGEMENT)).as("pass %d", pass)
+                        .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+            }
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+
+            fixture.rpc.tradeStatus.set(liveStatusIn("BuyerReadyToRelease"));
+            runPass(fixture);
+            fixture.nanos.set(SECONDS.toNanos(75));
+            runPass(fixture);
+            showTheDepositConfirmedOnRegtest(fixture.trade);
+            fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT);
+
+            fixture.rpc.swapSigning.get(5, SECONDS).onError(MusigdTestFailures.retryable());
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(5);
+        }
+    }
+
+    // Accepting again through the API while the record is in doubt and the stored status is stale (live, without the
+    // payout which musigd signed meanwhile) runs the preview, which musigd refuses in CustomPayoutSigned. The refusal
+    // keeps the doubt and replaces it with no conflicting replay, so the next pass finds the payout and replays it
+    @Test
+    void acceptingAgainOverADoubtWithAStaleStatusKeepsItForTheReplay() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            fixture.trade.setDaemonTradeStatus(MuSigDaemonTradeStatus.fromProto(liveStatusIn("Deposit")));
+            keepStep(fixture, acceptanceInDoubt());
+            fixture.rpc.previewRefusal.set(MusigdTestFailures.permanent());
+
+            fixture.service.acceptMediationResult(fixture.trade);
+            awaitCondition(() -> fixture.rpc.previewCalls.get() == 1);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.trade.findDaemonProblem()).hasValueSatisfying(problem -> {
+                assertThat(problem.getOutcome()).isEqualTo(MusigdOutcome.MAYBE_APPLIED);
+                assertThat(problem.getReason()).isNotEqualTo(MusigdReason.CONFLICTING_REPLAY);
+            });
+            // The pass below replays the payout from an alert in doubt, whose event the protocol dropped
+            assertThat(MuSigCustomPayoutEligibility.isAcceptanceAlertInDoubt(fixture.trade)).isTrue();
+            assertThat(fixture.trade.getEventQueue()).isEmpty();
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+
+            fixture.rpc.tradeStatus.set(liveStatusWithThePayoutOfTheResult());
+            Future<?> pass = startPass(fixture);
+            completeSigning(fixture.rpc.signing.get(5, SECONDS));
+            pass.get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.previewCalls).hasValue(1);
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isFalse();
+        }
+    }
+
+    // A daemon which knows no such trade, cannot load it or aborted it serves no path of the trade, so its alert lifts
+    // the hold: the rejection is the way to an agent (custom payout settlement spec, "Rejection")
+    @Test
+    void theAlertOfADaemonWithoutTheTradeLiftsTheHoldOfAnAcceptanceInDoubt() throws Exception {
+        for (Object answer : List.of(MusigdTestFailures.failure(Status.Code.NOT_FOUND, Reason.REASON_TRADE_NOT_FOUND,
+                        Outcome.OUTCOME_NOT_APPLIED_PERMANENT),
+                TradeStatus.newBuilder().setStatus("unloadable").build(),
+                TradeStatus.newBuilder().setStatus("aborted").build())) {
+            try (MediationFixture fixture = new MediationFixture(true)) {
+                keepStep(fixture, acceptanceInDoubt());
+                fixture.rpc.tradeStatus.set(answer);
+
+                runPass(fixture);
+                fixture.service.rejectMediationResult(fixture.trade);
+                fixture.finishProcessing();
+
+                assertThat(fixture.trade.getMyself().isMediationResultRejected()).as(answer.toString()).isTrue();
+                assertThat(fixture.rpc.signingCalls).hasValue(0);
+            }
+        }
+    }
+
+    // While only the status read fails, the reconciliation of an acceptance in doubt asks again after the longest
+    // delay, not at the first step of the backoff, as the attempts of the record do not grow then
+    @Test
+    void anAcceptanceInDoubtAsksForTheFailingStatusOncePerMinute() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true)) {
+            MuSigDaemonProblem inDoubt = new MuSigDaemonProblem(MediationResultAcceptedEvent.class.getSimpleName(),
+                    MusigdReason.STORE_FAILURE, MusigdOutcome.MAYBE_APPLIED, MuSigStepDecision.RECONCILE, 1,
+                    System.currentTimeMillis(), System.currentTimeMillis(), Optional.empty());
+            keepStep(fixture, inDoubt);
+
+            for (int pass = 1; pass <= 3; pass++) {
+                runPass(fixture);
+
+                assertThat(fixture.service.findStepRetryDelay(fixture.trade.getId())).as("pass %d", pass)
+                        .contains(Duration.ofSeconds(60));
+                assertThat(fixture.trade.findDaemonProblem()).contains(inDoubt);
+                assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                        .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+            }
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(3);
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+        }
+    }
+
+    // A restart lost the acceptance event of a record in doubt, and musigd did not sign. Nothing signs anew without a
+    // click: the record holds until two status reads without a payout, the second sent at least 75 s after the first
+    // was answered, prove that no earlier signing call can still sign (musigd API 1.1: no signature later than 60 s
+    // after a call arrived). Then Accept and Reject are the user's again. The trade is the stored form of a record of
+    // an earlier build, which needs no migration
+    @Test
+    void aRestartedAcceptanceInDoubtWithoutAPayoutIsReleasedByTwoReadsAtLeast75SecondsApart() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(storedWithAcceptanceInDoubt(), false)) {
+            fixture.rpc.tradeStatus.set(liveStatusIn("BuyerReadyToRelease"));
+
+            fixture.initialize();
+
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(1);
+            assertThat(fixture.trade.findDaemonProblem()).isPresent();
+            assertThat(fixture.service.findStepRetryDelay(fixture.trade.getId())).contains(Duration.ofSeconds(60));
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+
+            fixture.nanos.set(SECONDS.toNanos(74));
+            runPass(fixture);
+            assertThat(fixture.trade.findDaemonProblem()).isPresent();
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+
+            fixture.nanos.set(SECONDS.toNanos(75));
+            runPass(fixture);
+
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isFalse();
+            assertThat(fixture.rpc.previewCalls).hasValue(0);
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+            fixture.service.rejectMediationResult(fixture.trade);
+            fixture.finishProcessing();
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isTrue();
+        }
+    }
+
+    // A stored alert in doubt has no event, as the protocol drops it. After a restart its resume reconciles it as it
+    // reconciles RECONCILE: two reads without a payout, 75 s apart, end it and clear the record
+    @Test
+    void aRestartedAlertInDoubtWithoutAPayoutEndsByTheFence() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(storedWithAlertInDoubt(), false)) {
+            fixture.rpc.tradeStatus.set(liveStatusIn("BuyerReadyToRelease"));
+
+            fixture.initialize();
+
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(1);
+            assertThat(MuSigCustomPayoutEligibility.isAcceptanceAlertInDoubt(fixture.trade)).isTrue();
+            assertThat(fixture.service.findStepRetryDelay(fixture.trade.getId())).contains(Duration.ofSeconds(60));
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+
+            fixture.nanos.set(SECONDS.toNanos(75));
+            runPass(fixture);
+
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isFalse();
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+            fixture.service.rejectMediationResult(fixture.trade);
+            fixture.finishProcessing();
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isTrue();
+        }
+    }
+
+    // A restarted alert in doubt whose daemon does not know the trade ends at the resume: the alert stays without the
+    // hold, as such a daemon serves no path of the trade, and the rejection is the way to an agent
+    @Test
+    void aRestartedAlertInDoubtEndsAtTheResumeWhenTheDaemonDoesNotKnowTheTrade() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(storedWithAlertInDoubt(), false)) {
+            fixture.rpc.tradeStatus.set(MusigdTestFailures.failure(Status.Code.NOT_FOUND,
+                    Reason.REASON_TRADE_NOT_FOUND, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+
+            fixture.initialize();
+
+            assertThat(fixture.trade.findDaemonProblem()).hasValueSatisfying(problem -> {
+                assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.ALERT);
+                assertThat(problem.getOutcome()).isEqualTo(MusigdOutcome.NOT_APPLIED_PERMANENT);
+            });
+            assertThat(MuSigCustomPayoutEligibility.isAcceptanceAlertInDoubt(fixture.trade)).isFalse();
+            assertThat(fixture.service.hasStepRetry(fixture.trade.getId())).isFalse();
+            fixture.service.rejectMediationResult(fixture.trade);
+            fixture.finishProcessing();
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isTrue();
+        }
+    }
+
+    // The wait counts from the answer of the first read, not from its send: a slow first read (here 10 s) delays the
+    // release by its duration, as musigd may have taken a signing call until it answered
+    @Test
+    void theWaitOfAnAcceptanceInDoubtCountsFromTheAnswerOfTheFirstRead() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(storedWithAcceptanceInDoubt(), false)) {
+            fixture.rpc.tradeStatus.set(liveStatusIn("BuyerReadyToRelease"));
+            fixture.rpc.beforeTradeStatusAnswer.set(() -> fixture.nanos.compareAndSet(0, SECONDS.toNanos(10)));
+
+            fixture.initialize();
+            fixture.nanos.set(SECONDS.toNanos(84));
+            runPass(fixture);
+
+            assertThat(fixture.trade.findDaemonProblem()).isPresent();
+
+            fixture.nanos.set(SECONDS.toNanos(85));
+            runPass(fixture);
+
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+        }
+    }
+
+    // The next read of an acceptance in doubt comes after 60 s unless a sooner retry is armed, by the time it is due
+    // and not by the delay it was armed with: a 10 min retry of a deposit timeout which is due in 30 s stays, a fresh
+    // one gives way to the 60 s
+    @Test
+    void theReadOfAnAcceptanceInDoubtKeepsAnArmedRetryWhichIsDueSooner() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+            String tradeId = fixture.trade.getId();
+            MuSigDaemonProblem inDoubt = new MuSigDaemonProblem(MediationResultAcceptedEvent.class.getSimpleName(),
+                    MusigdReason.DEPOSIT_TIMED_OUT, MusigdOutcome.MAYBE_APPLIED, MuSigStepDecision.RECONCILE, 20,
+                    System.currentTimeMillis(), System.currentTimeMillis(), Optional.empty());
+            fixture.rpc.tradeStatus.set(liveStatusIn("BuyerReadyToRelease"));
+            synchronized (fixture.protocol()) {
+                fixture.trade.setDaemonProblem(inDoubt);
+                fixture.service.onStepKept(fixture.trade, inDoubt);
+            }
+            assertThat(fixture.service.findStepRetryDelay(tradeId)).contains(Duration.ofMinutes(10));
+
+            fixture.nanos.set(Duration.ofMinutes(10).minusSeconds(30).toNanos());
+            runPass(fixture);
+
+            assertThat(fixture.service.findStepRetryDelay(tradeId)).contains(Duration.ofMinutes(10));
+
+            synchronized (fixture.protocol()) {
+                fixture.service.onStepKept(fixture.trade, inDoubt);
+            }
+            runPass(fixture);
+
+            assertThat(fixture.service.findStepRetryDelay(tradeId)).contains(Duration.ofSeconds(60));
+            assertThat(fixture.trade.findDaemonProblem()).contains(inDoubt);
+        }
+    }
+
+    // The count of acceptances is taken before a read is sent. An acceptance which enters during the first read and
+    // leaves neither a record nor a queued event (here a click which a halt of trading held back) therefore starts no
+    // run: a read 75 s later is a new first read, and only a read 75 s after that ends the doubt
+    @Test
+    void anAcceptanceDuringTheFirstReadStartsNoRun() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(storedWithAcceptanceInDoubt(), false)) {
+            AuthorizedAlertData halt = haltOfTrading();
+            AtomicBoolean firstRead = new AtomicBoolean(true);
+            fixture.rpc.tradeStatus.set(liveStatusIn("BuyerReadyToRelease"));
+            fixture.rpc.beforeTradeStatusAnswer.set(() -> {
+                if (firstRead.getAndSet(false)) {
+                    fixture.service.getAlertService().getAuthorizedAlertDataSet().add(halt);
+                    fixture.protocol().handle(new MediationResultAcceptedEvent());
+                }
+            });
+
+            fixture.initialize();
+            fixture.nanos.set(SECONDS.toNanos(75));
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(halt);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            runPass(fixture);
+
+            assertThat(fixture.trade.findDaemonProblem()).isPresent();
+            assertThat(fixture.trade.getEventQueue()).isEmpty();
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+
+            fixture.nanos.set(SECONDS.toNanos(150));
+            runPass(fixture);
+
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+        }
+    }
+
+    // A payout which appears in a later read is the earlier call's signature: the existing replay records it, and the
+    // rejection is never accepted meanwhile
+    @Test
+    void aPayoutWhichAppearsBetweenTheReadsIsReplayedAndNeverReleased() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(storedWithAcceptanceInDoubt(), false)) {
+            fixture.rpc.tradeStatus.set(liveStatusIn("BuyerReadyToRelease"));
+            fixture.initialize();
+            fixture.rpc.tradeStatus.set(liveStatusWithThePayoutOfTheResult());
+            fixture.nanos.set(SECONDS.toNanos(80));
+
+            Future<?> pass = startPass(fixture);
+            StreamObserver<bisq.trade.protobuf.CustomPayoutPsbt> replay = fixture.rpc.signing.get(5, SECONDS);
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+            completeSigning(replay);
+            pass.get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.previewCalls).hasValue(0);
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.trade.getMyself().isMediationResultRejected()).isFalse();
+        }
+    }
+
+    // A failed read and a status which bisq2 does not know, such as "unsettled" for a stored row in doubt, are no
+    // read: they keep the record, ask again after 60 s, and break the run of absent reads neither
+    @Test
+    void aFailedOrUnsettledReadKeepsTheDoubtAndBreaksNothing() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(storedWithAcceptanceInDoubt(), false)) {
+            fixture.rpc.tradeStatus.set(liveStatusIn("Deposit"));
+            fixture.initialize();
+
+            fixture.nanos.set(SECONDS.toNanos(30));
+            fixture.rpc.tradeStatus.set(null);
+            runPass(fixture);
+            assertThat(fixture.service.findStepRetryDelay(fixture.trade.getId())).contains(Duration.ofSeconds(60));
+            fixture.nanos.set(SECONDS.toNanos(80));
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("unsettled").setState("Deposit").build());
+            runPass(fixture);
+            assertThat(fixture.service.findStepRetryDelay(fixture.trade.getId())).contains(Duration.ofSeconds(60));
+            assertThat(fixture.trade.findDaemonProblem()).isPresent();
+
+            fixture.nanos.set(SECONDS.toNanos(90));
+            fixture.rpc.tradeStatus.set(liveStatusIn("Deposit"));
+            runPass(fixture);
+
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+        }
+    }
+
+    // An acceptance which ran between two reads (here a rerun which the preview refused for its fee rate, which signs
+    // nothing but rewrites the record) starts the 75 s again: a status read before it does not count
+    @Test
+    void anAcceptanceBetweenTheReadsStartsTheWaitAgain() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(storedWithAcceptanceInDoubt(), false)) {
+            fixture.rpc.tradeStatus.set(liveStatusIn("BuyerReadyToRelease"));
+            fixture.initialize();
+            fixture.rpc.previewRefusal.set(MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION,
+                    Reason.REASON_FEE_TOO_LOW, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+            fixture.service.acceptMediationResult(fixture.trade);
+            awaitCondition(() -> fixture.rpc.previewCalls.get() == 1);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            fixture.nanos.set(SECONDS.toNanos(100));
+            runPass(fixture);
+            assertThat(fixture.trade.findDaemonProblem()).isPresent();
+            fixture.nanos.set(SECONDS.toNanos(174));
+            runPass(fixture);
+            assertThat(fixture.trade.findDaemonProblem()).isPresent();
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(fixture.trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+
+            fixture.nanos.set(SECONDS.toNanos(175));
+            runPass(fixture);
+
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.trade.customPayoutAcceptanceObservable().get())
+                    .isEqualTo(MuSigCustomPayoutAcceptance.REFUSED_FEE_TOO_LOW);
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+        }
+    }
+
+    // In a state of musigd in which no payout can be signed any more, one status without a payout is conclusive. In a
+    // state which bisq2 does not know as signable or unsignable (an empty one, Init, a new name) the doubt stays
+    @Test
+    void aStatusPastTheSignableStatesReleasesAtOnceAndAnUnknownStateNever() throws Exception {
+        for (String state : List.of("TradeClosed:Cooperative", "BuyersWarning", "SellersWarning")) {
+            try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+                fixture.rpc.tradeStatus.set(liveStatusIn(state));
+                keepStep(fixture, acceptanceInDoubt());
+
+                runPass(fixture);
+
+                assertThat(fixture.trade.findDaemonProblem()).as(state).isEmpty();
+                assertThat(fixture.rpc.signingCalls).hasValue(0);
+            }
+        }
+        try (MediationFixture seller = new MediationFixture(false)) {
+            seller.rpc.tradeStatus.set(liveStatusIn("SellerReadyToRelease"));
+            keepStep(seller, acceptanceInDoubt());
+
+            runPass(seller);
+
+            assertThat(seller.trade.findDaemonProblem()).isEmpty();
+        }
+        for (String state : List.of("", "Init", "ANewState")) {
+            try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+                fixture.rpc.tradeStatus.set(liveStatusIn(state));
+                keepStep(fixture, acceptanceInDoubt());
+
+                runPass(fixture);
+                fixture.nanos.set(SECONDS.toNanos(200));
+                runPass(fixture);
+
+                assertThat(fixture.trade.findDaemonProblem()).as(state).isPresent();
+            }
+        }
+    }
+
+    // An acceptance which can never be signed any more (here the peer rejected the result) needs no daemon fact: the
+    // record is released before the status read, also while the daemon cannot answer it
+    @Test
+    void anAcceptanceInDoubtWhichCanNoLongerBeSignedIsReleasedWithoutAStatus() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+            keepStep(fixture, acceptanceInDoubt());
+            synchronized (fixture.protocol()) {
+                fixture.trade.getPeer().setMediationResultRejected();
+            }
+            fixture.trade.setDaemonTradeStatus(statusWithCustomPayout(119_900, 79_900));
+
+            runPass(fixture);
+
+            assertThat(fixture.trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(0);
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+            assertThat(MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult(fixture.trade)).isFalse();
+        }
+    }
+
+    // The automatic step replays only a payout which musigd reports: a peer's PSBT which arrives while the record is
+    // in doubt and its event lost signs nothing anew
+    @Test
+    void aPeersPsbtSignsNothingWhileTheAcceptanceIsInDoubtAndItsEventLost() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+            keepStep(fixture, acceptanceInDoubt());
+
+            fixture.service.onMessage(createPsbtMessage(fixture.trade));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.trade.getPeer().getCustomPayoutData()).isPresent();
+            assertThat(fixture.rpc.previewCalls).hasValue(0);
+            assertThat(fixture.rpc.signingCalls).hasValue(0);
+            assertThat(fixture.trade.findDaemonProblem()).isPresent();
+        }
+    }
+
+    // step-failures.md rule 8a, end to end: an honest message F whose CloseTrade musigd cannot run yet waits behind the
+    // acceptance in doubt without its own record. The retry which it arms runs the reconciliation, which replays the
+    // reported payout; the signed custom payout clears the record. F then stays unused (the handler of the custom
+    // payout state ignores it), although the seller who sent it can no longer sign the custom payout, so the buyer's
+    // payout waits for the Warning path: a named residual of step-failures.md, not a goal
+    @Test
+    void aKeptMessageFWaitsBehindTheAcceptanceInDoubtUntilTheReplayEndsIt() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+            MuSigTrade trade = fixture.trade;
+            MuSigDaemonProblem inDoubt = acceptanceInDoubt();
+            keepStep(fixture, inDoubt);
+            fixture.rpc.closeTradeRefusal.set(MusigdTestFailures.retryable());
+            PaymentReceivedMessage_F message = messageF(trade, "first");
+
+            fixture.service.getExecutor().submit(() -> fixture.protocol().handle(message)).get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.findDaemonProblem()).contains(inDoubt);
+            assertThat(trade.getEventQueue()).containsExactly(message);
+            assertThat(fixture.rpc.closeTradeCalls).hasValue(1);
+            assertThat(fixture.service.hasStepRetry(trade.getId())).isTrue();
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+
+            // musigd holds the signature of the custom payout, so it refuses the cooperative close for good
+            fixture.rpc.closeTradeRefusal.set(MusigdTestFailures.permanent());
+            fixture.rpc.tradeStatus.set(liveStatusWithThePayoutOfTheResult());
+            Future<?> pass = startPass(fixture);
+            completeSigning(fixture.rpc.signing.get(5, SECONDS));
+            pass.get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
+            assertThat(trade.findDaemonProblem()).isEmpty();
+            assertThat(trade.getEventQueue()).isEmpty();
+            // The queue ran F once more before the replay, whose refusal stayed behind the doubt
+            assertThat(fixture.rpc.closeTradeCalls).hasValue(2);
+        }
+    }
+
+    // A refusal of an honest message F (here ILLEGAL_STATE) took the record of an acceptance in doubt before, which
+    // lifted the hold of the rejection while musigd may hold the signature. It is only logged now
+    @Test
+    void aRefusedMessageFNeitherTakesTheRecordOfAnAcceptanceInDoubtNorLiftsItsHold() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+            MuSigTrade trade = fixture.trade;
+            MuSigDaemonProblem inDoubt = acceptanceInDoubt();
+            keepStep(fixture, inDoubt);
+            fixture.rpc.closeTradeRefusal.set(MusigdTestFailures.permanent());
+            PaymentReceivedMessage_F message = messageF(trade, "first");
+
+            fixture.service.getExecutor().submit(() -> fixture.protocol().handle(message)).get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.findDaemonProblem()).contains(inDoubt);
+            assertThat(fixture.service.hasStepRetry(trade.getId())).isFalse();
+            assertThatThrownBy(() -> fixture.service.rejectMediationResult(trade))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+            assertThat(trade.getMyself().isMediationResultRejected()).isFalse();
+        }
+    }
+
+    // Once the acceptance in doubt is released, here as the peer rejected the result, a failed message F is recorded
+    // again as any kept step
+    @Test
+    void aKeptMessageFTakesTheSlotOnceTheAcceptanceInDoubtIsReleased() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+            MuSigTrade trade = fixture.trade;
+            keepStep(fixture, acceptanceInDoubt());
+            fixture.rpc.closeTradeRefusal.set(MusigdTestFailures.permanent());
+            PaymentReceivedMessage_F message = messageF(trade, "first");
+            fixture.service.getExecutor().submit(() -> fixture.protocol().handle(message)).get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            synchronized (fixture.protocol()) {
+                trade.getPeer().setMediationResultRejected();
+            }
+
+            runPass(fixture);
+
+            // The pass which ends the doubt runs the queue, where F fails again and takes the free slot
+            assertThat(fixture.rpc.closeTradeCalls).hasValue(2);
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(0);
+            assertThat(trade.findDaemonProblem()).hasValueSatisfying(problem -> {
+                assertThat(problem.getStep()).isEqualTo(PaymentReceivedMessage_F.class.getSimpleName());
+                assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.ALERT);
+            });
+        }
+    }
+
+    // A message F kept behind the acceptance in doubt has started its step, as a kept step which the record names has.
+    // A ban of its sender which begins later does not hold it, so it runs once the doubt ends
+    @Test
+    void aMessageFKeptBehindTheAcceptanceInDoubtRunsAlsoWhenItsSenderWasBannedMeanwhile() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+            MuSigTrade trade = fixture.trade;
+            keepStep(fixture, acceptanceInDoubt());
+            fixture.rpc.closeTradeRefusal.set(MusigdTestFailures.retryable());
+            PaymentReceivedMessage_F message = messageF(trade, "first");
+            fixture.service.getExecutor().submit(() -> fixture.protocol().handle(message)).get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            when(fixture.bannedUserService.isUserProfileBanned(trade.getPeer().getNetworkId())).thenReturn(true);
+            synchronized (fixture.protocol()) {
+                trade.getPeer().setMediationResultRejected();
+            }
+
+            runPass(fixture);
+
+            // F ran again despite the ban and, failing again, takes the free slot
+            assertThat(fixture.rpc.closeTradeCalls).hasValue(2);
+            assertThat(trade.findDaemonProblem()).map(MuSigDaemonProblem::getStep)
+                    .contains(PaymentReceivedMessage_F.class.getSimpleName());
+        }
+    }
+
+    // The exemption from the ban covers only a message whose step ran behind the doubt. A message F of a peer who was
+    // banned before it arrived never ran, so it stays held while the doubt lasts and after its end
+    @Test
+    void aMessageOfAPeerBannedBeforeItArrivedStaysHeldBehindAndAfterTheDoubt() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+            MuSigTrade trade = fixture.trade;
+            keepStep(fixture, acceptanceInDoubt());
+            fixture.rpc.tradeStatus.set(liveStatusIn("BuyerReadyToRelease"));
+            when(fixture.bannedUserService.isUserProfileBanned(trade.getPeer().getNetworkId())).thenReturn(true);
+            PaymentReceivedMessage_F message = messageF(trade, "first");
+
+            fixture.service.getExecutor().submit(() -> fixture.protocol().handle(message)).get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            runPass(fixture);
+
+            assertThat(fixture.rpc.closeTradeCalls).hasValue(0);
+            assertThat(MuSigCustomPayoutEligibility.isAcceptanceKeptInDoubt(trade)).isTrue();
+            assertThat(trade.getEventQueue()).contains(message);
+
+            synchronized (fixture.protocol()) {
+                trade.getPeer().setMediationResultRejected();
+            }
+            runPass(fixture);
+
+            assertThat(trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.rpc.closeTradeCalls).hasValue(0);
+            assertThat(trade.getEventQueue()).contains(message);
+        }
+    }
+
+    // A kept message F leaves the timer of the acceptance in doubt as it is: that timer runs the queue too, so F arms
+    // none of its own and does not move the next reconciliation
+    @Test
+    void aKeptMessageFLeavesTheTimerOfTheAcceptanceInDoubt() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+            MuSigTrade trade = fixture.trade;
+            // A rerun refused for the deposit timeout keeps the doubt with the delay of 10 min, which differs from the
+            // longest delay that F would arm
+            MuSigDaemonProblem inDoubt = new MuSigDaemonProblem(MediationResultAcceptedEvent.class.getSimpleName(),
+                    MusigdReason.DEPOSIT_TIMED_OUT, MusigdOutcome.MAYBE_APPLIED, MuSigStepDecision.RECONCILE, 2,
+                    System.currentTimeMillis(), System.currentTimeMillis(), Optional.empty());
+            synchronized (fixture.protocol()) {
+                trade.setDaemonProblem(inDoubt);
+                fixture.service.onStepKept(trade, inDoubt);
+            }
+            Optional<Duration> delay = fixture.service.findStepRetryDelay(trade.getId());
+            assertThat(delay).contains(Duration.ofMinutes(10));
+            fixture.rpc.closeTradeRefusal.set(MusigdTestFailures.retryable());
+            PaymentReceivedMessage_F message = messageF(trade, "first");
+
+            fixture.service.getExecutor().submit(() -> fixture.protocol().handle(message)).get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.closeTradeCalls).hasValue(1);
+            assertThat(trade.findDaemonProblem()).contains(inDoubt);
+            assertThat(fixture.service.findStepRetryDelay(trade.getId())).isEqualTo(delay);
+        }
+    }
+
+    // The release of the acceptance in doubt goes on with the queue in the same pass: a message F which waited behind
+    // the doubt runs and, failing again, is recorded with its own retry, so it is never left without a record and a
+    // timer
+    @Test
+    void theReleaseOfAnAcceptanceInDoubtRunsTheMessageFWhichWaitedBehindIt() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.BUYER_INITIATED_PAYMENT)) {
+            MuSigTrade trade = fixture.trade;
+            keepStep(fixture, acceptanceInDoubt());
+            fixture.rpc.closeTradeRefusal.set(MusigdTestFailures.retryable());
+            PaymentReceivedMessage_F message = messageF(trade, "first");
+            fixture.service.getExecutor().submit(() -> fixture.protocol().handle(message)).get(10, SECONDS);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            synchronized (fixture.protocol()) {
+                trade.getPeer().setMediationResultRejected();
+            }
+
+            runPass(fixture);
+
+            assertThat(fixture.rpc.closeTradeCalls).hasValue(2);
+            assertThat(trade.findDaemonProblem()).hasValueSatisfying(problem -> {
+                assertThat(problem.getStep()).isEqualTo(PaymentReceivedMessage_F.class.getSimpleName());
+                assertThat(problem.getDecision()).isEqualTo(MuSigStepDecision.RETRY);
+            });
+            assertThat(fixture.service.hasStepRetry(trade.getId())).isTrue();
+        }
+    }
+
     // musigd reports the signature of this result which the trade lost (BI-28). A rejection would leave it unused
     // and the cooperative close impossible, so it is refused and the replay records the signature
     @Test
@@ -703,6 +1981,99 @@ class MuSigTradeServiceTest {
             assertThat(fixture.rpc.swapSigning).isNotDone();
             assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.CUSTOM_PAYOUT_SIGNED);
         }
+    }
+
+    // The record of an acceptance whose signing call left its outcome in doubt. Many attempts give the longest delay,
+    // so the timer of a test does not fire during it
+    private static MuSigDaemonProblem acceptanceInDoubt() {
+        return new MuSigDaemonProblem(MediationResultAcceptedEvent.class.getSimpleName(), MusigdReason.STORE_FAILURE,
+                MusigdOutcome.MAYBE_APPLIED, MuSigStepDecision.RECONCILE, 20, System.currentTimeMillis(),
+                System.currentTimeMillis(), Optional.empty());
+    }
+
+    // An alert of the acceptance which keeps the outcome in doubt. Fixed dates, so that two of them are equal
+    private static MuSigDaemonProblem alertInDoubt() {
+        return new MuSigDaemonProblem(MediationResultAcceptedEvent.class.getSimpleName(), MusigdReason.ILLEGAL_STATE,
+                MusigdOutcome.MAYBE_APPLIED, MuSigStepDecision.ALERT, 20, 0, 0, Optional.empty());
+    }
+
+    // The stored form of a buyer who paid and whose acceptance is in doubt, as after a restart: no event, no timer
+    private static MuSigTrade storedWithAcceptanceInDoubt() throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.BUYER_INITIATED_PAYMENT);
+        trade.setDaemonProblem(acceptanceInDoubt());
+        return MuSigTrade.fromProto(trade.toProto(false));
+    }
+
+    // The stored form of a buyer who paid and whose acceptance is an alert in doubt, as after a restart
+    private static MuSigTrade storedWithAlertInDoubt() throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.BUYER_INITIATED_PAYMENT);
+        trade.setDaemonProblem(alertInDoubt());
+        return MuSigTrade.fromProto(trade.toProto(false));
+    }
+
+    private static TradeStatus liveStatusIn(String state) {
+        return TradeStatus.newBuilder().setStatus("live").setState(state).build();
+    }
+
+    // The payout which the replay of the fixture's result signs (completeSigning)
+    private static TradeStatus liveStatusWithThePayoutOfTheResult() {
+        return liveStatusIn("CustomPayoutSigned").toBuilder()
+                .setCustomPayout(bisq.trade.protobuf.CustomPayoutStatus.newBuilder()
+                        .setTxId(CUSTOM_PAYOUT_TX_ID)
+                        .setBuyersPayoutAmountIncludingFee(119_900)
+                        .setSellersPayoutAmountIncludingFee(79_900)
+                        .setFeeRate(MuSigFeeRateProvider.getPreparedTxFeeRate())
+                        .setSendState("SIGNED"))
+                .build();
+    }
+
+    // A payout of the fixture's result at the agreed rate whose fee is one sat above the bound of that rate, so the
+    // replay can never record it (theRejectionWaitsUpToTheFeeBoundOfTheAgreedRate)
+    private static TradeStatus liveStatusWithAPayoutAboveTheFeeBound(MuSigTrade trade) {
+        long rate = MuSigFeeRateProvider.getPreparedTxFeeRate();
+        long fee = MuSigCustomPayoutValidation.getMaxFee(trade.getContract(), rate) + 1;
+        long sellerPayout = 80_000 - fee / 2;
+        long buyerPayout = 120_000 - (fee - fee / 2);
+        return liveStatusIn("CustomPayoutSigned").toBuilder()
+                .setCustomPayout(bisq.trade.protobuf.CustomPayoutStatus.newBuilder()
+                        .setTxId(MuSigTestPsbts.customPayout(buyerPayout, sellerPayout).txId())
+                        .setBuyersPayoutAmountIncludingFee(buyerPayout)
+                        .setSellersPayoutAmountIncludingFee(sellerPayout)
+                        .setFeeRate(rate)
+                        .setSendState("SIGNED"))
+                .build();
+    }
+
+    // Answers the replay with the reported payout, or with a PSBT whose outputs are not the returned payouts
+    private static void answerTheReplay(StreamObserver<bisq.trade.protobuf.CustomPayoutPsbt> response,
+                                        TradeStatus reported,
+                                        boolean asReported) {
+        long buyerPayout = reported.getCustomPayout().getBuyersPayoutAmountIncludingFee();
+        long sellerPayout = reported.getCustomPayout().getSellersPayoutAmountIncludingFee();
+        MuSigTestPsbts.Fixture psbt = asReported
+                ? MuSigTestPsbts.customPayout(buyerPayout, sellerPayout)
+                : new MuSigTestPsbts.Fixture(MuSigTestPsbts.psbt(), MuSigTestPsbts.TX_ID);
+        response.onNext(new CustomPayoutPsbt(psbt.psbt(), psbt.txId(), buyerPayout, sellerPayout).toProto(false));
+        response.onCompleted();
+    }
+
+    // Records the problem as a failed step would, without its timer
+    private static void keepStep(MediationFixture fixture, MuSigDaemonProblem problem) {
+        synchronized (fixture.protocol()) {
+            fixture.trade.setDaemonProblem(problem);
+        }
+    }
+
+    // Runs the kept step as its timer would. A step which the pass starts holds the worker until its daemon call is
+    // answered, so the caller answers it before it waits for the returned future
+    private static Future<?> startPass(MediationFixture fixture) {
+        MuSigProtocol protocol = fixture.protocol();
+        return fixture.service.getExecutor().submit(() -> fixture.service.runKeptStep(protocol));
+    }
+
+    private static void runPass(MediationFixture fixture) throws Exception {
+        startPass(fixture).get(10, SECONDS);
+        fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
     }
 
     // At the prepared rate of the fixture's trades, which have no agreed rates (MuSigTrade.getFeeRates): musigd signs
@@ -12823,6 +14194,8 @@ class MuSigTradeServiceTest {
         private final Persistence<MuSigTradeStore> persistence;
         // The clock of the setup expiry and of the admission dates; it stands still unless a test moves it
         private final AtomicLong clock = new AtomicLong(System.currentTimeMillis());
+        // The monotonic clock of the status reads of an acceptance in doubt; it stands still unless a test moves it
+        private final AtomicLong nanos = new AtomicLong();
         private final AtomicBoolean isServiceShutDown = new AtomicBoolean();
 
         private MediationFixture(boolean isBuyer) throws Exception {
@@ -12932,6 +14305,7 @@ class MuSigTradeServiceTest {
             service = new MuSigTradeService(new MuSigTradeService.Config(TestMusigdCookie.forPort(server.getPort())),
                     serviceProvider, AppType.DESKTOP);
             service.setClock(clock::get);
+            service.setNanoClock(nanos::get);
             service.setSettingChangeRedactionScheduler((delay, task) -> {
                 ScheduledRun run = new ScheduledRun(delay, task, new AtomicBoolean());
                 settingChangeRuns.add(run);

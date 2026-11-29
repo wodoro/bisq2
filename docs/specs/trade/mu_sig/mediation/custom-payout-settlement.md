@@ -180,7 +180,16 @@ close. So while musigd may hold the signature of the current result which the tr
 (`MuSigCustomPayoutEligibility.mayHoldUnrecordedSignatureOfTheResult`: the daemon status reports the custom payout
 which the replay would sign, or the signing step is kept with an outcome in doubt, `RECONCILE`), the trade service
 refuses a rejection (`MuSigCustomPayoutSignaturePendingException`, the screen says why) and runs the replay, which
-records the signature; the reconciliation of a step in doubt records it or signs. The rejection handler checks the
+records the signature. The reconciliation of a step in doubt (`step-failures.md` rules 11b and 11c) records a payout
+which musigd reports, runs an acceptance which is still queued, and never signs anew without the user: it releases the
+hold when the acceptance can never be signed any more, when musigd is in a state from which it signs no payout, when
+it reports a payout which no replay can record (musigd keeps one custom payout signature per trade, so nothing is in
+doubt), or when two status reads without a payout, at least 75 s apart, prove that no earlier signing call can still
+sign. Then Accept and Reject are offered again. A failure of a rerun keeps the doubt, and an alert which replaces it
+holds the rejection until the same reconciliation ends it; an alert while the status reports a payout which no replay
+can record holds nothing. While trading is restricted, a rejection which this hold refuses is refused with the
+restriction instead, as the reconciliation and the replay wait for its end. A daemon which does not know the trade, cannot load it or aborted it
+ends the doubt with an alert instead, which keeps Accept hidden, so Reject is the exit. The rejection handler checks the
 same under the monitor, as the status or a kept step can change between the two checks. The trade service returns
 whether the rejection is stored (`rejectMediationResult` completes with `false` when the handler refused it), so the
 screen shows the handler's refusal (`muSig.mediation.result.reject.refused`), and the arbitration request and the
@@ -445,7 +454,8 @@ trade is past the commit point, so no daemon error moves it to `FAILED`:
   `DEPOSIT_RECLAIMING` (the deposit inputs are being reclaimed, the DepositTx may still confirm) are retryable;
   `DEPOSIT_RECLAIMING` and `DEPOSIT_TIMED_OUT` are retried once per block interval (10 minutes). `DEPOSIT_TIMED_OUT`
   never fails the trade by itself; the trade status `RECLAIMED` decides (`deposit-confirmation.md` rule 13);
-* an error whose outcome is in doubt is reconciled with the daemon's trade status before the next attempt;
+* an error whose outcome is in doubt is reconciled with the daemon's trade status before the next attempt; for the
+  acceptance the hold of the rejection ends only on a daemon fact (`step-failures.md` rules 11b and 11c);
 * a permanent refusal, or a response which fails the Java checks after the signature, keeps the state and alerts the
   user, who reports the trade to the mediator; the step runs again at the next start.
 
@@ -453,7 +463,8 @@ A signing step whose response was lost, by a restart between the response and th
 the call, leaves musigd with a signature which the trade has not stored. The trade service reads the daemon's status at
 the resume; `TradeStatus.customPayout` with no local PSBT fires the signing step again, which replays the stored PSBT
 without a preview and without a user action (D4). Without that status a lost acceptance is not repeated by itself, as
-the event queue does not store user events: the screen offers `Accept` again. The replay and the finalization run
+the event queue does not store user events: the screen offers `Accept` again, for an acceptance in doubt once its
+reconciliation released the record (`step-failures.md` rule 11c). The replay and the finalization run
 without a user action, so a halt of trading or a raised minimum version holds them back as it holds back the user's
 acceptance; the end of the restriction resumes the trade, which fires them then (`MuSigProtocol.fireAutomaticStep`).
 

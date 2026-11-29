@@ -76,6 +76,7 @@ import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
 import bisq.trade.mu_sig.MuSigCommitPosition;
 import bisq.trade.mu_sig.MuSigDaemonClosure;
+import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
@@ -106,6 +107,7 @@ import bisq.trade.mu_sig.messages.network.SetupTradeMessage_C;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_D;
 import bisq.trade.mu_sig.messages.network.handler.NonceSharesRequestUtil;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
+import bisq.trade.mu_sig.protocol.MuSigAcceptanceDoubt;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsTakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
@@ -595,6 +597,9 @@ class MusigdTradeE2eTest {
                     .isEqualTo(MuSigTradeState.BUYER_INITIATED_PAYMENT);
             assertThat(maker.trade.getTradeState()).as(describe(maker))
                     .isEqualTo(MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
+            // A buyer who paid can still sign a custom payout, so an absent read counts there too
+            assertThat(taker.tradeStatus().state()).isEqualTo("BuyerReadyToRelease");
+            assertTheDoubtDecides(taker, MuSigAcceptanceDoubt.Decision.KEEP_AS_FIRST_ABSENT_READ);
 
             maker.protocol.handle(new PaymentReceiptConfirmedEvent());
             pumpMessages();
@@ -615,8 +620,22 @@ class MusigdTradeE2eTest {
                 assertThat(status.errorState()).isEmpty();
                 assertThat(status.warningObligationsEnded())
                         .as("%s warning obligations ended after a cooperative close", trader.role).isFalse();
+                // musigd signs no custom payout of a closed trade, so its status ends a doubt
+                assertTheDoubtDecides(trader, MuSigAcceptanceDoubt.Decision.RELEASE);
             }
         });
+    }
+
+    // The state names which MuSigAcceptanceDoubt reads (MuSigDaemonTradeStatus) come from musigd's state machine, not
+    // from the proto, so the decision is checked against the trader's real status without a payout
+    private static void assertTheDoubtDecides(Trader trader, MuSigAcceptanceDoubt.Decision expected) {
+        MuSigDaemonProblem acceptanceInDoubt = new MuSigDaemonProblem(
+                MediationResultAcceptedEvent.class.getSimpleName(), MusigdReason.UNKNOWN,
+                MusigdOutcome.MAYBE_APPLIED, MuSigStepDecision.RECONCILE, 1, 0, 0, Optional.empty());
+        MuSigDaemonTradeStatus status = trader.tradeStatus();
+        assertThat(MuSigAcceptanceDoubt.decide(new MuSigAcceptanceDoubt.Read(status, 0, 0, 0, false),
+                acceptanceInDoubt, 0, false, Optional.empty())).as(describe(trader) + " " + status.state())
+                .isEqualTo(expected);
     }
 
     // A cooperative close imports the payout key into the wallet, so the payout counts in each wallet's balance
@@ -682,6 +701,10 @@ class MusigdTradeE2eTest {
                         .isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
             }
             assertThat(taker.trade.getPeer().getAccountPayload()).as(describe(taker)).isPresent();
+            // The status of a confirmed deposit, as bisq2 maps it, is one in which the decision counts an absent read
+            for (Trader trader : List.of(maker, taker)) {
+                assertTheDoubtDecides(trader, MuSigAcceptanceDoubt.Decision.KEEP_AS_FIRST_ABSENT_READ);
+            }
         });
     }
 

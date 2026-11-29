@@ -24,6 +24,7 @@ import bisq.musigd.protobuf.GetInfoResponse;
 import bisq.musigd.protobuf.Network;
 import bisq.musigd.protobuf.Readiness;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
+import bisq.wallet.musigd.MusigdChannel;
 import bisq.wallet.musigd.MusigdCookieException;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -230,6 +231,7 @@ class MuSigDaemonInfoProviderTest {
     private static GetInfoResponse regtestAnswer() {
         return GetInfoResponse.newBuilder()
                 .setApiMajor(1)
+                .setApiMinor(MusigdChannel.REQUIRED_API_MINOR)
                 .setNetwork(Network.NETWORK_REGTEST)
                 .addSupportedProtocolVersions(MuSigProtocol.VERSION)
                 .setReadiness(Readiness.newBuilder().setTradeWalletConfigured(true).setTradesAllowed(true))

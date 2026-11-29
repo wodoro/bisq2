@@ -55,6 +55,8 @@ import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -87,6 +89,8 @@ class MusigdChannelTest {
     private final List<String> receivedMethods = new CopyOnWriteArrayList<>();
     private final AtomicReference<StreamObserver<GetInfoResponse>> heldInfoAnswer = new AtomicReference<>();
     private volatile boolean holdInfoAnswers;
+    // The API minor version which the test daemons report
+    private volatile int answeredApiMinor = MusigdChannel.REQUIRED_API_MINOR;
     private volatile StatusRuntimeException walletFailure;
     private MusigdChannel channel;
 
@@ -397,6 +401,42 @@ class MusigdChannelTest {
         assertThat(servedPorts).isEmpty();
     }
 
+    // The required minor stands for behaviours which the schema does not show, so an older daemon of the same major is
+    // refused like another major (ADR-0009 D5, INV-0009-18)
+    @Test
+    void aDaemonBelowTheRequiredApiMinorVersionGetsNoCall() throws Exception {
+        answeredApiMinor = MusigdChannel.REQUIRED_API_MINOR - 1;
+        startDaemon(50001, TOKEN_A);
+        channel = new MusigdChannel(() -> cookie(50001, TOKEN_A), this::inProcessChannel);
+
+        assertThatThrownBy(channel::requestInfo)
+                .isInstanceOfSatisfying(MusigdCookieException.class,
+                        e -> assertThat(e.getReason()).isEqualTo(MusigdCookieException.Reason.API_VERSION_UNSUPPORTED));
+        assertThatThrownBy(() -> WalletGrpc.newBlockingStub(channel)
+                .isWalletReady(IsWalletReadyRequest.getDefaultInstance()))
+                .isInstanceOf(StatusRuntimeException.class);
+        assertThat(servedPorts).isEmpty();
+    }
+
+    // The minor is a uint32 on the wire, which Java reads as a signed int: 2^31 and the largest value arrive negative
+    // and are later minors all the same
+    @ParameterizedTest
+    @ValueSource(ints = {MusigdChannel.REQUIRED_API_MINOR + 1, Integer.MIN_VALUE, -1})
+    void aDaemonWithALaterApiMinorVersionGetsItsCalls(int apiMinor) throws Exception {
+        answeredApiMinor = apiMinor;
+        startDaemon(50001, TOKEN_A);
+        channel = new MusigdChannel(() -> cookie(50001, TOKEN_A), this::inProcessChannel);
+
+        assertThat(channel.requestInfo().getApiMinor()).isEqualTo(apiMinor);
+        WalletGrpc.newBlockingStub(channel).isWalletReady(IsWalletReadyRequest.getDefaultInstance());
+        assertThat(servedPorts).containsExactly(50001);
+    }
+
+    @Test
+    void theRequiredApiMinorVersionIsOne() {
+        assertThat(MusigdChannel.REQUIRED_API_MINOR).isEqualTo(1);
+    }
+
     @Test
     void requestInfoReturnsTheCheckedAnswer() throws Exception {
         startDaemon(50001, TOKEN_A);
@@ -445,8 +485,12 @@ class MusigdChannelTest {
         serverByPort.get(port).shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
     }
 
-    private static GetInfoResponse infoAnswer(byte[] instanceId, int apiMajor) {
-        return GetInfoResponse.newBuilder().setApiMajor(apiMajor).setInstanceId(ByteString.copyFrom(instanceId)).build();
+    private GetInfoResponse infoAnswer(byte[] instanceId, int apiMajor) {
+        return GetInfoResponse.newBuilder()
+                .setApiMajor(apiMajor)
+                .setApiMinor(answeredApiMinor)
+                .setInstanceId(ByteString.copyFrom(instanceId))
+                .build();
     }
 
     private void startServer(String name, int port, String token, byte[] instanceId, int apiMajor) throws Exception {
