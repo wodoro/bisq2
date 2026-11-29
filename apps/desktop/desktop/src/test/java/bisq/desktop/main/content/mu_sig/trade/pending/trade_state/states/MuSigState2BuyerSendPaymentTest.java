@@ -21,14 +21,18 @@ import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.desktop.main.content.mu_sig.MuSigDesktopTestTrades;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.desktop.testutil.ViewSnapshots;
-import javafx.scene.layout.StackPane;
-import javafx.stage.Stage;
 import bisq.i18n.Res;
+import bisq.trade.TradeRestrictedException;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigPeerAccountDataMissingException;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigWarningPathException;
+import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
+import javafx.scene.Scene;
+import javafx.scene.control.Label;
+import javafx.scene.layout.StackPane;
+import javafx.stage.Stage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,8 +40,11 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -55,6 +62,7 @@ import static org.mockito.Mockito.when;
 class MuSigState2BuyerSendPaymentTest {
     private static final String DEPOSIT_TX_ID = "a".repeat(64);
 
+    private final List<MuSigState2BuyerSendPayment.Controller> activatedControllers = new ArrayList<>();
     private MuSigTradeStepTestSupport support;
     private MuSigTrade trade;
 
@@ -67,7 +75,10 @@ class MuSigState2BuyerSendPaymentTest {
 
     @AfterEach
     void tearDown() {
-        JavaFxToolkitExtension.runOnFxThread(() -> support.close());
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            activatedControllers.forEach(MuSigState2BuyerSendPayment.Controller::onDeactivate);
+            support.close();
+        });
     }
 
     @Test
@@ -308,13 +319,197 @@ class MuSigState2BuyerSendPaymentTest {
         verify(support.muSigTradeService, never()).paymentInitiated(any());
     }
 
+    // trade-restrictions.md rule 1b: a restriction which begins after the trade service accepted the payment
+    // refuses the step later, in the protocol, and the trade keeps its state. The step, which is still shown, says
+    // that the confirmation may not have been sent
+    @Test
+    void aRestrictionAfterTheAcceptedPaymentShowsTheRefusal() throws Exception {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+        AtomicBoolean restricted = new AtomicBoolean();
+        when(support.muSigTradeService.isTradeRestricted()).thenAnswer(invocation -> restricted.get());
+        MuSigState2BuyerSendPayment.Controller controller = acceptedController(trade);
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            controller.checkRefusalByRestriction();
+            assertThat(controller.model.getRestrictedConfirmationHint().get()).isNull();
+        });
+
+        restricted.set(true);
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            controller.checkRefusalByRestriction();
+            assertThat(controller.model.getRestrictedConfirmationHint().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase2a.restrictedConfirmation.refused"));
+        });
+
+        // After the end of the restriction the line still tells what to do
+        restricted.set(false);
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            controller.checkRefusalByRestriction();
+            assertThat(controller.model.getRestrictedConfirmationHint().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase2a.restrictedConfirmation.refused"));
+        });
+    }
+
+    // A kept step stays in the event queue, and the end of the restriction runs it, so the user is not asked to
+    // A kept step stays in the event queue, and the end of the restriction runs it. While the restriction lasts the
+    // user is told not to confirm again, and the button is disabled, as a click would post a second trade log line.
+    // Once the restriction has ended the kept step runs, and the trade alert speaks for it if it fails again
+    @Test
+    void aKeptStepUnderARestrictionSaysThatItRunsByItselfAndDisablesTheButtonUntilTheRestrictionEnds()
+            throws Exception {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+        AtomicBoolean restricted = new AtomicBoolean(true);
+        when(support.muSigTradeService.isTradeRestricted()).thenAnswer(invocation -> restricted.get());
+        when(support.muSigTradeService.isStepKept(trade, PaymentInitiatedEvent.class)).thenReturn(true);
+        MuSigState2BuyerSendPayment.Controller controller = acceptedController(trade);
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            controller.checkRefusalByRestriction();
+            assertThat(controller.model.getRestrictedConfirmationHint().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase2a.restrictedConfirmation.kept"));
+            assertThat(controller.model.getConfirmFiatSentButtonDisabled().get()).isTrue();
+            // The Enter key of the default button reaches the handler also while the button is disabled
+            controller.onConfirmFiatSent();
+            assertThat(support.popupTexts()).isEmpty();
+        });
+
+        restricted.set(false);
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            controller.checkRefusalByRestriction();
+            assertThat(controller.model.getRestrictedConfirmationHint().get()).isNull();
+            assertThat(controller.model.getConfirmFiatSentButtonDisabled().get()).isFalse();
+        });
+    }
+
+    // Without an accepted payment there is nothing the protocol refused: a restriction at the click is refused by
+    // the trade service with its popup
+    @Test
+    void aRestrictionWithoutAnAcceptedPaymentShowsNoRefusal() {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+        when(support.muSigTradeService.isTradeRestricted()).thenReturn(true);
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState2BuyerSendPayment.Controller controller = activatedController();
+            controller.checkRefusalByRestriction();
+            assertThat(controller.model.getRestrictedConfirmationHint().get()).isNull();
+            assertThat(controller.isRefusalCheckRunning()).isFalse();
+        });
+    }
+
+    // The trade service refuses the click under a restriction with its own popup; the step does not add the hint of
+    // a later refusal on top of it
+    @Test
+    void aClickWhichTheServiceRefusesForARestrictionShowsNoRefusalHint() throws Exception {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+        doThrow(TradeRestrictedException.haltTrading()).when(support.muSigTradeService).paymentInitiated(trade);
+        AtomicReference<MuSigState2BuyerSendPayment.Controller> controller = new AtomicReference<>();
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            controller.set(activatedController());
+            controller.get().onConfirmFiatSent();
+        });
+        support.firePopupButton(Res.get("confirmation.yes"));
+        support.awaitPopupText(Res.get("trade.error.tradingHalted"));
+        support.firePopupButton(Res.get("action.close"));
+
+        when(support.muSigTradeService.isTradeRestricted()).thenReturn(true);
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            controller.get().checkRefusalByRestriction();
+            assertThat(controller.get().model.getRestrictedConfirmationHint().get()).isNull();
+            assertThat(controller.get().isRefusalCheckRunning()).isFalse();
+        });
+    }
+
+    // The periodic check runs from the accepted confirmation until the step is left
+    @Test
+    void theRefusalCheckStopsWhenTheStepIsDeactivated() throws Exception {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+        MuSigState2BuyerSendPayment.Controller controller = acceptedController(trade);
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            assertThat(controller.isRefusalCheckRunning()).isTrue();
+            controller.onDeactivate();
+            activatedControllers.remove(controller);
+            assertThat(controller.isRefusalCheckRunning()).isFalse();
+        });
+    }
+
+    // A step which is activated again after a deactivation checks again, so a kept hint and the disabled button do not
+    // outlive the restriction
+    @Test
+    void theRefusalCheckRunsAgainWhenTheStepIsActivatedAgain() throws Exception {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+        AtomicBoolean restricted = new AtomicBoolean(true);
+        when(support.muSigTradeService.isTradeRestricted()).thenAnswer(invocation -> restricted.get());
+        when(support.muSigTradeService.isStepKept(trade, PaymentInitiatedEvent.class)).thenReturn(true);
+        MuSigState2BuyerSendPayment.Controller controller = acceptedController(trade);
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            controller.checkRefusalByRestriction();
+            assertThat(controller.model.getConfirmFiatSentButtonDisabled().get()).isTrue();
+            controller.onDeactivate();
+            assertThat(controller.isRefusalCheckRunning()).isFalse();
+        });
+
+        restricted.set(false);
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            controller.onActivate();
+            assertThat(controller.isRefusalCheckRunning()).isTrue();
+            assertThat(controller.model.getRestrictedConfirmationHint().get()).isNull();
+            assertThat(controller.model.getConfirmFiatSentButtonDisabled().get()).isFalse();
+        });
+    }
+
+    // The line of a restriction after the accepted confirmation is shown in full under the button, in both forms
+    @Test
+    void theRestrictedConfirmationLineIsShownInFull() throws Exception {
+        trade.getPeer().setAccountPayload(sellersAccountPayload());
+        when(support.muSigTradeService.isTradeRestricted()).thenReturn(true);
+        AtomicBoolean keptStep = new AtomicBoolean();
+        when(support.muSigTradeService.isStepKept(trade, PaymentInitiatedEvent.class)).thenAnswer(invocation -> keptStep.get());
+        for (boolean kept : List.of(false, true)) {
+            keptStep.set(kept);
+            AtomicReference<MuSigState2BuyerSendPayment.Controller> controller = new AtomicReference<>();
+            JavaFxToolkitExtension.runOnFxThread(() -> {
+                controller.set(shownController(trade));
+                controller.get().onConfirmFiatSent();
+            });
+            support.firePopupButton(Res.get("confirmation.yes"));
+            JavaFxToolkitExtension.runOnFxThread(() -> {
+                controller.get().checkRefusalByRestriction();
+                Scene scene = controller.get().getView().getRoot().getScene();
+                ViewSnapshots.layout(scene);
+                Label hint = controller.get().getView().refusedByRestrictionHint();
+                assertThat(hint.getText()).isEqualTo(Res.get("muSig.trade.state.phase2a.restrictedConfirmation."
+                        + (kept ? "kept" : "refused")));
+                assertThat(hint.isVisible()).isTrue();
+                assertThat(ViewSnapshots.isShownInFull(hint)).isTrue();
+                assertThat(ViewSnapshots.isInside(hint, scene)).isTrue();
+                assertThat(controller.get().getView().confirmFiatSentButton().isDisabled()).isEqualTo(kept);
+                ViewSnapshots.writeIfRequested(scene, "trade-payment-step-restricted-confirmation-" + (kept ? "kept" : "refused"));
+            });
+        }
+    }
+
+    // Accepted by the mocked trade service, which returns without a refusal
+    private MuSigState2BuyerSendPayment.Controller acceptedController(MuSigTrade trade) throws Exception {
+        AtomicReference<MuSigState2BuyerSendPayment.Controller> controller = new AtomicReference<>();
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            controller.set(activatedController(trade));
+            controller.get().onConfirmFiatSent();
+        });
+        support.firePopupButton(Res.get("confirmation.yes"));
+        verify(support.muSigTradeService, times(1)).paymentInitiated(trade);
+        return controller.get();
+    }
+
     // The view is added to a shown window, which activates the controller
     private MuSigState2BuyerSendPayment.Controller shownController() {
+        return shownController(trade);
+    }
+
+    private MuSigState2BuyerSendPayment.Controller shownController(MuSigTrade trade) {
         MuSigState2BuyerSendPayment.Controller controller = new MuSigState2BuyerSendPayment(support.serviceProvider,
                 trade, channel()).getController();
         Stage stage = ViewSnapshots.show(new StackPane(), "bisq-content-bg", 900, 520);
         ((StackPane) stage.getScene().getRoot()).getChildren().add(controller.getView().getRoot());
         ViewSnapshots.layout(stage.getScene());
+        // Deactivated in tearDown also when an assertion fails, which stops the periodic check
+        activatedControllers.add(controller);
         return controller;
     }
 
@@ -323,9 +518,14 @@ class MuSigState2BuyerSendPaymentTest {
     }
 
     private MuSigState2BuyerSendPayment.Controller activatedController() {
-        MuSigState2BuyerSendPayment.Controller controller = new MuSigState2BuyerSendPayment(support.serviceProvider,
-                trade, channel()).getController();
+        return activatedController(trade);
+    }
+
+    // Deactivated in tearDown, which stops the periodic check of an accepted confirmation
+    private MuSigState2BuyerSendPayment.Controller activatedController(MuSigTrade trade) {
+        MuSigState2BuyerSendPayment.Controller controller = new MuSigState2BuyerSendPayment(support.serviceProvider, trade, channel()).getController();
         controller.onActivate();
+        activatedControllers.add(controller);
         return controller;
     }
 

@@ -41,6 +41,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
@@ -227,7 +228,8 @@ class MuSigState1bWaitForDepositTxConfirmationTest {
     // deposit-confirmation.md rule 13: while musigd reports a spend of the deposit funds (RECLAIMING or RECLAIMED) and
     // the DepositTx is in no block, the headline and the info stop inviting the payment after the first confirmation,
     // so that the screen does not contradict the DEPOSIT_TIMED_OUT alert. The texts name the spend without claiming
-    // that the own wallet made it. A block, or a reclaim which is not reported, gives the waiting texts back
+    // that the own wallet made it. A reclaim which is not reported gives the waiting texts back, and a block the
+    // texts of the confirmed DepositTx
     @Test
     void theScreenSaysThatTheDepositMayNeverConfirmDuringAReclaim() {
         Res.setAndApplyLanguageTag("en");
@@ -261,10 +263,43 @@ class MuSigState1bWaitForDepositTxConfirmationTest {
                     .doesNotContain("at least 1", "took");
             assertThat(controller.model.getDepositDeadlineInfo().get()).contains("block 800244");
 
-            controller.model.getTrade().setDepositTxStatus(new MuSigDepositTxStatus(TX_ID, 1, 800_251));
-
+            // A reclaim which is no longer reported gives the waiting texts back
+            controller.model.getTrade().setDaemonTradeStatus(waiting(800_244));
             assertThat(controller.model.getHeadline().get()).isEqualTo(waitingHeadline);
             assertThat(controller.model.getInfo().get()).isEqualTo(waitingInfo);
+
+            // A block tells that the DepositTx is confirmed, not that the screen still waits for it
+            controller.model.getTrade().setDaemonTradeStatus(reclaiming(800_244));
+            controller.model.getTrade().setDepositTxStatus(new MuSigDepositTxStatus(TX_ID, 1, 800_251));
+
+            assertThat(controller.model.getHeadline().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase1b.headline.confirmed"));
+            assertThat(controller.model.getInfo().get()).isEqualTo(Res.get("muSig.trade.state.phase1b.info.confirmed"));
+            controller.onDeactivate();
+        });
+    }
+
+    // deposit-confirmation.md rule 8: a confirmed snapshot with a conflicted deposit input contradicts itself and the
+    // trade waits for a clean one, so the screen keeps the waiting texts beside the chain alert
+    @Test
+    void aConfirmedSnapshotWithAConflictedDepositKeepsTheWaitingTexts() {
+        Res.setAndApplyLanguageTag("en");
+        ExplorerService explorerService = mock(ExplorerService.class);
+        when(explorerService.getSelectedProviderBaseUrl()).thenReturn("https://explorer.example");
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState1bWaitForDepositTxConfirmation.Controller controller = controller(explorerService, TX_ID);
+            controller.onActivate();
+            String waitingHeadline = controller.model.getHeadline().get();
+            String waitingInfo = controller.model.getInfo().get();
+
+            controller.model.getTrade().setDepositTxStatus(new MuSigDepositTxStatus(TX_ID, 1, 800_251, List.of(),
+                    true));
+            assertThat(controller.model.getHeadline().get()).isEqualTo(waitingHeadline);
+            assertThat(controller.model.getInfo().get()).isEqualTo(waitingInfo);
+
+            controller.model.getTrade().setDepositTxStatus(new MuSigDepositTxStatus(TX_ID, 1, 800_252));
+            assertThat(controller.model.getHeadline().get())
+                    .isEqualTo(Res.get("muSig.trade.state.phase1b.headline.confirmed"));
             controller.onDeactivate();
         });
     }

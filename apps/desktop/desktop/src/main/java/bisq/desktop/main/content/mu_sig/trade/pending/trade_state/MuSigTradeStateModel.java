@@ -26,6 +26,7 @@ import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleBooleanProperty;
@@ -68,6 +69,13 @@ public class MuSigTradeStateModel implements Model {
     private final StringProperty mediationBannerText = new SimpleStringProperty();
     private final StringProperty arbitrationBannerText = new SimpleStringProperty();
     private final BooleanProperty showTradeAlert = new SimpleBooleanProperty();
+    private final BooleanProperty showHeldPeerMessage = new SimpleBooleanProperty();
+    private final StringProperty heldPeerMessageText = new SimpleStringProperty();
+    // A moderator banned the profile of this trade: the line above the steps replaces the held message line, whose
+    // advice (the trade chat, mediation) a banned profile cannot follow (trade-restrictions.md rule 1c)
+    private final BooleanProperty myProfileBanned = new SimpleBooleanProperty();
+    // A line above the steps names the cause of the wait, so the waits hide the causes which the app cannot see
+    private final BooleanBinding knownCauseShown = showHeldPeerMessage.or(myProfileBanned);
     private final StringProperty tradeAlertText = new SimpleStringProperty();
     // The own Warning Tx (warning-path.md rules 20 and 25)
     private final BooleanProperty showOwnWarningTx = new SimpleBooleanProperty();
@@ -106,6 +114,9 @@ public class MuSigTradeStateModel implements Model {
         arbitrationBannerText.set(null);
         showTradeAlert.set(false);
         tradeAlertText.set(null);
+        showHeldPeerMessage.set(false);
+        heldPeerMessageText.set(null);
+        myProfileBanned.set(false);
         showOwnWarningTx.set(false);
         ownWarningTxText.set(null);
         ownWarningTxActionEnabled.set(false);

@@ -17,6 +17,10 @@
 
 package bisq.desktop_ui_harness_app;
 
+import bisq.persistence.DbSubDirectory;
+import bisq.persistence.Persistence;
+import bisq.trade.mu_sig.MuSigTrade;
+import bisq.user.profile.UserProfile;
 import com.google.protobuf.Any;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -72,6 +76,53 @@ class MuSigTradeStoreFixtureWriteTest {
         assertThat(DesktopUiHarnessApp.writeTradesInDevModeOnly(args(appDataDir), fixtureProperties()::get, NOW + 1))
                 .isEmpty();
         assertThat(Files.readAllBytes(MuSigClosedTradeFixture.storeFile(appDataDir))).isEqualTo(firstStore);
+    }
+
+    // The ban of the peer is in the ban store before the application reads its stores; other stages write none
+    @Test
+    void theBannedPeerStageWritesABanOfThePeer(@TempDir Path appDataDir) throws Exception {
+        Map<String, String> properties = fixtureProperties();
+        properties.put(MuSigOpenTradeFixture.STAGE_PROPERTY, "MAKER_SELLER_BANNED_PEER");
+
+        Optional<MuSigOpenTradeFixture.OpenTrade> openTrade =
+                DesktopUiHarnessApp.writeTradesInDevModeOnly(args(appDataDir), properties::get, NOW);
+
+        assertThat(openTrade).isPresent();
+        assertThat(MuSigOpenTradeFixture.banStoreFile(appDataDir))
+                .hasFileName("banned_user_store" + Persistence.EXTENSION)
+                .hasParent(appDataDir.resolve(DbSubDirectory.CACHE.getDbPath()));
+        bisq.user.protobuf.BannedUserStore banStore;
+        try (InputStream inputStream = Files.newInputStream(MuSigOpenTradeFixture.banStoreFile(appDataDir))) {
+            banStore = Any.parseDelimitedFrom(inputStream).unpack(bisq.user.protobuf.BannedUserStore.class);
+        }
+        assertThat(banStore.getBannedUserProfileDataSetList()).hasSize(1);
+        assertThat(UserProfile.fromProto(banStore.getBannedUserProfileDataSet(0).getUserProfile()).getId())
+                .isEqualTo(openTrade.get().peerUserProfile().getId());
+    }
+
+    @Test
+    void theOwnBanStageWritesABanOfTheProfileOfTheTrade(@TempDir Path appDataDir) throws Exception {
+        Map<String, String> properties = fixtureProperties();
+        properties.put(MuSigOpenTradeFixture.STAGE_PROPERTY, "BUYER_PAID_OWN_BAN");
+
+        Optional<MuSigOpenTradeFixture.OpenTrade> openTrade =
+                DesktopUiHarnessApp.writeTradesInDevModeOnly(args(appDataDir), properties::get, NOW);
+
+        assertThat(openTrade).isPresent();
+        bisq.user.protobuf.BannedUserStore banStore;
+        try (InputStream inputStream = Files.newInputStream(MuSigOpenTradeFixture.banStoreFile(appDataDir))) {
+            banStore = Any.parseDelimitedFrom(inputStream).unpack(bisq.user.protobuf.BannedUserStore.class);
+        }
+        assertThat(banStore.getBannedUserProfileDataSetList()).hasSize(1);
+        assertThat(UserProfile.fromProto(banStore.getBannedUserProfileDataSet(0).getUserProfile()).getId())
+                .isEqualTo(MuSigTrade.fromProto(openTrade.get().trade()).getMyIdentity().getNetworkId().getId());
+    }
+
+    @Test
+    void noBanIsWrittenForAStageWithoutABan(@TempDir Path appDataDir) {
+        assertThat(DesktopUiHarnessApp.writeTradesInDevModeOnly(args(appDataDir), fixtureProperties()::get, NOW))
+                .isPresent();
+        assertThat(MuSigOpenTradeFixture.banStoreFile(appDataDir)).doesNotExist();
     }
 
     private static Map<String, String> fixtureProperties() {

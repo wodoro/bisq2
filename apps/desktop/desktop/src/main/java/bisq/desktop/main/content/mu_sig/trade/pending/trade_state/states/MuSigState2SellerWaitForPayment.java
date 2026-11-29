@@ -24,11 +24,15 @@ import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingAnimation;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingState;
 import bisq.i18n.Res;
 import bisq.trade.mu_sig.MuSigTrade;
+import javafx.beans.binding.Bindings;
+import javafx.beans.value.ObservableBooleanValue;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+
+import javax.annotation.Nullable;
 
 @Slf4j
 public class MuSigState2SellerWaitForPayment extends MuSigBaseState {
@@ -36,8 +40,9 @@ public class MuSigState2SellerWaitForPayment extends MuSigBaseState {
 
     public MuSigState2SellerWaitForPayment(ServiceProvider serviceProvider,
                                            MuSigTrade trade,
-                                           MuSigOpenTradeChannel channel) {
-        controller = new Controller(serviceProvider, trade, channel);
+                                           MuSigOpenTradeChannel channel,
+                                           ObservableBooleanValue knownCauseShown) {
+        controller = new Controller(serviceProvider, trade, channel, knownCauseShown);
     }
 
     public VBox getRoot() {
@@ -45,8 +50,12 @@ public class MuSigState2SellerWaitForPayment extends MuSigBaseState {
     }
 
     private static class Controller extends MuSigBaseState.Controller<Model, View> {
-        private Controller(ServiceProvider serviceProvider, MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        private Controller(ServiceProvider serviceProvider,
+                           MuSigTrade trade,
+                           MuSigOpenTradeChannel channel,
+                           ObservableBooleanValue knownCauseShown) {
             super(serviceProvider, trade, channel);
+            model.setKnownCauseShown(knownCauseShown);
         }
 
         @Override
@@ -65,12 +74,25 @@ public class MuSigState2SellerWaitForPayment extends MuSigBaseState {
 
             String nonBtcCurrencyCode = model.getNonBtcCurrencyCode();
             String formattedNonBtcAmount = model.getFormattedNonBtcAmount();
-            if (model.getMarket().isBaseCurrencyBitcoin()) {
+            boolean fiat = model.getMarket().isBaseCurrencyBitcoin();
+            // A maker which moved on by its own confirmation before the taker's message, and a taker before the maker's
+            // message, wait for the peer's account data (deposit-confirmation.md rules 8 and 9). The trade view builds
+            // the step again when it arrives
+            if (model.getTrade().getPeer().getAccountPayload().isEmpty()) {
+                model.setHeadline(Res.get(fiat
+                        ? "muSig.trade.state.phase2a.waitForAccountData.headline.fiat"
+                        : "muSig.trade.state.phase2a.waitForAccountData.headline.crypto"));
+                model.setInfo(Res.get(fiat
+                        ? "muSig.trade.state.phase2a.waitForAccountData.info.fiat"
+                        : "muSig.trade.state.phase2a.waitForAccountData.info.crypto"));
+            } else if (fiat) {
                 model.setHeadline(Res.get("muSig.trade.state.phase2a.waitForPayment.headline.fiat", nonBtcCurrencyCode));
                 model.setInfo(Res.get("muSig.trade.state.phase2a.waitForPayment.info.fiat", formattedNonBtcAmount));
+                model.setPeerRestrictionInfo(Res.get("muSig.trade.state.phase2a.peerRestriction.fiat"));
             } else {
                 model.setHeadline(Res.get("muSig.trade.state.phase2a.waitForPayment.headline.crypto", nonBtcCurrencyCode));
                 model.setInfo(Res.get("muSig.trade.state.phase2a.waitForPayment.info.crypto", formattedNonBtcAmount));
+                model.setPeerRestrictionInfo(Res.get("muSig.trade.state.phase2a.peerRestriction.crypto"));
             }
         }
 
@@ -86,6 +108,15 @@ public class MuSigState2SellerWaitForPayment extends MuSigBaseState {
         private String headline;
         @Setter
         private String info;
+        // trade-restrictions.md rule 1c: a restriction of the buyer, which this app cannot see, can hold the payment
+        // message back, and the seller's own Warning Tx is offered in this state; null while the buyer's data is missing
+        @Setter
+        @Nullable
+        private String peerRestrictionInfo;
+        // Set while a line above the steps names the cause (a held message of the peer, or a ban of the own profile),
+        // which this line must not contradict
+        @Setter
+        private ObservableBooleanValue knownCauseShown;
 
         protected Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
             super(trade, channel);
@@ -93,7 +124,7 @@ public class MuSigState2SellerWaitForPayment extends MuSigBaseState {
     }
 
     public static class View extends MuSigBaseState.View<Model, Controller> {
-        private final WrappingText headline, info;
+        private final WrappingText headline, info, peerRestrictionInfo;
         private final MuSigWaitingAnimation waitingAnimation;
 
         private View(Model model, Controller controller) {
@@ -102,7 +133,8 @@ public class MuSigState2SellerWaitForPayment extends MuSigBaseState {
             waitingAnimation = new MuSigWaitingAnimation(MuSigWaitingState.PAYMENT);
             headline = MuSigFormUtils.getHeadline();
             info = MuSigFormUtils.getInfo();
-            HBox waitingInfo = createWaitingInfo(waitingAnimation, headline, info);
+            peerRestrictionInfo = MuSigFormUtils.getInfo();
+            HBox waitingInfo = createWaitingInfo(waitingAnimation, headline, info, peerRestrictionInfo);
             root.getChildren().add(waitingInfo);
         }
 
@@ -112,6 +144,11 @@ public class MuSigState2SellerWaitForPayment extends MuSigBaseState {
 
             headline.setText(model.getHeadline());
             info.setText(model.getInfo());
+            peerRestrictionInfo.setText(model.getPeerRestrictionInfo());
+            boolean hasPeerRestrictionInfo = model.getPeerRestrictionInfo() != null;
+            peerRestrictionInfo.visibleProperty().bind(Bindings.createBooleanBinding(
+                    () -> hasPeerRestrictionInfo && !model.getKnownCauseShown().get(), model.getKnownCauseShown()));
+            peerRestrictionInfo.managedProperty().bind(peerRestrictionInfo.visibleProperty());
             waitingAnimation.play();
         }
 
@@ -119,6 +156,8 @@ public class MuSigState2SellerWaitForPayment extends MuSigBaseState {
         protected void onViewDetached() {
             super.onViewDetached();
 
+            peerRestrictionInfo.visibleProperty().unbind();
+            peerRestrictionInfo.managedProperty().unbind();
             waitingAnimation.stop();
         }
     }

@@ -18,6 +18,9 @@
 package bisq.desktop_ui_harness_app;
 
 import bisq.account.accounts.crypto.MoneroAccountPayload;
+import bisq.bonded_roles.release.AppType;
+import bisq.bonded_roles.security_manager.alert.AuthorizedAlertData;
+import bisq.bonded_roles.security_manager.alert.AuthorizedAlertDataUtils;
 import bisq.chat.ChatMessageType;
 import bisq.chat.mu_sig.open_trades.MuSigDisputeAgentType;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
@@ -41,6 +44,7 @@ import bisq.trade.mu_sig.events.seller.SellersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
 import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
+import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.user.identity.UserIdentity;
 import bisq.user.profile.UserProfile;
@@ -57,6 +61,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -196,6 +201,13 @@ class MuSigOpenTradeFixtureTest {
         assertThat(setupPublished.isCommitted()).isTrue();
         assertThat(setupPublished.depositTxId().get()).isEqualTo(MuSigOpenTradeFixture.DEPOSIT_TX_ID);
         assertThat(MuSigTradeAlert.find(setupPublished)).isEmpty();
+
+        // A maker in its setup has no txid before the first snapshot, which sets it, as the trade service does
+        MuSigTrade makerSetup = load(MuSigOpenTradeFixture.Stage.MAKER_SETUP_CONFIRMED, Optional.empty());
+        assertThat(makerSetup.depositTxId().get()).isNull();
+        MuSigOpenTradeFixture.applyDaemonStatus(makerSetup, MuSigOpenTradeFixture.DaemonStatus.DEPOSIT_CONFIRMED);
+        assertThat(makerSetup.depositTxStatusObservable().get().confirmations()).isEqualTo(1);
+        assertThat(makerSetup.depositTxId().get()).isEqualTo(MuSigOpenTradeFixture.DEPOSIT_TX_ID);
 
         MuSigTrade sellerClosing = load(MuSigOpenTradeFixture.Stage.SELLER_CLOSING, Optional.empty());
         MuSigOpenTradeFixture.applyDaemonStatus(sellerClosing, MuSigOpenTradeFixture.DaemonStatus.SWAP_DUE);
@@ -508,6 +520,94 @@ class MuSigOpenTradeFixtureTest {
         assertThat(trade.depositTxStatusObservable().get().tipHeight()).isEqualTo(MuSigOpenTradeFixture.TIP_HEIGHT);
     }
 
+    // The maker stages: the seller as maker in its setup with the confirmed DepositTx, the seller as maker after its
+    // own confirmation without and with the buyer's payment message held under a halt of trading, and the buyer's wait
+    @Test
+    void theMakerStagesAndThePaidBuyerLoad() throws Exception {
+        assertLoads(MuSigOpenTradeFixture.Stage.MAKER_SETUP_CONFIRMED, false, Optional.empty(),
+                MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES, Optional.empty());
+        assertLoads(MuSigOpenTradeFixture.Stage.MAKER_SELLER, false, Optional.empty(),
+                MuSigTradeState.DEPOSIT_TX_CONFIRMED, Optional.empty());
+        assertLoads(MuSigOpenTradeFixture.Stage.MAKER_SELLER_HELD_PAYMENT, true, Optional.empty(),
+                MuSigTradeState.DEPOSIT_TX_CONFIRMED, Optional.empty());
+        assertLoads(MuSigOpenTradeFixture.Stage.MAKER_SELLER_BANNED_PEER, true, Optional.empty(),
+                MuSigTradeState.DEPOSIT_TX_CONFIRMED, Optional.empty());
+        assertLoads(MuSigOpenTradeFixture.Stage.BUYER_PAID, true, Optional.empty(),
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, Optional.empty());
+        assertLoads(MuSigOpenTradeFixture.Stage.BUYER_PAID_OWN_BAN, true, Optional.empty(),
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, Optional.empty());
+    }
+
+    // The own ban stage bans the profile of the trade, which BannedUserService matches by the ID of its network ID,
+    // and queues no message
+    @Test
+    void theOwnBanStageBansTheProfileOfTheTrade() throws Exception {
+        MuSigOpenTradeFixture.OpenTrade banned = MuSigOpenTradeFixture.create(new MuSigOpenTradeFixture.Request(
+                MuSigOpenTradeFixture.Stage.BUYER_PAID_OWN_BAN, true, Optional.empty()), NOW);
+        MuSigTrade trade = MuSigTrade.fromProto(banned.trade());
+
+        assertThat(banned.haltsTrading()).isFalse();
+        assertThat(banned.bannedUserProfile()).hasValueSatisfying(profile ->
+                assertThat(profile.getId()).isEqualTo(trade.getMyIdentity().getNetworkId().getId()));
+        assertThat(trade.getEventQueue()).isEmpty();
+    }
+
+    @Test
+    void onlyTheHeldPaymentStageQueuesThePaymentMessageOfThePeerAndHaltsTrading() throws Exception {
+        MuSigOpenTradeFixture.OpenTrade held = MuSigOpenTradeFixture.create(new MuSigOpenTradeFixture.Request(
+                MuSigOpenTradeFixture.Stage.MAKER_SELLER_HELD_PAYMENT, true, Optional.empty()), NOW);
+        MuSigTrade trade = MuSigTrade.fromProto(held.trade());
+
+        assertThat(held.haltsTrading()).isTrue();
+        assertThat(held.bannedUserProfile()).isEmpty();
+        assertThat(trade.getEventQueue()).singleElement()
+                .isInstanceOfSatisfying(PaymentInitiatedMessage_E.class, message -> {
+                    assertThat(message.getSender()).isEqualTo(trade.getPeer().getNetworkId());
+                    assertThat(message.getReceiver()).isEqualTo(trade.getMyIdentity().getNetworkId());
+                });
+
+        MuSigOpenTradeFixture.OpenTrade notHeld = MuSigOpenTradeFixture.create(new MuSigOpenTradeFixture.Request(
+                MuSigOpenTradeFixture.Stage.MAKER_SELLER, true, Optional.empty()), NOW);
+        assertThat(notHeld.haltsTrading()).isFalse();
+        assertThat(notHeld.bannedUserProfile()).isEmpty();
+        assertThat(MuSigTrade.fromProto(notHeld.trade()).getEventQueue()).isEmpty();
+    }
+
+    // The banned peer stage queues the same message E and bans the peer instead of halting trading
+    @Test
+    void theBannedPeerStageQueuesThePaymentMessageOfThePeerAndBansThePeer() throws Exception {
+        MuSigOpenTradeFixture.OpenTrade banned = MuSigOpenTradeFixture.create(new MuSigOpenTradeFixture.Request(
+                MuSigOpenTradeFixture.Stage.MAKER_SELLER_BANNED_PEER, true, Optional.empty()), NOW);
+        MuSigTrade trade = MuSigTrade.fromProto(banned.trade());
+
+        assertThat(banned.bannedUserProfile()).contains(banned.peerUserProfile());
+        assertThat(banned.haltsTrading()).isFalse();
+        assertThat(trade.getEventQueue()).singleElement()
+                .isInstanceOfSatisfying(PaymentInitiatedMessage_E.class, message ->
+                        assertThat(message.getSender()).isEqualTo(trade.getPeer().getNetworkId()));
+        // BannedUserService.isUserProfileBanned matches the ban of this profile by its ID
+        assertThat(banned.peerUserProfile().getId()).isEqualTo(trade.getPeer().getNetworkId().getId());
+    }
+
+    @Test
+    void theHaltOfTradingIsAValidEmergencyAlertWhichHaltsTrading() {
+        String profileId = MuSigClosedTradeFixture.createUserProfile("HarnessPeer",
+                MuSigOfferFixture.createMakerNetworkId()).getId();
+        AuthorizedAlertData halt = MuSigOpenTradeFixture.haltOfTrading(profileId);
+
+        assertThat(AuthorizedAlertDataUtils.isTradingHalted(Stream.of(halt), AppType.DESKTOP)).isTrue();
+    }
+
+    // DEPOSIT_CONFIRMED gives the DepositTx one confirmation also in a setup state
+    @Test
+    void aConfirmedDepositHasOneConfirmationAlsoInASetupState() throws Exception {
+        MuSigTrade trade = load(MuSigOpenTradeFixture.Stage.MAKER_SETUP_CONFIRMED, Optional.empty());
+        MuSigOpenTradeFixture.applyDaemonStatus(trade, MuSigOpenTradeFixture.DaemonStatus.DEPOSIT_CONFIRMED);
+
+        assertThat(trade.depositTxStatusObservable().get().confirmations()).isEqualTo(1);
+        assertThat(trade.depositTxStatusObservable().get().isConfirmed()).isTrue();
+    }
+
     // RP-30: the INSUFFICIENT_FUNDS banner of the harness shows the amounts which musigd names
     @Test
     void anUnfundedSetupNamesTheReserveShortfall() throws Exception {
@@ -550,7 +650,7 @@ class MuSigOpenTradeFixtureTest {
 
         assertThat(trade.getId()).isEqualTo(openTrade.tradeId());
         assertThat(trade.getTradeState()).isEqualTo(expectedState);
-        assertThat(trade.isTaker()).isTrue();
+        assertThat(trade.isTaker()).isEqualTo(stage.isTaker);
         assertThat(trade.isBuyer()).isEqualTo(stage.isBuyer);
         assertThat(trade.isCommitted()).isEqualTo(stage.isCommitted());
         assertThat(trade.getDepositSigningStartedDate().isPresent()).isEqualTo(stage.isCommitted());
@@ -562,15 +662,18 @@ class MuSigOpenTradeFixtureTest {
                  PEER_SETUP_VERSION_MISMATCH, PEER_DEPOSIT_TIMED_OUT -> MuSigTakeOfferEvent.class;
             case DEPOSIT_WAIT, DEPOSIT_TIMED_OUT, SETUP_PUBLISHED -> PublishDepositTxEvent.class;
             case SELLER_CLOSING, REPLACED_CLOSURE -> SellersCloseTradeTimeoutEvent.class;
-            case BUYER, SELLER, OWN_WARNING, PEERS_WARNING, REDIRECT_CLOSED, CLAIM_CLOSED, PENALTY_CLOSED ->
+            case BUYER, SELLER, OWN_WARNING, PEERS_WARNING, REDIRECT_CLOSED, CLAIM_CLOSED, PENALTY_CLOSED,
+                 MAKER_SETUP_CONFIRMED, MAKER_SELLER, MAKER_SELLER_HELD_PAYMENT, MAKER_SELLER_BANNED_PEER, BUYER_PAID,
+                 BUYER_PAID_OWN_BAN ->
                     DepositTxConfirmedEvent.class;
             case CUSTOM_PAYOUT_SIGNED, MEDIATION_RESULT, MEDIATION_RESULT_ALERT, CUSTOM_PAYOUT_MISMATCH,
                  CUSTOM_PAYOUT_CLOSED, MEDIATION_RESULT_RATES_DAMAGED -> MediationResultAcceptedEvent.class;
         };
         assertThat(trade.findDaemonProblem().map(MuSigDaemonProblem::getStep))
                 .isEqualTo(alertReason.map(reason -> expectedStep.getSimpleName()));
-        assertThat(trade.getContract().getMaker().getNetworkId())
-                .isEqualTo(openTrade.peerUserProfile().getNetworkId());
+        assertThat(trade.getPeer().getNetworkId()).isEqualTo(openTrade.peerUserProfile().getNetworkId());
+        assertThat(trade.getContract().getMaker().getNetworkId().equals(openTrade.peerUserProfile().getNetworkId()))
+                .isEqualTo(stage.isTaker);
         assertThat(MuSigTradeAlert.find(trade)).isEqualTo(expectedAlert);
     }
 }

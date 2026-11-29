@@ -19,6 +19,9 @@ package bisq.desktop_ui_harness_app;
 
 import bisq.account.accounts.crypto.MoneroAccountPayload;
 import bisq.account.accounts.fiat.ZelleAccountPayload;
+import bisq.bonded_roles.release.AppType;
+import bisq.bonded_roles.security_manager.alert.AlertType;
+import bisq.bonded_roles.security_manager.alert.AuthorizedAlertData;
 import bisq.chat.ChatMessageType;
 import bisq.chat.mu_sig.open_trades.MuSigDisputeAgentType;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
@@ -35,6 +38,8 @@ import bisq.contract.mu_sig.MuSigContract;
 import bisq.desktop.ServiceProvider;
 import bisq.identity.Identity;
 import bisq.network.identity.NetworkId;
+import bisq.persistence.DbSubDirectory;
+import bisq.persistence.Persistence;
 import bisq.security.keys.I2PKeyGeneration;
 import bisq.security.keys.KeyBundle;
 import bisq.security.keys.KeyGeneration;
@@ -56,14 +61,23 @@ import bisq.trade.mu_sig.events.seller.SellersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
 import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
+import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
+import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.user.banned.BannedUserProfileData;
 import bisq.user.identity.UserIdentity;
 import bisq.user.profile.UserProfile;
+import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors;
 import com.google.protobuf.Message;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -91,6 +105,8 @@ import java.util.function.Function;
 @Slf4j
 final class MuSigOpenTradeFixture {
     static final String STAGE_PROPERTY = "bisq.desktopUiHarness.fixture.muSigOpenTrade";
+    // The class of the ban store of BannedUserService, whose file name the persistence derives from it
+    static final String BAN_STORE_CLASS_NAME = "BannedUserStore";
     static final String PEER_ACCOUNT_DATA_PROPERTY = STAGE_PROPERTY + ".peerAccountData";
     // USD (default): the BTC/USD Zelle trade. XMR: an XMR/BTC trade paid in XMR, with Monero accounts
     static final String MARKET_PROPERTY = STAGE_PROPERTY + ".market";
@@ -189,9 +205,29 @@ final class MuSigOpenTradeFixture {
         PENALTY_CLOSED(true, MuSigTradeState.PENALTY_CLOSED_TRADE, DepositTxConfirmedEvent.class),
         // The seller's Swap Tx closed the trade, and the daemon reported later that the seller's Redirect Tx answered the
         // buyer's Warning Tx instead (ADR-0004 D6): the stored trade keeps the replacing closure beside its state
-        REPLACED_CLOSURE(false, MuSigTradeState.SELLER_FORCE_CLOSED_TRADE, SellersCloseTradeTimeoutEvent.class);
+        REPLACED_CLOSURE(false, MuSigTradeState.SELLER_FORCE_CLOSED_TRADE, SellersCloseTradeTimeoutEvent.class),
+        // The seller as maker runs its signing step of message C again after a restart while the DepositTx is already
+        // confirmed, so it keeps its confirmation queued in its setup state (deposit-confirmation.md rule 8); with the
+        // daemon status DEPOSIT_CONFIRMED the chain watch shows the confirmation
+        MAKER_SETUP_CONFIRMED(false, false, MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES,
+                DepositTxConfirmedEvent.class),
+        // The seller as maker moved on by its own confirmation; without the taker's message (PEER_ACCOUNT_DATA_PROPERTY
+        // false) it waits for the buyer's account data
+        MAKER_SELLER(false, false, MuSigTradeState.DEPOSIT_TX_CONFIRMED, DepositTxConfirmedEvent.class),
+        // The seller as maker holds the buyer's payment message E in its event queue under a halt of trading, which
+        // the fixture adds to the alerts of this process only (trade-restrictions.md rule 1a)
+        MAKER_SELLER_HELD_PAYMENT(false, false, MuSigTradeState.DEPOSIT_TX_CONFIRMED, DepositTxConfirmedEvent.class),
+        // As MAKER_SELLER_HELD_PAYMENT, but a ban of the peer in the ban store of this harness profile holds the message
+        // (queued-trade-messages.md rule 4b)
+        MAKER_SELLER_BANNED_PEER(false, false, MuSigTradeState.DEPOSIT_TX_CONFIRMED, DepositTxConfirmedEvent.class),
+        // The buyer reported the payment and waits for the seller's confirmation of the receipt
+        BUYER_PAID(true, MuSigTradeState.BUYER_INITIATED_PAYMENT, DepositTxConfirmedEvent.class),
+        // As BUYER_PAID, but a ban of the profile of the trade in the ban store of this harness profile
+        // (trade-restrictions.md rule 1c, own ban)
+        BUYER_PAID_OWN_BAN(true, MuSigTradeState.BUYER_INITIATED_PAYMENT, DepositTxConfirmedEvent.class);
 
         final boolean isBuyer;
+        final boolean isTaker;
         final MuSigTradeState state;
         // The step of a stored daemon problem: the class name of a trade event which a kept step of this stage could
         // carry. At SELLER the stage is reached by the buyer's payment message, not by this event. No step after the
@@ -200,9 +236,18 @@ final class MuSigOpenTradeFixture {
         final String keptStep;
 
         Stage(boolean isBuyer, MuSigTradeState state, Class<? extends MuSigTradeEvent> keptStep) {
+            this(isBuyer, true, state, keptStep);
+        }
+
+        Stage(boolean isBuyer, boolean isTaker, MuSigTradeState state, Class<? extends MuSigTradeEvent> keptStep) {
             this.isBuyer = isBuyer;
+            this.isTaker = isTaker;
             this.state = state;
             this.keptStep = keptStep.getSimpleName();
+        }
+
+        boolean holdsThePeersPayment() {
+            return this == MAKER_SELLER_HELD_PAYMENT || this == MAKER_SELLER_BANNED_PEER;
         }
 
         boolean isMediationClosed() {
@@ -224,6 +269,8 @@ final class MuSigOpenTradeFixture {
         // The deposit transaction has 2 confirmations, so in dev mode (regtest locks, W 5) the own Warning Tx is
         // offered from 3 blocks ahead
         DEPOSIT_RECENT,
+        // The deposit transaction has 1 confirmation, also in a setup state
+        DEPOSIT_CONFIRMED,
         // The daemon sends the seller's SwapTx by itself, 44 blocks ahead
         SWAP_DUE,
         // The tip of the snapshot passed the swap due tip by one block
@@ -298,7 +345,9 @@ final class MuSigOpenTradeFixture {
                      UserProfile peerUserProfile,
                      Optional<DaemonStatus> daemonStatus,
                      Optional<MuSigCustomPayoutAcceptance> customPayoutAcceptance,
-                     Optional<MuSigOwnWarningTxOutcome> ownWarningTxOutcome) {
+                     Optional<MuSigOwnWarningTxOutcome> ownWarningTxOutcome,
+                     boolean haltsTrading,
+                     Optional<UserProfile> bannedUserProfile) {
     }
 
     private MuSigOpenTradeFixture() {
@@ -404,9 +453,12 @@ final class MuSigOpenTradeFixture {
         UserProfile peerUserProfile = MuSigClosedTradeFixture.createUserProfile("HarnessPeer", peerNetworkId);
         long takeOfferDate = now - TimeUnit.HOURS.toMillis(1);
         boolean isXmr = request.market() == MuSigOfferFixture.MarketChoice.XMR;
+        NetworkId makerNetworkId = stage.isTaker ? peerNetworkId : myNetworkId;
+        NetworkId takerNetworkId = stage.isTaker ? myNetworkId : peerNetworkId;
+        boolean isTakerBuyer = stage.isTaker == stage.isBuyer;
         MuSigContract contract = isXmr
-                ? MuSigClosedTradeFixture.createXmrContract(peerNetworkId, myNetworkId, stage.isBuyer, takeOfferDate)
-                : MuSigClosedTradeFixture.createContract(peerNetworkId, myNetworkId, stage.isBuyer, USD_AMOUNT,
+                ? MuSigClosedTradeFixture.createXmrContract(makerNetworkId, takerNetworkId, isTakerBuyer, takeOfferDate)
+                : MuSigClosedTradeFixture.createContract(makerNetworkId, takerNetworkId, isTakerBuyer, USD_AMOUNT,
                 takeOfferDate);
         Identity myIdentity = new Identity(StringUtils.createUid(),
                 myNetworkId,
@@ -416,11 +468,11 @@ final class MuSigOpenTradeFixture {
                         I2PKeyGeneration.generateKeyPair()));
         MuSigTrade trade = new MuSigTrade(contract,
                 stage.isBuyer,
-                true,
+                stage.isTaker,
                 myIdentity,
                 contract.getOffer(),
-                myNetworkId,
-                peerNetworkId);
+                takerNetworkId,
+                makerNetworkId);
         // The taker's account is part of the trade from the take on (MuSigTradeService, take offer)
         trade.getMyself().setAccountPayload(isXmr
                 ? moneroAccountPayload(HARNESS_USER_XMR_ADDRESS)
@@ -522,12 +574,22 @@ final class MuSigOpenTradeFixture {
         if (stage == Stage.REPLACED_CLOSURE) {
             muSigTrade.setWarningPathClosure(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE.name());
         }
-        bisq.trade.protobuf.Trade stored = proto.toBuilder()
+        bisq.trade.protobuf.Trade.Builder stored = proto.toBuilder()
                 .setState(stage.state.name())
-                .setMuSigTrade(muSigTrade)
-                .build();
-        return new OpenTrade(trade.getId(), stored, peerUserProfile, request.daemonStatus(),
-                request.customPayoutAcceptance(), request.ownWarningTxOutcome());
+                .setMuSigTrade(muSigTrade);
+        if (stage.holdsThePeersPayment()) {
+            // As the protocol holds a message of the peer: in the persisted event queue of the trade
+            stored.addQueuedTradeMessages(new PaymentInitiatedMessage_E(StringUtils.createUid(), trade.getId(),
+                    MuSigProtocol.VERSION, peerNetworkId, myNetworkId, new byte[32]).toValueProto(false));
+        }
+        Optional<UserProfile> bannedUserProfile = switch (stage) {
+            case MAKER_SELLER_BANNED_PEER -> Optional.of(peerUserProfile);
+            case BUYER_PAID_OWN_BAN -> Optional.of(MuSigClosedTradeFixture.createUserProfile("HarnessUser", myNetworkId));
+            default -> Optional.empty();
+        };
+        return new OpenTrade(trade.getId(), stored.build(), peerUserProfile, request.daemonStatus(),
+                request.customPayoutAcceptance(), request.ownWarningTxOutcome(),
+                stage == Stage.MAKER_SELLER_HELD_PAYMENT, bannedUserProfile);
     }
 
     // A made-up address of the length of a Monero address; the payload does not check its format
@@ -564,7 +626,8 @@ final class MuSigOpenTradeFixture {
         return switch (daemonStatus) {
             case DEPOSIT_DEADLINE -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "Deposit",
                     Optional.empty(), 2, TIP_HEIGHT + 144, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
-            case DEPOSIT_RECENT -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "Deposit",
+            case DEPOSIT_RECENT, DEPOSIT_CONFIRMED -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE,
+                    "Deposit",
                     Optional.empty(), 2, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
             case SWAP_DUE -> new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "SellerReadyToRelease",
                     Optional.empty(), 5, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, TIP_HEIGHT + 44);
@@ -657,10 +720,21 @@ final class MuSigOpenTradeFixture {
                 new HashSet<>());
     }
 
+    // As the trade service takes a snapshot: a trade without a txid takes the one of the snapshot
+    // (deposit-confirmation.md rule 7), so the screen shows it beside the confirmations
+    private static void setDepositTxStatus(MuSigTrade trade, MuSigDepositTxStatus status) {
+        if (trade.getDepositTxId() == null) {
+            trade.setDepositTxId(status.txId());
+        }
+        trade.setDepositTxStatus(status);
+    }
+
     // What a resume and a chain snapshot would set: no musigd answers in the harness, so nothing overwrites it
     static void applyDaemonStatus(MuSigTrade trade, DaemonStatus daemonStatus) {
         MuSigDaemonTradeStatus status = toDaemonTradeStatus(daemonStatus);
-        int confirmations = !trade.getTradeState().isAfterDepositConfirmation()
+        int confirmations = daemonStatus == DaemonStatus.DEPOSIT_CONFIRMED
+                ? 1
+                : !trade.getTradeState().isAfterDepositConfirmation()
                 ? 0
                 : daemonStatus == DaemonStatus.DEPOSIT_RECENT ? 2 : 120;
         // The Warning Tx of the Warning path is confirmed in the tip block (TradeChainStatus.spends), unless the stage
@@ -670,7 +744,7 @@ final class MuSigOpenTradeFixture {
             case PEERS_WARNING_DEADLINE -> 3;
             default -> 1;
         };
-        trade.setDepositTxStatus(status.isOnTheWarningPath()
+        setDepositTxStatus(trade, status.isOnTheWarningPath()
                 ? new MuSigDepositTxStatus(DEPOSIT_TX_ID, confirmations, TIP_HEIGHT, List.of(), false,
                 warningTxConfirmations)
                 : new MuSigDepositTxStatus(DEPOSIT_TX_ID, confirmations, TIP_HEIGHT));
@@ -728,6 +802,11 @@ final class MuSigOpenTradeFixture {
             }
             log.info("Harness fixture: opened the trade chat of open MuSig trade {}", openTrade.tradeId());
             peerChatMessageDelayMs.ifPresent(delayMs -> addChatMessageAfter(channel, openTrade.peerUserProfile(), delayMs));
+            if (openTrade.haltsTrading()) {
+                serviceProvider.getBondedRolesService().getAlertService().getAuthorizedAlertDataSet()
+                        .add(haltOfTrading(openTrade.peerUserProfile().getId()));
+                log.info("Harness fixture: added a halt of trading to the alerts of this process");
+            }
             mediator.ifPresent(sender -> addChatMessageAfter(channel, sender, mediatorChatMessageDelayMs.orElseThrow()));
             if (openTrade.daemonStatus().isEmpty() && openTrade.customPayoutAcceptance().isEmpty()
                     && openTrade.ownWarningTxOutcome().isEmpty()) {
@@ -742,7 +821,7 @@ final class MuSigOpenTradeFixture {
                                         applyDaemonStatus(trade, daemonStatus);
                                     } else {
                                         // The chain status of the stage holds until then, so only the status changes
-                                        trade.setDepositTxStatus(new MuSigDepositTxStatus(DEPOSIT_TX_ID,
+                                        setDepositTxStatus(trade, new MuSigDepositTxStatus(DEPOSIT_TX_ID,
                                                 trade.getTradeState().isAfterDepositConfirmation() ? 120 : 0,
                                                 TIP_HEIGHT));
                                         Scheduler.run(() -> applyDaemonStatus(trade, daemonStatus))
@@ -758,6 +837,53 @@ final class MuSigOpenTradeFixture {
         } catch (RuntimeException e) {
             log.error("Harness fixture: the trade chat of the open MuSig trade could not be opened", e);
         }
+    }
+
+    // An emergency alert which halts trading, for this process only: nothing is published or signed
+    static AuthorizedAlertData haltOfTrading(String securityManagerProfileId) {
+        return new AuthorizedAlertData(StringUtils.createUid(),
+                System.currentTimeMillis(),
+                AlertType.EMERGENCY,
+                Optional.of("Harness halt of trading"),
+                Optional.of("Trading is halted in this harness run."),
+                true,
+                false,
+                Optional.empty(),
+                Optional.empty(),
+                securityManagerProfileId,
+                false,
+                Optional.empty(),
+                AppType.UNSPECIFIED);
+    }
+
+    static Path banStoreFile(Path appDataDir) {
+        return appDataDir.resolve(DbSubDirectory.CACHE.getDbPath())
+                .resolve(StringUtils.camelCaseToSnakeCase(BAN_STORE_CLASS_NAME) + Persistence.EXTENSION);
+    }
+
+    /**
+     * Writes the ban of the stage (of the peer, or of the profile of the trade) into the ban store of the harness profile, in the format of
+     * PersistableStoreReaderWriter (a delimited Any); nothing is published or signed. The ban is there when the app
+     * reads its stores, before the trade resumes: a queued message which ran once is a started step, which a ban does
+     * not hold. Never replaces a store file.
+     */
+    static boolean writeBanStoreIfAbsent(Path appDataDir, OpenTrade openTrade) throws IOException {
+        Path storeFile = banStoreFile(appDataDir);
+        if (Files.exists(storeFile)) {
+            log.warn("Harness fixture: {} exists and is not replaced", storeFile);
+            return false;
+        }
+        Files.createDirectories(storeFile.getParent());
+        bisq.user.protobuf.BannedUserStore store = bisq.user.protobuf.BannedUserStore.newBuilder()
+                .addBannedUserProfileDataSet(new BannedUserProfileData(openTrade.bannedUserProfile().orElseThrow(), false)
+                        .toProto(false))
+                .build();
+        try (OutputStream outputStream = Files.newOutputStream(storeFile, StandardOpenOption.CREATE_NEW)) {
+            Any.pack(store).writeDelimitedTo(outputStream);
+        }
+        log.info("Harness fixture: wrote a ban of {} to {}", openTrade.bannedUserProfile().orElseThrow().getNickName(),
+                storeFile);
+        return true;
     }
 
     private static void addChatMessageAfter(MuSigOpenTradeChannel channel, UserProfile sender, long delayMs) {

@@ -36,7 +36,12 @@ import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTimelocks;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeAlert;
+import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
+import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
+import bisq.trade.mu_sig.protocol.MuSigHeldPeerMessageCause;
+import bisq.trade.mu_sig.protocol.MuSigHeldPeerMessages;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.trade.protocol.messages.TradeMessage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -405,7 +410,49 @@ class MuSigTradeStateControllerTest {
             }
         }
         assertThat(readers).containsExactlyInAnyOrder("buyer DEPOSIT_TX_CONFIRMED",
+                "seller DEPOSIT_TX_CONFIRMED",
                 "seller SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE");
+    }
+
+    // A setup state can hold a confirmed DepositTx: a maker whose signing step has not completed keeps its
+    // confirmation queued (deposit-confirmation.md rule 8). Its screen tells that the deposit is confirmed and never
+    // that the deposit transaction is still set up
+    @Test
+    void aSetupStateWithAConfirmedDepositShowsTheDepositWait() {
+        MuSigDepositTxStatus confirmed = new MuSigDepositTxStatus(TX_ID, 1, 100);
+        MuSigDepositTxStatus unconfirmed = new MuSigDepositTxStatus(TX_ID, 0, 100);
+        for (MuSigTradeState state : List.of(MuSigTradeState.TAKER_INITIALIZED_TRADE,
+                MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES,
+                MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES,
+                MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX,
+                MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX)) {
+            assertThat(MuSigTradeStateController.showsDepositWait(state, confirmed)).as(state.name()).isTrue();
+            assertThat(MuSigTradeStateController.showsDepositWait(state, unconfirmed)).as(state.name()).isFalse();
+            assertThat(MuSigTradeStateController.showsDepositWait(state, null)).as(state.name()).isFalse();
+        }
+        assertThat(MuSigTradeStateController.showsDepositWait(MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
+                null)).isTrue();
+    }
+
+    // trade-restrictions.md rule 1c: the line names what the trade service reports as holding the message of the peer,
+    // and a held payment report of the buyer, which the seller's step does not know yet
+    @Test
+    void aHeldMessageOfThePeerIsNamedWithItsCause() {
+        Set<Class<? extends TradeMessage>> other = Set.of(PaymentReceivedMessage_F.class);
+        Set<Class<? extends TradeMessage>> paymentReport = Set.of(PaymentInitiatedMessage_E.class,
+                PaymentReceivedMessage_F.class);
+        assertThat(heldText(MuSigHeldPeerMessageCause.RESTRICTION, other))
+                .isEqualTo(Res.get("muSig.trade.pending.heldPeerMessage.restriction"));
+        assertThat(heldText(MuSigHeldPeerMessageCause.BAN, other))
+                .isEqualTo(Res.get("muSig.trade.pending.heldPeerMessage.ban"));
+        assertThat(heldText(MuSigHeldPeerMessageCause.RESTRICTION, paymentReport))
+                .isEqualTo(Res.get("muSig.trade.pending.heldPeerMessage.restriction.paymentReport"));
+        assertThat(heldText(MuSigHeldPeerMessageCause.BAN, paymentReport))
+                .isEqualTo(Res.get("muSig.trade.pending.heldPeerMessage.ban.paymentReport"));
+    }
+
+    private static String heldText(MuSigHeldPeerMessageCause cause, Set<Class<? extends TradeMessage>> types) {
+        return MuSigTradeStateController.heldPeerMessageText(new MuSigHeldPeerMessages(cause, types));
     }
 
     // warning-path.md rule 9: the alert of the Warning path tells that the trade has not followed the daemon's report

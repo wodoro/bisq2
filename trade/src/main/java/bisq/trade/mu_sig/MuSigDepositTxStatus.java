@@ -81,8 +81,9 @@ public record MuSigDepositTxStatus(String txId,
     }
 
     /**
-     * The trade moves on from the first confirmation (ADR-0005), unless the snapshot also reports a conflicted deposit
-     * input (deposit-confirmation.md rule 8).
+     * Whether the DepositTx is in a block of the scanned chain. The trade moves on from the first confirmation
+     * (ADR-0005) only if the snapshot does not also report a conflicted deposit input (deposit-confirmation.md rule 8),
+     * which this method does not read.
      */
     public boolean isConfirmed() {
         return confirmations >= 1;

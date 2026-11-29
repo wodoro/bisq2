@@ -43,6 +43,7 @@ import bisq.trade.mu_sig.MuSigTradeTaskLanes;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEvent;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEventHandler;
 import bisq.trade.mu_sig.events.MuSigReportErrorMessageHandler;
+import bisq.trade.mu_sig.events.MuSigTradeEvent;
 import bisq.trade.mu_sig.events.blockchain.MakersAccountPayloadSender;
 import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEvent;
@@ -98,6 +99,13 @@ import java.util.stream.Stream;
 
 import static com.google.common.base.Preconditions.checkState;
 
+/**
+ * The monitor of a protocol instance (its {@code synchronized (this)}, the Fsm monitor) guards the trade state and the
+ * event queue. The desktop also takes it on the JavaFX thread: {@link #findHeldPeerMessages} and {@link #isStepKept}
+ * read under it at each state change and every 1 to 2 seconds while a trade is shown. So code under the monitor must
+ * not block: daemon calls, waits for store writes and other blocking I/O run outside of it (step-failures.md rules 22
+ * to 25), and a wait under it uses {@code wait()}, which releases the monitor ({@code awaitNoStepInFlight}).
+ */
 @Slf4j
 public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     // Peers must use the same version (exact match), so bump it only when a fee, deposit or receiver
@@ -553,7 +561,7 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
             }
             return false;
         }
-        if (tradeService.isSenderBanned(message.getSender()) && !hasStarted(message, isQueued)) {
+        if (isHeldByTheBan(message, isQueued)) {
             // A ban can end, so the message waits in the queue; the final state clears it. A trade before its commit
             // point holds nothing new
             if (isQueued) {
@@ -570,9 +578,7 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         if (!isRestricted) {
             return true;
         }
-        MuSigRestrictedMessageClass restrictedClass = MuSigRestrictedMessageClass.of(message.getClass(),
-                findTransition(message));
-        switch (restrictedClass) {
+        switch (restrictedClassOf(message)) {
             case APPLIED -> {
                 return true;
             }
@@ -590,6 +596,18 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                 return false;
             }
         }
+    }
+
+    // Under the monitor. The gate and the screen read the ban and the restriction of a message here, so that both
+    // apply one rule
+    private boolean isHeldByTheBan(TradeMessage message, boolean isQueued) {
+        return getServiceProvider().getMuSigTradeService().isSenderBanned(message.getSender())
+                && !hasStarted(message, isQueued);
+    }
+
+    // Under the monitor
+    private MuSigRestrictedMessageClass restrictedClassOf(TradeMessage message) {
+        return MuSigRestrictedMessageClass.of(message.getClass(), findTransition(message));
     }
 
     // Under the monitor. A message which is held runs at the end of the restriction or the ban
@@ -625,6 +643,60 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                 .filter(problem -> problem.getStep().equals(describe(message)))
                 .isPresent();
         return isWrittenAhead || isKept;
+    }
+
+    /**
+     * Whether an accepted action of the user of this type waits in the event queue as a kept step. A trade restriction
+     * keeps such a step queued and its end runs it, while it refuses an action which is not queued
+     * ({@link #isHeldBackByTradeRestriction}). For the screen, which reads it on its thread; the monitor is held only
+     * for the scan of the queue.
+     */
+    public boolean isStepKept(Class<? extends MuSigTradeEvent> stepEvent) {
+        synchronized (this) {
+            return getModel().getEventQueue().stream().anyMatch(stepEvent::isInstance);
+        }
+    }
+
+    /**
+     * The messages of the peer which wait in the event queue of this committed trade by the rule of
+     * {@link #passesTheGate}: a ban of its sender holds a message which has not started, and a restriction holds a
+     * message of the class HELD. A message which passes the gate only waits for the order of the protocol. A ban is
+     * named over a restriction: a message which both hold runs when both have ended. The result lists only the
+     * messages of the named hold. For the screen, which reads it on
+     * its thread: the daemon calls and the waits for store writes run outside of the monitor (step-failures.md rules
+     * 22 and 24), so the monitor is held only briefly.
+     */
+    public Optional<MuSigHeldPeerMessages> findHeldPeerMessages() {
+        synchronized (this) {
+            MuSigTrade trade = getModel();
+            MuSigTradeState state = trade.getTradeState();
+            if (retired || !trade.isCommitted() || state == null || state.isFinalState()) {
+                return Optional.empty();
+            }
+            MuSigTradeService tradeService = getServiceProvider().getMuSigTradeService();
+            boolean isRestricted = tradeService.isTradeRestricted();
+            Set<Class<? extends TradeMessage>> heldByTheBan = new LinkedHashSet<>();
+            Set<Class<? extends TradeMessage>> heldByTheRestriction = new LinkedHashSet<>();
+            for (Event event : trade.getEventQueue()) {
+                if (!(event instanceof TradeMessage message)) {
+                    continue;
+                }
+                if (isHeldByTheBan(message, true)) {
+                    heldByTheBan.add(message.getClass());
+                }
+                if (isRestricted && restrictedClassOf(message) == MuSigRestrictedMessageClass.HELD) {
+                    heldByTheRestriction.add(message.getClass());
+                }
+            }
+            if (!heldByTheBan.isEmpty()) {
+                return Optional.of(new MuSigHeldPeerMessages(MuSigHeldPeerMessageCause.BAN, heldByTheBan));
+            }
+            if (!heldByTheRestriction.isEmpty()) {
+                return Optional.of(new MuSigHeldPeerMessages(MuSigHeldPeerMessageCause.RESTRICTION,
+                        heldByTheRestriction));
+            }
+            return Optional.empty();
+        }
     }
 
     // Under the monitor

@@ -67,7 +67,16 @@ public final class MuSigDesktopTestTrades {
         return takersTrade(offerId, Direction.BUY);
     }
 
+    // The maker of the same trade: a buying maker (isBuyer) published a BUY offer, which the taker sells into
+    public static MuSigTrade makersTrade(String offerId, boolean isBuyer) {
+        return trade(offerId, isBuyer ? Direction.BUY : Direction.SELL, false);
+    }
+
     private static MuSigTrade takersTrade(String offerId, Direction offerDirection) {
+        return trade(offerId, offerDirection, true);
+    }
+
+    private static MuSigTrade trade(String offerId, Direction offerDirection, boolean isTaker) {
         KeyPair makerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
         KeyPair takerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
         NetworkId makerNetworkId = networkId(makerKeyPair, 9997);
@@ -82,10 +91,13 @@ public final class MuSigDesktopTestTrades {
                 3_500_000, PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod, "EUR"), new byte[20],
                 Optional.empty(), Optional.empty(), new MarketPriceSpec(), 0, 1,
                 new byte[MuSigContract.BURNINGMAN_SNAPSHOT_HASH_LENGTH]);
-        Identity myIdentity = new Identity("my-identity", takerNetworkId, new KeyBundle("my-key-bundle",
-                takerKeyPair, TorKeyGeneration.generateKeyPair(), I2PKeyGeneration.generateKeyPair()));
-        boolean isBuyer = offerDirection == Direction.SELL;
-        return new MuSigTrade(contract, isBuyer, true, myIdentity, offer, takerNetworkId, makerNetworkId);
+        KeyPair myKeyPair = isTaker ? takerKeyPair : makerKeyPair;
+        Identity myIdentity = new Identity("my-identity", isTaker ? takerNetworkId : makerNetworkId,
+                new KeyBundle("my-key-bundle", myKeyPair, TorKeyGeneration.generateKeyPair(),
+                        I2PKeyGeneration.generateKeyPair()));
+        // The offer direction is the maker's
+        boolean isBuyer = (offerDirection == Direction.BUY) != isTaker;
+        return new MuSigTrade(contract, isBuyer, isTaker, myIdentity, offer, takerNetworkId, makerNetworkId);
     }
 
     // An XMR/BTC trade of the taker, who buys or sells 0.005 BTC for 1.25 XMR. The offer direction of a crypto market

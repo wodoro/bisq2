@@ -137,9 +137,13 @@ public class DesktopUiHarnessApp {
             Optional<MuSigOpenTradeFixture.OpenTrade> openTrade = openTradeRequest
                     .map(request -> MuSigOpenTradeFixture.create(request, now));
             openTrade.ifPresent(trade -> MuSigOpenTradeFixture.addTo(store, trade));
-            return MuSigClosedTradeFixture.writeStoreIfAbsent(appDataDir.get(), store.build())
-                    ? openTrade
-                    : Optional.empty();
+            if (!MuSigClosedTradeFixture.writeStoreIfAbsent(appDataDir.get(), store.build())) {
+                return Optional.empty();
+            }
+            if (openTrade.flatMap(MuSigOpenTradeFixture.OpenTrade::bannedUserProfile).isPresent()) {
+                MuSigOpenTradeFixture.writeBanStoreIfAbsent(appDataDir.get(), openTrade.get());
+            }
+            return openTrade;
         } catch (IOException | RuntimeException e) {
             log.error("Harness fixture: the MuSig trades could not be written", e);
             return Optional.empty();

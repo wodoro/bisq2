@@ -34,6 +34,7 @@ import bisq.trade.mu_sig.MuSigCustomPayoutSignaturePendingException;
 import bisq.trade.mu_sig.MuSigPeerAccountDataMissingException;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigWarningPathException;
+import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
 import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
@@ -68,6 +69,11 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
 
     @VisibleForTesting
     static class Controller extends MuSigBaseState.Controller<Model, View> {
+        private static final RestrictedConfirmation CONFIRMATION = new RestrictedConfirmation(
+                PaymentReceiptConfirmedEvent.class,
+                "muSig.trade.state.phase3a.restrictedConfirmation.refused",
+                "muSig.trade.state.phase3a.restrictedConfirmation.kept");
+
         private boolean peersAccountDataMissing;
         private Pin daemonTradeStatusPin;
 
@@ -93,10 +99,11 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             Optional<Account<? extends PaymentMethod<?>, ?>> account = trade.getMyself().getAccountPayload()
                     .flatMap(accountService::findAccount);
             AccountPayload<?> peersAccountPayload = trade.getPeer().getAccountPayload().orElse(null);
-            // A taker can get here before the maker's account data (deposit-confirmation.md rule 8). This is a normal
-            // wait, shown as information and not as an error. Without the buyer's account data the seller cannot check
-            // who paid, and the confirmation releases the seller's side for good, so it stays disabled, as on the
-            // buyer's side, until the trade view builds the step again.
+            // A taker can get here before the maker's account data, and a maker which moved on by its own confirmation
+            // before the taker's message (deposit-confirmation.md rules 8 and 8b). This is a normal wait, shown as
+            // information and not as an error. Without the buyer's account data the seller cannot check who paid, and
+            // the confirmation releases the seller's side for good, so it stays disabled, as on the buyer's side,
+            // until the trade view builds the step again.
             boolean peersAccountDataMissing = peersAccountPayload == null;
             if (peersAccountDataMissing) {
                 log.info("The peer's account data of trade {} has not arrived yet", trade.getShortId());
@@ -146,11 +153,17 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             daemonTradeStatusPin = null;
         }
 
+        @Override
+        protected void onConfirmationKeptChanged() {
+            updateConfirmPaymentReceiptButtonDisabled();
+        }
+
         // On the Warning path the trade ends on the chain without the cooperative close, so the confirmation would
         // release the seller's side for nothing; the domain refuses it as well (MuSigTradeService.paymentReceiptConfirmed)
         private void updateConfirmPaymentReceiptButtonDisabled() {
             boolean onTheWarningPath = model.getTrade().isOnTheWarningPath();
-            model.getConfirmPaymentReceiptButtonDisabled().set(peersAccountDataMissing || onTheWarningPath);
+            model.getConfirmPaymentReceiptButtonDisabled()
+                    .set(peersAccountDataMissing || onTheWarningPath || isConfirmationKept());
             model.getWarningPathHintVisible().set(onTheWarningPath);
         }
 
@@ -158,8 +171,8 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             // The disabled button is not the only way into this handler (the Enter key of a default button, a harness
             // or a later shortcut), so the handler checks the same state
             if (model.getConfirmPaymentReceiptButtonDisabled().get()) {
-                log.warn("The receipt of trade {} cannot be confirmed: the buyer's account data is missing, or the "
-                        + "trade is on the Warning path", model.getTrade().getShortId());
+                log.warn("The receipt of trade {} cannot be confirmed: the buyer's account data is missing, the trade "
+                        + "is on the Warning path, or the accepted confirmation is kept", model.getTrade().getShortId());
                 return;
             }
             MuSigTradeActionConfirmation.create(
@@ -172,6 +185,7 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         private void confirmPaymentReceipt() {
             try {
                 if (TradeExceptionHandler.run(() -> muSigTradeService.paymentReceiptConfirmed(model.getTrade()))) {
+                    onConfirmationAccepted(CONFIRMATION);
                     sendTradeLogMessage(Res.encode("muSig.trade.state.phase3a.logMessage",
                             model.getChannel().getMyUserIdentity().getUserName(), model.getFormattedNonBtcAmount()));
                 }
@@ -214,7 +228,7 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
     public static class View extends MuSigBaseState.View<Model, Controller> {
         private final WrappingText headline;
         private final Button confirmPaymentReceiptButton;
-        private final Label warningPathHint;
+        private final Label warningPathHint, refusedByRestrictionHint;
         private final WrappingText accountDataWaitInfo, verifyBuyersAccountInfo, verifyReceiptInfo;
         private final MaterialTextArea buyersAccountData;
 
@@ -237,9 +251,11 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             VBox.setMargin(verifyReceiptInfo, new Insets(10, 0, 0, 0));
             VBox.setMargin(confirmPaymentReceiptButton, new Insets(5, 0, 10, 0));
             warningPathHint = MuSigFormUtils.getWarningPathHint();
+            refusedByRestrictionHint = MuSigFormUtils.getStepHint(null);
             root.getChildren().addAll(headline, accountDataWaitInfo, verifyBuyersAccountInfo, buyersAccountData,
                     verifyReceiptInfo,
-                    confirmPaymentReceiptButton, warningPathHint);
+                    confirmPaymentReceiptButton, warningPathHint,
+                    refusedByRestrictionHint);
         }
 
         @Override
@@ -275,11 +291,19 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             confirmPaymentReceiptButton.disableProperty().bind(model.getConfirmPaymentReceiptButtonDisabled());
             warningPathHint.visibleProperty().bind(model.getWarningPathHintVisible());
             warningPathHint.managedProperty().bind(model.getWarningPathHintVisible());
+            refusedByRestrictionHint.textProperty().bind(model.getRestrictedConfirmationHint());
+            refusedByRestrictionHint.visibleProperty().bind(model.getRestrictedConfirmationHint().isNotNull());
+            refusedByRestrictionHint.managedProperty().bind(model.getRestrictedConfirmationHint().isNotNull());
         }
 
         @VisibleForTesting
         Label warningPathHint() {
             return warningPathHint;
+        }
+
+        @VisibleForTesting
+        Label refusedByRestrictionHint() {
+            return refusedByRestrictionHint;
         }
 
         @VisibleForTesting
@@ -314,6 +338,9 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             confirmPaymentReceiptButton.disableProperty().unbind();
             warningPathHint.visibleProperty().unbind();
             warningPathHint.managedProperty().unbind();
+            refusedByRestrictionHint.textProperty().unbind();
+            refusedByRestrictionHint.visibleProperty().unbind();
+            refusedByRestrictionHint.managedProperty().unbind();
             confirmPaymentReceiptButton.setOnAction(null);
         }
     }

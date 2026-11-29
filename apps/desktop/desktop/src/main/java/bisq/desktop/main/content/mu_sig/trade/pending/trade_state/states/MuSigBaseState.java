@@ -24,14 +24,20 @@ import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.chat.priv.LeavePrivateChatManager;
 import bisq.common.market.Market;
 import bisq.desktop.ServiceProvider;
+import bisq.desktop.common.threading.UIScheduler;
 import bisq.desktop.components.controls.WrappingText;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingAnimation;
+import bisq.i18n.Res;
 import bisq.mu_sig.MuSigService;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeFormatter;
 import bisq.trade.mu_sig.MuSigTradeService;
+import bisq.trade.mu_sig.events.MuSigTradeEvent;
 import bisq.user.identity.UserIdentityService;
+import com.google.common.annotations.VisibleForTesting;
+import javafx.beans.property.SimpleStringProperty;
+import javafx.beans.property.StringProperty;
 import javafx.geometry.Pos;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
@@ -39,10 +45,28 @@ import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
+import javax.annotation.Nullable;
+import java.util.Optional;
+
 
 @Slf4j
 public abstract class MuSigBaseState {
+    /**
+     * The confirmation of a payment step which a restriction can refuse after the trade service accepted it
+     * (trade-restrictions.md rule 1b).
+     *
+     * @param stepEvent  The event of the step, which stays in the event queue of a kept step
+     * @param refusedKey The hint while the confirmation may not have been sent
+     * @param keptKey    The hint while the kept step waits for the end of the restriction
+     */
+    protected record RestrictedConfirmation(Class<? extends MuSigTradeEvent> stepEvent,
+                                            String refusedKey,
+                                            String keptKey) {
+    }
+
     protected static abstract class Controller<M extends Model, V extends View<?, ?>> implements bisq.desktop.common.view.Controller {
+        private static final long REFUSAL_CHECK_INTERVAL_MS = 1000;
+
         protected final M model;
         @Getter
         protected final V view;
@@ -53,6 +77,11 @@ public abstract class MuSigBaseState {
         protected final UserIdentityService userIdentityService;
         protected final MuSigOpenTradeChannelService channelService;
         protected final LeavePrivateChatManager leavePrivateChatManager;
+        // The payment or the receipt confirmation of this step, once the trade service accepted it
+        private Optional<RestrictedConfirmation> acceptedConfirmation = Optional.empty();
+        private boolean confirmationKept;
+        @Nullable
+        private UIScheduler refusalCheckScheduler;
 
         protected Controller(ServiceProvider serviceProvider,
                              MuSigTrade trade,
@@ -92,10 +121,81 @@ public abstract class MuSigBaseState {
                 model.setNonBtcAmount(baseSideAmount);
                 model.setFormattedNonBtcAmount(formatBaseSideAmount);
             }
+            // A step which is shown again after a deactivation checks again, so that a kept hint and the disabled
+            // button do not outlive the restriction
+            if (acceptedConfirmation.isPresent()) {
+                checkRefusalByRestriction();
+                startRefusalCheck();
+            }
         }
 
         @Override
         public void onDeactivate() {
+            if (refusalCheckScheduler != null) {
+                refusalCheckScheduler.stop();
+                refusalCheckScheduler = null;
+            }
+        }
+
+        /**
+         * The trade service accepted the payment or the receipt confirmation of this step and handed its step to the
+         * protocol, which reads the trade restriction again right before the step (trade-restrictions.md rule 1b). A
+         * restriction which begins in between refuses the step, which keeps the trade in its state and leaves no
+         * outcome on the trade; a kept step, whose event stays in the event queue, runs by itself once the restriction
+         * has ended. So while this step is shown, a restriction tells that the confirmation may not have been sent, or
+         * that it waits. The trade view replaces the step once the state moves on.
+         */
+        protected void onConfirmationAccepted(RestrictedConfirmation confirmation) {
+            acceptedConfirmation = Optional.of(confirmation);
+            model.getRestrictedConfirmationHint().set(null);
+            setConfirmationKept(false);
+            startRefusalCheck();
+        }
+
+        private void startRefusalCheck() {
+            if (refusalCheckScheduler == null) {
+                refusalCheckScheduler = UIScheduler.run(this::checkRefusalByRestriction)
+                        .periodically(REFUSAL_CHECK_INTERVAL_MS);
+            }
+        }
+
+        // After the end of the restriction the refused hint stays, as it tells what to do then. The kept hint goes: the
+        // end of the restriction runs the kept step, and the trade alert speaks for it if it fails again
+        void checkRefusalByRestriction() {
+            acceptedConfirmation.ifPresent(confirmation -> {
+                if (muSigTradeService.isTradeRestricted()) {
+                    boolean kept = muSigTradeService.isStepKept(model.getTrade(), confirmation.stepEvent());
+                    model.getRestrictedConfirmationHint()
+                            .set(Res.get(kept ? confirmation.keptKey() : confirmation.refusedKey()));
+                    setConfirmationKept(kept);
+                } else if (confirmationKept) {
+                    model.getRestrictedConfirmationHint().set(null);
+                    setConfirmationKept(false);
+                }
+            });
+        }
+
+        /**
+         * Whether the accepted confirmation waits as a kept step while a restriction lasts. The step then disables its
+         * confirm button, as the kept hint says not to confirm again.
+         */
+        protected boolean isConfirmationKept() {
+            return confirmationKept;
+        }
+
+        protected void onConfirmationKeptChanged() {
+        }
+
+        private void setConfirmationKept(boolean kept) {
+            if (confirmationKept != kept) {
+                confirmationKept = kept;
+                onConfirmationKeptChanged();
+            }
+        }
+
+        @VisibleForTesting
+        boolean isRefusalCheckRunning() {
+            return refusalCheckScheduler != null;
         }
 
         protected void sendTradeLogMessage(String encoded) {
@@ -118,6 +218,8 @@ public abstract class MuSigBaseState {
         protected String nonBtcAmount;
         @Setter
         protected String formattedNonBtcAmount;
+        // trade-restrictions.md rule 1b: what a restriction which began after the accepted confirmation means for it
+        protected final StringProperty restrictedConfirmationHint = new SimpleStringProperty();
 
         protected Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
             this.trade = trade;

@@ -113,8 +113,8 @@ class MuSigTradeAlertBannerTest {
                         icons.add((Labeled) ((Parent) banner).getChildrenUnmodifiable().getFirst()));
             }
 
-            // The trade alert, mediation and arbitration banners
-            assertThat(icons).hasSize(3).allSatisfy(icon ->
+            // The trade alert, own ban, held message, mediation and arbitration banners
+            assertThat(icons).hasSize(5).allSatisfy(icon ->
                     assertThat(icon.minWidth(-1)).as("minimum width of the icon").isEqualTo(icon.prefWidth(-1)));
             stage.hide();
         });

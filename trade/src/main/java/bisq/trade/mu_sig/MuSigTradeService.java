@@ -102,6 +102,7 @@ import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.messages.network.handler.maker.MuSigTakeOfferRequestValidator;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsTakerProtocol;
+import bisq.trade.mu_sig.protocol.MuSigHeldPeerMessages;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
 import bisq.trade.mu_sig.protocol.MuSigSellerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.MuSigSellerAsTakerProtocol;
@@ -3400,6 +3401,31 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
      */
     public boolean isSenderBanned(NetworkId sender) {
         return bannedUserService.isUserProfileBanned(sender);
+    }
+
+    /**
+     * Whether a moderator banned the profile with which the user trades this trade. Its node then sends no trade
+     * message (TradeMessageSender), no chat message and no mediation request of that profile (trade-restrictions.md
+     * rule 1c).
+     */
+    public boolean isMyProfileBanned(MuSigTrade trade) {
+        return bannedUserService.isUserProfileBanned(trade.getMyIdentity().getNetworkId());
+    }
+
+    /**
+     * The messages of the peer which a restriction or a ban holds in the event queue of the trade, with the hold which
+     * is named (trade-restrictions.md rule 1c). Empty if none is held or the trade has no protocol.
+     */
+    public Optional<MuSigHeldPeerMessages> findHeldPeerMessages(MuSigTrade trade) {
+        return findProtocol(trade.getId()).flatMap(MuSigProtocol::findHeldPeerMessages);
+    }
+
+    /**
+     * Whether the accepted action of this type waits in the event queue of the trade as a kept step, which the end of
+     * a trade restriction runs (trade-restrictions.md rule 1b). False if the trade has no protocol.
+     */
+    public boolean isStepKept(MuSigTrade trade, Class<? extends MuSigTradeEvent> stepEvent) {
+        return findProtocol(trade.getId()).map(protocol -> protocol.isStepKept(stepEvent)).orElse(false);
     }
 
     /**

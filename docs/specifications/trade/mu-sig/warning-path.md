@@ -225,6 +225,18 @@ with a direct call of `PublishWarningTx` (stages 12 and 13), and the own Warning
     block arrived, the box no longer shows a refusal which only a block could lift (musigd's `TX_NOT_YET_VALID`, or the
     refusal of the trade's own check of rule 20), and shows the text of rule 20 again. The other refusals need an
     action of the trader (for example add funds) or tell that the path is closed, so they stay until the next request.
+    Status of the following: Proposed (needs maintainer ratification). The steps which wait for the peer point to this
+    box only after the mediation: a trader without the peer's account data (also a maker which moved on by its own
+    confirmation before the taker's message, `deposit-confirmation.md` rule 8, which stores the data when the
+    taker's message arrives later, rule 8b) reads that the data usually arrives within minutes, then to request
+    mediation after a few hours, then that the button of this box is the way out if mediation does not help. The
+    seller's wait for the payment and the buyer's wait after its payment name the cause which the user's app cannot
+    see: an alert which requires a newer version than the peer runs. A ban of the user's own profile is no such
+    cause, as the app reads it and shows its own line (`trade-restrictions.md` rule 1c, own ban), which advises against
+    the own Warning Tx while the peer may still be online. They say that a halt of trading would show on the user's own screen as well, and ask to ask
+    the peer in the trade chat and to request mediation before the own Warning Tx. The line is hidden while the line
+    above the steps names a held message of the peer or the own ban (`trade-restrictions.md` rule 1c). The popup of rule 25
+    already asks for mediation first.
 
 ## Residual risks
 

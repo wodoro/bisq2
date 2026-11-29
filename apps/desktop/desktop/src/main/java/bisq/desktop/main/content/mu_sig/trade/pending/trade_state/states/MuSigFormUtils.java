@@ -58,7 +58,12 @@ public class MuSigFormUtils {
 
     // The reason why a payment step is disabled on the Warning path (step-failures.md rule 13b)
     public static Label getWarningPathHint() {
-        Label hint = new Label(Res.get("muSig.trade.state.paymentStep.warningPath.hint"));
+        return getStepHint(Res.get("muSig.trade.state.paymentStep.warningPath.hint"));
+    }
+
+    // A yellow line under the button of a payment step, hidden until the view shows it
+    public static Label getStepHint(@Nullable String text) {
+        Label hint = new Label(text);
         hint.setWrapText(true);
         hint.getStyleClass().add("bisq-text-yellow");
         hint.setVisible(false);

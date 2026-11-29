@@ -28,6 +28,7 @@ import bisq.common.observable.Pin;
 import bisq.common.observable.map.HashMapObserver;
 import bisq.common.util.StringUtils;
 import bisq.desktop.ServiceProvider;
+import bisq.desktop.common.threading.UIScheduler;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.common.view.Controller;
@@ -63,6 +64,7 @@ import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigDaemonClosure;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
+import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigOwnWarningTxEligibility;
 import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
 import bisq.trade.mu_sig.MuSigStepDecision;
@@ -73,6 +75,7 @@ import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
+import bisq.trade.mu_sig.protocol.MuSigHeldPeerMessages;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.wallet.WalletService;
 import com.google.common.annotations.VisibleForTesting;
@@ -93,6 +96,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 public class MuSigTradeStateController implements Controller {
     private static final Set<TradeProtocolFailure> FAILURES_WITH_OWN_TEXT = EnumSet.of(
             TradeProtocolFailure.DEPOSIT_TIMED_OUT, TradeProtocolFailure.INSUFFICIENT_FUNDS);
+    private static final long CAUSE_CHECK_INTERVAL_MS = 2000;
 
     @Getter
     private final MuSigTradeStateView view;
@@ -121,6 +125,9 @@ public class MuSigTradeStateController implements Controller {
     private boolean walletSyncing;
     // Whether the shown step read the peer's account data while it was missing
     private boolean stepBuiltWithoutPeersAccountData;
+    private SetupScreen shownSetupScreen = SetupScreen.NONE;
+    @Nullable
+    private UIScheduler causeCheckScheduler;
 
     public MuSigTradeStateController(ServiceProvider serviceProvider) {
         this.serviceProvider = serviceProvider;
@@ -179,6 +186,9 @@ public class MuSigTradeStateController implements Controller {
             model.getTrade().set(trade);
             updateDisputePresentation();
             long selectionVersion = tradeSelectionVersion;
+            updateCauseLines();
+            causeCheckScheduler = UIScheduler.run(this::updateCauseLines)
+                    .periodically(CAUSE_CHECK_INTERVAL_MS);
 
             disputeStatePin = trade.getTradeDispute().disputeStateObservable().addObserver(disputeState -> {
                 MuSigMediationResult result = trade.getTradeDispute().getMuSigMediationResult().orElse(null);
@@ -230,6 +240,14 @@ public class MuSigTradeStateController implements Controller {
             depositTxStatusPin = trade.depositTxStatusObservable().addObserver(status -> {
                 updateTradeAlert(trade, selectionVersion);
                 updateOwnWarningTx(trade, selectionVersion);
+                // A confirmation, or a reorg back, changes which screen a setup state shows
+                UIThread.run(() -> {
+                    MuSigTradeState state = model.getTradeState().get();
+                    if (isSelectedTrade(trade, selectionVersion) && shownSetupScreen != SetupScreen.NONE
+                            && state != null && shownSetupScreen != SetupScreen.of(state, status)) {
+                        handleStateChange(state);
+                    }
+                });
             });
             ownWarningTxOutcomePin = trade.ownWarningTxOutcomeObservable().addObserver(outcome ->
                     updateOwnWarningTx(trade, selectionVersion));
@@ -252,6 +270,7 @@ public class MuSigTradeStateController implements Controller {
                     }
                     handleStateChange(state);
                     updateDisputePresentation();
+                    updateCauseLines();
                 });
             });
             myMediationResultRejectedPin = trade.getMyself().mediationResultRejectedObservable().addObserver(rejected ->
@@ -834,14 +853,74 @@ public class MuSigTradeStateController implements Controller {
     }
 
     /**
-     * Whether the step of the state reads the peer's account data when it is built: the buyer's payment step and the
-     * seller's receipt step (deposit-confirmation.md rule 9).
+     * Whether a setup state shows the deposit wait: from the publish of the DepositTx on, and once the chain watch of
+     * this run reports the DepositTx confirmed. A maker whose signing step has not completed keeps its confirmation
+     * queued in its setup state (deposit-confirmation.md rule 8), where the setup screen would tell that the deposit is
+     * still being created although the escrow is locked. A confirmed snapshot with a conflicted deposit input also
+     * shows the deposit wait, which keeps its waiting texts then, as the DepositTx was seen in a block.
+     */
+    @VisibleForTesting
+    static boolean showsDepositWait(MuSigTradeState state, @Nullable MuSigDepositTxStatus depositTxStatus) {
+        return isDepositWait(state) || (depositTxStatus != null && depositTxStatus.isConfirmed());
+    }
+
+    // The screen of the shown step of a setup state; NONE for a step of another phase
+    private enum SetupScreen {
+        NONE,
+        SETUP,
+        DEPOSIT_WAIT;
+
+        static SetupScreen of(MuSigTradeState state, @Nullable MuSigDepositTxStatus depositTxStatus) {
+            return showsDepositWait(state, depositTxStatus) ? DEPOSIT_WAIT : SETUP;
+        }
+    }
+
+    /**
+     * The line for messages of the peer which a restriction or a ban of the peer holds in the event queue of a
+     * committed trade (trade-restrictions.md rule 1c). The trade service decides by the rule which holds the message.
+     * A held payment report of the buyer is named, as the step of the seller still waits for the payment.
+     */
+    @VisibleForTesting
+    static String heldPeerMessageText(MuSigHeldPeerMessages held) {
+        boolean paymentReport = held.holdsPaymentReport();
+        return Res.get(switch (held.cause()) {
+            case RESTRICTION -> paymentReport
+                    ? "muSig.trade.pending.heldPeerMessage.restriction.paymentReport"
+                    : "muSig.trade.pending.heldPeerMessage.restriction";
+            case BAN -> paymentReport
+                    ? "muSig.trade.pending.heldPeerMessage.ban.paymentReport"
+                    : "muSig.trade.pending.heldPeerMessage.ban";
+        });
+    }
+
+    @VisibleForTesting
+    boolean isCauseCheckRunning() {
+        return causeCheckScheduler != null;
+    }
+
+    // On the UI thread. A hold changes no state, and neither the event queue nor the ban check of a profile has an
+    // observable, so the selected trade is read again periodically. A ban of the own profile replaces the line of a
+    // held message, whose advice a banned profile cannot follow (trade-restrictions.md rule 1c)
+    @VisibleForTesting
+    void updateCauseLines() {
+        MuSigTrade trade = model.getTrade().get();
+        boolean myProfileBanned = trade != null && tradeService.isMyProfileBanned(trade);
+        model.getMyProfileBanned().set(myProfileBanned);
+        Optional<String> text = trade == null || myProfileBanned
+                ? Optional.empty()
+                : tradeService.findHeldPeerMessages(trade).map(MuSigTradeStateController::heldPeerMessageText);
+        model.getShowHeldPeerMessage().set(text.isPresent());
+        model.getHeldPeerMessageText().set(text.orElse(null));
+    }
+
+    /**
+     * Whether the step of the state reads the peer's account data when it is built: the buyer's payment step, the
+     * seller's wait for the payment and the seller's receipt step (deposit-confirmation.md rule 9).
      */
     @VisibleForTesting
     static boolean readsPeersAccountData(MuSigTradeState state, boolean isBuyer) {
-        return isBuyer
-                ? state == MuSigTradeState.DEPOSIT_TX_CONFIRMED
-                : state == MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE;
+        return state == MuSigTradeState.DEPOSIT_TX_CONFIRMED
+                || (!isBuyer && state == MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
     }
 
     private void handleStateChange(@Nullable MuSigTradeState state) {
@@ -857,6 +936,7 @@ public class MuSigTradeStateController implements Controller {
         // Read before the step is built, so that data which arrives during the build leads to a new build
         stepBuiltWithoutPeersAccountData = readsPeersAccountData(state, trade.isBuyer())
                 && trade.getPeer().getAccountPayload().isEmpty();
+        shownSetupScreen = SetupScreen.NONE;
 
         model.getPhaseAndInfoVisible().set(true);
         model.getError().set(false);
@@ -874,7 +954,8 @@ public class MuSigTradeStateController implements Controller {
                  TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
                  MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX,
                  TAKER_RECEIVED_ACCOUNT_PAYLOAD -> {
-                model.getStateInfoVBox().set(isDepositWait(state)
+                shownSetupScreen = SetupScreen.of(state, trade.depositTxStatusObservable().get());
+                model.getStateInfoVBox().set(shownSetupScreen == SetupScreen.DEPOSIT_WAIT
                         ? new MuSigState1bWaitForDepositTxConfirmation(serviceProvider, trade, channel).getRoot()
                         : new MuSigState1aSetupDepositTx(serviceProvider, trade, channel).getRoot());
             }
@@ -882,14 +963,16 @@ public class MuSigTradeStateController implements Controller {
             // Deposit tx confirmed, settlement phase starts
             case DEPOSIT_TX_CONFIRMED -> {
                 if (isSeller) {
-                    model.getStateInfoVBox().set(new MuSigState2SellerWaitForPayment(serviceProvider, trade, channel).getRoot());
+                    model.getStateInfoVBox().set(new MuSigState2SellerWaitForPayment(serviceProvider, trade, channel,
+                            model.getKnownCauseShown()).getRoot());
                 } else {
                     model.getStateInfoVBox().set(new MuSigState2BuyerSendPayment(serviceProvider, trade, channel).getRoot());
                 }
             }
 
             case BUYER_INITIATED_PAYMENT -> {
-                model.getStateInfoVBox().set(new MuSigState3BuyerWaitForSellersPaymentReceiptConfirmation(serviceProvider, trade, channel).getRoot());
+                model.getStateInfoVBox().set(new MuSigState3BuyerWaitForSellersPaymentReceiptConfirmation(serviceProvider, trade,
+                        channel, model.getKnownCauseShown()).getRoot());
             }
             case SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE -> {
                 model.getStateInfoVBox().set(new MuSigState3aSellerConfirmPaymentReceipt(serviceProvider, trade, channel).getRoot());
@@ -1055,8 +1138,14 @@ public class MuSigTradeStateController implements Controller {
     private void removeChannelRelatedBindings() {
         // Ignore queued observer callbacks from a previous selection.
         tradeSelectionVersion++;
+        if (causeCheckScheduler != null) {
+            causeCheckScheduler.stop();
+            causeCheckScheduler = null;
+        }
         tradeAlert = Optional.empty();
         tradeOnTheWarningPath = false;
+        // The deposit status observer of the next trade fires at its registration and compares with this
+        shownSetupScreen = SetupScreen.NONE;
         if (daemonProblemPin != null) {
             daemonProblemPin.unbind();
             daemonProblemPin = null;

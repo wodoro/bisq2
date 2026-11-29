@@ -145,9 +145,15 @@ specification defines how bisq2 learns the confirmation and what it shows.
    Both are told, as information right below the headline of the step and not as an error, that the data has not
    arrived yet, that it usually arrives a few minutes after the confirmation, not to pay or confirm before it arrives,
    and to use the "Request mediation" button, which the trade view shows in every state that is not final, if it has
-   not arrived after a few hours. The trade view builds the step again when the data arrives, as the late data does
-   not change the state. It does so only for a step which read the data while it was missing (the buyer's payment
-   step and the seller's receipt step). The view records whether the data is missing before it builds the step, and
+   not arrived after a few hours, and that the own Warning Tx of the box above the step is the way out if mediation
+   does not help (`warning-path.md` rule 26). The seller's wait for the payment in `DEPOSIT_TX_CONFIRMED` without the
+   buyer's data says the same under its own headline ("Wait for the buyer's account data") instead of announcing the
+   payment: a maker which moved on by its own confirmation before the taker's message holds no data of the taker and
+   sent none of its own (rule 8a), so a payment is not to be expected, and without the data the seller could not
+   confirm one. Status of the seller's wait and of the Warning Tx line: Proposed (needs maintainer ratification). The
+   trade view builds the step again when the data arrives, as the late data does not change the state. It does so only
+   for a step which read the data while it was missing (the buyer's payment step, the seller's wait for the payment
+   and the seller's receipt step). The view records whether the data is missing before it builds the step, and
    handles the arrival on the UI thread after that build, so data which arrives during a build still leads to a new
    one. The desktop steps of both check this
    themselves, not only through the disabled button, so
@@ -248,7 +254,7 @@ specification defines how bisq2 learns the confirmation and what it shows.
       headline says that the deposit transaction may never be confirmed, the info names the spend of the deposit
       funds (usually the wallet's own reclaim after the deadline) and says that no payment should be sent, and the
       line names only the deadline block. So the waiting screen does not contradict the `DEPOSIT_TIMED_OUT` alert
-      above it. The block explorer lookup stays, as it can show that the DepositTx got into a block first. Without a deadline (0) it shows nothing. The taker sees the deposit wait from `TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX` on, with the txid, the confirmations, this line and the explorer lookup of rule 10, as it published the DepositTx and moves on at the confirmation without the maker's account data (rule 8). The setup screen (`MuSigState1aSetupDepositTx`) of the earlier states shows no deadline, as the DepositTx is not on the network yet. The failed trade shows a text of
+      above it. The block explorer lookup stays, as it can show that the DepositTx got into a block first. Without a deadline (0) it shows nothing. The taker sees the deposit wait from `TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX` on, with the txid, the confirmations, this line and the explorer lookup of rule 10, as it published the DepositTx and moves on at the confirmation without the maker's account data (rule 8). The setup screen (`MuSigState1aSetupDepositTx`) of the earlier states shows no deadline, as the DepositTx is not on the network yet. A setup state whose chain watch of this run reports the DepositTx with a confirmation shows the deposit wait instead (`MuSigTradeStateController.showsDepositWait`): a maker whose signing step has not completed keeps its confirmation queued in its setup state, and a taker whose publish is kept keeps it queued as well (rule 8), so the setup screen would tell that the deposit is still being created while the escrow is locked. The view builds the step again when a snapshot changes which of the two screens applies. Status: Proposed (needs maintainer ratification). The deposit wait with a confirmed DepositTx, in any state, says that the DepositTx is confirmed, that the wallet has not completed its own part of the setup yet and that the trade then moves on by itself, that a trading restriction holds that step until it ends, and that the user requests mediation if the trade has not moved on after a few hours, as the own Warning Tx is not offered in a setup state (`MuSigOwnWarningTxEligibility`, `warning-path.md` rule 20) and mediation is the only way out of a locked escrow there; it no longer says that it waits for the confirmation. A confirmed snapshot with a conflicted deposit input keeps the waiting texts, as it moves nothing on (rule 8), and the deposit wait stays the screen, as the DepositTx was seen in a block. A confirmation which comes while a reclaim is reported replaces the reclaim texts with these. The failed trade shows a text of
       its own (`muSig.trade.pending.failed.DEPOSIT_TIMED_OUT`, and `failedAtPeer` for the peer's report, which only attributes the claim: "Your peer reports that ...". The report is unverified and, past the commit point, reaches a trade which goes on, so the text claims neither a reclaim nor that no payment is due) instead of
       the English reason which the trade service writes for the log.
 

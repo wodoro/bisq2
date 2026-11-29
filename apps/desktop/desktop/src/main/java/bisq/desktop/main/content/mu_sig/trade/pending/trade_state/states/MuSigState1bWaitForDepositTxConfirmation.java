@@ -263,9 +263,21 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
             MuSigTrade trade = model.getTrade();
             boolean reclaim = isReclaimReported(trade.daemonTradeStatusObservable().get(),
                     trade.depositTxStatusObservable().get());
-            model.getHeadline().set(Res.get(reclaim ? "muSig.trade.state.phase1b.headline.reclaim"
-                    : "muSig.trade.state.phase1b.headline"));
-            model.getInfo().set(reclaim ? Res.get("muSig.trade.state.phase1b.info.reclaim") : waitingInfo);
+            // A setup state can show a confirmed DepositTx while the trade's own step of the setup has not completed
+            // (deposit-confirmation.md rule 8), so the wait no longer names the confirmation. A confirmed snapshot with
+            // a conflicted deposit input moves nothing on (same rule), so it keeps the waiting texts
+            MuSigDepositTxStatus status = trade.depositTxStatusObservable().get();
+            boolean confirmed = !reclaim && status != null && status.isConfirmed() && !status.depositConflicted();
+            if (reclaim) {
+                model.getHeadline().set(Res.get("muSig.trade.state.phase1b.headline.reclaim"));
+                model.getInfo().set(Res.get("muSig.trade.state.phase1b.info.reclaim"));
+            } else if (confirmed) {
+                model.getHeadline().set(Res.get("muSig.trade.state.phase1b.headline.confirmed"));
+                model.getInfo().set(Res.get("muSig.trade.state.phase1b.info.confirmed"));
+            } else {
+                model.getHeadline().set(Res.get("muSig.trade.state.phase1b.headline"));
+                model.getInfo().set(waitingInfo);
+            }
         }
 
         private void updateChainStatus() {

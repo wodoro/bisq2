@@ -40,10 +40,11 @@ import org.fxmisc.easybind.Subscription;
 @Slf4j
 public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigTradeStateController> {
     private final HBox phaseAndInfoHBox, errorHBox, isInMediationHBox, isInArbitrationHBox, tradeAlertHBox,
-            ownWarningTxHBox;
+            heldPeerMessageHBox, myProfileBannedHBox, ownWarningTxHBox;
     private final Button closeTradeButton, exportButton, reportToMediatorButton,
             tradeDetailsButton, acceptMediationResultButton, rejectMediationResultButton, publishOwnWarningTxButton;
-    private final Label errorMessage, mediationBannerLabel, arbitrationBannerLabel, tradeAlertLabel, ownWarningTxLabel;
+    private final Label errorMessage, mediationBannerLabel, arbitrationBannerLabel, tradeAlertLabel,
+            heldPeerMessageLabel, ownWarningTxLabel;
     private final VBox tradePhaseBox, tradeDataHeaderBox;
     private final BisqMenuItem tryAgainMenuItem;
     private Subscription stateInfoVBoxPin, shouldShowTryRequestMediationAgainPin, phaseAndInfoVisiblePin;
@@ -140,6 +141,37 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         tradeAlertHBox.setPadding(new Insets(10));
         tradeAlertHBox.getStyleClass().add("mu-sig-trade-alert-bg");
 
+        // A message of the peer which this node holds asks the user to tell the peer, as the mediation banner asks to
+        // act; it is not an alert of the trade
+        Label heldPeerMessageIcon = Icons.getIcon(AwesomeIcon.INFO_SIGN);
+        heldPeerMessageIcon.getStyleClass().add("bisq-easy-trade-isInMediation-headline");
+        heldPeerMessageIcon.setMinWidth(Region.USE_PREF_SIZE);
+        heldPeerMessageLabel = new Label();
+        heldPeerMessageLabel.getStyleClass().add("bisq-easy-trade-isInMediation-headline");
+        heldPeerMessageLabel.setWrapText(true);
+        heldPeerMessageLabel.setMaxWidth(Double.MAX_VALUE);
+        heldPeerMessageLabel.setMinHeight(Region.USE_PREF_SIZE);
+        HBox.setHgrow(heldPeerMessageLabel, Priority.ALWAYS);
+        heldPeerMessageHBox = new HBox(10, heldPeerMessageIcon, heldPeerMessageLabel);
+        heldPeerMessageHBox.setAlignment(Pos.TOP_LEFT);
+        heldPeerMessageHBox.setPadding(new Insets(10));
+        heldPeerMessageHBox.getStyleClass().add("bisq-easy-trade-isInMediation-bg");
+
+        // A ban of the own profile stops the trade in both directions and asks the user not to act, so it is a warning
+        Label myProfileBannedIcon = Icons.getIcon(AwesomeIcon.WARNING_SIGN);
+        myProfileBannedIcon.getStyleClass().add("mu-sig-trade-alert-headline");
+        myProfileBannedIcon.setMinWidth(Region.USE_PREF_SIZE);
+        Label myProfileBannedLabel = new Label(Res.get("muSig.trade.pending.myProfileBanned"));
+        myProfileBannedLabel.getStyleClass().add("mu-sig-trade-alert-headline");
+        myProfileBannedLabel.setWrapText(true);
+        myProfileBannedLabel.setMaxWidth(Double.MAX_VALUE);
+        myProfileBannedLabel.setMinHeight(Region.USE_PREF_SIZE);
+        HBox.setHgrow(myProfileBannedLabel, Priority.ALWAYS);
+        myProfileBannedHBox = new HBox(10, myProfileBannedIcon, myProfileBannedLabel);
+        myProfileBannedHBox.setAlignment(Pos.TOP_LEFT);
+        myProfileBannedHBox.setPadding(new Insets(10));
+        myProfileBannedHBox.getStyleClass().add("mu-sig-trade-alert-bg");
+
         // The trader's way out on the chain when the peer stops answering; not an alert, so it has no warning colors
         ownWarningTxLabel = new Label();
         ownWarningTxLabel.getStyleClass().add("mu-sig-own-warning-tx-text");
@@ -186,10 +218,12 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         VBox.setMargin(isInMediationHBox, new Insets(20, 30, 0, 30));
         VBox.setMargin(isInArbitrationHBox, new Insets(20, 30, 0, 30));
         VBox.setMargin(tradeAlertHBox, new Insets(20, 30, 0, 30));
+        VBox.setMargin(heldPeerMessageHBox, new Insets(20, 30, 0, 30));
+        VBox.setMargin(myProfileBannedHBox, new Insets(20, 30, 0, 30));
         VBox.setMargin(errorHBox, new Insets(20, 30, 20, 30));
         VBox.setMargin(phaseAndInfoHBox, new Insets(0, 30, 15, 30));
-        VBox content = new VBox(tradeDataHeaderBox, tradeAlertHBox, isInMediationHBox, isInArbitrationHBox,
-                ownWarningTxHBox, errorHBox, phaseAndInfoHBox);
+        VBox content = new VBox(tradeDataHeaderBox, tradeAlertHBox, myProfileBannedHBox, heldPeerMessageHBox, isInMediationHBox,
+                isInArbitrationHBox, ownWarningTxHBox, errorHBox, phaseAndInfoHBox);
         content.getStyleClass().add("bisq-easy-container");
 
         root.getChildren().add(content);
@@ -209,6 +243,11 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         isInArbitrationHBox.managedProperty().bind(model.getIsInArbitration());
         tradeAlertHBox.visibleProperty().bind(model.getShowTradeAlert());
         tradeAlertHBox.managedProperty().bind(model.getShowTradeAlert());
+        heldPeerMessageHBox.visibleProperty().bind(model.getShowHeldPeerMessage());
+        heldPeerMessageHBox.managedProperty().bind(model.getShowHeldPeerMessage());
+        heldPeerMessageLabel.textProperty().bind(model.getHeldPeerMessageText());
+        myProfileBannedHBox.visibleProperty().bind(model.getMyProfileBanned());
+        myProfileBannedHBox.managedProperty().bind(model.getMyProfileBanned());
         ownWarningTxHBox.visibleProperty().bind(model.getShowOwnWarningTx());
         ownWarningTxHBox.managedProperty().bind(model.getShowOwnWarningTx());
         ownWarningTxLabel.textProperty().bind(model.getOwnWarningTxText());
@@ -278,6 +317,11 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         isInArbitrationHBox.managedProperty().unbind();
         tradeAlertHBox.visibleProperty().unbind();
         tradeAlertHBox.managedProperty().unbind();
+        heldPeerMessageHBox.visibleProperty().unbind();
+        heldPeerMessageHBox.managedProperty().unbind();
+        heldPeerMessageLabel.textProperty().unbind();
+        myProfileBannedHBox.visibleProperty().unbind();
+        myProfileBannedHBox.managedProperty().unbind();
         errorHBox.visibleProperty().unbind();
         errorHBox.managedProperty().unbind();
         phaseAndInfoHBox.visibleProperty().unbind();
