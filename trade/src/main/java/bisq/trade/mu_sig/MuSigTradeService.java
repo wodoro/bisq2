@@ -98,7 +98,6 @@ import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.MuSigTradeMessage;
-import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.messages.network.handler.maker.MuSigTakeOfferRequestValidator;
 import bisq.trade.mu_sig.protocol.MuSigBuyerAsMakerProtocol;
@@ -114,6 +113,7 @@ import bisq.trade.protobuf.MusigGrpc;
 import bisq.trade.protocol.handler.TradeMessageHandler;
 import bisq.trade.protocol.messages.PendingTradeMessages;
 import bisq.user.UserService;
+import bisq.user.banned.BannedUserProfileData;
 import bisq.user.banned.BannedUserService;
 import bisq.user.contact_list.ContactListService;
 import bisq.user.contact_list.ContactReason;
@@ -152,6 +152,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 import static bisq.offer.options.OfferOptionUtil.createSaltedAccountPayloadHash;
 import static com.google.common.base.Preconditions.checkArgument;
@@ -218,12 +219,12 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     // offer, take or take request is accepted (ADR-0008 D6). Starts false, so a node never takes before the gate allowed it.
     @Getter
     private volatile boolean newTradesAllowed;
-    // Written from the alert-set observer thread, read from trade calls on other threads
-    private volatile boolean haltTrading;
-    private volatile Optional<String> minRequiredVersionForTrading = Optional.empty();
+    // Written from the alert-set observer thread, read from trade calls on other threads. One value, replaced whole,
+    // so that a recompute which ends one restriction and starts another never reads as unrestricted in between
+    private volatile TradeRestriction tradeRestriction = TradeRestriction.NONE;
 
     private Pin authorizedAlertDataSetPin, numDaysAfterRedactingTradeDataPin;
-    private Pin tradeByIdPin, muSigOpenTradeChannelPin;
+    private Pin tradeByIdPin, muSigOpenTradeChannelPin, bannedUserProfileDataSetPin;
     private Scheduler numDaysAfterRedactingTradeDataScheduler;
     static final Duration ACCOUNT_DATA_REDACTION_INTERVAL = Duration.ofHours(1);
     private volatile Duration accountDataRedactionInterval = ACCOUNT_DATA_REDACTION_INTERVAL;
@@ -482,6 +483,32 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                         }
                     });
 
+                    // A queued message of a peer whose ban ended waits for nothing else that runs the queue again
+                    // (queued-trade-messages.md rule 4b). Moderators ban users for reasons unrelated to trades, so
+                    // only the trades of the peer whose ban ended resume. A clear of all bans resumes every trade with
+                    // a queued message; the protocol reads the ban again for each message
+                    bannedUserProfileDataSetPin = bannedUserService.getBannedUserProfileDataSet()
+                            .addObserver(new CollectionObserver<>() {
+                                @Override
+                                public void onAdded(BannedUserProfileData element) {
+                                }
+
+                                @Override
+                                public void onRemoved(Object element) {
+                                    if (element instanceof BannedUserProfileData ban) {
+                                        String userProfileId = ban.getUserProfile().getId();
+                                        resumeTradesWithQueuedMessages(trade ->
+                                                        trade.getPeer().getNetworkId().getId().equals(userProfileId),
+                                                "a ban of the trade peer ended");
+                                    }
+                                }
+
+                                @Override
+                                public void onCleared() {
+                                    resumeTradesWithQueuedMessages(trade -> true, "the bans of users ended");
+                                }
+                            });
+
                     // Replays the messages which the node processed earlier in this run, and registers this service in
                     // one step, so that no message is lost or arrives twice in between
                     // (docs/specifications/network/startup-replay.md).
@@ -515,6 +542,10 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         if (authorizedAlertDataSetPin != null) {
             authorizedAlertDataSetPin.unbind();
             authorizedAlertDataSetPin = null;
+        }
+        if (bannedUserProfileDataSetPin != null) {
+            bannedUserProfileDataSetPin.unbind();
+            bannedUserProfileDataSetPin = null;
         }
         if (numDaysAfterRedactingTradeDataPin != null) {
             numDaysAfterRedactingTradeDataPin.unbind();
@@ -583,25 +614,24 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     @Override
     public void onMessage(EnvelopePayloadMessage envelopePayloadMessage) {
         if (envelopePayloadMessage instanceof MuSigTradeMessage muSigTradeMessage) {
-            try {
-                verifyTradingNotOnHalt();
-                verifyMinVersionForTrading();
-            } catch (TradeRestrictedException e) {
-                if (!(muSigTradeMessage instanceof SendAccountPayloadMessage message
-                        && handleTakersLateAccountPayloadWhileRestricted(message))) {
-                    log.warn("Ignoring inbound trade message as trading is currently not allowed: {}", e.getMessage());
-                }
-                return;
-            }
-
-            if (bannedUserService.isUserProfileBanned(muSigTradeMessage.getSender())) {
+            if (bannedUserService.isUserProfileBanned(muSigTradeMessage.getSender())
+                    && !isMessageOfThePeerOfACommittedTrade(muSigTradeMessage)) {
                 log.warn("Message ignored as sender is banned");
                 return;
             }
 
-            if (muSigTradeMessage instanceof SetupTradeMessage_A) {
-                handleMuSigTakeOfferMessage((SetupTradeMessage_A) muSigTradeMessage);
+            if (muSigTradeMessage instanceof SetupTradeMessage_A message) {
+                try {
+                    verifyTradingAllowed();
+                } catch (TradeRestrictedException e) {
+                    log.warn("Ignoring a take offer request as trading is currently not allowed: {}", e.getMessage());
+                    return;
+                }
+                handleMuSigTakeOfferMessage(message);
             } else {
+                // While trading is restricted, the protocol decides under its monitor whether the message runs, waits
+                // in the event queue for the end of the restriction, or is dropped (trade-restrictions.md rule
+                // 1a)
                 handleMuSigTradeMessage(muSigTradeMessage);
             }
         } else if (envelopePayloadMessage instanceof MuSigMediationStateChangeMessage message) {
@@ -617,37 +647,6 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     /* --------------------------------------------------------------------- */
     // Message event
     /* --------------------------------------------------------------------- */
-
-    /**
-     * The maker's account data reaches a taker of a confirmed trade also while trading is restricted
-     * (deposit-confirmation.md rule 8a). The maker sends it once per run, and a restriction can hold the taker alone (a
-     * minimum version) or end at the maker first, so a dropped copy would leave the taker without the data until the
-     * maker's next run. From DEPOSIT_TX_CONFIRMED on the message only stores data which the contract's hash checks: it
-     * moves no state, applies no queued event, calls no daemon and sends only the trade log line of the first data to
-     * the chat of the trade, and the restriction still refuses every money step. Before the confirmation it moves the
-     * state, so it is dropped there as every other trade message. Returns whether the message was taken or dropped
-     * here.
-     */
-    private boolean handleTakersLateAccountPayloadWhileRestricted(SendAccountPayloadMessage message) {
-        Optional<MuSigProtocol> protocol = findProtocol(message.getTradeId())
-                .filter(candidate -> candidate.getTrade().isTaker())
-                // A state of the set only moves on within the set or to a final state, which takes no message
-                .filter(candidate -> candidate.getTrade().getTradeState().isAfterDepositConfirmation());
-        if (protocol.isEmpty()) {
-            return false;
-        }
-        if (bannedUserService.isUserProfileBanned(message.getSender())) {
-            log.warn("Message ignored as sender is banned");
-            return true;
-        }
-        if (isMessageOfTradePeer(message, protocol.get())) {
-            log.info("We store the maker's account data of trade {} while trading is restricted",
-                    protocol.get().getTrade().getShortId());
-            // Without the pending messages of the trade, which the restriction holds back
-            submitTradeTaskOrResubmit(message.getTradeId(), () -> protocol.get().handle(message));
-        }
-        return true;
-    }
 
     private void handleMuSigTakeOfferMessage(SetupTradeMessage_A message) {
         if (userProfileService.isChatUserIgnored(message.getSender().getId())) {
@@ -883,6 +882,18 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         muSigMediationCustomPayoutService.addPendingMessage(message);
     }
 
+    // The protocol holds a message of a banned trade peer of a committed trade until the ban ends (rule 4b of
+    // docs/specifications/trade/queued-trade-messages.md). Any other message of a banned sender is dropped here, so a
+    // banned user cannot fill the pending messages or reach a setup. The protocol checks the ban and the commit point
+    // again when it would apply the message
+    private boolean isMessageOfThePeerOfACommittedTrade(MuSigTradeMessage message) {
+        return findProtocol(message.getTradeId())
+                .map(MuSigProtocol::getTrade)
+                .filter(MuSigTrade::isCommitted)
+                .filter(trade -> TradeMessageHandler.isMessageOfTradePeer(message, trade))
+                .isPresent();
+    }
+
     private static boolean isMessageOfTradePeer(MuSigTradeMessage message, MuSigProtocol protocol) {
         boolean isMessageOfTradePeer = TradeMessageHandler.isMessageOfTradePeer(message, protocol.getTrade());
         if (!isMessageOfTradePeer) {
@@ -927,8 +938,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                 .forEach(protocol -> submitTradeTaskOrResubmit(protocol.getTrade().getId(),
                         () -> readClosureOfClosedTrade(protocol)));
         try {
-            verifyTradingNotOnHalt();
-            verifyMinVersionForTrading();
+            verifyTradingAllowed();
         } catch (TradeRestrictedException e) {
             log.warn("We do not resume the open trades ({}) as trading is currently not allowed: {}. They resume when "
                     + "the restriction is lifted.", reason, e.getMessage());
@@ -948,6 +958,33 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                         .filter(protocol -> !protocol.getTrade().getTradeState().isFinalState())
                         .filter(protocol -> synced || protocol.getTrade().isCommitted()),
                 protocol -> submitTradeTaskOrResubmit(protocol.getTrade().getId(), () -> resumeTrade(protocol)));
+    }
+
+    // The end of a ban resumes, as at the end of a restriction, the open trades of the peer whose queue holds a
+    // message, which the ban held (queued-trade-messages.md rule 4b). The queue is read in the task of the trade under
+    // its monitor: a message which the gate held while it still read the ban is in the queue before this task runs,
+    // and a later run of the gate reads the ban as ended. While musigd is not ready or trading is restricted, nothing
+    // runs here: musigd's report of its readiness and the end of the restriction resume every trade
+    private void resumeTradesWithQueuedMessages(Predicate<MuSigTrade> isTradeOfThePeer, String reason) {
+        if (executor == null || !isDaemonReady() || isTradeRestricted()) {
+            return;
+        }
+        // A setup resumes at the end of the sync of the wallet, as in resumeTrades
+        boolean synced = walletSynced.get();
+        tradeProtocolById.values().stream()
+                .filter(protocol -> !protocol.getTrade().getTradeState().isFinalState())
+                .filter(protocol -> synced || protocol.getTrade().isCommitted())
+                .filter(protocol -> isTradeOfThePeer.test(protocol.getTrade()))
+                .forEach(protocol -> submitTradeTaskOrResubmit(protocol.getTrade().getId(), () -> {
+                    boolean hasQueuedMessage;
+                    synchronized (protocol) {
+                        hasQueuedMessage = !protocol.getTrade().getEventQueue().isEmpty();
+                    }
+                    if (hasQueuedMessage) {
+                        log.info("We resume trade {} ({})", protocol.getTrade().getId(), reason);
+                        resumeTrade(protocol);
+                    }
+                }));
     }
 
     /**
@@ -1300,8 +1337,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     }
 
     public void acceptMediationResult(MuSigTrade trade) {
-        verifyTradingNotOnHalt();
-        verifyMinVersionForTrading();
+        verifyTradingAllowed();
         submitTradeTask(trade.getId(), () -> {
             Optional<MuSigProtocol> optionalProtocol = findProtocol(trade.getId());
             if (optionalProtocol.isEmpty()) {
@@ -1421,8 +1457,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
      *                                                        starting an own Warning Tx is deferred then (ADR-0008 D6)
      */
     public void publishOwnWarningTx(MuSigTrade trade) {
-        verifyTradingNotOnHalt();
-        verifyMinVersionForTrading();
+        verifyTradingAllowed();
         submitTradeTask(trade.getId(), () -> findProtocol(trade.getId()).ifPresent(protocol -> {
             synchronized (protocol) {
                 protocol.awaitNoStepInFlight();
@@ -1616,8 +1651,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     }
 
     private void handleMuSigTradeEvent(MuSigTrade trade, MuSigTradeEvent event) {
-        verifyTradingNotOnHalt();
-        verifyMinVersionForTrading();
+        verifyTradingAllowed();
         String tradeId = trade.getId();
         findProtocol(tradeId).ifPresentOrElse(protocol -> submitTradeTask(tradeId, () -> protocol.handle(event)),
                 () -> log.info("Protocol with tradeId {} not found. This is expected if the trade have been closed already", tradeId));
@@ -1658,8 +1692,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                                               Optional<UserProfile> arbitrator,
                                               PriceSpec priceSpec,
                                               long marketPrice) {
-        verifyTradingNotOnHalt();
-        verifyMinVersionForTrading();
+        verifyTradingAllowed();
         verifyNewTradesAllowed();
         // BI-24: the fund-safety rule lives here; the take offer review checks it first only to explain it
         if (!walletSynced.get()) {
@@ -2105,8 +2138,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             return;
         }
         try {
-            verifyTradingNotOnHalt();
-            verifyMinVersionForTrading();
+            verifyTradingAllowed();
         } catch (TradeRestrictedException e) {
             log.warn("musigd closed trade {} ({}), which the trade follows once trading is allowed: {}",
                     trade.getId(), status.state(), e.getMessage());
@@ -2277,8 +2309,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             return;
         }
         try {
-            verifyTradingNotOnHalt();
-            verifyMinVersionForTrading();
+            verifyTradingAllowed();
             if (trade.isBuyer()) {
                 Optional<MuSigDaemonTradeStatus> status = requestDaemonTradeStatus(tradeId);
                 status.ifPresent(trade::setDaemonTradeStatus);
@@ -2808,8 +2839,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         MuSigTrade trade = protocol.getTrade();
         String tradeId = trade.getId();
         try {
-            verifyTradingNotOnHalt();
-            verifyMinVersionForTrading();
+            verifyTradingAllowed();
         } catch (TradeRestrictedException e) {
             log.warn("We do not run the kept step of trade {} as trading is currently not allowed: {}", tradeId,
                     e.getMessage());
@@ -3348,12 +3378,13 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     private void updateTradeRestrictions() {
         boolean hasRestrictionEnded;
         synchronized (tradeRestrictionsLock) {
-            boolean wasRestricted = isTradeRestricted();
-            haltTrading = AuthorizedAlertDataUtils.isTradingHalted(
-                    alertService.getAuthorizedAlertDataSet().stream(), appType);
-            minRequiredVersionForTrading = AuthorizedAlertDataUtils.findMinRequiredVersionForTrading(
-                    alertService.getAuthorizedAlertDataSet().stream(), appType);
-            hasRestrictionEnded = wasRestricted && !isTradeRestricted();
+            boolean wasRestricted = tradeRestriction.findViolation().isPresent();
+            TradeRestriction restriction = new TradeRestriction(
+                    AuthorizedAlertDataUtils.isTradingHalted(alertService.getAuthorizedAlertDataSet().stream(), appType),
+                    AuthorizedAlertDataUtils.findMinRequiredVersionForTrading(
+                            alertService.getAuthorizedAlertDataSet().stream(), appType));
+            tradeRestriction = restriction;
+            hasRestrictionEnded = wasRestricted && restriction.findViolation().isEmpty();
         }
         // A resume which the restriction held back has nothing else that runs it again. The resume applies the queued
         // events of the trades (rule 4 of docs/specifications/trade/queued-trade-messages.md)
@@ -3363,16 +3394,19 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     }
 
     /**
+     * Whether the sender of a trade message is banned. The protocol reads it again when it would apply a queued
+     * message, as a ban which came after the arrival stops a message which never ran (queued-trade-messages.md rule
+     * 4b).
+     */
+    public boolean isSenderBanned(NetworkId sender) {
+        return bannedUserService.isUserProfileBanned(sender);
+    }
+
+    /**
      * Whether a halt of trading or a minimum version which this version does not reach holds back the trade steps.
      */
     public boolean isTradeRestricted() {
-        try {
-            verifyTradingNotOnHalt();
-            verifyMinVersionForTrading();
-            return false;
-        } catch (TradeRestrictedException e) {
-            return true;
-        }
+        return tradeRestriction.findViolation().isPresent();
     }
 
     private void handleDisputeMessage(String tradeId, EnvelopePayloadMessage message) {
@@ -3444,7 +3478,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             muSigMediationCustomPayoutService.removePendingMessage(message);
             protocol.handle(message);
             // The peer's PSBT changes no state, so the finalization is fired here
-            protocol.fireAutomaticStep();
+            protocol.fireAutomaticStepAfterPeerMessage();
         }
     }
 
@@ -3469,17 +3503,24 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         }
     }
 
-    private void verifyTradingNotOnHalt() {
-        if (haltTrading) {
-            throw TradeRestrictedException.haltTrading();
+    private void verifyTradingAllowed() {
+        Optional<TradeRestrictedException> violation = tradeRestriction.findViolation();
+        if (violation.isPresent()) {
+            throw violation.get();
         }
     }
 
-    private void verifyMinVersionForTrading() {
-        Optional<String> minRequiredVersion = minRequiredVersionForTrading;
-        if (minRequiredVersion.isPresent()
-                && !ApplicationVersion.getVersion().aboveOrEqual(new Version(minRequiredVersion.get()))) {
-            throw TradeRestrictedException.minVersionRequired(minRequiredVersion.get());
+    // A halt of trading and the minimum version for trading of the applicable emergency alerts
+    private record TradeRestriction(boolean haltTrading, Optional<String> minRequiredVersion) {
+        private static final TradeRestriction NONE = new TradeRestriction(false, Optional.empty());
+
+        private Optional<TradeRestrictedException> findViolation() {
+            if (haltTrading) {
+                return Optional.of(TradeRestrictedException.haltTrading());
+            }
+            return minRequiredVersion
+                    .filter(version -> !ApplicationVersion.getVersion().aboveOrEqual(new Version(version)))
+                    .map(TradeRestrictedException::minVersionRequired);
         }
     }
 

@@ -19,6 +19,7 @@ package bisq.trade.mu_sig.messages.network.handler.taker;
 
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.handler.MuSigStoreOnlyHandler;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import lombok.extern.slf4j.Slf4j;
 
@@ -29,7 +30,8 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Slf4j
 public final class SendAccountPayloadMessage_AfterDepositConfirmationHandler
-        extends BaseSendAccountPayloadMessage_Handler {
+        extends BaseSendAccountPayloadMessage_Handler
+        implements MuSigStoreOnlyHandler {
     private boolean isCopy;
 
     public SendAccountPayloadMessage_AfterDepositConfirmationHandler(ServiceProvider serviceProvider,

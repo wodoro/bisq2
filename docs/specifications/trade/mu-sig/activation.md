@@ -307,6 +307,7 @@ Release criteria to enter BETA (ADR-0008 D5). All must hold:
     than the ban entry, for example with other spaces, punctuation or invisible characters (BT-35 action 4). In this
     build the trade service refuses the payment on a match (`deposit-confirmation.md` rule 9), the desktop step shows
     the Bisq Easy popup text, and no code checks this criterion.
+15. The seller is warned, or the release is refused, before a confirmation of the receipt after the last block at which the seller can release the key share safely (ADR-0002 D4). The hold of `trade-restrictions.md` rule 1a makes this a designed path: a halt, a minimum version or a ban of the buyer which lasts past that block, about 9 days after the DepositTx confirmed, keeps the buyer's message E until after it. A confirmation of the receipt then releases late, and the seller's Swap Tx races the buyer's Warning Tx, which can cost the seller the escrow. In this build the seller sees no warning, and no code checks this criterion (`trade-restrictions.md`, limitation "A MuSig message which a restriction held for a long time"). A build which contains the hold does not enter BETA without the warning or the refusal.
 
 Criteria to move from BETA to GA: at least 8 weeks of BETA without unexplained loss or freeze of funds; every closure
 path observed on mainnet or in a mainnet-parameter signet run; seller-side enforcement of the buyer limit and the trade

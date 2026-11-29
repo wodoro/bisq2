@@ -1,7 +1,7 @@
 # Trade restrictions of emergency alerts
 
-A security manager can publish an emergency alert which restricts Bisq Easy trading. This specification defines what
-a node does while such an alert exists.
+A security manager can publish an emergency alert which restricts trading (Bisq Easy and MuSig). This specification
+defines what a node does while such an alert exists.
 
 ## Terms
 
@@ -20,16 +20,54 @@ a node does while such an alert exists.
 ## Rules
 
 1. While a halt of trading applies to the node, the node takes no offer, performs no trade action and processes no
-   received trade message. One exception: a MuSig taker of a confirmed trade stores the maker's account data, which
-   moves no state and starts no trade action; it only posts the usual trade log line to the chat of the trade
-   ([Deposit confirmation](mu-sig/deposit-confirmation.md) rule 8a).
-2. While a minimum version for trading applies to the node and its own version is lower, the node does the same.
-   The exception of rule 1 holds here too, as it adds little to what an older build already does: the maker
-   committed the account data by its salted hash in the contract at take time, before the alert; the network layer
-   parses every received message before this rule applies; and no step and no daemon call follows the store, the
-   data is only stored and shown, as the same build does without a restriction. Neither alert stops this store, so a
-   bug in the processing or the display of account data needs a release which drops the message, not one of these
-   alerts.
+   received trade message which moves a trade. A Bisq Easy node drops such a message. A MuSig node handles the trade
+   messages of its trades by rule 1a.
+
+   Rule 1a. Status: Proposed (needs maintainer ratification). A restricted MuSig node decides about a trade message
+   of the peer under the lock of the protocol, each time the protocol would apply it: at its arrival, at each run of
+   the event queue after a change of the state, for a deferred step, for a pending message and for a resume. So a
+   restriction which begins or ends while the message waits for the trade decides at that moment. The node sorts the
+   message into one of these classes:
+   - Before the commit point of the trade (the deposit signing marker), the node drops a new message. The setup then
+     ends by its expiry. A message which was queued before the restriction stays in the queue.
+   - Store-only: the account data of the peer from the deposit confirmation on, the custom payout PSBT and the
+     rejection of a mediation result, each in the states where its handler takes it. These handlers only store data:
+     they call no daemon, move no state, apply no queued event and send no trade message; the two handlers of the
+     account data post the usual trade log line to the chat of the trade, which reaches the peer (for the PSBT and the
+     rejection see [Custom payout settlement](../../specs/trade/mu_sig/mediation/custom-payout-settlement.md)). The
+     node applies such a message at once. The automatic step which the node fires after a settlement message without
+     a restriction (the taker's publish of the DepositTx, the finalization of a custom payout) waits for the end of
+     the restriction, which resumes the trade, as at a start under a restriction.
+   - Report: the node drops a peer error report, also one in the event queue. Past the commit point a report only
+     records the peer's error data and changes no state ([Peer error reports](mu-sig/peer-error-reports.md) rule 4),
+     so the trade loses no step. The peer's error data of a report under a restriction is lost.
+   - No handler: a message whose transition from the current state keeps the state and runs no handler (the seller's late custom payout PSBT in the state after its confirmation of the receipt, `SELLER_CONFIRMED_PAYMENT_RECEIPT`, which the seller drops; in the Warning states no transition takes this type, so it is held there). The state machine only takes such a message, with no daemon call and nothing sent, so the node applies it at once.
+   - Held: every other message, and a message of a type which no class names. The node keeps the message in the
+     persisted event queue of the trade, as for a message without a transition from the current state
+     ([Queued trade messages](queued-trade-messages.md) rules 4a and 6: one per type, the first one stays). It calls
+     no daemon and sends nothing for it. A new copy of a type whose step runs or waits is dropped, so the first one
+     keeps its place and the record of its failure. A copy of a type which the trade already processed is dropped, also where a later state of the role has a transition for the type: for example a copy of F at a buyer which processed F and then followed the seller's Warning Tx. Without the restriction such a copy would run the handler of that transition. Nothing is lost, as the first message of the type already delivered its content. The node applies a held message when the restriction ends, with
+     the build which runs then.
+
+   A step of the node which started before the restriction began (its daemon call is under way) still completes, as a
+   step of the user does. A restriction never discards a message of a committed trade other than a report and a copy of a processed type.
+
+   Rule 1b. Status: Proposed (needs maintainer ratification). A restricted MuSig node refuses an action of the user: the take of an offer, the payment, the confirmation of the receipt, the acceptance of a mediation result and the start of the own Warning Tx. The trade service refuses the action when the user acts, and the user sees the reason. The step of an accepted action can then wait for the lock of the protocol, or for another step of the trade whose daemon call is under way, while a restriction begins. So the protocol reads the restriction again under its lock, right before the step starts. If a restriction holds then, the protocol refuses the step: it calls no daemon and sends nothing, and the user acts again after the end of the restriction. The trade shows the refusal of an acceptance as no signing in progress, and the refusal of an own Warning Tx as a refused request. The payment and the confirmation of the receipt keep the trade in its state.
+   - The same check holds back the automatic steps which the node fires only without a restriction: the take offer step which a restart lost, the replay of a custom payout signature which the trade did not store, and the finalization of a custom payout. The end of the restriction resumes the trade, which fires them again.
+   - A refused take leaves the new trade of the taker before its commit point, so the setup expiry ends it ([Pending MuSig setups](mu-sig-pending-setups.md) rule 5).
+   - A kept step (one which the record of a daemon problem names) stays in the event queue with its record, and the end of the restriction runs it, as a retry under a restriction does.
+   - Not covered: the resubmission of an own Warning Tx which musigd already decided, which is chain work.
+
+2. While a minimum version for trading applies to the node and its own version is lower, the node does the same as
+   in rules 1 and 1a. The store-only class of rule 1a holds here too, as it adds little to what an older build
+   already does: the maker committed the account data by its salted hash in the contract at take time, before the
+   alert; the custom payout PSBT and the rejection name the signed mediation result by its hash, which the node
+   compares, and the node checks the txid of the PSBT against the one of its own PSBT, if it has one, while musigd
+   checks the content of the PSBT only at the finalization, which waits for the end of the restriction; the network
+   layer parses every received message before this rule applies; and no step and no daemon call
+   follows the store, the data is only stored and shown, as the same build does without a restriction. Neither alert
+   stops this store, so a bug in the processing or the display of such data needs a release which drops the message,
+   not one of these alerts.
 3. While a minimum version for trading applies to `DESKTOP` or `MOBILE_NODE`, the app types which make offers, the
    node refuses to take an offer whose maker has a lower version, also if no alert applies to the node itself. If
    both app types have a minimum version, the higher one applies. The version of the maker is the higher of two
@@ -44,6 +82,30 @@ a node does while such an alert exists.
 
 - Rules 1 and 2: the security manager uses these alerts in an emergency, and to move users to a version before an
   incompatible change, for example the cutoff date of signature V1.
+- Rule 1a, hold instead of drop: the peer does not send an acknowledged message again, apart from the account data
+  and the taker's deposit message. A dropped payment message or key share would leave the committed trade without
+  its cooperative end, with the escrow locked until the Warning path. A held message moves nothing while the
+  restriction lasts, and it runs through the handlers of the build at the end. Discarding on a halt and holding on a
+  minimum version was rejected: a discarded message costs the trader the same under both alerts, and the peer can
+  send a hostile message again the moment the halt ends.
+- Rule 1a, store-only class: these four messages only store data which the peer committed to or which the user acts
+  on later. Holding them would lose the account data until the next copy of the peer, and the PSBT and the rejection
+  are not sent again at all. The node applies a store-only message also before it applies a queued one of another
+  class, because the order of the queued events cannot matter
+  ([Queued trade messages](queued-trade-messages.md), order of the queued events): no state of a committed trade
+  takes two messages of the peer which move the state.
+- Rule 1a, before the commit point: a setup message held until the end of the restriction would sign against a
+  setup which may have expired meanwhile, and nothing is lost by dropping it: no funds are committed.
+- Rule 1b, refuse and not hold: the trade service refuses an action of the user under a restriction, so that the user decides again with the build which runs after the restriction. A step which waited when the restriction began is treated as the same action. Holding it until the end would run a decision of the user from before the restriction, and the protocol keeps a waiting step in memory only, so a restart would lose it anyway.
+- Rule 1a, operator rules: a restriction ends when the last authorized publication of the alert is removed, or when
+  it expires. An alert expires after 100 days unless a security manager publishes it again (the alert view does that
+  when a security manager opens it). Each node then applies every held message at once, with the build it runs.
+  Therefore:
+  - The security manager publishes the minimum version of the fixed build, for each app type which trades, and lets
+    it spread, before it removes the halt. It does not let a halt expire. Otherwise a node with the unfixed build
+    applies every held message at the end.
+  - A fix which must not see a held message drops or checks it again in its handler. This works because the held
+    message runs through the handlers of the new build.
 - Rule 3: a node of the maker which rule 2 restricts acknowledges a take offer request when it decrypts it, and then
   drops it without an answer. Nodes up to version 2.1.13 do the same. The taker would wait without an error and
   without a timeout. Only the node of the taker can prevent this, because the released maker cannot change.
@@ -117,15 +179,39 @@ a node does while such an alert exists.
   mobile app from the answer of the API.
   - What would remove it: the offer lists hide or mark these offers, with the check of rule 3.
   - Who decides: the developers.
-- **Open trades across versions.** A node which rules 1 or 2 restrict drops the trade messages of its open trades after
-  it acknowledged them. The trade peer does not send an acknowledged message again, except the MuSig maker's account
-  data (rule 8a of `mu-sig/deposit-confirmation.md`) and the MuSig taker's deposit message (rule 8c there). So when
-  the alert ends or the user updates, the trade still waits for any other dropped message. Trade chat and mediation
-  still work.
-  - Why it remains: rules 1 and 2 stop the handlers of the protocol during an emergency. Whether a node may process
-    such messages after the restriction ends is a security decision. For the two resent messages it is taken by
-    design: the copy which follows the end of the restriction runs through the handlers as they are then, with no
-    user action. An operator who needs these handlers changed before they run again uses a minimum version (rule 2),
-    which forces the update, and not a plain halt (rule 1). This part needs maintainer ratification.
-  - What would remove it: a restricted node keeps such messages and processes them when the restriction ends.
+- **Open Bisq Easy trades across versions.** A Bisq Easy node which rules 1 or 2 restrict drops the trade messages of
+  its open trades after it acknowledged them. The trade peer does not send an acknowledged message again. So when the
+  alert ends or the user updates, the trade still waits for the dropped message. Trade chat and mediation still work.
+  A MuSig node holds such messages instead (rule 1a).
+  - Why it remains: the hold of rule 1a is built for MuSig only. Bisq Easy has its own protocols and handlers.
+  - What would remove it: the hold of rule 1a for Bisq Easy trades.
   - Who decides: the developers.
+- **A MuSig message which a restriction held for a long time.** A held payment message of the buyer which reaches
+  the seller more than about 9 days after the DepositTx confirmed comes after the last block at which the seller can
+  release the key share safely. A confirmation of the receipt then releases late, and the seller's Swap Tx races the
+  buyer's Warning Tx, which can cost the seller the escrow. This gap exists without the hold too (a late message or a
+  late click), but the hold makes a late payment message a designed path. This build shows no warning before such a
+  late release. The rule which warns the seller is a separate change and must ship together with rule 1a: the
+  activation criteria of MuSig name it as a criterion to enter BETA (`mu-sig/activation.md`, activation criteria,
+  criterion 15). The hold has no age limit: without the payment message the seller has only the Warning path.
+  - Why it remains: the warning needs the cutoff block from musigd or computed in the client, which this change does
+    not add.
+  - What would remove it: a warning, or a refusal, before a release past the cutoff block.
+  - Who decides: the developers.
+- **A refused MuSig payment or receipt confirmation shows no refusal.** The desktop posts its trade log line of the payment or of the confirmation of the receipt to the trade chat when the trade service accepts the action, before the step runs. If rule 1b then refuses the step, the line stays, so the peer reads that the user paid or confirmed. The screen shows the unchanged state and the alert of the restriction, but no refusal of the action.
+  - Why it remains: the trade has no observable outcome for these two actions, as it has for the acceptance and the own Warning Tx, and the screen work for held and refused steps is a separate change.
+  - What would remove it: an outcome of these actions on the trade which the screen shows, and a trade log line only after the step committed.
+  - Who decides: the developers.
+- **A MuSig trade under a halt keeps an open obligation.** A held message F at the buyer (the seller's key share) or
+  a held message G at the seller (the buyer's key share) is not handed to musigd while the halt lasts. A seller who
+  sent F and whose daemon then posts a Warning Tx under the buyer's halt is answered with the Redirect Tx instead of
+  the penalty; such a seller gains nothing over never sending F. A seller with a held G sends its own Swap Tx and pays
+  its fee. A held message stays in the persisted event queue of the trade until it is applied or the trade ends (the
+  end of a trade clears the queue, rule 8 of [Queued trade messages](queued-trade-messages.md)). So a held F keeps
+  the seller's key share for the buyer's output in the trade store of the buyer, and a held G keeps the buyer's key share for the seller's output in the trade store of the seller, for the length of the halt, or of a
+  ban, as the store keeps a key share of the peer once it is applied. Whoever can read the data directory of the node
+  or a copy of it can read the share; with the node's own share, which musigd holds, it controls that output.
+  - Why it remains: handing the share to the daemon would close the trade under the halt, and musigd has no signal
+    which only acknowledges an obligation.
+  - What would remove it: such a signal in musigd.
+  - Who decides: the developers, with bisq-musig.

@@ -20,6 +20,7 @@ package bisq.trade.mu_sig.messages.network.handler.maker;
 import bisq.account.accounts.AccountPayload;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.handler.MuSigStoreOnlyHandler;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 
 /**
@@ -34,7 +35,8 @@ import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
  * Process and commit do not call super: the base class removes the maker's offer and stores the DepositTx bytes.
  */
 public final class SendAccountPayloadAndDepositTxMessage_AfterDepositConfirmationHandler
-        extends BaseSendAccountPayloadAndDepositTxMessage_Handler {
+        extends BaseSendAccountPayloadAndDepositTxMessage_Handler
+        implements MuSigStoreOnlyHandler {
     private boolean isCopy;
     private AccountPayload<?> accountPayload;
 

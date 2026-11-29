@@ -23,6 +23,7 @@ import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.protocol.handler.TradeMessageSender;
+import bisq.user.banned.BannedUserService;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Optional;
@@ -34,8 +35,8 @@ import static com.google.common.base.Preconditions.checkState;
  * ({@link MakersDepositTxConfirmedEventHandler}) and once more per run of the app, at a resume, a confirmed snapshot or
  * the store of the taker's late message (MuSigProtocol.resendMakersAccountPayload), deposit-confirmation.md rule 8a.
  * The taker keeps the first data which matches the contract and ignores a copy. A maker without its own data, which
- * only a damaged store can cause, and a maker while trading is restricted send nothing and keep the state, so that the
- * trade keeps its other steps.
+ * only a damaged store can cause, a maker while trading is restricted and a maker while its own profile or the taker's
+ * is banned send nothing and keep the state, so that the trade keeps its other steps.
  */
 @Slf4j
 public final class MakersAccountPayloadSender implements TradeMessageSender<MuSigTrade> {
@@ -59,6 +60,16 @@ public final class MakersAccountPayloadSender implements TradeMessageSender<MuSi
         if (serviceProvider.getMuSigTradeService().isTradeRestricted()) {
             log.info("Trading is restricted, so the account data of trade {} goes to the taker once the restriction "
                     + "is lifted and the DepositTx is confirmed.", trade.getShortId());
+            return false;
+        }
+        // TradeMessageSender fails such a send at once. Reporting it as handed to the network would use the one copy of
+        // this run, so the taker would get no data before the maker's next run; the first confirmed snapshot after the
+        // end of the ban sends it (rule 8a)
+        BannedUserService bannedUserService = serviceProvider.getUserService().getBannedUserService();
+        if (bannedUserService.isUserProfileBanned(trade.getMyIdentity().getNetworkId())
+                || bannedUserService.isUserProfileBanned(trade.getPeer().getNetworkId())) {
+            log.info("A profile of trade {} is banned, so the account data goes to the taker once the ban has ended "
+                    + "and the DepositTx is confirmed.", trade.getShortId());
             return false;
         }
         Optional<AccountPayload<?>> myAccountPayload = trade.getMyself().getAccountPayload();

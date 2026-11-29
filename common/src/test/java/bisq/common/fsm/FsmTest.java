@@ -153,6 +153,35 @@ public class FsmTest {
         assertEquals(Optional.empty(), fsm.findEventHandlerClass(new MockEvent2(model, "test")));
     }
 
+    @Test
+    void findTransitionNamesTheTransitionWhichHandleAppliesFromTheCurrentState() {
+        MockModel model = new MockModel(MockState.INIT);
+        SimpleFsm<MockModel> fsm = new SimpleFsm<>(model);
+        fsm.addTransition()
+                .from(MockState.INIT)
+                .on(MockEvent1.class)
+                .to(MockState.S1);
+        fsm.addTransition()
+                .from(MockState.S1)
+                .on(MockEvent1.class)
+                .to(MockState.COMPLETED);
+
+        assertEquals(Optional.of(MockState.S1),
+                fsm.findTransition(new MockEvent1(model, "test")).flatMap(Transition::getTargetState));
+        assertEquals(Optional.empty(), fsm.findTransition(new MockEvent2(model, "test")));
+        assertEquals(MockState.INIT, model.getState());
+
+        fsm.handle(new MockEvent1(model, "test"));
+
+        assertEquals(Optional.of(MockState.COMPLETED),
+                fsm.findTransition(new MockEvent1(model, "test")).flatMap(Transition::getTargetState));
+
+        fsm.handle(new MockEvent1(model, "test"));
+
+        assertEquals(MockState.COMPLETED, model.getState());
+        assertEquals(Optional.empty(), fsm.findTransition(new MockEvent1(model, "test")));
+    }
+
     // The Bisq Easy redaction removes the queued messages with account data and keeps the others (record BT-12)
     @Test
     void removeQueuedEventsRemovesTheEventsOfTheTypeOnly() {

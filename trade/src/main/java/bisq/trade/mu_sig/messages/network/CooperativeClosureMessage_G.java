@@ -34,6 +34,8 @@ import lombok.extern.slf4j.Slf4j;
 public final class CooperativeClosureMessage_G extends MuSigTradeMessage {
     public static final MetaData META_DATA = createMetaData(CooperativeClosureMessage_G.class);
 
+    // The buyer's private key share for the seller's output: never in a log line
+    @ToString.Exclude
     private final ByteArray peerOutputPrvKeyShare;
 
     public CooperativeClosureMessage_G(String id,

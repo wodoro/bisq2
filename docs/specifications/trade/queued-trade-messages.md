@@ -50,6 +50,35 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
    [Step failures](mu-sig/step-failures.md)). Both trade services check the restrictions again under the lock of the
    protocol, right before the protocol applies them, so a restriction which began in the meantime keeps them in the
    event queue until it ends.
+
+   Rule 4a. Status: Proposed (needs maintainer ratification). MuSig: a restricted node also adds a new trade message
+   of a committed trade to the event queue, as a held message, and leaves the message there until the restriction
+   ends ([Trade restrictions](trade-restrictions.md) rule 1a). The held message counts as a queued trade message for
+   rule 6: one per type, the first one stays. The protocol checks every apply path of a trade message under its lock:
+   the task of a new message, the run of the queue after a change of the state (also one which a confirmation of the
+   DepositTx causes), a deferred step, a pending message which a dispute message or the creation of the protocol
+   applies, and a resume. A store-only message is applied, a report is dropped, and every other message stays in the
+   queue.
+
+   Rule 4b. Status: Proposed (needs maintainer ratification). MuSig: the trade service ignores a trade message whose
+   sender is banned at its arrival, unless the message comes from the trade peer of a committed trade which has a
+   protocol. So a message for an unknown or closed trade, a message to a trade before its commit point and a message
+   of another sender are ignored, and a banned user cannot fill the pending messages. A message of the banned trade
+   peer of a committed trade goes to the protocol. The protocol reads the ban of the sender at the point of rule 4a,
+   each time it would apply a trade message, because the ban can also begin while the message waits in the task of
+   the trade or in the queue. It does not apply a message of a banned sender, also not by a store-only handler. A new
+   message of a banned sender to a committed trade goes to the queue as in rule 4a (one per type, the first one stays,
+   persisted); a queued one stays. Two kinds of messages
+   are exempt, because a step of the node already started for them and the committed trade needs it for its exit: the
+   message C or D whose deposit signing marker the node wrote, and the message whose kept step the record of a daemon
+   problem names ([Step failures](mu-sig/step-failures.md)). When the ban of a user ends, the MuSig trade service resumes
+   its open trades whose peer is that user and whose event queue holds a message, as at the end of a restriction, so
+   a held message runs. The end of the ban of another user resumes no trade. When the whole ban set is cleared, the
+   service resumes every open trade whose event queue holds a message; the protocol reads the ban again for each
+   message, so a message of a peer who is still banned stays queued. While trading is restricted, the end of the
+   restriction resumes the trades instead. A new message of a banned sender to a trade before the commit point is
+   dropped; a queued one stays until the ban ends or the setup expires.
+
 5. A queued event whose handler fails at startup makes the trade fail, and the protocol reports the failure to the
    trade peer, as for a new message. When the queued events of one trade fail at startup in another way, the node logs
    the failure and continues with the next trade. The start of the trade service does not fail, as for the items of
@@ -119,9 +148,16 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
   also contain the old state with the event which the protocol processes and data which its handler already changed;
   rule 3 then applies the event again (see "State and event queue of one write" in the known limitations).
 - Rule 4: the queued trade messages come from the trade peer. The security managers halt trading, or require a
-  minimum version for trading, to stop the handlers of the protocol. The node ignores a new trade message during such
-  a restriction (see "Same restrictions as a new message" in [Startup replay](../network/startup-replay.md)), so it
-  does not process a queued one either.
+  minimum version for trading, to stop the handlers of the protocol. The node does not process a new trade message
+  during such a restriction (see "Same restrictions as a new message" in
+  [Startup replay](../network/startup-replay.md)), so it does not process a queued one either.
+- Rules 4a and 4b, check at each apply: a message can wait for the trade (in the task of the trade, or in the queue)
+  while a restriction or a ban begins or ends. A check only at the arrival would apply a message under a restriction
+  which began meanwhile, and a check only at the run of the queue would miss the task of a new message. The check
+  under the lock of the protocol sees the restriction and the ban as they are when the message would run.
+- Rule 4b, at the arrival: a ban can be mistaken, and the peer does not send most messages again. If the ban dropped a message of the trade peer of a committed trade at its arrival, a mistaken ban which covers the arrival of the buyer's payment message E would leave the seller without the message which it confirms, while the same message a moment before the ban would be held. So the arrival and the apply decide the same way. Messages which no committed trade of the sender takes are still dropped at the arrival, so a banned user cannot fill the pending messages with made-up trade IDs, and a held message is bounded by rule 6.
+- Rule 4b, exemptions: a ban can be hostile or mistaken. If a ban stopped the message whose deposit signature or
+  daemon step the node already started, the ban would decide whether a committed trade keeps its cooperative exit.
 - Rule 4, end of a restriction: after the restriction, the node processes new trade messages again. Without the step
   at the end, a queued event with a transition from the stored state would wait for a change of the state which only
   the event itself causes, or for the next start without a restriction (see rule 3).
@@ -311,16 +347,17 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
     #4931 was not adopted (record BT-13).
   - What would remove it: an event queue in the order of arrival, persisted in that order.
   - Who decides: the developers.
-- **Ban of the trade peer.** A new trade message of a banned sender is ignored. The node does not check whether the
-  sender of a queued trade message is banned, neither at startup (rule 3) nor when the protocol applies the queued
-  events after a change of the state. So a queued message of a trade peer who was banned after the message arrived is
-  still applied.
-  - Why it remains: a queued message passed the checks of a new message when it arrived, and the trade peer does not
-    send it again. Dropping it later stops the trade at that step. Whether a ban stops the trades of the banned user
-    which are in progress is a decision of its own.
-  - What would remove it: one rule for the messages of a trade peer which arrived before a ban, which applies to new
-    and to queued messages.
+- **Ban of the trade peer in a Bisq Easy trade.** A new trade message of a banned sender is ignored. The Bisq Easy
+  node does not check whether the sender of a queued trade message is banned, neither at startup (rule 3) nor when
+  the protocol applies the queued events after a change of the state. So a queued message of a trade peer who was
+  banned after the message arrived is still applied. A MuSig node applies rule 4b instead.
+  - Why it remains: rule 4b is built for MuSig only. A Bisq Easy trade has no commit point and no kept step.
+  - What would remove it: rule 4b for Bisq Easy trades.
   - Who decides: the developers.
+- **Ban of the trade peer of a MuSig trade.** The ban also stops a held message F or G, which only hands the peer's closing material to musigd, although the reason which exempts a started step (a ban can be hostile or mistaken and must not decide whether a committed trade keeps its exit) applies to them as well ([Trade restrictions](trade-restrictions.md), limitation "A MuSig trade under a halt keeps an open obligation", for what each trader does then). The end of a ban reaches the node only as the removal of the ban: `BannedUserService` keeps its ban set in a cache store and removes a ban only when the network storage reports the removal or the expiry of the last publication of it which a moderator authorized. The node does not compare the cached set with the network storage at a start, so a removal which the node does not see keeps the ban, and a message which the ban holds stays queued until the trade ends. Whether the network storage reports every such removal to `BannedUserService`, also the prune of expired data at the start of the network service, is not traced.
+  - Why it remains: whether a message which only delivers the peer's closing material (F, G) should be exempt from the ban is an open question. The comparison of the ban set at a start belongs to the user module.
+  - What would remove it: exempting F and G from the ban at apply. For a removal which the node misses: a comparison of the cached ban set with the network storage at the start, in the user module.
+  - Who decides: the maintainers.
 - **Queued event without a transition.** A later version can remove all transitions of a message type. A store of an
   earlier version can then hold a queued trade message of this type. The state machine treats an event without a
   transition as an error. So when the protocol applies its queued events, at startup or after a change of the state,

@@ -425,9 +425,12 @@ errors in `musigd-client.md` (rules 18 to 20).
     trade (`queued-trade-messages.md` rule 6). This bounds what copies of a peer message with other message IDs can
     defer, as the one-event-per-type rule of the `Fsm` event queue does. A deferred step is kept in memory only: a
     queued message among them stays in the event queue, and the publish is fired again when the trade continues after
-    a start, as is the finalization of a custom payout (both PSBTs of the same tx stored). A deferred step is not
-    checked again for a trading restriction: the check of rule 4 of `queued-trade-messages.md` comes before the run of
-    the queue, so a restriction which begins while a queued event of that run waits does not hold it back. Other events,
+    a start, as is the finalization of a custom payout (both PSBTs of the same tx stored). A deferred trade message
+    of the peer is checked again for a trading restriction and for the ban of its sender when it runs (rules 4a and 4b
+    of `queued-trade-messages.md`), so a restriction which begins while it waits holds it in the event queue. A deferred
+    own step which a trading restriction holds back (an action of the user, the replay of a custom payout signature
+    or the finalization of a custom payout) is checked again for the restriction right before it starts (rule 1b of
+    `trade-restrictions.md`), so a restriction which begins while it waits holds it back as well. Other events,
     such as a peer's error report, a chain event or a timeout, run at once. Every handler which calls musigd is a step,
     the signing and the finalization of a custom payout included (`custom-payout-settlement.md`). The tasks of the trade
     service which check the trade under its monitor and then act on it (the mediation and dispute tasks, the resume

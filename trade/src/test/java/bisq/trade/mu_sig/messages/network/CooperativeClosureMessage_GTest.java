@@ -66,6 +66,17 @@ class CooperativeClosureMessage_GTest {
         }
     }
 
+    // A log line which prints the message, for example of a send which failed, must not reveal the key share
+    @Test
+    void theTextOfTheMessageDoesNotRevealTheKeyShare() {
+        byte[] keyShare = MuSigTestKeys.scalar(1);
+        CooperativeClosureMessage_G message = createMessage(keyShare);
+
+        assertThat(message.toString())
+                .contains("trade-id")
+                .doesNotContainIgnoringCase(HexFormat.of().formatHex(keyShare));
+    }
+
     // The proto of a valid message with the key share replaced, as a peer could send it
     private static bisq.trade.protobuf.TradeMessage withKeyShare(byte[] keyShare) {
         bisq.trade.protobuf.TradeMessage valid = createMessage(MuSigTestKeys.scalar(1)).resolveValueProto(false);

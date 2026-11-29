@@ -217,7 +217,9 @@ class MuSigTradeServicePendingMessageHandoffTest {
         when(chatService.getMuSigOpenTradeChannelService()).thenReturn(channelService);
 
         userService = mock(UserService.class);
-        when(userService.getBannedUserService()).thenReturn(mock(BannedUserService.class));
+        BannedUserService bannedUserService = mock(BannedUserService.class);
+        when(bannedUserService.getBannedUserProfileDataSet()).thenReturn(new ObservableSet<>());
+        when(userService.getBannedUserService()).thenReturn(bannedUserService);
         when(userService.getUserProfileService()).thenReturn(mock(UserProfileService.class));
 
         BondedRolesService bondedRolesService = mock(BondedRolesService.class);

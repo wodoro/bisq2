@@ -99,6 +99,7 @@ class MuSigTradeServiceApiSurfaceTest {
             "Collection<MuSigTrade> getTrades()",
             "CompletableFuture<Boolean> initialize()",
             "boolean isNewTradesAllowed()",
+            "boolean isSenderBanned(NetworkId)",
             "boolean isTradeRestricted()",
             "void maybeAddPeerToContactList(String, String)",
             "void onMakersAccountPayloadSentAtConfirmation(String)",

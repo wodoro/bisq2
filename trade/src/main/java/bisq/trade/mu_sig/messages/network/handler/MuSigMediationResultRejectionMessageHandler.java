@@ -23,6 +23,7 @@ import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.handler.MuSigStoreOnlyHandler;
 import bisq.trade.mu_sig.handler.MuSigTradeMessageHandler;
 import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
 import lombok.extern.slf4j.Slf4j;
@@ -33,7 +34,8 @@ import java.util.Optional;
 
 @Slf4j
 public final class MuSigMediationResultRejectionMessageHandler
-        extends MuSigTradeMessageHandler<MuSigTrade, MuSigMediationResultRejectionMessage> {
+        extends MuSigTradeMessageHandler<MuSigTrade, MuSigMediationResultRejectionMessage>
+        implements MuSigStoreOnlyHandler {
     private boolean shouldProcess = true;
 
     public MuSigMediationResultRejectionMessageHandler(ServiceProvider serviceProvider, MuSigTrade model) {

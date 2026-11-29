@@ -38,15 +38,18 @@ import bisq.trade.mu_sig.MuSigOwnWarningTxEligibility;
 import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.MuSigTradeTaskLanes;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEvent;
 import bisq.trade.mu_sig.events.MuSigPeerErrorReportAfterMarkerEventHandler;
 import bisq.trade.mu_sig.events.MuSigReportErrorMessageHandler;
 import bisq.trade.mu_sig.events.blockchain.MakersAccountPayloadSender;
+import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEvent;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutClosedEventHandler;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
+import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
 import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
 import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
 import bisq.trade.mu_sig.events.taker.TakersDepositMessageSender;
@@ -68,6 +71,8 @@ import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
+import bisq.trade.mu_sig.messages.network.SetupTradeMessage_C;
+import bisq.trade.mu_sig.messages.network.SetupTradeMessage_D;
 import bisq.trade.mu_sig.messages.network.handler.buyer.PaymentReceivedMessage_F_OnTheWarningPathHandler;
 import bisq.trade.mu_sig.messages.network.handler.maker.SendAccountPayloadAndDepositTxMessage_AfterDepositConfirmationHandler;
 import bisq.trade.mu_sig.messages.network.handler.seller.CooperativeClosureMessage_G_OnTheWarningPathHandler;
@@ -382,17 +387,33 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         runDeferredSteps();
     }
 
-    // Under the monitor. Handles the event, defers it, or returns the step whose daemon calls the caller runs next.
+    // Under the monitor. Handles the event, defers it, or returns the step whose daemon calls the caller runs next. A
+    // peer's message passes the gate first, before a handler without daemon calls applies it at once
     private Optional<PreparedStep> handleOrPrepare(Event event, boolean nested) {
         Event routedEvent = toEventOfCommitPosition(event);
+        if (event instanceof TradeMessage && retired) {
+            // A late task must not write into a trade which the trade service removed
+            log.info("We drop the {} of trade {}, which was removed.", describe(event), getModel().getId());
+            return Optional.empty();
+        }
         if (isPeerMessageWithoutTransition(routedEvent)) {
             dropPeerMessageWithoutTransition(routedEvent);
+            return Optional.empty();
+        }
+        // The drop above reads the routed event, the gate the raw one: a report at the marker is routed to an event
+        // which is no trade message, and the raw report is the one in the queue
+        if (event instanceof TradeMessage message && !passesTheGate(message)) {
             return Optional.empty();
         }
         Optional<Class<? extends EventHandler<? extends Event>>> handlerClass = findEventHandlerClass(routedEvent);
         boolean isDaemonStep = handlerClass.filter(MuSigDaemonStep.class::isAssignableFrom).isPresent();
         if (!isDaemonStep) {
             applyEvent(routedEvent, null);
+            // The Fsm removes the routed event, which was never queued. The raw one would run again at each run of the
+            // queue
+            if (routedEvent != event && removeQueuedEvents(event.getClass())) {
+                persist();
+            }
             return Optional.empty();
         }
         MuSigTrade trade = getModel();
@@ -405,6 +426,9 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
             if (canWait(event)) {
                 deferredSteps.add(event);
             }
+            return Optional.empty();
+        }
+        if (isHeldBackByTradeRestriction(event)) {
             return Optional.empty();
         }
         @SuppressWarnings("unchecked")
@@ -440,10 +464,6 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
     private void dropPeerMessageWithoutTransition(Event event) {
         MuSigTrade trade = getModel();
         Class<? extends Event> type = event.getClass();
-        if (retired) {
-            log.info("We drop the {} of trade {}, which was removed.", type.getSimpleName(), trade.getId());
-            return;
-        }
         log.warn("We drop the {} of trade {}, which no state of our role takes.", type.getSimpleName(), trade.getId());
         boolean changed = removeQueuedEvents(type);
         if (trade.findDaemonProblem().filter(problem -> problem.getStep().equals(type.getSimpleName())).isPresent()) {
@@ -465,6 +485,146 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
         boolean isQueued = eventQueue.contains(event);
         return stepsWaitingOrInFlight(event.getClass())
                 .noneMatch(other -> !isQueued || eventQueue.contains(other));
+    }
+
+    /**
+     * Under the monitor, right before the step starts. The trade service refuses an action of the user under a trade
+     * restriction, and fires the automatic steps of a custom payout and a lost take offer step only without one. A step which waited for the
+     * monitor or for the step in flight reads the restriction again here, as a restriction can begin meanwhile
+     * (trade-restrictions.md rule 1b). A queued one is a kept step: it stays with its record, and the end of the
+     * restriction runs it. Another one is refused: the user acts again, and the end of the restriction fires an
+     * automatic step again.
+     */
+    private boolean isHeldBackByTradeRestriction(Event event) {
+        MuSigTrade trade = getModel();
+        if (!isStepWhichATradeRestrictionHoldsBack(event)
+                || !getServiceProvider().getMuSigTradeService().isTradeRestricted()) {
+            return false;
+        }
+        if (trade.getEventQueue().contains(event)) {
+            log.info("We keep the {} of trade {} queued, as trading is currently not allowed.", describe(event),
+                    trade.getId());
+            return true;
+        }
+        log.warn("We do not run the {} of trade {}, as trading is currently not allowed.", describe(event),
+                trade.getId());
+        // The state which the trade service set for the screen when it accepted the action
+        if (event instanceof MediationResultAcceptedEvent
+                && trade.customPayoutAcceptanceObservable().get() == MuSigCustomPayoutAcceptance.SIGNING) {
+            trade.setCustomPayoutAcceptance(MuSigCustomPayoutAcceptance.NONE);
+        }
+        if (event instanceof PublishOwnWarningTxEvent
+                && trade.ownWarningTxOutcomeObservable().get().equals(MuSigOwnWarningTxOutcome.PUBLISHING)) {
+            trade.setOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.refused(Optional.empty(), Optional.empty()));
+        }
+        return true;
+    }
+
+    // The resubmission of an own Warning Tx which musigd decided is chain work, which no restriction holds back
+    private boolean isStepWhichATradeRestrictionHoldsBack(Event event) {
+        return event instanceof MuSigTakeOfferEvent
+                || event instanceof PaymentInitiatedEvent
+                || event instanceof PaymentReceiptConfirmedEvent
+                || event instanceof MediationResultAcceptedEvent
+                || event instanceof CustomPayoutFinalizationEvent
+                || (event instanceof PublishOwnWarningTxEvent
+                && getModel().getTradeState() != MuSigTradeState.OWN_WARNING_TX_POSTED);
+    }
+
+    /**
+     * Under the monitor. Whether the peer's message runs now (docs/specifications/trade/trade-restrictions.md rule
+     * 1a, queued-trade-messages.md rules 4a and 4b). Every path of a message ends here: its task, the run of the queue
+     * after a change of the state, a deferred step, the pending messages and the run again after a step in flight. So
+     * the restriction and the ban are read at the moment of applying, and a message which is not applied stays queued,
+     * is held in the queue, or is dropped.
+     */
+    private boolean passesTheGate(TradeMessage message) {
+        MuSigTrade trade = getModel();
+        MuSigTradeService tradeService = getServiceProvider().getMuSigTradeService();
+        boolean isQueued = trade.getEventQueue().contains(message);
+        boolean isRestricted = tradeService.isTradeRestricted();
+        String type = describe(message);
+        if (!trade.isCommitted() && isRestricted) {
+            // Before the commit point nothing is lost: the setup ends by its expiry, and a held setup message would
+            // sign after the lift against a stale setup. One which was queued before the restriction stays
+            if (!isQueued) {
+                log.warn("We drop the {} of trade {}, which is not committed, as trading is currently not allowed.",
+                        type, trade.getId());
+            }
+            return false;
+        }
+        if (tradeService.isSenderBanned(message.getSender()) && !hasStarted(message, isQueued)) {
+            // A ban can end, so the message waits in the queue; the final state clears it. A trade before its commit
+            // point holds nothing new
+            if (isQueued) {
+                // Each run of the queue reads the ban again, so this is expected while the ban lasts
+                log.info("We keep the {} of trade {} queued, as its sender is banned.", type, trade.getId());
+            } else if (trade.isCommitted()) {
+                hold(message);
+            } else {
+                log.warn("We drop the {} of trade {}, which is not committed, as its sender is banned.", type,
+                        trade.getId());
+            }
+            return false;
+        }
+        if (!isRestricted) {
+            return true;
+        }
+        MuSigRestrictedMessageClass restrictedClass = MuSigRestrictedMessageClass.of(message.getClass(),
+                findTransition(message));
+        switch (restrictedClass) {
+            case APPLIED -> {
+                return true;
+            }
+            case DROPPED -> {
+                log.warn("We drop the {} of trade {}, as trading is currently not allowed.", type, trade.getId());
+                if (isQueued && removeQueuedEvents(message.getClass())) {
+                    persist();
+                }
+                return false;
+            }
+            default -> {
+                if (!isQueued) {
+                    hold(message);
+                }
+                return false;
+            }
+        }
+    }
+
+    // Under the monitor. A message which is held runs at the end of the restriction or the ban
+    private void hold(TradeMessage message) {
+        MuSigTrade trade = getModel();
+        String type = describe(message);
+        if (isWaitingOrInFlight(message.getClass())) {
+            // The first one of its type runs or waits, and keeps its place and the record of its failure
+            log.info("We drop the {} of trade {}, as one of its type runs or waits.", type, trade.getId());
+        } else if (holdEvent(message)) {
+            log.info("We hold the {} of trade {} until the restriction or the ban of its sender ends.", type,
+                    trade.getId());
+        } else if (trade.getTradeState().isFinalState()) {
+            log.info("We drop the {} of trade {}, which has ended.", type, trade.getId());
+        } else {
+            // A committed trade drops a type which no state of its role takes before the gate, so the queue refused
+            // the message by its rule of one event per type
+            log.info("We drop the {} of trade {}, as one of its type is held or was processed.", type, trade.getId());
+        }
+    }
+
+    // Under the monitor. The ban stops a message which never ran. A step of this node which started goes on, so that a
+    // ban, which can be hostile, does not decide whether a committed trade keeps its exit: the message C or D which
+    // the write-ahead marker belongs to, and the kept step which the daemon problem record names (one per type)
+    private boolean hasStarted(TradeMessage message, boolean isQueued) {
+        MuSigTrade trade = getModel();
+        if (!isQueued) {
+            return false;
+        }
+        boolean isWrittenAhead = trade.getCommitPosition() == MuSigCommitPosition.MARKER_WRITTEN
+                && (message instanceof SetupTradeMessage_C || message instanceof SetupTradeMessage_D);
+        boolean isKept = trade.findDaemonProblem()
+                .filter(problem -> problem.getStep().equals(describe(message)))
+                .isPresent();
+        return isWrittenAhead || isKept;
     }
 
     // Under the monitor
@@ -672,11 +832,12 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
      * Fires the step which the protocol runs by itself in the current state, unless one of its type is pending: the
      * taker publishes in a step of its own after signing (ADR-0009 R1), and a trader finalizes the custom payout once
      * both PSBTs of the same tx are stored (ADR-0006 D5), which happens on the commit of its own signature or on the
-     * peer's PSBT. A kept step waits in the queue for the retry, so it is not fired a second time. The trade service
-     * calls it after a peer message which changed the trade without a transition. A restart loses the kept take offer
-     * step of a taker, as the queue stores only trade messages, so its stored problem fires it again.
+     * peer's PSBT. A kept step waits in the queue for the retry, so it is not fired a second time. A restart loses the
+     * kept take offer step of a taker, as the queue stores only trade messages, so its stored problem fires it again.
+     * The publish is not checked for a trade restriction, as the transition into TAKER_SIGNED_DEPOSIT_TX must fire it,
+     * so a caller outside a transition and continueTrade uses {@link #fireAutomaticStepAfterPeerMessage()}.
      */
-    public synchronized void fireAutomaticStep() {
+    synchronized void fireAutomaticStep() {
         MuSigTrade trade = getModel();
         if (trade.isTaker()
                 && trade.getTradeState() == MuSigTradeState.TAKER_SIGNED_DEPOSIT_TX
@@ -701,6 +862,18 @@ public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
                 && !isHeldByTradeRestriction(CustomPayoutFinalizationEvent.class)) {
             handle(new CustomPayoutFinalizationEvent());
         }
+    }
+
+    /**
+     * Fires the automatic step after a peer message which changed the trade without a transition. Under a trade
+     * restriction it fires nothing, as a start under a restriction fires nothing: the end of the restriction resumes
+     * the trade, which fires it (trade-restrictions.md rule 1a). The restriction is read under the monitor.
+     */
+    public synchronized void fireAutomaticStepAfterPeerMessage() {
+        if (getServiceProvider().getMuSigTradeService().isTradeRestricted()) {
+            return;
+        }
+        fireAutomaticStep();
     }
 
     // The take offer step only creates the key shares and sends message A, so running it again needs no new user action.

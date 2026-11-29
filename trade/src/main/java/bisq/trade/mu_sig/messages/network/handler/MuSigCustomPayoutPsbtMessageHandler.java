@@ -26,6 +26,7 @@ import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeDispute;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
+import bisq.trade.mu_sig.handler.MuSigStoreOnlyHandler;
 import bisq.trade.mu_sig.handler.MuSigTradeMessageHandler;
 import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
 import lombok.extern.slf4j.Slf4j;
@@ -36,7 +37,8 @@ import java.util.Optional;
 
 @Slf4j
 public final class MuSigCustomPayoutPsbtMessageHandler
-        extends MuSigTradeMessageHandler<MuSigTrade, MuSigCustomPayoutPsbtMessage> {
+        extends MuSigTradeMessageHandler<MuSigTrade, MuSigCustomPayoutPsbtMessage>
+        implements MuSigStoreOnlyHandler {
     private boolean shouldProcess = true;
     private PeerCustomPayoutPsbt peersCustomPayoutPsbt;
 

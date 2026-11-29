@@ -381,6 +381,34 @@ class MuSigMessageWithoutTransitionTest {
         verifyNothingHappened(driver);
     }
 
+    // The retired protocol stops a message without a daemon step as well, before its handler would apply it at once:
+    // the late account data of the peer at the confirmation of each role, and the taker's deposit message at the maker
+    @ParameterizedTest(name = "{0}, {1}")
+    @MethodSource("messagesWithoutADaemonStep")
+    void aRetiredProtocolTakesNoMessageWithoutADaemonStep(Role role, MuSigTradeState state) throws Exception {
+        MuSigSettlementDriver driver = new MuSigSettlementDriver();
+        MuSigTrade trade = newTrade(driver, role, state);
+        Class<? extends TradeMessage> type = role.isTaker
+                ? SendAccountPayloadMessage.class
+                : SendAccountPayloadAndDepositTxMessage.class;
+        assertThat(role.table().sourcesOf(type)).contains(state);
+        MuSigProtocol protocol = driver.protocol(role, trade);
+        protocol.retire();
+
+        protocol.handle(message(type, trade, "late"));
+
+        assertThat(trade.getTradeState()).isEqualTo(state);
+        assertThat(trade.getEventQueue()).isEmpty();
+        verifyNothingHappened(driver);
+    }
+
+    private static Stream<Arguments> messagesWithoutADaemonStep() {
+        return Stream.concat(
+                Arrays.stream(Role.values()).map(role -> Arguments.of(role, DEPOSIT_TX_CONFIRMED)),
+                Stream.of(Role.BUYER_AS_MAKER, Role.SELLER_AS_MAKER).map(role -> Arguments.of(role,
+                        MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX)));
+    }
+
     // A local event without a transition is a fault of this node, so it stays visible
     @ParameterizedTest(name = "{0}")
     @EnumSource(Role.class)

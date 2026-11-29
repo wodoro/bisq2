@@ -226,6 +226,30 @@ public abstract class Fsm<M extends FsmModel> {
         }
     }
 
+    /**
+     * Puts the event into the event queue without handling it, by the rules of the queue: at most one event of a type,
+     * the first one, and no event of a processed type. For an owner which must not apply an event now, for example a
+     * peer's message while trading is restricted; a later run of the queue applies it. Nothing is held in a final state
+     * or for a type without any transition. Writes the model if the queue changed. Returns whether the event is queued.
+     */
+    protected boolean holdEvent(Event event) {
+        synchronized (this) {
+            Class<? extends Event> eventClass = event.getClass();
+            if (model.getState().isFinalState() || findTransitionMapEntriesForEvent(eventClass).isEmpty()) {
+                return false;
+            }
+            if (model.eventQueue.contains(event)) {
+                return true;
+            }
+            if (model.processedEventTypes.contains(eventClass.getName()) || isOtherEventOfTypeQueued(event)) {
+                return false;
+            }
+            model.eventQueue.add(event);
+            persist();
+            return true;
+        }
+    }
+
     protected abstract void persist();
 
     /**
@@ -246,13 +270,21 @@ public abstract class Fsm<M extends FsmModel> {
      * {@link #handle}.
      */
     protected Optional<Class<? extends EventHandler<? extends Event>>> findEventHandlerClass(Event event) {
+        return findTransition(event).flatMap(Transition::getEventHandlerClass);
+    }
+
+    /**
+     * The transition which the event would take from the current state, the one which {@link #handle} applies, without
+     * handling the event. Empty if the current state is final or if no transition from the current state matches. A
+     * subclass uses it to decide about an event by the transition it would take.
+     */
+    protected Optional<Transition> findTransition(Event event) {
         synchronized (this) {
             State currentState = model.getState();
             if (event == null || currentState == null || currentState.isFinalState()) {
                 return Optional.empty();
             }
-            return findTransition(currentState, findTransitionMapEntriesForEvent(event.getClass()))
-                    .flatMap(Transition::getEventHandlerClass);
+            return findTransition(currentState, findTransitionMapEntriesForEvent(event.getClass()));
         }
     }
 
@@ -292,9 +324,7 @@ public abstract class Fsm<M extends FsmModel> {
                     "already, so we do not add it to the eventQueue.", currentState, eventClass.getSimpleName());
             return;
         }
-        boolean isOtherEventOfTypeQueued = model.eventQueue.stream()
-                .anyMatch(queuedEvent -> queuedEvent.getClass().equals(eventClass) && !queuedEvent.equals(event));
-        if (isOtherEventOfTypeQueued) {
+        if (isOtherEventOfTypeQueued(event)) {
             log.info("We did not find a transition with state {} and event {}. The eventQueue holds an event of " +
                     "that type already, so we do not add it.", currentState, eventClass.getSimpleName());
             return;
@@ -303,6 +333,11 @@ public abstract class Fsm<M extends FsmModel> {
                         "We add the event to the eventQueue for potential later processing.",
                 currentState, eventClass.getSimpleName());
         model.eventQueue.add(event);
+    }
+
+    private boolean isOtherEventOfTypeQueued(Event event) {
+        return model.eventQueue.stream()
+                .anyMatch(queuedEvent -> queuedEvent.getClass().equals(event.getClass()) && !queuedEvent.equals(event));
     }
 
     public TransitionBuilder<M> addTransition() {

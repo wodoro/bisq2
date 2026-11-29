@@ -37,8 +37,8 @@ timestamp service and the request service of the Bisq 1 bridge do so. For them, 
   calls is processed on its own, as each replayed item in the rule above.
 - Same restrictions as a new message: a listener applies the state which decides whether it accepts a message before it
   registers. The Bisq Easy and MuSig trade services apply the trade restrictions of the stored emergency alerts
-  (trading halted, minimum version for trading) before they receive the replay, so they ignore a replayed trade
-  message during a halt as they ignore a new one. The MuSig activation gate allows new MuSig trades before it starts
+  (trading halted, minimum version for trading) before they receive the replay, so they treat a replayed trade
+  message during a halt as they treat a new one (`docs/specifications/trade/trade-restrictions.md`). The MuSig activation gate allows new MuSig trades before it starts
   the MuSig trade service, so that service accepts a replayed take request as a new one
   (`docs/specifications/trade/mu-sig/activation.md`, rule 11). This MuSig order is Proposed (needs maintainer
   ratification).

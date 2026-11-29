@@ -98,6 +98,7 @@ import bisq.trade.mu_sig.grpc.TradeChainStatusSubscription;
 import bisq.trade.mu_sig.handler.MuSigStepGuard;
 import bisq.trade.mu_sig.messages.grpc.NonceSharesMessage;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
+import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_C;
@@ -203,7 +204,8 @@ import static org.mockito.Mockito.when;
  * between the traders go through their protobuf encoding. Stages 21 and 22 kill and restart the maker's musigd, one of
  * them with a buyer as maker. Stage 23 runs the production trade service. Stages 24 and 25 kill and restart the taker's
  * musigd after it broadcast the DepositTx, with each role of a taker. Stage 26 withholds the taker's message from a
- * maker, which moves on with its own confirmation and posts its own Warning Tx.
+ * maker, which moves on with its own confirmation and posts its own Warning Tx. Stage 27 holds message E at the seller
+ * and message F at the buyer under a trade restriction and runs each at the lift.
  * <p>
  * It runs only when {@value MusigdE2eEnvironment#DIR_VARIABLE} names a run of the toolchain script
  * {@code e2e-java-musigd.sh}, which starts the node and the daemons. That script is the only supported entry: it
@@ -1625,6 +1627,69 @@ class MusigdTradeE2eTest {
         });
     }
 
+    // trade-restrictions.md rule 1a against two real musigd: under a restriction the seller's trade holds the buyer's
+    // message E and makes no call to its musigd, and at the lift the held E runs SignSwapTx once. Then the buyer's trade
+    // holds the seller's message F, and at its lift hands the key share to its musigd with CloseTrade, and both trades
+    // close cooperatively. The lift is the call which the trade service makes when a restriction ends
+    // (MuSigProtocol.continueTrade); the order of that call with the daemon status check and the deposit observation
+    // of the trade service is covered by the tests against the gRPC test daemon only
+    @Test
+    @Order(27)
+    void heldPaymentMessagesRunOnceAtTheLiftAgainstMusigd() throws Exception {
+        stage("held messages run at the lift", () -> {
+            fundBothWallets();
+            // The maker sells (createTrades), so the taker is the buyer
+            openTradesUntilTheDepositIsConfirmed();
+
+            maker.tradeRestricted = true;
+            taker.protocol.handle(new PaymentInitiatedEvent());
+            pumpMessages();
+            assertThat(taker.trade.getTradeState()).as(describe(taker))
+                    .isEqualTo(MuSigTradeState.BUYER_INITIATED_PAYMENT);
+            assertThat(maker.received).filteredOn(PaymentInitiatedMessage_E.class::isInstance).hasSize(1);
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+            assertThat(maker.trade.getEventQueue()).singleElement().isInstanceOf(PaymentInitiatedMessage_E.class);
+            assertThat(maker.sentRequests("SignSwapTx", SwapTxSignatureRequest.class)).isEmpty();
+
+            maker.tradeRestricted = false;
+            maker.liftRestriction();
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
+            assertThat(maker.trade.getEventQueue()).isEmpty();
+            assertThat(maker.sentRequests("SignSwapTx", SwapTxSignatureRequest.class)).hasSize(1);
+            // A second lift finds nothing to run
+            maker.liftRestriction();
+            assertThat(maker.sentRequests("SignSwapTx", SwapTxSignatureRequest.class)).hasSize(1);
+
+            taker.tradeRestricted = true;
+            maker.protocol.handle(new PaymentReceiptConfirmedEvent());
+            pumpMessages();
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT);
+            assertThat(taker.received).filteredOn(PaymentReceivedMessage_F.class::isInstance).hasSize(1);
+            assertThat(taker.trade.getTradeState()).as(describe(taker))
+                    .isEqualTo(MuSigTradeState.BUYER_INITIATED_PAYMENT);
+            assertThat(taker.trade.getEventQueue()).singleElement().isInstanceOf(PaymentReceivedMessage_F.class);
+            assertThat(taker.sentRequests("CloseTrade", CloseTradeRequest.class)).isEmpty();
+
+            taker.tradeRestricted = false;
+            taker.liftRestriction();
+            pumpMessages();
+            assertThat(taker.trade.getTradeState()).as(describe(taker))
+                    .isEqualTo(MuSigTradeState.BUYER_CLOSED_TRADE);
+            assertThat(maker.trade.getTradeState()).as(describe(maker))
+                    .isEqualTo(MuSigTradeState.SELLER_CLOSED_TRADE);
+            for (Trader trader : List.of(maker, taker)) {
+                assertThat(trader.trade.getEventQueue()).as(trader.role).isEmpty();
+                assertThat(trader.sentRequests("CloseTrade", CloseTradeRequest.class)).as(trader.role).hasSize(1);
+                MuSigDaemonTradeStatus status = trader.tradeStatus();
+                log.info("TC02 {} daemon trade status after the held messages: {}", trader.role, status);
+                assertThat(status.state()).as(trader.role).isEqualTo("TradeClosed:Cooperative");
+            }
+        });
+    }
+
     // The stored trade is the one of the write before the first publish. The message of the first run to the maker is
     // lost with the crash
     private void crashTheTakerAfterThePublish(Direction makersDirection, boolean confirmsBeforeTheRestart)
@@ -2143,6 +2208,8 @@ class MusigdTradeE2eTest {
         private MuSigProtocol protocol;
         private TradeChainStatusSubscription chainStatus;
         private volatile boolean holdDepositSigningMarkerOnce;
+        // What the mocked trade service answers to isTradeRestricted, as for a halt or a minimum version
+        private volatile boolean tradeRestricted;
         // The trade as the completed write of its last deposit signing marker holds it
         private volatile bisq.trade.protobuf.Trade storedWithTheMarker;
         // The trade as the completed write before its last publish holds it
@@ -2167,6 +2234,12 @@ class MusigdTradeE2eTest {
             identity = new Identity(role + "-identity", networkId, new KeyBundle(role + "-key-bundle", keyPair,
                     TorKeyGeneration.generateKeyPair(), I2PKeyGeneration.generateKeyPair()));
             serviceProvider = createServiceProvider();
+        }
+
+        // As the trade service resumes the trade when a restriction ends: the queued events with the restriction read
+        // under the monitor
+        private void liftRestriction() {
+            protocol.continueTrade(() -> tradeRestricted);
         }
 
         // As MuSigTradeService.persistDepositSigningMarker
@@ -2198,6 +2271,7 @@ class MusigdTradeE2eTest {
                     .thenAnswer(invocation -> musig.getBlockingStub().withInterceptors(new Recorder()));
             when(tradeService.getMusigAsyncStub()).thenAnswer(invocation -> musig.getAsyncStub());
             when(tradeService.findDaemonNetwork()).thenReturn(Optional.of(BitcoinNetwork.REGTEST));
+            when(tradeService.isTradeRestricted()).thenAnswer(invocation -> tradeRestricted);
             doAnswer(invocation -> {
                 writeDepositSigningMarker(invocation.getArgument(0), invocation.getArgument(1), () -> {
                 });
@@ -2227,7 +2301,9 @@ class MusigdTradeE2eTest {
             }).when(networkService).confidentialSend(any(), any(), any());
 
             UserService userService = mock(UserService.class);
-            when(userService.getBannedUserService()).thenReturn(mock(BannedUserService.class));
+            BannedUserService bannedUserService = mock(BannedUserService.class);
+            when(bannedUserService.getBannedUserProfileDataSet()).thenReturn(new ObservableSet<>());
+            when(userService.getBannedUserService()).thenReturn(bannedUserService);
             UserProfileService userProfileService = mock(UserProfileService.class);
             UserProfile userProfile = mock(UserProfile.class);
             when(userProfile.getUserName()).thenReturn(role);
