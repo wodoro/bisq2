@@ -66,6 +66,7 @@ public record MuSigDaemonTradeStatus(Status status,
     static final String COOPERATIVE_CLOSE_STATE = "TradeClosed:Cooperative";
     static final String FORCED_CLOSE_STATE = "TradeClosed:Forced";
     static final String CUSTOM_CLOSE_STATE = "TradeClosed:Custom";
+    static final String SELLER_READY_TO_RELEASE_STATE = "SellerReadyToRelease";
     private static final String CONFLICTING_CUSTOM_PAYOUT = "ConflictingCustomPayout";
     private static final String CONFLICTING_SWAP = "ConflictingSwap";
     private static final String CLOSED_STATE_PREFIX = "TradeClosed";
@@ -249,6 +250,14 @@ public record MuSigDaemonTradeStatus(Status status,
      */
     public boolean isForceClosed() {
         return FORCED_CLOSE_STATE.equals(state);
+    }
+
+    /**
+     * Whether the seller's daemon released its key share (message F) and waits for the buyer's message G or for its
+     * swap due tip.
+     */
+    public boolean isSellerReadyToRelease() {
+        return SELLER_READY_TO_RELEASE_STATE.equals(state);
     }
 
     /**

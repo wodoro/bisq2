@@ -280,10 +280,13 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     private final Map<String, Scheduler> depositConfirmationOverdueSchedulerByTradeId = new ConcurrentHashMap<>();
     // When the trade status check of a chain snapshot was requested, per trade, while it has not run
     private final Map<String, Long> snapshotStatusCheckRequestDateByTradeId = new ConcurrentHashMap<>();
-    // When the last chain snapshot of this run arrived, per trade (close-timeouts.md rule 7)
-    private final Map<String, Long> lastSnapshotDateByTradeId = new ConcurrentHashMap<>();
-    // About 12 block intervals: a snapshot comes with each block, so an older one means a stalled stream or chain view,
-    // and the seller does not wait for the daemon's SwapTx on it
+    // The tip of the last chain snapshot of this run and when a snapshot first showed it, per trade (close-timeouts.md
+    // rule 7). musigd sends an unchanged tip again (with a stale alert, or on a reopened stream), so the date of a
+    // snapshot is the date of its tip, not of its receipt
+    private final Map<String, TipReceipt> tipReceiptByTradeId = new ConcurrentHashMap<>();
+    // About 12 block intervals: a new tip comes with each block, so an older one means a stalled stream or chain view.
+    // The seller does not wait for the daemon's SwapTx on it, and its receipt confirmation is assessed without chain
+    // data (seller-release-cutoff.md)
     static final Duration SWAP_DUE_SNAPSHOT_STALE_AFTER = Duration.ofHours(2);
     // The instance ID of the daemon for which the open trades were resumed, null while no daemon is ready
     // The instance ID that the last resume saw; the provider holds only the newest report, so a change needs this copy
@@ -328,7 +331,8 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     // chosen by the taker. Memory only; a stored setup counts from the start of the service
     private final Map<String, Long> setupAdmissionDateByTradeId = new ConcurrentHashMap<>();
     private volatile long startDate;
-    // The clock of the setup expiry, of the admission dates, of the start date and of the bound of pending setups
+    // The clock of the setup expiry, of the admission dates, of the start date, of the bound of pending setups and of
+    // the dates and the age of the chain snapshots
     private volatile LongSupplier clock = System::currentTimeMillis;
     // Not derived: a setup ends at most this long after SETUP_TTL, at the cost of one lock-free pass over the trades
     static final Duration SETUP_EXPIRY_SWEEP_INTERVAL = Duration.ofMinutes(10);
@@ -1165,18 +1169,51 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     }
 
     /**
+     * The seller's receipt confirmation, which releases the seller's key share (message F) and cannot be taken back.
+     * The stage of the release is computed again at the call (seller-release-cutoff.md): a late stage or UNKNOWN runs
+     * only with the acknowledgement of exactly that stage, so a stage which got worse while the user read the dialog
+     * asks again. This is the gate of the user's click only: a kept step of an accepted confirmation runs again without
+     * it, as a later release is not worse than none.
+     *
+     * @param acknowledgedStage The late stage which the user acknowledged (PAST_CUTOFF, WARNING_DUE or UNKNOWN). Any
+     *                          other value, such as MuSigSellerReleaseTiming.NO_LATE_ACKNOWLEDGEMENT, acknowledges no
+     *                          late stage, so the call then runs only while the current stage needs no acknowledgement
      * @throws MuSigPeerAccountDataMissingException without the buyer's account data, as the seller cannot check who paid
      * @throws MuSigWarningPathException            while the daemon reports the trade on the Warning path
      * @throws MuSigCustomPayoutSignaturePendingException while musigd may hold the seller's custom payout signature,
      *                                                    which makes it refuse the Swap Tx signature
+     * @throws TradeRestrictedException             while trading is halted or a newer version is required, before the
+     *                                              stage, so that a restricted seller acknowledges nothing for nothing
+     * @throws MuSigDepositTxNotConfirmedException  while a current snapshot shows the DepositTx in no block or with a
+     *                                              conflicted input, whatever was acknowledged
+     * @throws MuSigLateReleaseException            in a late stage or without current chain data, unless exactly that
+     *                                              stage was acknowledged
      */
-    public void paymentReceiptConfirmed(MuSigTrade trade) {
+    public void paymentReceiptConfirmed(MuSigTrade trade, MuSigSellerReleaseTiming.Stage acknowledgedStage) {
         checkPeersAccountData(trade);
         checkNotOnTheWarningPath(trade);
         if (MuSigCustomPayoutEligibility.mayHoldSignature(trade)) {
             recordUnrecordedCustomPayoutSignature(trade);
             throw new MuSigCustomPayoutSignaturePendingException("musigd may hold the custom payout signature of "
                     + "trade " + trade.getId() + ", so it would refuse the Swap Tx. The receipt confirmation waits.");
+        }
+        verifyTradingAllowed();
+        MuSigSellerReleaseTiming.Assessment timing = assessSellerRelease(trade);
+        MuSigSellerReleaseTiming.Stage stage = timing.stage();
+        if (stage.refusesRelease()) {
+            MuSigDepositTxNotConfirmedException.Reason reason = stage == MuSigSellerReleaseTiming.Stage.CONFLICTED
+                    ? MuSigDepositTxNotConfirmedException.Reason.CONFLICTED
+                    : MuSigDepositTxNotConfirmedException.Reason.REORGED_BACK;
+            throw new MuSigDepositTxNotConfirmedException(reason, "The chain watch does not show the DepositTx of "
+                    + "trade " + trade.getId() + " confirmed (" + reason + "). The receipt confirmation waits.");
+        }
+        if (!MuSigSellerReleaseTiming.isAcknowledged(stage, acknowledgedStage)) {
+            String acknowledged = acknowledgedStage.needsAcknowledgement()
+                    ? "the acknowledged stage was " + acknowledgedStage
+                    : "no late stage was acknowledged";
+            throw new MuSigLateReleaseException(timing, "The receipt confirmation of trade " + trade.getId()
+                    + " is in stage " + stage + ", " + acknowledged + ". It waits for the acknowledgement of the "
+                    + "current stage.");
         }
         handleMuSigTradeEvent(trade, new PaymentReceiptConfirmedEvent());
     }
@@ -1487,6 +1524,37 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     }
 
     /**
+     * The stage of the seller's receipt confirmation now (seller-release-cutoff.md), from the newest chain snapshot of
+     * this run and its age, the observation, the network of the own musigd and the daemon's last trade status. The step
+     * and the gate of paymentReceiptConfirmed read the same function.
+     */
+    public MuSigSellerReleaseTiming.Assessment assessSellerRelease(MuSigTrade trade) {
+        // The date first: a snapshot which arrives in between then counts as older, not as younger, than it is
+        Optional<Long> snapshotDate = findSnapshotDate(trade.getId());
+        Optional<MuSigDepositTxStatus> snapshot = Optional.ofNullable(trade.depositTxStatusObservable().get());
+        return MuSigSellerReleaseTiming.assess(snapshot,
+                Boolean.TRUE.equals(trade.depositTxObservationAvailableObservable().get()),
+                isFreshSnapshot(snapshotDate, clock.getAsLong()),
+                findDaemonNetwork(),
+                Optional.ofNullable(trade.daemonTradeStatusObservable().get()));
+    }
+
+    private Optional<Long> findSnapshotDate(String tradeId) {
+        return Optional.ofNullable(tipReceiptByTradeId.get(tradeId)).map(TipReceipt::date);
+    }
+
+    private record TipReceipt(int tipHeight, long date) {
+    }
+
+    // A snapshot of this run whose tip is younger than SWAP_DUE_SNAPSHOT_STALE_AFTER. A date after now means that the
+    // wall clock went back, so the age is not known; the wall clock stays, as it counts a sleep of the machine
+    @VisibleForTesting
+    static boolean isFreshSnapshot(Optional<Long> snapshotDate, long now) {
+        return snapshotDate.filter(date -> now >= date && now - date < SWAP_DUE_SNAPSHOT_STALE_AFTER.toMillis())
+                .isPresent();
+    }
+
+    /**
      * The network of the own musigd, which sets the timelocks of the trade (MuSigTimelocks). Empty while the daemon
      * has not reported it.
      */
@@ -1507,7 +1575,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         persistableStore.removeTrade(trade.getId());
         setupAdmissionDateByTradeId.remove(trade.getId());
         snapshotStatusCheckRequestDateByTradeId.remove(trade.getId());
-        lastSnapshotDateByTradeId.remove(trade.getId());
+        tipReceiptByTradeId.remove(trade.getId());
         Optional.ofNullable(tradeProtocolById.remove(trade.getId())).ifPresent(MuSigProtocol::retire);
         makersAccountPayloadResentTradeIds.remove(trade.getId());
         makersAccountPayloadSentAtConfirmationTradeIds.remove(trade.getId());
@@ -1951,8 +2019,14 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             log.warn("musigd reports for trade {}: deposit conflicted {}, alerts {}", tradeId,
                     status.depositConflicted(), status.alerts());
         }
+        // The snapshot before its date: assessSellerRelease reads the date first, so a read in between sees the new
+        // snapshot with the older date or none, which is older or UNKNOWN, never younger. The step's observer of the
+        // snapshot may then show UNKNOWN until its next check
         trade.setDepositTxStatus(status);
-        lastSnapshotDateByTradeId.put(tradeId, System.currentTimeMillis());
+        long receivedAt = clock.getAsLong();
+        tipReceiptByTradeId.compute(tradeId, (id, last) -> last != null && last.tipHeight() == status.tipHeight()
+                ? last
+                : new TipReceipt(status.tipHeight(), receivedAt));
         trade.setDepositTxObservationAvailable(true);
         if (status.isConfirmed()) {
             Optional.ofNullable(depositConfirmationOverdueSchedulerByTradeId.remove(tradeId)).ifPresent(Scheduler::stop);
@@ -2243,16 +2317,14 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     // From swapDueTip on the daemon sends the seller's Swap Tx itself, at a tip derived from the timelocks (ADR-0002
     // D4), so the seller waits for it while that tip is ahead of the last snapshot. Every other case falls back to the
     // seller's own keyless close: no obligation or no chain engine (0), a daemon not synced yet, no snapshot of this
-    // run, a snapshot older than SWAP_DUE_SNAPSHOT_STALE_AFTER (a stalled stream would make the wait endless), a due
+    // run, a tip older than SWAP_DUE_SNAPSHOT_STALE_AFTER (a stalled stream would make the wait endless), a due
     // tip which passed, no status
     @VisibleForTesting
     static boolean waitsForTheDaemonsSwapTx(MuSigTrade trade,
                                             Optional<MuSigDaemonTradeStatus> status,
                                             Optional<Long> snapshotDate,
                                             long now) {
-        boolean freshSnapshot = snapshotDate
-                .filter(date -> now - date < SWAP_DUE_SNAPSHOT_STALE_AFTER.toMillis())
-                .isPresent();
+        boolean freshSnapshot = isFreshSnapshot(snapshotDate, now);
         Optional<MuSigDepositTxStatus> snapshot = Optional.ofNullable(trade.depositTxStatusObservable().get())
                 .filter(last -> freshSnapshot);
         return status.filter(value -> !value.isClosed() && value.swapDueTip() > 0)
@@ -2343,8 +2415,8 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                     scheduleCloseTradeTimeout(trade, CLOSE_TRADE_RECHECK);
                     return;
                 }
-                if (waitsForTheDaemonsSwapTx(trade, status, Optional.ofNullable(lastSnapshotDateByTradeId.get(tradeId)),
-                        System.currentTimeMillis())) {
+                if (waitsForTheDaemonsSwapTx(trade, status, findSnapshotDate(tradeId),
+                        clock.getAsLong())) {
                     log.info("musigd sends the Swap Tx of trade {} itself from block {} on. We check again in {} min.",
                             tradeId, status.get().swapDueTip(), CLOSE_TRADE_RECHECK.toMinutes());
                     scheduleCloseTradeTimeout(trade, CLOSE_TRADE_RECHECK);

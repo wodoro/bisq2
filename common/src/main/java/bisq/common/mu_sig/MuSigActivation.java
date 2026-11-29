@@ -40,8 +40,8 @@ public final class MuSigActivation {
      * launcher with the committed marker (criterion 9). Nor does it check criterion 13: the own Warning Tx button
      * (MuSigOwnWarningTxEligibility) is offered in every phase, and while the Redirect has no return path one confirmed
      * click can lead to a Redirect of the whole escrow (activation.md criterion 13, a maintainer decision). Nor does
-     * it check criterion 15: a message E which a trade restriction held past the last safe release block reaches the
-     * seller without a warning before the release (trade-restrictions.md).
+     * it check criterion 15: the seller's warning before a late release (seller-release-cutoff.md) still needs the
+     * ratification of its specification.
      */
     public static final Optional<Long> ACTIVATION_DATE = Optional.empty();
 

@@ -79,6 +79,7 @@ import bisq.trade.mu_sig.MuSigDaemonClosure;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigDepositTxStatus;
 import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
+import bisq.trade.mu_sig.MuSigSellerReleaseTiming;
 import bisq.trade.mu_sig.MuSigSetupRelease;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTestKeys;
@@ -1688,6 +1689,71 @@ class MusigdTradeE2eTest {
                 assertThat(status.state()).as(trader.role).isEqualTo("TradeClosed:Cooperative");
             }
         });
+    }
+
+    // seller-release-cutoff.md rules 1 and 2 against two real musigd: the cutoff of bisq2 is the tip from which the
+    // seller's musigd sends the Swap Tx at once after message F. Regtest has a swap margin of 1 and g_wait 1, so a
+    // release one block before the cutoff is due at the cutoff, and a release at the cutoff is due at once. Message F
+    // does not reach the buyer, so only the seller's daemon decides; no block is mined after the release.
+    @Test
+    @Order(28)
+    void theSellersDaemonSendsTheSwapTxAtOnceFromTheCutoffOfTheLateReleaseStage() throws Exception {
+        stage("release before the cutoff", () -> {
+            fundBothWallets();
+            // The maker sells (createTrades), so the taker is the buyer
+            int depositHeight = openTradesUntilTheDepositIsConfirmed();
+            mineOneByOneUpTo(maker, depositHeight + 2);
+            MuSigSellerReleaseTiming.Assessment timing = assessTheMakersRelease(depositHeight + 2);
+            assertThat(timing.stage()).isEqualTo(MuSigSellerReleaseTiming.Stage.DEADLINE_NEAR);
+            assertThat(timing.cutoffTip()).contains(depositHeight + 3);
+
+            releaseTheMakersKeyShareWithoutDeliveringF();
+
+            MuSigDaemonTradeStatus status = maker.tradeStatus();
+            log.info("TC02 maker daemon trade status after F one block before the cutoff: {}", status);
+            assertThat(env.blockCount()).isEqualTo(depositHeight + 2);
+            assertThat(status.state()).isEqualTo("SellerReadyToRelease");
+            // The two stages pin musigd's regtest cutoff from both sides: this one fails if musigd's cutoff is earlier
+            // than bisq2's (swapDueTip below h_D + 3), the next one if it is later (no Swap Tx at h_D + 3 without a
+            // block)
+            assertThat(status.swapDueTip()).isEqualTo((long) timing.cutoffTip().orElseThrow());
+            assertThat(findSpendInTheMempool(maker.trade.getDepositTxId())).isEmpty();
+        });
+        stage("release at the cutoff", () -> {
+            fundBothWallets();
+            int depositHeight = openTradesUntilTheDepositIsConfirmed();
+            mineOneByOneUpTo(maker, depositHeight + 3);
+            MuSigSellerReleaseTiming.Assessment timing = assessTheMakersRelease(depositHeight + 3);
+            assertThat(timing.stage()).isEqualTo(MuSigSellerReleaseTiming.Stage.PAST_CUTOFF);
+            assertThat(timing.cutoffTip()).contains(depositHeight + 3);
+
+            releaseTheMakersKeyShareWithoutDeliveringF();
+
+            String swapTxId = MusigdE2eEnvironment.await("the seller's Swap Tx in the mempool at tip "
+                    + env.blockCount(), WAIT, () -> findSpendInTheMempool(maker.trade.getDepositTxId()));
+            MuSigDaemonTradeStatus status = MusigdE2eEnvironment.await("the seller's daemon closed by force", WAIT,
+                    () -> Optional.of(maker.tradeStatus()).filter(s -> s.state().equals("TradeClosed:Forced")));
+            log.info("TC02 maker daemon trade status after F at the cutoff: {}, Swap Tx {}", status, swapTxId);
+            assertThat(env.blockCount()).isEqualTo(depositHeight + 3);
+        });
+    }
+
+    // The stage which the seller's receipt step shows for the maker's newest snapshot at the tip, as the trade service
+    // assesses it with a current regtest view
+    private MuSigSellerReleaseTiming.Assessment assessTheMakersRelease(int tip) {
+        MuSigDepositTxStatus snapshot = takeTheSnapshotAtTip(maker, tip);
+        assertThat(snapshot.tipHeight()).isEqualTo(tip);
+        return MuSigSellerReleaseTiming.assess(Optional.of(snapshot), true, true, Optional.of(BitcoinNetwork.REGTEST),
+                Optional.of(maker.tradeStatus()));
+    }
+
+    private void releaseTheMakersKeyShareWithoutDeliveringF() {
+        taker.protocol.handle(new PaymentInitiatedEvent());
+        pumpMessages();
+        maker.protocol.handle(new PaymentReceiptConfirmedEvent());
+        taker.inbox.clear();
+        assertThat(maker.trade.getTradeState()).as(describe(maker))
+                .isEqualTo(MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT);
     }
 
     // The stored trade is the one of the write before the first publish. The message of the first run to the maker is

@@ -62,7 +62,7 @@ class MuSigTradeServiceApiSurfaceTest {
             "depositObservationByTradeId",
             "depositConfirmationOverdueSchedulerByTradeId",
             "snapshotStatusCheckRequestDateByTradeId",
-            "lastSnapshotDateByTradeId",
+            "tipReceiptByTradeId",
             "tradeStatePinByTradeId",
             "setupAdmissionDateByTradeId",
             "makersAccountPayloadResentTradeIds",
@@ -77,6 +77,7 @@ class MuSigTradeServiceApiSurfaceTest {
     // getter
     private static final List<String> PUBLIC_METHODS = List.of(
             "void acceptMediationResult(MuSigTrade)",
+            "MuSigSellerReleaseTiming$Assessment assessSellerRelease(MuSigTrade)",
             "void cancelKeptStep(MuSigTrade)",
             "void closeTrade(MuSigTrade, UserProfile, UserProfile)",
             "boolean devShortcutsAllowed()",
@@ -112,7 +113,7 @@ class MuSigTradeServiceApiSurfaceTest {
             "void onStepKept(MuSigTrade, MuSigDaemonProblem)",
             "void onWalletSyncedChanged(boolean, boolean)",
             "void paymentInitiated(MuSigTrade)",
-            "void paymentReceiptConfirmed(MuSigTrade)",
+            "void paymentReceiptConfirmed(MuSigTrade, MuSigSellerReleaseTiming$Stage)",
             "void persistBeforeDepositPublish(MuSigTrade, MuSigStepGuard)",
             "void persistDepositSigningMarker(MuSigTrade, MuSigStepGuard)",
             "void persistDepositSigningMarker(MuSigTrade, MuSigStepGuard, Runnable)",

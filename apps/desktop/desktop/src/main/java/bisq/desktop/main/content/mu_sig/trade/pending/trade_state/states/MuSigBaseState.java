@@ -168,6 +168,9 @@ public abstract class MuSigBaseState {
                     model.getRestrictedConfirmationHint()
                             .set(Res.get(kept ? confirmation.keptKey() : confirmation.refusedKey()));
                     setConfirmationKept(kept);
+                    if (!kept) {
+                        onConfirmationRefusedByRestriction();
+                    }
                 } else if (confirmationKept) {
                     model.getRestrictedConfirmationHint().set(null);
                     setConfirmationKept(false);
@@ -184,6 +187,14 @@ public abstract class MuSigBaseState {
         }
 
         protected void onConfirmationKeptChanged() {
+        }
+
+        /**
+         * The confirmation of this step may not have been sent, as a restriction refused its step or began while its
+         * daemon call was under way (trade-restrictions.md rule 1b). The refused hint tells the user to confirm again
+         * once the restriction has ended. Called on each check while the restriction lasts.
+         */
+        protected void onConfirmationRefusedByRestriction() {
         }
 
         private void setConfirmationKept(boolean kept) {

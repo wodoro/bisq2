@@ -174,6 +174,7 @@ errors in `musigd-client.md` (rules 18 to 20).
     the Warning path, and a release of the seller's key share during the mempool window races the Warning Tx, which
     musigd answers with the Redirect Tx if the Warning Tx wins. The payment steps run on the UI thread, so they read
     no status from musigd themselves.
+    A receipt confirmation from the cutoff block on is not refused for its lateness: it needs the seller's acknowledgement of its stage, which the trade service checks after this rule (`seller-release-cutoff.md` rules 8 and 9).
 13a. musigd refuses each step of a degraded trade which signs or releases a key share with `TRADE_DEGRADED`
     (FAILED_PRECONDITION, NOT_APPLIED_PERMANENT). At bisq-musig 13ed411 the gate is on ten handlers of
     `rpc/src/server.rs`: `GetNonceShares`, `GetPartialSignatures`, `SignDepositTx`, `PublishDepositTx`, `SignSwapTx`,

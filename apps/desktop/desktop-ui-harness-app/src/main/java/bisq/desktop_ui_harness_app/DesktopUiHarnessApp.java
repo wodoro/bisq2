@@ -90,10 +90,12 @@ public class DesktopUiHarnessApp {
         long daemonStatusDelayMs = MuSigOpenTradeFixture.daemonStatusDelayMs(System::getProperty);
         OptionalLong peerChatMessageDelayMs = MuSigOpenTradeFixture.peerChatMessageDelayMs(System::getProperty);
         OptionalLong mediatorChatMessageDelayMs = MuSigOpenTradeFixture.mediatorChatMessageDelayMs(System::getProperty);
+        Optional<MuSigOpenTradeFixture.ReleaseTiming> releaseTiming =
+                MuSigOpenTradeFixture.releaseTiming(System::getProperty);
         openTrade.ifPresent(trade -> runOnceWhenInitialized(executable.applicationService().getState(), () ->
                 MuSigOpenTradeFixture.openTradeChatOnceAProfileExists(
                         executable.applicationService().getServiceProvider(), trade, daemonStatusDelayMs,
-                        peerChatMessageDelayMs, mediatorChatMessageDelayMs)));
+                        peerChatMessageDelayMs, mediatorChatMessageDelayMs, releaseTiming)));
 
         Stage stage = new DesktopUiHarnessStageLocator(config.stageTimeoutMs(), config.fxTimeoutMs()).awaitStage();
         // Popups are no views; they are bound when their window shows

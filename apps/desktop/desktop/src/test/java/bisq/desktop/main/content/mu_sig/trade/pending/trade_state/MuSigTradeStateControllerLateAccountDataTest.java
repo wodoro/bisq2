@@ -28,6 +28,7 @@ import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.i18n.Res;
 import bisq.settings.SettingsService;
 import bisq.trade.mu_sig.MuSigDepositTxStatus;
+import bisq.trade.mu_sig.MuSigSellerReleaseTiming;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
@@ -59,6 +60,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -85,6 +87,10 @@ class MuSigTradeStateControllerLateAccountDataTest {
         Transitions.setSettingsService(settingsService);
         Overlay.settingsService = settingsService;
         when(serviceProvider.getTradeService().getMuSigTradeService()).thenReturn(muSigTradeService);
+        // The seller's receipt step reads the stage of a late release; these tests are about the account data only
+        when(muSigTradeService.assessSellerRelease(any())).thenReturn(
+                new MuSigSellerReleaseTiming.Assessment(MuSigSellerReleaseTiming.Stage.ON_TIME, Optional.of(2295),
+                        Optional.of(2439), Optional.of(1000)));
     }
 
     @AfterEach

@@ -56,6 +56,7 @@ import bisq.contract.mu_sig.MuSigContract;
 import bisq.i18n.Res;
 import bisq.identity.Identity;
 import bisq.identity.IdentityService;
+import bisq.musigd.protobuf.Network;
 import bisq.musigd.protobuf.Outcome;
 import bisq.musigd.protobuf.Reason;
 import bisq.network.NetworkService;
@@ -95,6 +96,7 @@ import bisq.trade.ServiceProvider;
 import bisq.trade.TradeRestrictedException;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.MuSigSellerReleaseTiming.Stage;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.events.buyer.BuyersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
@@ -233,6 +235,7 @@ import java.util.stream.Stream;
 
 import static bisq.trade.StoreWriteWaits.awaitNoWritePending;
 import static bisq.trade.TestLogs.loggedEvents;
+import static bisq.trade.mu_sig.MuSigSellerReleaseTiming.NO_LATE_ACKNOWLEDGEMENT;
 import static java.util.concurrent.TimeUnit.MINUTES;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
@@ -490,7 +493,8 @@ class MuSigTradeServiceTest {
                 seller.trade.setDaemonTradeStatus(new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE,
                         warningState, Optional.empty(), 1, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0));
 
-                assertThatThrownBy(() -> seller.service.paymentReceiptConfirmed(seller.trade)).as(warningState)
+                assertThatThrownBy(() -> seller.service.paymentReceiptConfirmed(seller.trade, NO_LATE_ACKNOWLEDGEMENT))
+                        .as(warningState)
                         .isInstanceOf(MuSigWarningPathException.class);
                 seller.finishProcessing();
                 assertThat(seller.trade.getTradeState())
@@ -513,7 +517,8 @@ class MuSigTradeServiceTest {
                         .isInstanceOf(MuSigWarningPathException.class);
             }
             try (MediationFixture seller = new MediationFixture(false, warningState)) {
-                assertThatThrownBy(() -> seller.service.paymentReceiptConfirmed(seller.trade)).as(warningState.name())
+                assertThatThrownBy(() -> seller.service.paymentReceiptConfirmed(seller.trade, NO_LATE_ACKNOWLEDGEMENT))
+                        .as(warningState.name())
                         .isInstanceOf(MuSigWarningPathException.class);
                 seller.finishProcessing();
                 assertThat(seller.trade.getTradeState()).isEqualTo(warningState);
@@ -690,7 +695,7 @@ class MuSigTradeServiceTest {
         try (MediationFixture fixture = new MediationFixture(false)) {
             fixture.trade.setDaemonTradeStatus(statusWithCustomPayout(119_900, 79_900));
 
-            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade))
+            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT))
                     .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
             completeSigning(fixture.rpc.signing.get(5, SECONDS));
             fixture.finishProcessing();
@@ -890,7 +895,8 @@ class MuSigTradeServiceTest {
     void rejectionReturnsWhileNormalSigningIsWaitingForAnRpcResponse() throws Exception {
         try (MediationFixture fixture = new MediationFixture(false)) {
             fixture.enableConcurrentProcessing(3);
-            fixture.service.paymentReceiptConfirmed(fixture.trade);
+            showTheDepositConfirmedOnRegtest(fixture.trade);
+            fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT);
             StreamObserver<SwapTxSignatureResponse> response = fixture.rpc.swapSigning.get(5, SECONDS);
 
             fixture.caller.submit(() -> fixture.service.rejectMediationResult(fixture.trade)).get(5, SECONDS);
@@ -921,7 +927,8 @@ class MuSigTradeServiceTest {
             fixture.service.initialize().get(5, SECONDS);
             fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
 
-            fixture.service.paymentReceiptConfirmed(fixture.trade);
+            showTheDepositConfirmedOnRegtest(fixture.trade);
+            fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT);
             StreamObserver<SwapTxSignatureResponse> response = fixture.rpc.swapSigning.get(5, SECONDS);
 
             MuSigProtocol protocol = fixture.service.getTradeProtocolById().get(fixture.trade.getId());
@@ -1083,7 +1090,8 @@ class MuSigTradeServiceTest {
     void settlementMessageOfAThirdPartyDoesNotWaitForTheStepInFlight() throws Exception {
         try (MediationFixture fixture = new MediationFixture(false)) {
             fixture.enableConcurrentProcessing(3);
-            fixture.service.paymentReceiptConfirmed(fixture.trade);
+            showTheDepositConfirmedOnRegtest(fixture.trade);
+            fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT);
             StreamObserver<SwapTxSignatureResponse> response = fixture.rpc.swapSigning.get(5, SECONDS);
 
             fixture.service.onMessage(createPsbtMessage(fixture.trade, createNetworkId("third-party", 9995)));
@@ -5351,6 +5359,17 @@ class MuSigTradeServiceTest {
                 AppType.DESKTOP);
     }
 
+    // The daemon's chain view with the DepositTx in the tip block (one confirmation), on the regtest of the test daemon:
+    // DEADLINE_NEAR, which needs no acknowledgement (seller-release-cutoff.md)
+    private static void showTheDepositConfirmedOnRegtest(MuSigTrade trade) {
+        showTheDepositOnRegtest(trade, 100);
+    }
+
+    // The DepositTx in block 100, seen at the tip
+    private static void showTheDepositOnRegtest(MuSigTrade trade, int tip) {
+        trade.setDepositTxStatus(new MuSigDepositTxStatus("ab".repeat(32), tip - 99, tip));
+    }
+
     private static AuthorizedAlertData haltOfTrading() {
         return new AuthorizedAlertData("alertId",
                 System.currentTimeMillis(),
@@ -7547,7 +7566,7 @@ class MuSigTradeServiceTest {
                 assertThatThrownBy(() -> fixture.service.paymentInitiated(trade))
                         .isInstanceOf(TradeRestrictedException.class);
             } else {
-                assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(trade))
+                assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(trade, NO_LATE_ACKNOWLEDGEMENT))
                         .isInstanceOf(TradeRestrictedException.class);
             }
             fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
@@ -7562,7 +7581,8 @@ class MuSigTradeServiceTest {
                 fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
                 assertThat(fixture.rpc.partialSignaturesCalls).hasValue(1);
             } else {
-                fixture.service.paymentReceiptConfirmed(trade);
+                showTheDepositConfirmedOnRegtest(trade);
+                fixture.service.paymentReceiptConfirmed(trade, NO_LATE_ACKNOWLEDGEMENT);
                 assertThat(fixture.rpc.swapSigning.get(5, SECONDS)).isNotNull();
             }
         }
@@ -7940,7 +7960,7 @@ class MuSigTradeServiceTest {
                     assertThat(payload.getId()).isEqualTo(MuSigTestTrades.TAKERS_ACCOUNT.getId()));
             assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
             assertThat(trade.getEventQueue()).isEmpty();
-            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(trade))
+            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(trade, NO_LATE_ACKNOWLEDGEMENT))
                     .isInstanceOf(TradeRestrictedException.class);
             verify(fixture.networkService, never()).confidentialSend(isA(SendAccountPayloadMessage.class),
                     eq(trade.getPeer().getNetworkId()), any());
@@ -8804,7 +8824,8 @@ class MuSigTradeServiceTest {
                 assertThatThrownBy(() -> fixture.service.paymentInitiated(fixture.trade))
                         .isInstanceOf(MuSigPeerAccountDataMissingException.class);
             } else {
-                assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade))
+                assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade,
+                        NO_LATE_ACKNOWLEDGEMENT))
                         .isInstanceOf(MuSigPeerAccountDataMissingException.class);
             }
             fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
@@ -9258,7 +9279,46 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // close-timeouts.md rule 7: a snapshot comes with each block, so one older than about 12 block intervals means a
+    // close-timeouts.md rule 7: musigd sends the status of an unchanged tip again, with a stale alert when its chain
+    // source stops answering. That does not renew the wait for the daemon's SwapTx, as the age is the age of the tip:
+    // the seller waits until the tip is SWAP_DUE_SNAPSHOT_STALE_AFTER old and then closes alone. A new tip renews it
+    @Test
+    void sellersCloseTimeoutClosesAloneWhenAnUnchangedTipGoesStale() throws Exception {
+        long stale = MuSigTradeService.SWAP_DUE_SNAPSHOT_STALE_AFTER.toMillis();
+        for (boolean newTip : List.of(false, true)) {
+            try (MediationFixture fixture = new MediationFixture(false,
+                    MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT)) {
+                fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live")
+                        .setState("SellerReadyToRelease").setSwapDueTip(800_144).build());
+                deliverSnapshot(fixture, 800_100);
+                fixture.clock.addAndGet(stale - 1);
+                int tip = newTip ? 800_101 : 800_100;
+                fixture.service.onDepositTxStatus(fixture.trade, new MuSigDepositTxTracker(true),
+                        new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, tip - 800_097, tip,
+                                List.of("chain source not answering"), false));
+                fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+                fixture.service.getExecutor().submit(() -> fixture.service.onCloseTradeTimeout(fixture.trade))
+                        .get(10, SECONDS);
+                assertThat(fixture.rpc.closeTradeCalls).as("new tip %s, before the limit", newTip).hasValue(0);
+
+                fixture.clock.addAndGet(1);
+                fixture.service.getExecutor().submit(() -> fixture.service.onCloseTradeTimeout(fixture.trade))
+                        .get(10, SECONDS);
+                if (newTip) {
+                    assertThat(fixture.rpc.closeTradeCalls).as("new tip").hasValue(0);
+                    assertThat(fixture.trade.getTradeState())
+                            .isEqualTo(MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT);
+                    assertThat(fixture.service.hasCloseTradeTimeout(fixture.trade.getId())).isTrue();
+                } else {
+                    assertThat(fixture.rpc.closeTradeCalls).as("unchanged tip").hasValue(1);
+                    assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.SELLER_FORCE_CLOSED_TRADE);
+                }
+            }
+        }
+    }
+
+    // close-timeouts.md rule 7: a new tip comes with each block, so a tip older than about 12 block intervals means a
     // stalled stream or chain view. The seller does not wait for the daemon's SwapTx on it, so the wait has an end
     @Test
     void theSellerWaitsForTheDaemonsSwapTxOnlyOnAFreshSnapshot() throws Exception {
@@ -9558,9 +9618,343 @@ class MuSigTradeServiceTest {
                 MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE)) {
             fixture.service.getAlertService().getAuthorizedAlertDataSet().add(banOfAccountData("DE902"));
 
-            fixture.service.paymentReceiptConfirmed(fixture.trade);
+            showTheDepositConfirmedOnRegtest(fixture.trade);
+            fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT);
 
             assertThat(fixture.rpc.swapSigning.get(5, SECONDS)).isNotNull();
+        }
+    }
+
+    // seller-release-cutoff.md: on the regtest of the test daemon a DepositTx in block 100 has the cutoff 103 and the
+    // first Warning tip 104. A late stage without the acknowledgement of exactly that stage is refused before the
+    // event, so no daemon call releases the key share
+    @Test
+    void aLateReceiptConfirmationWithoutTheAcknowledgementOfItsStageIsRefusedBeforeTheDaemon() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            MuSigTradeState state = fixture.trade.getTradeState();
+            for (Map.Entry<Integer, Stage> late : Map.of(103, Stage.PAST_CUTOFF, 104, Stage.WARNING_DUE,
+                    110, Stage.WARNING_DUE).entrySet()) {
+                showTheDepositOnRegtest(fixture.trade, late.getKey());
+                for (Stage acknowledged : Stage.values()) {
+                    if (acknowledged == late.getValue()) {
+                        continue;
+                    }
+                    assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade, acknowledged))
+                            .as("tip %s acknowledged as %s", late.getKey(), acknowledged)
+                            .isInstanceOfSatisfying(MuSigLateReleaseException.class,
+                                    e -> assertThat(e.getStage()).isEqualTo(late.getValue()));
+                }
+            }
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.trade.getEventQueue()).isEmpty();
+            assertThat(fixture.trade.getTradeState()).isEqualTo(state);
+            assertThat(fixture.rpc.swapSigningCalls).as("no SignSwapTx").hasValue(0);
+        }
+    }
+
+    @Test
+    void aLateReceiptConfirmationWithTheAcknowledgementOfItsStageRunsOnce() throws Exception {
+        for (Map.Entry<Integer, Stage> late : Map.of(103, Stage.PAST_CUTOFF, 104, Stage.WARNING_DUE).entrySet()) {
+            try (MediationFixture fixture = new MediationFixture(false)) {
+                showTheDepositOnRegtest(fixture.trade, late.getKey());
+
+                fixture.service.paymentReceiptConfirmed(fixture.trade, late.getValue());
+
+                assertThat(fixture.rpc.swapSigning.get(5, SECONDS)).as(late.getValue().name()).isNotNull();
+                assertThat(fixture.rpc.swapSigningCalls).hasValue(1);
+            }
+        }
+    }
+
+    // The stage is computed again at the call: one which got worse while the dialog was shown asks again, and one
+    // which went back from WARNING_DUE to PAST_CUTOFF (a reorg moved the DepositTx later) asks as well
+    @Test
+    void aLateStageOtherThanTheAcknowledgedOneAsksAgain() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            showTheDepositOnRegtest(fixture.trade, 104);
+            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade, Stage.PAST_CUTOFF))
+                    .isInstanceOfSatisfying(MuSigLateReleaseException.class,
+                            e -> assertThat(e.getStage()).isEqualTo(Stage.WARNING_DUE));
+            showTheDepositOnRegtest(fixture.trade, 103);
+            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade, Stage.WARNING_DUE))
+                    .isInstanceOfSatisfying(MuSigLateReleaseException.class,
+                            e -> assertThat(e.getStage()).isEqualTo(Stage.PAST_CUTOFF));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.rpc.swapSigningCalls).hasValue(0);
+        }
+    }
+
+    // A stage which got better than the acknowledged one (a reorg moved the DepositTx later) needs no acknowledgement
+    @Test
+    void aStageWhichGotBetterThanTheAcknowledgedOneRuns() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            showTheDepositOnRegtest(fixture.trade, 102);
+
+            fixture.service.paymentReceiptConfirmed(fixture.trade, Stage.PAST_CUTOFF);
+
+            assertThat(fixture.rpc.swapSigning.get(5, SECONDS)).isNotNull();
+        }
+    }
+
+    // Without current chain data the seller cannot be told whether the release is late. Refusing would not protect a
+    // paid seller and could last for good, so the release needs the acknowledgement of UNKNOWN
+    @Test
+    void withoutChainDataTheReceiptNeedsTheAcknowledgementOfTheUnknownStage() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            assertThat(fixture.trade.depositTxStatusObservable().get()).isNull();
+            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade, Stage.ON_TIME))
+                    .isInstanceOfSatisfying(MuSigLateReleaseException.class,
+                            e -> assertThat(e.getStage()).isEqualTo(Stage.UNKNOWN));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.rpc.swapSigningCalls).hasValue(0);
+            assertThat(fixture.trade.getEventQueue()).isEmpty();
+
+            fixture.service.paymentReceiptConfirmed(fixture.trade, Stage.UNKNOWN);
+
+            assertThat(fixture.rpc.swapSigning.get(5, SECONDS)).isNotNull();
+        }
+    }
+
+    // A current snapshot which shows the DepositTx in no block, or a conflicted input, refuses the release whatever
+    // was acknowledged, as the buyer's payment step does
+    @Test
+    void aDepositWhichIsNotInTheChainRefusesTheReceiptAlsoWithAnAcknowledgement() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            Map<MuSigDepositTxStatus, MuSigDepositTxNotConfirmedException.Reason> snapshots = Map.of(
+                    new MuSigDepositTxStatus("ab".repeat(32), 0, 105),
+                    MuSigDepositTxNotConfirmedException.Reason.REORGED_BACK,
+                    new MuSigDepositTxStatus("ab".repeat(32), 3, 105, List.of(), true),
+                    MuSigDepositTxNotConfirmedException.Reason.CONFLICTED);
+            snapshots.forEach((snapshot, reason) -> {
+                fixture.trade.setDepositTxStatus(snapshot);
+                for (Stage acknowledged : Stage.values()) {
+                    assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade, acknowledged))
+                            .as("%s acknowledged as %s", reason, acknowledged)
+                            .isInstanceOfSatisfying(MuSigDepositTxNotConfirmedException.class,
+                                    e -> assertThat(e.getReason()).isEqualTo(reason));
+                }
+            });
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.rpc.swapSigningCalls).hasValue(0);
+            assertThat(fixture.trade.getEventQueue()).isEmpty();
+        }
+    }
+
+    // A halted seller learns of the halt, not of a late stage which it would acknowledge for nothing
+    @Test
+    void aRestrictionIsReportedBeforeTheLateStage() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            showTheDepositOnRegtest(fixture.trade, 104);
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(haltOfTrading());
+
+            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade, Stage.ON_TIME))
+                    .isInstanceOf(TradeRestrictedException.class);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.rpc.swapSigningCalls).hasValue(0);
+        }
+    }
+
+    // seller-release-cutoff.md rule 9: a pending custom payout signature is reported before the late stage, so the
+    // seller is not asked to acknowledge a release which waits anyway
+    @Test
+    void aPendingCustomPayoutSignatureIsReportedBeforeTheLateStage() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            fixture.trade.setDaemonTradeStatus(statusWithCustomPayout(119_900, 79_900));
+            showTheDepositOnRegtest(fixture.trade, 103);
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(Stage.PAST_CUTOFF);
+
+            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade,
+                    NO_LATE_ACKNOWLEDGEMENT))
+                    .isInstanceOf(MuSigCustomPayoutSignaturePendingException.class);
+            completeSigning(fixture.rpc.signing.get(5, SECONDS));
+            fixture.finishProcessing();
+
+            assertThat(fixture.rpc.swapSigning).isNotDone();
+            assertThat(fixture.rpc.swapSigningCalls).hasValue(0);
+        }
+    }
+
+    // seller-release-cutoff.md rule 9: the Warning path is reported before the late stage, as the trade ends on the
+    // chain and a release there has no transition
+    @Test
+    void theWarningPathIsReportedBeforeTheLateStage() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            showTheDepositOnRegtest(fixture.trade, 104);
+            fixture.trade.setDaemonTradeStatus(new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE,
+                    "BuyersWarning", Optional.empty(), 1, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0));
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(Stage.WARNING_DUE);
+
+            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade,
+                    NO_LATE_ACKNOWLEDGEMENT))
+                    .isInstanceOf(MuSigWarningPathException.class);
+            fixture.finishProcessing();
+
+            assertThat(fixture.rpc.swapSigningCalls).hasValue(0);
+            assertThat(fixture.trade.getTradeState())
+                    .isEqualTo(MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
+        }
+    }
+
+    // The daemon already released the key share (the answer of the release was lost, and the click came back): the
+    // click only fetches the share again, so neither the stage nor an acknowledgement applies
+    @Test
+    void aReleaseWhichTheDaemonAlreadyMadeNeedsNoAcknowledgement() throws Exception {
+        for (String state : List.of("SellerReadyToRelease", "TradeClosed:Forced")) {
+            try (MediationFixture fixture = new MediationFixture(false)) {
+                showTheDepositOnRegtest(fixture.trade, 110);
+                fixture.trade.setDaemonTradeStatus(new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE,
+                        state, Optional.empty(), 1, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0));
+
+                fixture.service.paymentReceiptConfirmed(fixture.trade, Stage.ON_TIME);
+
+                assertThat(fixture.rpc.swapSigning.get(5, SECONDS)).as(state).isNotNull();
+            }
+        }
+    }
+
+    // The gate is at the user's click only. A step kept by a failed call runs again by itself, also past the cutoff:
+    // the user confirmed, a later release is not worse than none, and a step which may have applied must reach the
+    // daemon (step-failures.md rules 8, 9 and 12)
+    @Test
+    void aKeptReceiptConfirmationRunsAgainPastTheCutoffWithoutASecondAcknowledgement() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            showTheDepositOnRegtest(fixture.trade, 102);
+            fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT);
+            fixture.rpc.swapSigning.get(5, SECONDS).onError(MusigdTestFailures.failure(Status.Code.UNAVAILABLE,
+                    Reason.REASON_DAEMON_NOT_READY, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE));
+            awaitCondition(() -> fixture.trade.findDaemonProblem().isPresent());
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.trade.getEventQueue()).singleElement().isInstanceOf(PaymentReceiptConfirmedEvent.class);
+
+            showTheDepositOnRegtest(fixture.trade, 104);
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(Stage.WARNING_DUE);
+            MuSigProtocol protocol = fixture.service.findProtocol(fixture.trade.getId()).orElseThrow();
+            fixture.caller.submit(() -> fixture.service.runKeptStep(protocol));
+
+            awaitCondition(() -> fixture.rpc.swapSigningCalls.get() == 2);
+        }
+    }
+
+    // A snapshot older than the stale limit is a view of the past, also while a retryable failure of the chain status
+    // stream keeps the observation available, so on the mainnet profile the stage is UNKNOWN (close-timeouts.md rule 7
+    // uses the same limit). The snapshot and the failure come through the stream of the chain watch
+    @Test
+    void aSnapshotAtTheStaleLimitGivesTheUnknownStageOnTheMainnetProfile() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            fixture.daemonNetwork.set(Network.NETWORK_SIGNET);
+            fixture.service.getMuSigDaemonInfoProvider().stop();
+            fixture.service.getMuSigDaemonInfoProvider().start();
+            awaitCondition(() -> fixture.service.findDaemonNetwork().equals(Optional.of(BitcoinNetwork.TESTNET)));
+            StreamObserver<TradeChainStatus> stream = fixture.rpc.chainStatus.get(5, SECONDS);
+            stream.onNext(chainStatus(DEPOSIT_TX_ID_BYTES, 1));
+            awaitCondition(() -> Optional.ofNullable(fixture.trade.depositTxStatusObservable().get())
+                    .filter(snapshot -> snapshot.tipHeight() == 800_000).isPresent());
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(Stage.ON_TIME);
+
+            // A retryable failure of the stream reports the observation available, as the stream opens again. The
+            // flag notifies only a change, so it is cleared first to see the callback run
+            fixture.trade.setDepositTxObservationAvailable(false);
+            stream.onError(MusigdTestFailures.failure(Status.Code.UNAVAILABLE, Reason.REASON_DAEMON_NOT_READY,
+                    Outcome.OUTCOME_NOT_APPLIED_RETRYABLE));
+            awaitCondition(() -> Boolean.TRUE.equals(fixture.trade.depositTxObservationAvailableObservable().get()));
+
+            fixture.clock.addAndGet(MuSigTradeService.SWAP_DUE_SNAPSHOT_STALE_AFTER.toMillis() - 1);
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(Stage.ON_TIME);
+            fixture.clock.addAndGet(1);
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(Stage.UNKNOWN);
+            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade, Stage.ON_TIME))
+                    .isInstanceOfSatisfying(MuSigLateReleaseException.class,
+                            e -> assertThat(e.getStage()).isEqualTo(Stage.UNKNOWN));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.rpc.swapSigningCalls).hasValue(0);
+        }
+    }
+
+    // musigd sends the status of an unchanged tip again: with a stale alert when its chain source stops answering, and
+    // at once on a reopened stream. Such a snapshot keeps the date of the first receipt of its tip, so the age is the
+    // age of the tip and a stalled chain view goes stale also while the stream delivers
+    @Test
+    void aSnapshotOfAnUnchangedTipKeepsTheDateOfItsFirstReceipt() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            fixture.daemonNetwork.set(Network.NETWORK_SIGNET);
+            fixture.service.getMuSigDaemonInfoProvider().stop();
+            fixture.service.getMuSigDaemonInfoProvider().start();
+            awaitCondition(() -> fixture.service.findDaemonNetwork().equals(Optional.of(BitcoinNetwork.TESTNET)));
+            String txId = "ab".repeat(32);
+            fixture.service.onDepositTxStatus(fixture.trade, new MuSigDepositTxTracker(true),
+                    new MuSigDepositTxStatus(txId, 1, 800_000));
+
+            fixture.clock.addAndGet(MuSigTradeService.SWAP_DUE_SNAPSHOT_STALE_AFTER.toMillis() - 1);
+            fixture.service.onDepositTxStatus(fixture.trade, new MuSigDepositTxTracker(true),
+                    new MuSigDepositTxStatus(txId, 1, 800_000, List.of("chain source not answering"), false));
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(Stage.ON_TIME);
+            fixture.clock.addAndGet(1);
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(Stage.UNKNOWN);
+
+            fixture.service.onDepositTxStatus(fixture.trade, new MuSigDepositTxTracker(true),
+                    new MuSigDepositTxStatus(txId, 2, 800_001));
+            fixture.clock.addAndGet(MuSigTradeService.SWAP_DUE_SNAPSHOT_STALE_AFTER.toMillis() - 1);
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(Stage.ON_TIME);
+        }
+    }
+
+    // On regtest blocks come on demand, so a quiet chain is no stalled view: the age of the snapshot does not count
+    @Test
+    void theAgeOfTheSnapshotDoesNotCountOnRegtest() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            fixture.service.onDepositTxStatus(fixture.trade, new MuSigDepositTxTracker(true),
+                    new MuSigDepositTxStatus("ab".repeat(32), 3, 102));
+            fixture.clock.addAndGet(MuSigTradeService.SWAP_DUE_SNAPSHOT_STALE_AFTER.toMillis() * 10);
+
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(Stage.DEADLINE_NEAR);
+        }
+    }
+
+    // One limit for the stage of the release and for the wait for the daemon's Swap Tx: a snapshot is fresh while it is
+    // younger than SWAP_DUE_SNAPSHOT_STALE_AFTER
+    @Test
+    void aSnapshotIsFreshWhileItIsYoungerThanTheStaleLimit() {
+        long now = 1_000_000_000L;
+        long stale = MuSigTradeService.SWAP_DUE_SNAPSHOT_STALE_AFTER.toMillis();
+        assertThat(MuSigTradeService.isFreshSnapshot(Optional.of(now - stale + 1), now)).isTrue();
+        assertThat(MuSigTradeService.isFreshSnapshot(Optional.of(now - stale), now)).isFalse();
+        assertThat(MuSigTradeService.isFreshSnapshot(Optional.of(now - stale - 1), now)).isFalse();
+        assertThat(MuSigTradeService.isFreshSnapshot(Optional.empty(), now)).isFalse();
+    }
+
+    // A snapshot dated after now means that the wall clock went back after its receipt (a time correction, a manual
+    // change, a wrong clock after a sleep), so its age is not known. It is not fresh: on the mainnet profile the
+    // stage is UNKNOWN, and the seller does not wait for the daemon's SwapTx on it. The next tip gets a date of the
+    // corrected clock
+    @Test
+    void aSnapshotDatedAfterNowIsNotFresh() throws Exception {
+        long now = 1_000_000_000L;
+        assertThat(MuSigTradeService.isFreshSnapshot(Optional.of(now), now)).isTrue();
+        assertThat(MuSigTradeService.isFreshSnapshot(Optional.of(now + 1), now)).isFalse();
+
+        MuSigTrade trade = createMediatedTrade(false, MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT);
+        trade.setDepositTxStatus(new MuSigDepositTxStatus(EXPLORER_DEPOSIT_TX_ID, 3, 800_100));
+        Optional<MuSigDaemonTradeStatus> status = Optional.of(MuSigDaemonTradeStatus.fromProto(TradeStatus.newBuilder()
+                .setStatus("live").setState("SellerReadyToRelease").setSwapDueTip(800_144).build()));
+        assertThat(MuSigTradeService.waitsForTheDaemonsSwapTx(trade, status, Optional.of(now), now)).isTrue();
+        assertThat(MuSigTradeService.waitsForTheDaemonsSwapTx(trade, status, Optional.of(now + 1), now)).isFalse();
+
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            fixture.daemonNetwork.set(Network.NETWORK_SIGNET);
+            fixture.service.getMuSigDaemonInfoProvider().stop();
+            fixture.service.getMuSigDaemonInfoProvider().start();
+            awaitCondition(() -> fixture.service.findDaemonNetwork().equals(Optional.of(BitcoinNetwork.TESTNET)));
+            fixture.service.onDepositTxStatus(fixture.trade, new MuSigDepositTxTracker(true),
+                    new MuSigDepositTxStatus("ab".repeat(32), 1, 800_000));
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(Stage.ON_TIME);
+
+            fixture.clock.addAndGet(-Duration.ofDays(1).toMillis());
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(Stage.UNKNOWN);
+
+            fixture.service.onDepositTxStatus(fixture.trade, new MuSigDepositTxTracker(true),
+                    new MuSigDepositTxStatus("ab".repeat(32), 2, 800_001));
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(Stage.ON_TIME);
         }
     }
 
@@ -9570,7 +9964,7 @@ class MuSigTradeServiceTest {
         MuSigTrade trade = withoutPeersAccountData(createMediatedTrade(false,
                 MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE));
         try (MediationFixture fixture = new MediationFixture(trade, true)) {
-            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade))
+            assertThatThrownBy(() -> fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT))
                     .isInstanceOf(MuSigPeerAccountDataMissingException.class);
             fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
             assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
@@ -11256,7 +11650,10 @@ class MuSigTradeServiceTest {
             synchronized (protocol) {
                 // The task of the action waits for the monitor, or the step waits in the deferred steps
                 switch (caseName) {
-                    case "receipt confirmation" -> fixture.service.paymentReceiptConfirmed(fixture.trade);
+                    case "receipt confirmation" -> {
+                        showTheDepositConfirmedOnRegtest(fixture.trade);
+                        fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT);
+                    }
                     case "deferred receipt confirmation" -> protocol.handle(new PaymentReceiptConfirmedEvent());
                     case "deferred payment" -> protocol.handle(new PaymentInitiatedEvent());
                     case "mediation acceptance" -> fixture.service.acceptMediationResult(fixture.trade);
@@ -11306,7 +11703,8 @@ class MuSigTradeServiceTest {
                     awaitCondition(() -> fixture.rpc.publishWarningTxCalls.get() == 1);
                 }
                 default -> {
-                    fixture.service.paymentReceiptConfirmed(fixture.trade);
+                    showTheDepositConfirmedOnRegtest(fixture.trade);
+                    fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT);
                     assertThat(fixture.rpc.swapSigning.get(5, SECONDS)).isNotNull();
                 }
             }
@@ -11374,9 +11772,24 @@ class MuSigTradeServiceTest {
     // with its record, and the end of the halt runs it
     @Test
     void aKeptReceiptConfirmationWhoseStepWaitsWhenAHaltBeginsStaysQueuedAndRunsAtTheLift() throws Exception {
+        runAKeptReceiptConfirmationAtTheLiftOfAHalt(100, Stage.DEADLINE_NEAR);
+    }
+
+    // The gate is at the user's click only: the lift of a halt runs the kept receipt confirmation also when the tip
+    // passed the cutoff and the first Warning tip meanwhile, without a second acknowledgement
+    // (seller-release-cutoff.md rule 10)
+    @Test
+    void aKeptReceiptConfirmationRunsAtTheLiftOfAHaltPastTheCutoffWithoutASecondAcknowledgement() throws Exception {
+        runAKeptReceiptConfirmationAtTheLiftOfAHalt(104, Stage.WARNING_DUE);
+    }
+
+    // The seller confirms with the DepositTx in the tip block 100 (regtest), the SignSwapTx fails retryable, a halt
+    // begins while the kept step waits, the tip moves to tipAtTheLift, and the halt ends
+    private void runAKeptReceiptConfirmationAtTheLiftOfAHalt(int tipAtTheLift, Stage stageAtTheLift) throws Exception {
         try (MediationFixture fixture = new MediationFixture(false)) {
             fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
-            fixture.service.paymentReceiptConfirmed(fixture.trade);
+            showTheDepositConfirmedOnRegtest(fixture.trade);
+            fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT);
             fixture.rpc.swapSigning.get(5, SECONDS).onError(MusigdTestFailures.failure(Status.Code.UNAVAILABLE,
                     Reason.REASON_DAEMON_NOT_READY, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE));
             awaitCondition(() -> fixture.trade.findDaemonProblem().isPresent());
@@ -11395,6 +11808,8 @@ class MuSigTradeServiceTest {
             assertThat(fixture.trade.getEventQueue()).singleElement().isInstanceOf(PaymentReceiptConfirmedEvent.class);
             assertThat(fixture.trade.findDaemonProblem()).isPresent();
 
+            showTheDepositOnRegtest(fixture.trade, tipAtTheLift);
+            assertThat(fixture.service.assessSellerRelease(fixture.trade).stage()).isEqualTo(stageAtTheLift);
             fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(halt);
 
             awaitCondition(() -> fixture.rpc.swapSigningCalls.get() == 2);
@@ -12426,6 +12841,8 @@ class MuSigTradeServiceTest {
         // daemonReported: musigd answered GetInfo before the service starts, as MuSigService ensures
         // What musigd's GetInfo reports as tradesAllowed
         private final AtomicBoolean daemonTradesAllowed = new AtomicBoolean(true);
+        // What musigd's GetInfo reports as its network
+        private final AtomicReference<Network> daemonNetwork = new AtomicReference<>(Network.NETWORK_REGTEST);
         private final BannedUserService bannedUserService = mock(BannedUserService.class);
         private final ObservableSet<BannedUserProfileData> bannedUserProfileDataSet = new ObservableSet<>();
         // The user's setting of the days after which the account data of a finished trade is removed
@@ -12460,7 +12877,7 @@ class MuSigTradeServiceTest {
             this.trade = trade;
             rpc.ofBuyer = trade.isBuyer();
             server = Grpc.newServerBuilderForPort(0, InsecureServerCredentials.create()).addService(rpc)
-                    .addService(TestMusigdCookie.daemon(daemonTradesAllowed::get)).build().start();
+                    .addService(TestMusigdCookie.daemon(daemonTradesAllowed::get, daemonNetwork::get)).build().start();
             networkService = mock(NetworkService.class);
             when(networkService.getConfidentialMessageServices()).thenReturn(Set.of());
             when(networkService.confidentialSend(any(), any(), any()))

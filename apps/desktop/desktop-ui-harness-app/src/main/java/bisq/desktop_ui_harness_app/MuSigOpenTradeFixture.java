@@ -116,6 +116,9 @@ final class MuSigOpenTradeFixture {
     // before the status changes (a status which changes while the question is shown)
     static final String DAEMON_STATUS_DELAY_PROPERTY = DAEMON_STATUS_PROPERTY + ".delayMs";
     static final long MAX_DAEMON_STATUS_DELAY_MS = 300_000;
+    // The chain view of the seller's receipt step: the snapshot sets the stage of a late receipt confirmation on the
+    // regtest locks of dev mode. Without the property the trade has no snapshot, which is the unknown stage.
+    static final String RELEASE_TIMING_PROPERTY = STAGE_PROPERTY + ".releaseTiming";
     // Milliseconds after the trade chat opens until a text line of the peer arrives in it, so that a scenario can show
     // the unread badges of the trade chat. Without the property no line is added.
     static final String PEER_CHAT_MESSAGE_DELAY_PROPERTY = STAGE_PROPERTY + ".peerChatMessageDelayMs";
@@ -299,6 +302,24 @@ final class MuSigOpenTradeFixture {
         CONFLICTING_SWAP,
         // The custom payout confirmed before the trader's own Warning Tx
         CONFLICTING_CUSTOM_PAYOUT
+    }
+
+    // Named as the stage of MuSigSellerReleaseTiming which the snapshot gives on regtest (cutoff at the third block
+    // after the deposit block, first Warning tip at the fourth)
+    enum ReleaseTiming {
+        DEADLINE_NEAR(1, false),
+        PAST_CUTOFF(4, false),
+        WARNING_DUE(5, false),
+        REORGED_BACK(0, false),
+        CONFLICTED(3, true);
+
+        private final int confirmations;
+        private final boolean conflicted;
+
+        ReleaseTiming(int confirmations, boolean conflicted) {
+            this.confirmations = confirmations;
+            this.conflicted = conflicted;
+        }
     }
 
     record Request(Stage stage,
@@ -669,6 +690,25 @@ final class MuSigOpenTradeFixture {
                         sendState)));
     }
 
+    static Optional<ReleaseTiming> releaseTiming(Function<String, String> propertyReader) {
+        String releaseTiming = propertyReader.apply(RELEASE_TIMING_PROPERTY);
+        if (releaseTiming == null || releaseTiming.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(ReleaseTiming.valueOf(releaseTiming.trim().toUpperCase(Locale.ROOT)));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("Invalid system property: " + RELEASE_TIMING_PROPERTY + " (one of "
+                    + List.of(ReleaseTiming.values()) + ")", e);
+        }
+    }
+
+    // The snapshot which the trade service would take; the observation of a loaded trade counts as available
+    static void applyReleaseTiming(MuSigTrade trade, ReleaseTiming releaseTiming) {
+        setDepositTxStatus(trade, new MuSigDepositTxStatus(DEPOSIT_TX_ID, releaseTiming.confirmations, TIP_HEIGHT,
+                List.of(), releaseTiming.conflicted));
+    }
+
     static long daemonStatusDelayMs(Function<String, String> propertyReader) {
         return delayMs(propertyReader, DAEMON_STATUS_DELAY_PROPERTY).orElse(0);
     }
@@ -770,12 +810,13 @@ final class MuSigOpenTradeFixture {
                                                 OpenTrade openTrade,
                                                 long daemonStatusDelayMs,
                                                 OptionalLong peerChatMessageDelayMs,
-                                                OptionalLong mediatorChatMessageDelayMs) {
+                                                OptionalLong mediatorChatMessageDelayMs,
+                                                Optional<ReleaseTiming> releaseTiming) {
         ReadOnlyObservable<UserIdentity> selectedUserIdentity =
                 serviceProvider.getUserService().getUserIdentityService().getSelectedUserIdentityObservable();
         ObserveOnce.runOnceWhen(selectedUserIdentity, Objects::nonNull,
                 userIdentity -> openTradeChat(serviceProvider, openTrade, userIdentity, daemonStatusDelayMs,
-                        peerChatMessageDelayMs, mediatorChatMessageDelayMs));
+                        peerChatMessageDelayMs, mediatorChatMessageDelayMs, releaseTiming));
     }
 
     private static void openTradeChat(ServiceProvider serviceProvider,
@@ -783,7 +824,8 @@ final class MuSigOpenTradeFixture {
                                       UserIdentity userIdentity,
                                       long daemonStatusDelayMs,
                                       OptionalLong peerChatMessageDelayMs,
-                                      OptionalLong mediatorChatMessageDelayMs) {
+                                      OptionalLong mediatorChatMessageDelayMs,
+                                      Optional<ReleaseTiming> releaseTiming) {
         try {
             serviceProvider.getSettingsService().setMuSigTradeRulesConfirmed(true);
             MuSigOpenTradeChannelService channelService = serviceProvider.getChatService()
@@ -809,7 +851,7 @@ final class MuSigOpenTradeFixture {
             }
             mediator.ifPresent(sender -> addChatMessageAfter(channel, sender, mediatorChatMessageDelayMs.orElseThrow()));
             if (openTrade.daemonStatus().isEmpty() && openTrade.customPayoutAcceptance().isEmpty()
-                    && openTrade.ownWarningTxOutcome().isEmpty()) {
+                    && openTrade.ownWarningTxOutcome().isEmpty() && releaseTiming.isEmpty()) {
                 return;
             }
             serviceProvider.getTradeService()
@@ -832,6 +874,7 @@ final class MuSigOpenTradeFixture {
                                 });
                                 openTrade.customPayoutAcceptance().ifPresent(trade::setCustomPayoutAcceptance);
                                 openTrade.ownWarningTxOutcome().ifPresent(trade::setOwnWarningTxOutcome);
+                                releaseTiming.ifPresent(timing -> applyReleaseTiming(trade, timing));
                             },
                             () -> log.error("Harness fixture: open MuSig trade {} not found", openTrade.tradeId()));
         } catch (RuntimeException e) {

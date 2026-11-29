@@ -55,6 +55,7 @@ import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.MuSigTradeStat
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigBuyerSendPaymentAutomationBinder;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigDepositWaitAutomationBinder;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigSellerCloseWaitAutomationBinder;
+import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigSellerConfirmPaymentReceiptAutomationBinder;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigTradeClosedAutomationBinder;
 import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states.MuSigWarningPathAutomationBinder;
 import bisq.desktop.main.content.support.resources.ResourcesAutomationBinder;
@@ -163,6 +164,7 @@ class DesktopAutomationViewObserverRegistrationTest extends DesktopAutomationBin
                         MuSigTradeStateAutomationBinder.class,
                         MuSigDepositWaitAutomationBinder.class,
                         MuSigSellerCloseWaitAutomationBinder.class,
+                        MuSigSellerConfirmPaymentReceiptAutomationBinder.class,
                         MuSigWarningPathAutomationBinder.class,
                         MuSigBuyerSendPaymentAutomationBinder.class,
                         MuSigTradeClosedAutomationBinder.class,

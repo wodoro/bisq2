@@ -103,6 +103,9 @@ import java.util.Optional;
 @EqualsAndHashCode(onlyExplicitlyIncluded = true)
 @Slf4j
 public abstract class Overlay<T extends Overlay<T>> {
+    // The fade-in of animateDisplay; a subclass which guards the display time uses the same value
+    protected static final long DISPLAY_ANIMATION_MILLIS = 400;
+
     protected final static double DEFAULT_WIDTH = 668;
 
     public static Region primaryStageOwner;
@@ -724,7 +727,7 @@ public abstract class Overlay<T extends Overlay<T>> {
 
         rootContainer.setOpacity(0);
         Interpolator interpolator = Interpolator.SPLINE(0.25, 0.1, 0.25, 1);
-        Duration duration = ManagedDuration.millis(400);
+        Duration duration = ManagedDuration.millis(DISPLAY_ANIMATION_MILLIS);
         Timeline timeline = new Timeline();
         ObservableList<KeyFrame> keyFrames = timeline.getKeyFrames();
 

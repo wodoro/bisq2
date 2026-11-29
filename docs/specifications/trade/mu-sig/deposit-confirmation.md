@@ -138,6 +138,7 @@ specification defines how bisq2 learns the confirmation and what it shows.
    (`MuSigTrade.findDepositPaymentBlocker`). Right after a restart, before the first snapshot, the buyer is asked to
    wait. The payment step checks this before it asks the buyer whether they sent the payment, and shows the reason
    instead of the question. The taker can reach the payment steps before the maker's account data arrives (rule 8).
+   The seller's receipt confirmation refuses on the same snapshot facts (no confirmation, or a conflicted input), and needs an acknowledgement without a current snapshot or from the cutoff block on (`seller-release-cutoff.md` rules 5, 6 and 8).
    In the normal case the data is missing only for a short time, less than about one block: both daemons see the
    same block, and the maker sends at its own confirmation (rule 8a). It is missing for longer while the maker's
    message is on its way or the maker is offline. Then the steps fail closed as well:

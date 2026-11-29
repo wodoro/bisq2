@@ -25,6 +25,7 @@ import bisq.chat.ChatMessageType;
 import bisq.chat.mu_sig.open_trades.MuSigDisputeAgentType;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeMessage;
+import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.trade.MuSigDisputeState;
@@ -33,6 +34,7 @@ import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
 import bisq.trade.mu_sig.MuSigOwnWarningTxOutcome;
+import bisq.trade.mu_sig.MuSigSellerReleaseTiming;
 import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigStepDecision;
 import bisq.trade.mu_sig.MuSigTrade;
@@ -120,6 +122,37 @@ class MuSigOpenTradeFixtureTest {
                     MuSigOpenTradeFixture.DAEMON_STATUS_DELAY_PROPERTY, invalid)::get))
                     .as(invalid)
                     .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test
+    void theReleaseTimingIsOptionalAndOneOfItsNames() {
+        assertThat(MuSigOpenTradeFixture.releaseTiming(Map.<String, String>of()::get)).isEmpty();
+        assertThat(MuSigOpenTradeFixture.releaseTiming(Map.of(
+                MuSigOpenTradeFixture.RELEASE_TIMING_PROPERTY, " past_cutoff ")::get))
+                .contains(MuSigOpenTradeFixture.ReleaseTiming.PAST_CUTOFF);
+        assertThatThrownBy(() -> MuSigOpenTradeFixture.releaseTiming(Map.of(
+                MuSigOpenTradeFixture.RELEASE_TIMING_PROPERTY, "ON_TIME")::get))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    // Each release timing gives the seller's receipt step the stage of its name on the regtest locks of dev mode
+    @Test
+    void eachReleaseTimingGivesTheStageOfItsNameOnRegtest() throws Exception {
+        for (MuSigOpenTradeFixture.ReleaseTiming releaseTiming : MuSigOpenTradeFixture.ReleaseTiming.values()) {
+            MuSigTrade seller = load(MuSigOpenTradeFixture.Stage.SELLER, Optional.empty());
+            MuSigOpenTradeFixture.applyReleaseTiming(seller, releaseTiming);
+
+            MuSigSellerReleaseTiming.Assessment assessment = MuSigSellerReleaseTiming.assess(
+                    Optional.ofNullable(seller.depositTxStatusObservable().get()),
+                    Boolean.TRUE.equals(seller.depositTxObservationAvailableObservable().get()),
+                    false,
+                    Optional.of(BitcoinNetwork.REGTEST),
+                    Optional.ofNullable(seller.daemonTradeStatusObservable().get()));
+
+            assertThat(assessment.stage()).as(releaseTiming.name())
+                    .isEqualTo(MuSigSellerReleaseTiming.Stage.valueOf(releaseTiming.name()));
+            assertThat(seller.depositTxId().get()).isEqualTo(MuSigOpenTradeFixture.DEPOSIT_TX_ID);
         }
     }
 

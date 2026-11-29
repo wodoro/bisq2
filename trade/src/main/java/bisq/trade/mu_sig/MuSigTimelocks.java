@@ -31,10 +31,17 @@ import bisq.common.bitcoin.BitcoinNetwork;
  * @param redirect       R, the lock of the Redirect Tx on the Warning Tx
  * @param claim          C, the lock of the Claim Tx on the Warning Tx
  * @param responseMargin The blocks before the first Claim tip at which musigd sends the Redirect Tx at the latest
+ * @param lateReleaseMargin The blocks before the first Warning tip from which the seller's receipt confirmation
+ *                          (message F) is late: musigd's swap_margin (MAINNET_TIMING, REGTEST_TIMING), the blocks which
+ *                          a Swap Tx sent at the swap cutoff has before the buyer's Warning Tx can confirm. Like the
+ *                          response margin it is a policy value of musigd, not in the digest, so it can change in musigd
+ *                          without a failing test here, and musigd keeps the margins of a stored trade. Only a value
+ *                          below musigd's margin under-warns (seller-release-cutoff.md). Read at bisq-musig 43716b5
+ *                          (`protocol/src/timelocks.rs`, unchanged at 1e82d66), later than the pin of the locks
  */
-public record MuSigTimelocks(int warning, int redirect, int claim, int responseMargin) {
-    static final MuSigTimelocks MAINNET = new MuSigTimelocks(1440, 1, 1440, 144);
-    static final MuSigTimelocks REGTEST = new MuSigTimelocks(5, 1, 5, 2);
+public record MuSigTimelocks(int warning, int redirect, int claim, int responseMargin, int lateReleaseMargin) {
+    static final MuSigTimelocks MAINNET = new MuSigTimelocks(1440, 1, 1440, 144, 144);
+    static final MuSigTimelocks REGTEST = new MuSigTimelocks(5, 1, 5, 2, 1);
 
     /**
      * The locks of the network of musigd. Testnet and signet use the locks of mainnet, as in musigd.
@@ -52,6 +59,16 @@ public record MuSigTimelocks(int warning, int redirect, int claim, int responseM
      */
     public int firstWarningTip(int depositTxHeight) {
         return depositTxHeight + warning - 1;
+    }
+
+    /**
+     * The swap cutoff t_cut of a DepositTx confirmed at the given height (h_D + W - 1 - swap_margin, musigd
+     * swap_cutoff, ADR-0002 D4). From this tip on, a released key share makes musigd send the Swap Tx at once, and the
+     * Swap Tx has at most the margin's number of blocks before the buyer's Warning Tx can confirm (exactly the margin
+     * at this tip, fewer after it).
+     */
+    public int swapCutoffTip(int depositTxHeight) {
+        return firstWarningTip(depositTxHeight) - lateReleaseMargin;
     }
 
     /**

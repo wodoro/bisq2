@@ -24,6 +24,7 @@ import bisq.account.payment_method.PaymentMethod;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.common.observable.Pin;
 import bisq.desktop.ServiceProvider;
+import bisq.desktop.common.threading.UIScheduler;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.components.controls.MaterialTextArea;
@@ -31,13 +32,19 @@ import bisq.desktop.components.controls.WrappingText;
 import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
 import bisq.trade.mu_sig.MuSigCustomPayoutSignaturePendingException;
+import bisq.trade.mu_sig.MuSigDaemonProblem;
+import bisq.trade.mu_sig.MuSigDepositTxNotConfirmedException;
+import bisq.trade.mu_sig.MuSigLateReleaseException;
 import bisq.trade.mu_sig.MuSigPeerAccountDataMissingException;
+import bisq.trade.mu_sig.MuSigSellerReleaseTiming;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigWarningPathException;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
 import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
+import javafx.beans.property.SimpleStringProperty;
+import javafx.beans.property.StringProperty;
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
@@ -45,7 +52,11 @@ import javafx.scene.layout.VBox;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import org.fxmisc.easybind.EasyBind;
+import org.fxmisc.easybind.Subscription;
 
+import javax.annotation.Nullable;
+import java.util.List;
 import java.util.Optional;
 
 @Slf4j
@@ -74,8 +85,21 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
                 "muSig.trade.state.phase3a.restrictedConfirmation.refused",
                 "muSig.trade.state.phase3a.restrictedConfirmation.kept");
 
+        // A snapshot goes stale without an event, so the stage is assessed again while the step is shown. Not derived
+        // from a figure: well below a block interval and the stale limit of the trade service
+        private static final long RELEASE_TIMING_CHECK_INTERVAL_MS = 30_000;
+
+        private long releaseTimingCheckIntervalMs = RELEASE_TIMING_CHECK_INTERVAL_MS;
+
         private boolean peersAccountDataMissing;
-        private Pin daemonTradeStatusPin;
+        // One confirmation per step: from the acceptance by the trade service until the trade view replaces the step,
+        // a restriction refuses it, or its step fails. A second one would pass the trade service once the daemon
+        // released (as for a restart) and post a second trade log line
+        private boolean confirmationSent;
+        private Pin daemonTradeStatusPin, daemonProblemPin;
+        private List<Pin> releaseTimingPins = List.of();
+        @Nullable
+        private UIScheduler releaseTimingScheduler;
 
         private Controller(ServiceProvider serviceProvider, MuSigTrade trade, MuSigOpenTradeChannel channel) {
             super(serviceProvider, trade, channel);
@@ -110,10 +134,20 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             }
             model.setPeersAccountDataMissing(peersAccountDataMissing);
             this.peersAccountDataMissing = peersAccountDataMissing;
-            updateConfirmPaymentReceiptButtonDisabled();
+            updateConfirmation();
             // A Warning Tx of either trader can come while the step is shown (BU-91)
             daemonTradeStatusPin = trade.daemonTradeStatusObservable().addObserver(status ->
-                    UIThread.run(this::updateConfirmPaymentReceiptButtonDisabled));
+                    UIThread.run(this::updateConfirmation));
+            releaseTimingPins = List.of(
+                    trade.depositTxStatusObservable().addObserver(status -> UIThread.run(this::updateConfirmation)),
+                    trade.depositTxObservationAvailableObservable().addObserver(available ->
+                            UIThread.run(this::updateConfirmation)));
+            daemonProblemPin = trade.daemonProblemObservable().addObserver(problem ->
+                    UIThread.run(() -> onDaemonProblem(problem)));
+            // seller-release-cutoff.md: the stage is assessed again on each snapshot and periodically, as a snapshot
+            // goes stale without an event; the domain assesses it again at the click
+            releaseTimingScheduler = UIScheduler.run(this::updateConfirmation)
+                    .periodically(releaseTimingCheckIntervalMs);
             // While the data is missing the market decides the layout, so that it does not change when the data arrives
             boolean isBaseCurrencyBitcoin = model.getMarket().isBaseCurrencyBitcoin();
             model.setAccountDataWaitInfo(isBaseCurrencyBitcoin
@@ -151,20 +185,102 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             super.onDeactivate();
             Optional.ofNullable(daemonTradeStatusPin).ifPresent(Pin::unbind);
             daemonTradeStatusPin = null;
+            Optional.ofNullable(daemonProblemPin).ifPresent(Pin::unbind);
+            daemonProblemPin = null;
+            releaseTimingPins.forEach(Pin::unbind);
+            releaseTimingPins = List.of();
+            if (releaseTimingScheduler != null) {
+                releaseTimingScheduler.stop();
+                releaseTimingScheduler = null;
+            }
+        }
+
+        // A confirmation whose daemon call was under way when a restriction began shows the refused hint first and is
+        // kept once the call fails: the kept step runs by itself at the end of the restriction
+        @Override
+        protected void onConfirmationKeptChanged() {
+            if (isConfirmationKept()) {
+                confirmationSent = true;
+            }
+            updateConfirmation();
+        }
+
+        // A failed step of the sent confirmation is recorded on the trade, and its trade alert asks the seller to
+        // repeat the step with the button (STEP_DELAYED)
+        private void onDaemonProblem(@Nullable MuSigDaemonProblem problem) {
+            if (confirmationSent && problem != null
+                    && problem.getStep().equals(PaymentReceiptConfirmedEvent.class.getSimpleName())) {
+                confirmationSent = false;
+                updateConfirmation();
+            }
         }
 
         @Override
-        protected void onConfirmationKeptChanged() {
-            updateConfirmPaymentReceiptButtonDisabled();
+        protected void onConfirmationRefusedByRestriction() {
+            if (confirmationSent) {
+                confirmationSent = false;
+                updateConfirmation();
+            }
         }
 
-        // On the Warning path the trade ends on the chain without the cooperative close, so the confirmation would
-        // release the seller's side for nothing; the domain refuses it as well (MuSigTradeService.paymentReceiptConfirmed)
-        private void updateConfirmPaymentReceiptButtonDisabled() {
-            boolean onTheWarningPath = model.getTrade().isOnTheWarningPath();
+        // The button, the Warning path hint and the line of the stage of the release. On the Warning path the trade
+        // ends on the chain without the cooperative close, so the confirmation would release the seller's side for
+        // nothing; the domain refuses it as well (MuSigTradeService.paymentReceiptConfirmed)
+        @VisibleForTesting
+        void updateConfirmation() {
+            MuSigTrade trade = model.getTrade();
+            boolean onTheWarningPath = trade.isOnTheWarningPath();
+            MuSigSellerReleaseTiming.Assessment timing = muSigTradeService.assessSellerRelease(trade);
+            boolean disabledForAnotherReason = peersAccountDataMissing || onTheWarningPath || isConfirmationKept()
+                    || confirmationSent;
             model.getConfirmPaymentReceiptButtonDisabled()
-                    .set(peersAccountDataMissing || onTheWarningPath || isConfirmationKept());
+                    .set(disabledForAnotherReason || timing.stage().refusesRelease());
             model.getWarningPathHintVisible().set(onTheWarningPath);
+            // While the button is disabled for another reason, the step says that reason and not the stage
+            model.getReleaseTimingLine().set(disabledForAnotherReason
+                    ? null
+                    : releaseTimingLine(timing, muSigTradeService.isTradeRestricted()).orElse(null));
+            model.getReleaseTimingWarning().set(timing.stage() != MuSigSellerReleaseTiming.Stage.DEADLINE_AHEAD);
+        }
+
+        @VisibleForTesting
+        boolean isReleaseTimingCheckRunning() {
+            return releaseTimingScheduler != null;
+        }
+
+        // Set before the activation, so that a test sees the periodic check run
+        @VisibleForTesting
+        void setReleaseTimingCheckIntervalMs(long releaseTimingCheckIntervalMs) {
+            this.releaseTimingCheckIntervalMs = releaseTimingCheckIntervalMs;
+        }
+
+        // A restricted seller cannot confirm, so the lines then do not tell it to confirm now
+        private static Optional<String> releaseTimingLine(MuSigSellerReleaseTiming.Assessment timing,
+                                                          boolean restricted) {
+            String suffix = restricted ? ".restricted" : "";
+            return switch (timing.stage()) {
+                case ON_TIME, RELEASED_IN_DAEMON -> Optional.empty();
+                case DEADLINE_AHEAD, DEADLINE_NEAR -> {
+                    int blocksLeft = timing.findBlocksToCutoff().orElseThrow();
+                    String key = timing.stage() == MuSigSellerReleaseTiming.Stage.DEADLINE_AHEAD
+                            ? "muSig.trade.state.phase3a.releaseTiming.deadlineAhead"
+                            : "muSig.trade.state.phase3a.releaseTiming.deadlineNear";
+                    yield Optional.of(Res.get(key + suffix, String.valueOf(timing.cutoffTip().orElseThrow()),
+                            String.valueOf(blocksLeft), MuSigFormUtils.approximateTimeForBlocks(blocksLeft)));
+                }
+                case PAST_CUTOFF -> {
+                    int blocksLeft = timing.findBlocksToWarning().orElseThrow();
+                    yield Optional.of(Res.get("muSig.trade.state.phase3a.releaseTiming.pastCutoff" + suffix,
+                            String.valueOf(timing.cutoffTip().orElseThrow()),
+                            String.valueOf(timing.firstWarningTip().orElseThrow()), String.valueOf(blocksLeft),
+                            MuSigFormUtils.approximateTimeForBlocks(blocksLeft)));
+                }
+                case WARNING_DUE -> Optional.of(Res.get("muSig.trade.state.phase3a.releaseTiming.warningDue" + suffix,
+                        String.valueOf(timing.cutoffTip().orElseThrow())));
+                case UNKNOWN -> Optional.of(Res.get("muSig.trade.state.phase3a.releaseTiming.unknown"));
+                case REORGED_BACK -> Optional.of(Res.get("muSig.trade.state.phase3a.releaseTiming.reorgedBack"));
+                case CONFLICTED -> Optional.of(Res.get("muSig.trade.state.phase3a.releaseTiming.conflicted"));
+            };
         }
 
         void onPaymentReceiptConfirmed() {
@@ -172,20 +288,96 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             // or a later shortcut), so the handler checks the same state
             if (model.getConfirmPaymentReceiptButtonDisabled().get()) {
                 log.warn("The receipt of trade {} cannot be confirmed: the buyer's account data is missing, the trade "
-                        + "is on the Warning path, or the accepted confirmation is kept", model.getTrade().getShortId());
+                        + "is on the Warning path, the confirmation was sent or is kept, or the DepositTx is not in "
+                        + "the chain", model.getTrade().getShortId());
                 return;
             }
-            MuSigTradeActionConfirmation.create(
-                            Res.get("muSig.trade.state.phase3a.confirmPaymentReceipt.popup",
-                                    model.getFormattedNonBtcAmount()),
-                            this::confirmPaymentReceipt)
+            MuSigSellerReleaseTiming.Assessment timing = muSigTradeService.assessSellerRelease(model.getTrade());
+            String question;
+            if (timing.stage() == MuSigSellerReleaseTiming.Stage.DEADLINE_NEAR) {
+                int blocksLeft = timing.findBlocksToCutoff().orElseThrow();
+                question = Res.get("muSig.trade.state.phase3a.confirmPaymentReceipt.popup.deadlineNear",
+                        model.getFormattedNonBtcAmount(), String.valueOf(timing.cutoffTip().orElseThrow()),
+                        String.valueOf(blocksLeft), MuSigFormUtils.approximateTimeForBlocks(blocksLeft));
+            } else {
+                question = Res.get("muSig.trade.state.phase3a.confirmPaymentReceipt.popup",
+                        model.getFormattedNonBtcAmount());
+            }
+            // The usual question acknowledges no late stage. The trade service checks its refusals first (account data,
+            // Warning path, custom payout signature, restriction, deposit) and then asks for a late stage with
+            // MuSigLateReleaseException, which opens the late dialog: a refused seller acknowledges nothing for nothing.
+            // The trade service assesses the stage again at the call, as the question can stay open for long
+            MuSigTradeActionConfirmation.create(question,
+                    () -> confirmPaymentReceipt(MuSigSellerReleaseTiming.NO_LATE_ACKNOWLEDGEMENT)).show();
+        }
+
+        // A late stage, or one which cannot be told, asks a second time. A paid seller is told to confirm now, as
+        // waiting does not protect it, and an unpaid one not to confirm. Cancel is the default (MuSigLateReleasePopup).
+        // The app stays usable while the dialog shows, so it names the trade and the amount
+        private void showLateReleaseDialog(MuSigSellerReleaseTiming.Assessment timing) {
+            MuSigSellerReleaseTiming.Stage stage = timing.stage();
+            String headline = Res.get(stage == MuSigSellerReleaseTiming.Stage.UNKNOWN
+                    ? "muSig.trade.state.phase3a.lateRelease.unknown.headline"
+                    : "muSig.trade.state.phase3a.lateRelease.headline");
+            String stageText = switch (stage) {
+                case PAST_CUTOFF -> {
+                    int blocksLeft = timing.findBlocksToWarning().orElseThrow();
+                    yield Res.get("muSig.trade.state.phase3a.lateRelease.pastCutoff",
+                            String.valueOf(timing.firstWarningTip().orElseThrow()), String.valueOf(blocksLeft),
+                            MuSigFormUtils.approximateTimeForBlocks(blocksLeft));
+                }
+                case WARNING_DUE -> Res.get("muSig.trade.state.phase3a.lateRelease.warningDue");
+                case UNKNOWN -> Res.get("muSig.trade.state.phase3a.lateRelease.unknown");
+                // The trade service asks only for a stage which needs the acknowledgement
+                case ON_TIME, DEADLINE_AHEAD, DEADLINE_NEAR, REORGED_BACK, CONFLICTED, RELEASED_IN_DAEMON ->
+                        throw new IllegalStateException("No late dialog for stage " + stage);
+            };
+            String tradeLine = Res.get("muSig.trade.state.phase3a.lateRelease.trade", model.getTrade().getShortId(),
+                    model.getFormattedNonBtcAmount());
+            new MuSigLateReleasePopup(headline, tradeLine + "\n\n" + stageText, () -> confirmLateRelease(timing))
                     .show();
         }
 
-        private void confirmPaymentReceipt() {
+        // The trade service asks again for a stage which changed while the dialog was shown. The blocks left change
+        // without a change of the stage, and the seller weighs them, so a dialog whose numbers are no longer current
+        // asks again here with the current ones
+        private void confirmLateRelease(MuSigSellerReleaseTiming.Assessment shown) {
+            if (isConfirmationSent()) {
+                return;
+            }
+            MuSigSellerReleaseTiming.Assessment current = muSigTradeService.assessSellerRelease(model.getTrade());
+            if (current.stage() == shown.stage() && !lateDialogNumbers(current).equals(lateDialogNumbers(shown))) {
+                showLateReleaseDialog(current);
+                return;
+            }
+            confirmPaymentReceipt(shown.stage());
+        }
+
+        // The heights which the late dialog of a stage shows
+        private static List<Integer> lateDialogNumbers(MuSigSellerReleaseTiming.Assessment timing) {
+            return timing.stage() == MuSigSellerReleaseTiming.Stage.PAST_CUTOFF
+                    ? List.of(timing.firstWarningTip().orElseThrow(), timing.findBlocksToWarning().orElseThrow())
+                    : List.of();
+        }
+
+        // A second dialog of this step, which the usable app can open next to the first, confirms nothing
+        private boolean isConfirmationSent() {
+            if (confirmationSent) {
+                log.info("The receipt confirmation of trade {} was sent already", model.getTrade().getShortId());
+            }
+            return confirmationSent;
+        }
+
+        private void confirmPaymentReceipt(MuSigSellerReleaseTiming.Stage acknowledgedStage) {
+            if (isConfirmationSent()) {
+                return;
+            }
             try {
-                if (TradeExceptionHandler.run(() -> muSigTradeService.paymentReceiptConfirmed(model.getTrade()))) {
+                if (TradeExceptionHandler.run(() -> muSigTradeService.paymentReceiptConfirmed(model.getTrade(),
+                        acknowledgedStage))) {
+                    confirmationSent = true;
                     onConfirmationAccepted(CONFIRMATION);
+                    updateConfirmation();
                     sendTradeLogMessage(Res.encode("muSig.trade.state.phase3a.logMessage",
                             model.getChannel().getMyUserIdentity().getUserName(), model.getFormattedNonBtcAmount()));
                 }
@@ -197,6 +389,14 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             } catch (MuSigWarningPathException e) {
                 // The daemon status changed while the question was shown
                 new Popup().warning(Res.get("muSig.trade.state.paymentStep.warningPath")).show();
+            } catch (MuSigLateReleaseException e) {
+                // A late stage which the seller has not acknowledged, or one which got worse while the dialog was
+                // shown: ask with the stage of the gate
+                showLateReleaseDialog(e.getAssessment());
+            } catch (MuSigDepositTxNotConfirmedException e) {
+                new Popup().warning(Res.get(e.getReason() == MuSigDepositTxNotConfirmedException.Reason.CONFLICTED
+                        ? "muSig.trade.state.phase3a.releaseTiming.conflicted"
+                        : "muSig.trade.state.phase3a.releaseTiming.reorgedBack")).show();
             }
         }
     }
@@ -219,6 +419,9 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         private final BooleanProperty confirmPaymentReceiptButtonDisabled = new SimpleBooleanProperty();
         // A disabled button takes no mouse event, so a tooltip would not show; the reason is shown below it
         private final BooleanProperty warningPathHintVisible = new SimpleBooleanProperty();
+        // The line of the stage of the release above the button, null while it is hidden (seller-release-cutoff.md)
+        private final StringProperty releaseTimingLine = new SimpleStringProperty();
+        private final BooleanProperty releaseTimingWarning = new SimpleBooleanProperty();
 
         protected Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
             super(trade, channel);
@@ -226,11 +429,16 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
     }
 
     public static class View extends MuSigBaseState.View<Model, Controller> {
+        private static final String WARNING_STYLE = "bisq-text-yellow";
+        private static final String INFO_STYLE = "bisq-text-grey-9";
+
         private final WrappingText headline;
         private final Button confirmPaymentReceiptButton;
-        private final Label warningPathHint, refusedByRestrictionHint;
+        private final Label releaseTimingLine, warningPathHint, refusedByRestrictionHint;
         private final WrappingText accountDataWaitInfo, verifyBuyersAccountInfo, verifyReceiptInfo;
         private final MaterialTextArea buyersAccountData;
+        @Nullable
+        private Subscription releaseTimingWarningSubscription;
 
         private View(Model model, Controller controller) {
             super(model, controller);
@@ -252,8 +460,13 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             VBox.setMargin(confirmPaymentReceiptButton, new Insets(5, 0, 10, 0));
             warningPathHint = MuSigFormUtils.getWarningPathHint();
             refusedByRestrictionHint = MuSigFormUtils.getStepHint(null);
+            // Above the button, so that the seller reads the stage before the click. It takes no focus, so the
+            // default button keeps the Enter key
+            releaseTimingLine = MuSigFormUtils.getStepHint(null);
+            releaseTimingLine.setFocusTraversable(false);
+            VBox.setMargin(releaseTimingLine, new Insets(5, 0, 0, 0));
             root.getChildren().addAll(headline, accountDataWaitInfo, verifyBuyersAccountInfo, buyersAccountData,
-                    verifyReceiptInfo,
+                    verifyReceiptInfo, releaseTimingLine,
                     confirmPaymentReceiptButton, warningPathHint,
                     refusedByRestrictionHint);
         }
@@ -294,6 +507,22 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             refusedByRestrictionHint.textProperty().bind(model.getRestrictedConfirmationHint());
             refusedByRestrictionHint.visibleProperty().bind(model.getRestrictedConfirmationHint().isNotNull());
             refusedByRestrictionHint.managedProperty().bind(model.getRestrictedConfirmationHint().isNotNull());
+            releaseTimingLine.textProperty().bind(model.getReleaseTimingLine());
+            releaseTimingLine.visibleProperty().bind(model.getReleaseTimingLine().isNotNull());
+            releaseTimingLine.managedProperty().bind(model.getReleaseTimingLine().isNotNull());
+            releaseTimingWarningSubscription = EasyBind.subscribe(model.getReleaseTimingWarning(),
+                    this::applyReleaseTimingStyle);
+        }
+
+        // A warning from the last day before the cutoff on, information before it
+        private void applyReleaseTimingStyle(boolean warning) {
+            releaseTimingLine.getStyleClass().removeAll(WARNING_STYLE, INFO_STYLE);
+            releaseTimingLine.getStyleClass().add(warning ? WARNING_STYLE : INFO_STYLE);
+        }
+
+        @VisibleForTesting
+        Label releaseTimingLine() {
+            return releaseTimingLine;
         }
 
         @VisibleForTesting
@@ -341,6 +570,13 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             refusedByRestrictionHint.textProperty().unbind();
             refusedByRestrictionHint.visibleProperty().unbind();
             refusedByRestrictionHint.managedProperty().unbind();
+            releaseTimingLine.textProperty().unbind();
+            releaseTimingLine.visibleProperty().unbind();
+            releaseTimingLine.managedProperty().unbind();
+            if (releaseTimingWarningSubscription != null) {
+                releaseTimingWarningSubscription.unsubscribe();
+                releaseTimingWarningSubscription = null;
+            }
             confirmPaymentReceiptButton.setOnAction(null);
         }
     }

@@ -990,8 +990,11 @@ class MuSigTradeServicePendingMessageHandoffTest {
         service.setNewTradesAllowed(false);
         // The service refuses the receipt without the buyer's account data, which a real trade has at this step
         trade.getPeer().setAccountPayload(mock(AccountPayload.class));
+        // This service has no chain snapshot and no network of the daemon, so the stage of the release is UNKNOWN,
+        // which the user acknowledged (seller-release-cutoff.md)
+        assertThat(service.assessSellerRelease(trade).stage()).isEqualTo(MuSigSellerReleaseTiming.Stage.UNKNOWN);
 
-        service.paymentReceiptConfirmed(trade);
+        service.paymentReceiptConfirmed(trade, MuSigSellerReleaseTiming.Stage.UNKNOWN);
         awaitIdleExecutor();
 
         verify(protocol).handle(any(PaymentReceiptConfirmedEvent.class));

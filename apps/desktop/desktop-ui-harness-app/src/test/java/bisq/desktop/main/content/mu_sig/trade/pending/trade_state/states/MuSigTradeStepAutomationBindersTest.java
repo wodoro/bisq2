@@ -56,6 +56,22 @@ class MuSigTradeStepAutomationBindersTest extends DesktopAutomationBinderTestSup
     }
 
     @Test
+    void bindsTheReleaseTimingAndTheReceiptButtonOfTheSeller() {
+        MuSigState3aSellerConfirmPaymentReceipt.View view = (MuSigState3aSellerConfirmPaymentReceipt.View)
+                new MuSigState3aSellerConfirmPaymentReceipt(mock(ServiceProvider.class, RETURNS_DEEP_STUBS), trade(),
+                        mock(MuSigOpenTradeChannel.class)).getController().getView();
+
+        assertNoId(view.releaseTimingLine());
+        assertNoId(view.confirmPaymentReceiptButton());
+
+        new MuSigSellerConfirmPaymentReceiptAutomationBinder().bind(view);
+
+        assertScope(view.getRoot(), "mu-sig-seller-confirm-receipt");
+        assertId(view.releaseTimingLine(), "release-timing");
+        assertId(view.confirmPaymentReceiptButton(), "confirm-payment-receipt");
+    }
+
+    @Test
     void bindsThePaymentSentButtonOfTheBuyer() {
         MuSigState2BuyerSendPayment.View view = (MuSigState2BuyerSendPayment.View) new MuSigState2BuyerSendPayment(
                 mock(ServiceProvider.class, RETURNS_DEEP_STUBS), trade(), mock(MuSigOpenTradeChannel.class))

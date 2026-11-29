@@ -81,6 +81,26 @@ class MuSigTimelocksTest {
         assertThat(MuSigTimelocks.of(BitcoinNetwork.REGTEST).responseMargin()).isEqualTo(2);
     }
 
+    // The late release margin is musigd's swap_margin (MAINNET_TIMING 144, REGTEST_TIMING 1). It is a policy value of
+    // musigd, not in the digest, so it is pinned by value. The opt-in e2e test checks the regtest cutoff against a real
+    // musigd; no check across the two repositories covers the mainnet value
+    @Test
+    void theLateReleaseMarginIsTheSwapMarginOfMusigd() {
+        assertThat(MuSigTimelocks.of(BitcoinNetwork.MAINNET).lateReleaseMargin()).isEqualTo(144);
+        assertThat(MuSigTimelocks.of(BitcoinNetwork.TESTNET).lateReleaseMargin()).isEqualTo(144);
+        assertThat(MuSigTimelocks.of(BitcoinNetwork.REGTEST).lateReleaseMargin()).isEqualTo(1);
+    }
+
+    // ADR-0002 D4: the swap cutoff is h_D + W - 1 - swap_margin, as musigd's swap_cutoff asserts in its tests (h_D + 1295
+    // on mainnet, h_D + 3 on regtest). Testnet and signet run the mainnet profile
+    @Test
+    void theSwapCutoffTipIsTheFirstWarningTipLessTheLateReleaseMargin() {
+        assertThat(MuSigTimelocks.of(BitcoinNetwork.MAINNET).swapCutoffTip(800_000)).isEqualTo(801_295);
+        assertThat(MuSigTimelocks.of(BitcoinNetwork.TESTNET).swapCutoffTip(800_000)).isEqualTo(801_295);
+        assertThat(MuSigTimelocks.of(BitcoinNetwork.REGTEST).swapCutoffTip(100)).isEqualTo(103);
+        assertThat(MuSigTimelocks.of(BitcoinNetwork.REGTEST).firstWarningTip(100)).isEqualTo(104);
+    }
+
     // ADR-0002 D5 at regtest: a Warning Tx in block 100 can be claimed from tip 104 (h_W + C - 1), and musigd sends the
     // Redirect Tx at tip 102 at the latest (h_W + C - 1 - response margin)
     @Test

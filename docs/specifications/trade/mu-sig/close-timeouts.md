@@ -30,10 +30,14 @@ trade alone after the close timeout. This specification defines that timeout. It
 7. musigd sends the seller's SwapTx itself and closes the trade Forced from `TradeStatus.swapDueTip` on: F released,
    no G received and the DepositTx in a block, `g_wait` blocks after F (144 on mainnet, 1 on regtest), at the cutoff
    of the timelocks at the latest (ADR-0002 D4). The seller's timeout therefore asks musigd first (`GetTradeStatus`):
-   - While `swapDueTip` is above 0 and above the tip of the last snapshot of this run, and that snapshot is younger
-     than 2 h (`SWAP_DUE_SNAPSHOT_STALE_AFTER`, about 12 block intervals), the daemon sends the SwapTx itself; the
+   - While `swapDueTip` is above 0 and above the tip of the last snapshot of this run, and that tip is younger than
+     2 h (`SWAP_DUE_SNAPSHOT_STALE_AFTER`, about 12 block intervals; counted from the first snapshot of this run which
+     showed the tip height, as musigd sends an unchanged tip again; a date after now, after the clock went back, is
+     not younger), the daemon sends the SwapTx itself; the
      trade service logs it and checks again after 1 h (`CLOSE_TRADE_RECHECK`). An older snapshot means a stalled
-     stream or chain view, on which the wait would have no end.
+     stream or chain view, on which the wait would have no end. Test:
+     `MuSigTradeServiceTest#sellersCloseTimeoutClosesAloneWhenAnUnchangedTipGoesStale` (a re-sent unchanged tip ends
+     the wait at the limit, a new tip renews it).
    - On the Warning path the trade follows the daemon (`warning-path.md`), which ends the timeout. If it cannot
      follow, the trade service sets `DAEMON_STATUS` and checks again after 1 h. The seller's keyless close is never
      called then, as it would race the daemon's closure or come after it.
