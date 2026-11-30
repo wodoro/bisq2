@@ -393,6 +393,42 @@ class PublishOwnWarningTxStepTest {
                 PublishWarningTxResponse.newBuilder().setWarningTx(ByteString.copyFrom(WARNING_TX)).build());
     }
 
+    // warning-path.md rule 21: the trade service refuses the request under a restriction, and a restriction which
+    // began after it accepted the request is read again under the monitor. The step then calls no daemon, and the
+    // request which the screen shows as running ends as refused
+    @Test
+    void aRestrictionWhichBeganAfterTheAcceptanceRefusesTheOwnWarningTxUnderTheMonitor()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = eligibleTrade(true, true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        MuSigProtocol protocol = createProtocol(trade, true, true);
+        stubPostedWarningTx();
+        trade.setOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.PUBLISHING);
+        when(tradeService.isTradeRestricted()).thenReturn(true);
+
+        protocol.handle(new PublishOwnWarningTxEvent());
+
+        verify(blockingStub, never()).publishWarningTx(any(PublishWarningTxRequest.class));
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        assertThat(trade.ownWarningTxOutcomeObservable().get())
+                .isEqualTo(MuSigOwnWarningTxOutcome.refused(Optional.empty(), Optional.empty()));
+        assertThat(trade.getEventQueue()).isEmpty();
+    }
+
+    // warning-path.md rule 23: submitting a Warning Tx which musigd already decided again is chain work, which no
+    // restriction holds back
+    @Test
+    void aRestrictionDoesNotHoldBackTheResubmissionOfADecidedWarningTx() throws UnresolvableProtobufException {
+        MuSigTrade trade = eligibleTrade(true, false, MuSigTradeState.OWN_WARNING_TX_POSTED);
+        MuSigProtocol protocol = createProtocol(trade, true, false);
+        stubPostedWarningTx();
+        when(tradeService.isTradeRestricted()).thenReturn(true);
+
+        protocol.handle(new PublishOwnWarningTxEvent());
+
+        verify(blockingStub).publishWarningTx(any(PublishWarningTxRequest.class));
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.OWN_WARNING_TX_POSTED);
+    }
+
     // A trade in the state with the own Warning txid of its setup and a snapshot at the first tip of the Warning Tx
     private static MuSigTrade eligibleTrade(boolean isBuyer, boolean isTaker, MuSigTradeState state)
             throws UnresolvableProtobufException {

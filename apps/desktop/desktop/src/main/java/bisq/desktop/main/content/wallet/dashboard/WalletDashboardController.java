@@ -57,7 +57,8 @@ public class WalletDashboardController implements Controller {
     private final MarketPriceService marketPriceService;
     private final SettingsService settingsService;
     private Pin balanceBreakdownPin, transactionsPin, marketPriceByCurrencyMapPin, selectedMarketPin,
-            addressBalancesPin, shouldShowLatestTxsPin, seedBackupVerifiedPin, walletDatabaseRemovedPin;
+            addressBalancesPin, shouldShowLatestTxsPin, seedBackupVerifiedPin, walletDatabaseRemovedPin,
+            walletSyncingPin;
     private Subscription balanceAsCoinPin, selectedMarketItemPin;
 
     public WalletDashboardController(ServiceProvider serviceProvider) {
@@ -90,6 +91,7 @@ public class WalletDashboardController implements Controller {
 
         seedBackupVerifiedPin = FxBindings.bind(model.getSeedBackupVerified()).to(walletService.getSeedBackupVerified());
         walletDatabaseRemovedPin = FxBindings.bind(model.getWalletDatabaseRemoved()).to(walletService.getWalletDatabaseRemoved());
+        walletSyncingPin = FxBindings.bind(model.getWalletSyncing()).to(walletService.getWalletSyncing());
 
         balanceAsCoinPin = EasyBind.subscribe(model.getBalanceAsCoinProperty(), balance ->
                 UIThread.run(() -> {
@@ -142,6 +144,7 @@ public class WalletDashboardController implements Controller {
         shouldShowLatestTxsPin.unbind();
         seedBackupVerifiedPin.unbind();
         walletDatabaseRemovedPin.unbind();
+        walletSyncingPin.unbind();
     }
 
     void onBackUpSeedWords() {

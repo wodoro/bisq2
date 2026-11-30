@@ -77,7 +77,8 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
     private final ListChangeListener<WalletTxListItem> sortedWalletTxListItemsListener;
     private final HBox seedBackupReminderBox;
     private final Hyperlink seedBackupReminderLink;
-    private final HBox walletDatabaseRemovedBox;
+    private final HBox walletDatabaseRemovedBox, syncingBox;
+    private final Label syncingLabel;
     private final Hyperlink walletDatabaseRemovedLink;
     private Subscription selectedMarketPin, isCurrencyConverterMenuShowingPin, shouldShowLatestTxsFromModelPin,
             isOverviewMenuShowingPin;
@@ -209,21 +210,32 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
         seedBackupReminderLabel.getStyleClass().add("bisq-text-3");
         seedBackupReminderLabel.setWrapText(true);
         seedBackupReminderLink = new Hyperlink(Res.get("wallet.dashboard.seedBackupReminder.link"));
+        fitNoticeText(seedBackupReminderLabel, seedBackupReminderLink);
         seedBackupReminderBox = new HBox(10, seedBackupReminderLabel, seedBackupReminderLink);
         seedBackupReminderBox.setAlignment(Pos.CENTER_LEFT);
-        seedBackupReminderBox.getStyleClass().add("bisq-common-bg");
-        seedBackupReminderBox.setPadding(new Insets(10, 20, 10, 20));
+        seedBackupReminderBox.getStyleClass().addAll("bisq-common-bg", "wallet-dashboard-notice");
 
         Label walletDatabaseRemovedLabel = new Label(Res.get("wallet.dashboard.walletDatabaseRemoved"));
         walletDatabaseRemovedLabel.getStyleClass().add("bisq-text-yellow");
         walletDatabaseRemovedLabel.setWrapText(true);
         walletDatabaseRemovedLink = new Hyperlink(Res.get("wallet.dashboard.walletDatabaseRemoved.link"));
+        fitNoticeText(walletDatabaseRemovedLabel, walletDatabaseRemovedLink);
         walletDatabaseRemovedBox = new HBox(10, walletDatabaseRemovedLabel, walletDatabaseRemovedLink);
         walletDatabaseRemovedBox.setAlignment(Pos.CENTER_LEFT);
-        walletDatabaseRemovedBox.getStyleClass().add("bisq-common-bg");
-        walletDatabaseRemovedBox.setPadding(new Insets(10, 20, 10, 20));
+        walletDatabaseRemovedBox.getStyleClass().addAll("bisq-common-bg", "wallet-dashboard-notice");
 
-        root.getChildren().addAll(walletDatabaseRemovedBox, seedBackupReminderBox, contentBox);
+        syncingLabel = new Label(Res.get("wallet.dashboard.syncing"));
+        syncingLabel.getStyleClass().add("bisq-text-yellow");
+        syncingLabel.setWrapText(true);
+        // Without the full width the label of a box takes one line and cuts the text
+        syncingLabel.setMaxWidth(Double.MAX_VALUE);
+        syncingLabel.setMinHeight(Region.USE_PREF_SIZE);
+        HBox.setHgrow(syncingLabel, Priority.ALWAYS);
+        syncingBox = new HBox(syncingLabel);
+        syncingBox.setAlignment(Pos.CENTER_LEFT);
+        syncingBox.getStyleClass().addAll("bisq-common-bg", "wallet-dashboard-notice");
+
+        root.getChildren().addAll(walletDatabaseRemovedBox, syncingBox, seedBackupReminderBox, contentBox);
         root.setPadding(new Insets(0, 40, 20, 40));
         root.getStyleClass().add("wallet-dashboard");
         root.setMinWidth(1080);
@@ -249,6 +261,8 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
         seedBackupReminderLink.setOnAction(e -> controller.onBackUpSeedWords());
         walletDatabaseRemovedBox.visibleProperty().bind(model.getWalletDatabaseRemoved());
         walletDatabaseRemovedBox.managedProperty().bind(model.getWalletDatabaseRemoved());
+        syncingBox.visibleProperty().bind(model.getWalletSyncing());
+        syncingBox.managedProperty().bind(model.getWalletSyncing());
         walletDatabaseRemovedLink.setOnAction(e -> controller.onBackUpSeedWords());
 
         selectedMarketPin = EasyBind.subscribe(model.getSelectedMarketItem(), selectedMarket -> UIThread.run(this::updateSelectedMarket));
@@ -288,6 +302,8 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
         seedBackupReminderLink.setOnAction(null);
         walletDatabaseRemovedBox.visibleProperty().unbind();
         walletDatabaseRemovedBox.managedProperty().unbind();
+        syncingBox.visibleProperty().unbind();
+        syncingBox.managedProperty().unbind();
         walletDatabaseRemovedLink.setOnAction(null);
 
         selectedMarketPin.unsubscribe();
@@ -668,6 +684,23 @@ public class WalletDashboardView extends View<VBox, WalletDashboardModel, Wallet
             displayLabel.getStyleClass().remove(LABEL_DEFAULT_STYLE);
             displayLabel.getStyleClass().remove(LABEL_ACTIVE_STYLE);
         }
+    }
+
+    // Without the full width the label of a notice takes one line and cuts the text, and the link would shrink to an
+    // ellipsis
+    private static void fitNoticeText(Label label, Hyperlink link) {
+        label.setMaxWidth(Double.MAX_VALUE);
+        label.setMinHeight(Region.USE_PREF_SIZE);
+        HBox.setHgrow(label, Priority.ALWAYS);
+        link.setMinWidth(Region.USE_PREF_SIZE);
+    }
+
+    HBox syncingInfo() {
+        return syncingBox;
+    }
+
+    Label syncingText() {
+        return syncingLabel;
     }
 
     Node sendAction() {

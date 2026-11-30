@@ -52,9 +52,9 @@ public class WalletSendErrors {
 
     // A send whose outcome the app does not know may have been signed and broadcast before the call failed, for
     // example when the connection dropped after the request reached the daemon. WalletService checks it before another
-    // send.
-    public static String toSendFailureMessage(Throwable throwable) {
-        return findNotSentMessage(throwable).orElseGet(() -> {
+    // send. walletSyncing: WalletService.getWalletSyncing when the send failed
+    public static String toSendFailureMessage(Throwable throwable, boolean walletSyncing) {
+        return findNotSentMessage(throwable, walletSyncing).orElseGet(() -> {
             if (!WalletCallOutcome.isUnknown(throwable)) {
                 return toMessage(throwable);
             }
@@ -79,7 +79,7 @@ public class WalletSendErrors {
     // the node refused, or never built one (wallet-state.md, Broadcast failure of a send rule 1). The text says so,
     // and names the node where the daemon did. Only for a send: a refused rebroadcast concerns a recorded transaction.
     // A wrong password, a locked wallet and an invalid request keep their own texts.
-    private static Optional<String> findNotSentMessage(Throwable throwable) {
+    private static Optional<String> findNotSentMessage(Throwable throwable, boolean walletSyncing) {
         return WalletCallOutcome.findWalletException(throwable)
                 .filter(walletException -> walletException.getDaemonOutcome()
                         .filter(outcome -> outcome == MusigdOutcome.NOT_APPLIED_PERMANENT
@@ -90,11 +90,15 @@ public class WalletSendErrors {
                     Optional<String> detail = findDetailText(walletException);
                     return switch (walletException.getReason()) {
                         // On a send, DAEMON_NOT_READY is the daemon's wait limit for the locks of other wallet
-                        // operations (bisq-musig 0a07b80, SendToAddress): the daemon was busy, not unreachable
+                        // operations (bisq-musig 0a07b80, SendToAddress): the daemon was busy, not unreachable. A
+                        // restored wallet whose scan is not applied yet gives the same reason (bisq-musig 361659d), so
+                        // while the wallet syncs the text names the sync
                         case DAEMON_UNAVAILABLE, CLIENT_NOT_READY -> Optional.of(daemonReason
                                 .map(reason -> switch (reason) {
                                     case CHAIN_BACKEND_UNAVAILABLE -> Res.get("wallet.send.error.notSent.nodeStartingUp");
-                                    case DAEMON_NOT_READY -> Res.get("wallet.send.error.notSent.walletBusy");
+                                    case DAEMON_NOT_READY -> walletSyncing
+                                            ? Res.get("wallet.send.error.notSent.walletSyncing")
+                                            : Res.get("wallet.send.error.notSent.walletBusy");
                                     default -> Res.get("wallet.send.error.notSent.daemonUnavailable");
                                 })
                                 .orElseGet(() -> Res.get("wallet.send.error.notSent.daemonUnavailable")));

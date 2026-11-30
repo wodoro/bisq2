@@ -66,6 +66,7 @@ import bisq.support.SupportService;
 import bisq.support.arbitration.mu_sig.NoMuSigArbitratorAvailableException;
 import bisq.support.dispute.mu_sig.MuSigDisputeAgentRequirement;
 import bisq.support.mediation.mu_sig.NoMuSigMediatorAvailableException;
+import bisq.trade.TradeRestrictedException;
 import bisq.trade.TradeService;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
@@ -283,6 +284,8 @@ public class MuSigService extends LifecycleService {
      * Runs the create-side checks before the offer is added to My offers, so that a refused offer leaves My offers
      * unchanged and nothing is published.
      *
+     * @throws TradeRestrictedException            while a halt of trading or a minimum version which this version
+     *                                             does not reach restricts the node (trade-restrictions.md rule 1d)
      * @throws MuSigOfferPolicyException          if the release phase does not allow the offer
      * @throws IllegalArgumentException            if a payment method does not support the currency of its side of
      *                                             the market (rule 1 of offer/payment-methods.md)
@@ -342,6 +345,8 @@ public class MuSigService extends LifecycleService {
      * @throws UserProfileBannedException          if the maker's profile is banned
      * @throws RateLimitExceededException          if the maker's profile exceeds the rate limit
      * @throws bisq.trade.mu_sig.MuSigNewTradesNotAllowedException if MuSig winds down or is not available
+     * @throws TradeRestrictedException            while a halt of trading or a minimum version which this version
+     *                                             does not reach restricts the node (trade-restrictions.md rule 1d)
      * @throws MuSigOfferPolicyException           if the release phase does not allow the offer
      * @throws NoUsableBurningmanSnapshotException if no usable burningman snapshot exists
      * @throws MuSigOfferAccountMissingException   if no payment method of the offer resolves to an account
@@ -448,6 +453,14 @@ public class MuSigService extends LifecycleService {
 
     public boolean isNewTradesAllowed() {
         return muSigTradeService.isNewTradesAllowed();
+    }
+
+    /**
+     * The refusal which a halt of trading or a minimum version which this version does not reach gives a trade action
+     * and an offer publication now (trade-restrictions.md rules 1b and 1d), if any.
+     */
+    public Optional<TradeRestrictedException> findTradeRestriction() {
+        return muSigTradeService.findTradeRestriction();
     }
 
 

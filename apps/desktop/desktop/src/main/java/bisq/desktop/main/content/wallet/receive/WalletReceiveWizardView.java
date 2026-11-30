@@ -100,6 +100,7 @@ public class WalletReceiveWizardView extends NavigationView<VBox, WalletReceiveW
         nextButton.textProperty().bind(model.getNextButtonText());
         nextButton.visibleProperty().bind(model.getNextButtonVisible());
         nextButton.managedProperty().bind(model.getNextButtonVisible());
+        nextButton.disableProperty().bind(model.getNextButtonDisabled());
         backButton.visibleProperty().bind(model.getBackButtonVisible());
         backButton.managedProperty().bind(model.getBackButtonVisible());
 
@@ -118,6 +119,7 @@ public class WalletReceiveWizardView extends NavigationView<VBox, WalletReceiveW
         nextButton.textProperty().unbind();
         nextButton.visibleProperty().unbind();
         nextButton.managedProperty().unbind();
+        nextButton.disableProperty().unbind();
         backButton.visibleProperty().unbind();
         backButton.managedProperty().unbind();
 

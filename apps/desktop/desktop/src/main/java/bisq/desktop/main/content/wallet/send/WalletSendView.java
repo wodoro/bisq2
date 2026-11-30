@@ -55,7 +55,7 @@ public class WalletSendView extends View<VBox, WalletSendModel, WalletSendContro
     private final Button sendButton, closeIconButton, closeButton;
     private final VBox formBox, fieldsBox, sentBox, sentTxIdsBox, sentOtherTxIdsBox, checkBox, checkTxIdsBox,
             checkOtherTxIdsBox;
-    private final Label sentLabel, sentDescriptionLabel, checkHeadlineLabel, checkTextLabel;
+    private final Label sentLabel, sentDescriptionLabel, checkHeadlineLabel, checkTextLabel, syncingLabel;
     private final ImageView checkWarningIcon, sentWarningIcon;
     private final BusyAnimation checkBusyAnimation;
     private final ScrollPane scrollPane;
@@ -116,7 +116,12 @@ public class WalletSendView extends View<VBox, WalletSendModel, WalletSendContro
 
         formBox = new VBox();
         formBox.setPadding(new Insets(0, 70, 0, 70));
-        formBox.getChildren().addAll(checkBox, fieldsBox);
+        syncingLabel = new Label(Res.get("wallet.send.syncing"));
+        syncingLabel.getStyleClass().addAll("normal-text", "bisq-text-yellow");
+        syncingLabel.setWrapText(true);
+        syncingLabel.setMinHeight(Region.USE_PREF_SIZE);
+        VBox.setMargin(syncingLabel, new Insets(0, 0, 15, 0));
+        formBox.getChildren().addAll(syncingLabel, checkBox, fieldsBox);
 
         sentLabel = new Label();
         sentLabel.getStyleClass().add("bisq-text-headline-2");
@@ -173,6 +178,8 @@ public class WalletSendView extends View<VBox, WalletSendModel, WalletSendContro
         sentDescriptionLabel.managedProperty().bind(sentDescriptionLabel.visibleProperty());
         checkBox.visibleProperty().bind(model.getCheckVisible());
         checkBox.managedProperty().bind(model.getCheckVisible());
+        syncingLabel.visibleProperty().bind(model.getWalletSyncing());
+        syncingLabel.managedProperty().bind(model.getWalletSyncing());
         checkHeadlineLabel.textProperty().bind(model.getCheckHeadline());
         checkTextLabel.textProperty().bind(model.getCheckText());
         // The view is kept, also while the screen is closed, so it can be scrolled below the start of a new text
@@ -259,6 +266,8 @@ public class WalletSendView extends View<VBox, WalletSendModel, WalletSendContro
         sentDescriptionLabel.managedProperty().unbind();
         checkBox.visibleProperty().unbind();
         checkBox.managedProperty().unbind();
+        syncingLabel.visibleProperty().unbind();
+        syncingLabel.managedProperty().unbind();
         checkHeadlineLabel.textProperty().unbind();
         checkTextLabel.textProperty().unbind();
         checkWarningIcon.visibleProperty().unbind();
@@ -377,6 +386,10 @@ public class WalletSendView extends View<VBox, WalletSendModel, WalletSendContro
 
     Button stopWaitingAction() {
         return stopWaitingButton;
+    }
+
+    Label syncingInfo() {
+        return syncingLabel;
     }
 
     Label checkStatus() {

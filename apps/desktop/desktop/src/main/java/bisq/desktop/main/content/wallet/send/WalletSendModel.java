@@ -41,6 +41,7 @@ public class WalletSendModel implements Model {
     private final StringProperty password = new SimpleStringProperty();
     private final BooleanProperty isPasswordVisible = new SimpleBooleanProperty();
     private final BooleanProperty sendInProgress = new SimpleBooleanProperty();
+    private final BooleanProperty walletSyncing = new SimpleBooleanProperty();
     // Filled once the daemon accepted the transaction, or the check found the payment; the view then shows the result
     // instead of the form.
     private final ObservableList<String> sentTxIds = FXCollections.observableArrayList();

@@ -110,6 +110,12 @@ it keeps them in step with musigd, and which fields it must carry between the tr
    binds a free loopback port itself, so no port is allocated twice), and `--owner-pid` with the bisq2 process id, so
    that musigd exits once bisq2 has ended. Windows gets no `--owner-pid`, as musigd refuses it there (exit 78). Wallet
    directory, network, peers, Bitcoin Core RPC URL and log file are passed when configured.
+   Status of this paragraph: Proposed (needs maintainer ratification). A wallet directory without a wallet peer on a
+   network other than regtest (`--wallet-network`, regtest when it is not set, as in musigd) stops the launch before
+   any start, with the reason `NO_WALLET_PEER` and a text which asks for a wallet peer. musigd refuses the same options
+   with exit code 78 (bisq-musig 361659d, `check_wallet_source`), as such a wallet never syncs: it shows no funds, and
+   after a restore or a reload before its first sync it hands out no address and makes no payment. Regtest stays
+   allowed without a peer, as musigd allows it for development.
 13. The command line holds no secret. The Bitcoin Core RPC credentials reach musigd only as a file
    (`--bitcoin-rpc-credentials-file`), and bisq2 refuses an RPC URL with credentials before any start. Every path must be
    absolute and every other value must match a fixed form, so that no value can be read as an option.

@@ -29,6 +29,7 @@ import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.ContentDisplay;
+import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.HBox;
@@ -42,16 +43,17 @@ import org.fxmisc.easybind.Subscription;
 @Slf4j
 public class WalletReceiveAddressView extends View<StackPane, WalletReceiveAddressModel, WalletReceiveAddressController> {
     private final AddressNoteInputBox addressNoteInputBox;
-    private final Label addressDescriptionLabel, addressLabel, confirmationInfoLabel;
+    private final Label addressDescriptionLabel, addressLabel, confirmationInfoLabel, addressStatusLabel;
     private final BisqMenuItem createAddressButton, saveNoteButton, clearNoteButton, generateQrCodeButton,
             copyAddressButton, addAddressNoteButton;
     private final ImageView chevronDownWhite, chevronDownGrey, chevronUpWhite, chevronUpGrey;
-    private final HBox addressNoteHBox;
+    private final HBox addressNoteHBox, addressBarAndCreateButtonHBox;
     private final VBox content;
     private final WizardOverlay overlay;
     private final Button closeOverlayButton, proceedOverlayButton;
+    private final Hyperlink tryAgainLink;
     private Subscription isNewAddressPin, isAddressNoteValidPin, isAddressNoteEditablePin,
-            shouldShowAddressNotePin, shouldShowOverlayPin;
+            shouldShowAddressNotePin, shouldShowOverlayPin, addressStatusIsErrorPin;
 
     public WalletReceiveAddressView(WalletReceiveAddressModel model, WalletReceiveAddressController controller) {
         super(new StackPane(), model, controller);
@@ -72,7 +74,7 @@ public class WalletReceiveAddressView extends View<StackPane, WalletReceiveAddre
 
         createAddressButton = new BisqMenuItem("new-address-green", "new-address-white");
         createAddressButton.setTooltip(Res.get("wallet.receive.createNew"));
-        HBox addressBarAndCreateButtonHBox = new HBox(20, addressBarHBox, createAddressButton);
+        addressBarAndCreateButtonHBox = new HBox(20, addressBarHBox, createAddressButton);
         addressBarAndCreateButtonHBox.setAlignment(Pos.CENTER_LEFT);
 
         addressDescriptionLabel = new Label();
@@ -85,7 +87,18 @@ public class WalletReceiveAddressView extends View<StackPane, WalletReceiveAddre
         confirmationInfoLabel.setMaxWidth(440);
         confirmationInfoLabel.setMinHeight(Region.USE_PREF_SIZE);
         VBox.setMargin(confirmationInfoLabel, new Insets(8, 0, 0, 15));
-        VBox addressVBox = new VBox(2, addressDescriptionLabel, addressBarAndCreateButtonHBox, confirmationInfoLabel);
+        // Why no address is shown yet, or why none comes
+        addressStatusLabel = new Label();
+        addressStatusLabel.getStyleClass().add("normal-text");
+        addressStatusLabel.setWrapText(true);
+        addressStatusLabel.setMaxWidth(440);
+        addressStatusLabel.setMinHeight(Region.USE_PREF_SIZE);
+        VBox.setMargin(addressStatusLabel, new Insets(8, 0, 0, 15));
+        tryAgainLink = new Hyperlink(Res.get("wallet.receive.noAddress.tryAgain"));
+        // The hyperlink has a padding of its own; its text starts where the status text starts
+        VBox.setMargin(tryAgainLink, new Insets(0, 0, 0, 14));
+        VBox addressVBox = new VBox(2, addressDescriptionLabel, addressBarAndCreateButtonHBox, addressStatusLabel,
+                tryAgainLink, confirmationInfoLabel);
 
         // More options
         chevronDownWhite = ImageUtil.getImageViewById("chevron-drop-menu-white");
@@ -144,6 +157,27 @@ public class WalletReceiveAddressView extends View<StackPane, WalletReceiveAddre
     protected void onViewAttached() {
         addressDescriptionLabel.textProperty().bind(model.getAddressTextFieldDescription());
         addressLabel.textProperty().bind(model.getReceiveAddress());
+        addressStatusLabel.textProperty().bind(model.getAddressStatus());
+        addressStatusLabel.visibleProperty().bind(model.getAddressStatus().isNotNull());
+        addressStatusLabel.managedProperty().bind(addressStatusLabel.visibleProperty());
+        // A text which says that no address comes does not look like the wait for one
+        addressStatusIsErrorPin = EasyBind.subscribe(model.getAddressStatusIsError(), isError -> {
+            addressStatusLabel.getStyleClass().removeAll("bisq-text-yellow", "bisq-text-error");
+            addressStatusLabel.getStyleClass().add(isError ? "bisq-text-error" : "bisq-text-yellow");
+        });
+        // Nothing to copy, show, replace or note while the wallet gives no address. The icons have no disabled style,
+        // so they are hidden instead of looking active. They keep their space, so the screen does not shift when the
+        // address comes
+        addressBarAndCreateButtonHBox.disableProperty().bind(model.getReceiveAddress().isNull());
+        generateQrCodeButton.visibleProperty().bind(model.getReceiveAddress().isNotNull());
+        copyAddressButton.visibleProperty().bind(model.getReceiveAddress().isNotNull());
+        createAddressButton.visibleProperty().bind(model.getReceiveAddress().isNotNull());
+        addAddressNoteButton.visibleProperty().bind(model.getReceiveAddress().isNotNull());
+        tryAgainLink.visibleProperty().bind(model.getCanTryAgain());
+        tryAgainLink.managedProperty().bind(tryAgainLink.visibleProperty());
+        // The hint is about a payment to the shown address
+        confirmationInfoLabel.visibleProperty().bind(model.getAddressStatus().isNull());
+        confirmationInfoLabel.managedProperty().bind(confirmationInfoLabel.visibleProperty());
         addressNoteHBox.visibleProperty().bind(model.getShouldShowAddressNote());
         addressNoteInputBox.textProperty().bindBidirectional(model.getReceiveAddressNote());
 
@@ -164,6 +198,7 @@ public class WalletReceiveAddressView extends View<StackPane, WalletReceiveAddre
 
         generateQrCodeButton.setOnAction(e -> controller.onGenerateQrCode());
         copyAddressButton.setOnAction(e -> controller.onCopyToClipboard());
+        tryAgainLink.setOnAction(e -> controller.onTryAgain());
         createAddressButton.setOnAction(e -> controller.onCreateNewReceiveAddress());
         saveNoteButton.setOnAction(e -> controller.onSaveAddressNote());
         clearNoteButton.setOnAction(e -> controller.onClearAddressNote());
@@ -182,6 +217,18 @@ public class WalletReceiveAddressView extends View<StackPane, WalletReceiveAddre
     protected void onViewDetached() {
         addressDescriptionLabel.textProperty().unbind();
         addressLabel.textProperty().unbind();
+        addressStatusLabel.textProperty().unbind();
+        addressStatusLabel.visibleProperty().unbind();
+        addressStatusLabel.managedProperty().unbind();
+        addressBarAndCreateButtonHBox.disableProperty().unbind();
+        generateQrCodeButton.visibleProperty().unbind();
+        copyAddressButton.visibleProperty().unbind();
+        createAddressButton.visibleProperty().unbind();
+        addAddressNoteButton.visibleProperty().unbind();
+        tryAgainLink.visibleProperty().unbind();
+        tryAgainLink.managedProperty().unbind();
+        confirmationInfoLabel.visibleProperty().unbind();
+        confirmationInfoLabel.managedProperty().unbind();
         addressNoteHBox.visibleProperty().unbind();
         addressNoteInputBox.textProperty().unbindBidirectional(model.getReceiveAddressNote());
 
@@ -190,9 +237,11 @@ public class WalletReceiveAddressView extends View<StackPane, WalletReceiveAddre
         isAddressNoteEditablePin.unsubscribe();
         shouldShowAddressNotePin.unsubscribe();
         shouldShowOverlayPin.unsubscribe();
+        addressStatusIsErrorPin.unsubscribe();
 
         generateQrCodeButton.setOnAction(null);
         copyAddressButton.setOnAction(null);
+        tryAgainLink.setOnAction(null);
         createAddressButton.setOnAction(null);
         saveNoteButton.setOnAction(null);
         clearNoteButton.setOnAction(null);
@@ -233,7 +282,23 @@ public class WalletReceiveAddressView extends View<StackPane, WalletReceiveAddre
         return confirmationInfoLabel;
     }
 
+    Label addressStatusLabel() {
+        return addressStatusLabel;
+    }
+
+    Hyperlink tryAgainAction() {
+        return tryAgainLink;
+    }
+
+    Node addressActions() {
+        return addressBarAndCreateButtonHBox;
+    }
+
     Node addNoteAction() {
         return addAddressNoteButton;
+    }
+
+    Node copyAction() {
+        return copyAddressButton;
     }
 }

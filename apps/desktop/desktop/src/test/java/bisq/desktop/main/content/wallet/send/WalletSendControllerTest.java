@@ -95,6 +95,7 @@ class WalletSendControllerTest {
     private MuSigService muSigService;
     private CompletableFuture<String> sendResult;
     private final Observable<UnknownOutcomeSend> unknownOutcomeSend = new Observable<>();
+    private final Observable<Boolean> walletSyncing = new Observable<>(false);
     private WalletSendController controller;
     private Stage stage;
     private StackPane container;
@@ -113,6 +114,7 @@ class WalletSendControllerTest {
         when(walletService.sendToAddress(any(), any(), anyLong())).thenReturn(sendResult);
         when(walletService.sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong())).thenReturn(sendResult);
         when(walletService.getUnknownOutcomeSend()).thenReturn(unknownOutcomeSend);
+        when(walletService.getWalletSyncing()).thenReturn(walletSyncing);
         when(walletService.findSendToConfirm(any(), anyLong())).thenAnswer(invocation ->
                 Optional.ofNullable(unknownOutcomeSend.get()).filter(UnknownOutcomeSend::needsConfirmation));
         doAnswer(invocation -> {
@@ -460,6 +462,30 @@ class WalletSendControllerTest {
         assertKeptFormWithoutRebroadcast();
     }
 
+    // wallet-state.md, Receive address while the wallet recovers, rule 6: a restored wallet whose scan is not done
+    // refuses a send with DAEMON_NOT_READY, as does a wallet which stayed busy for 60 s; while the wallet syncs the
+    // screen says that it syncs and the refusal says so too
+    @Test
+    void aSyncingWalletShowsItAndARefusalWhileItSyncsSaysThatItSyncs() throws Exception {
+        onFx(() -> assertThat(controller.getView().syncingInfo().isVisible()).isFalse());
+        walletSyncing.set(true);
+        onFx(() -> {
+            assertThat(controller.getView().syncingInfo().isVisible()).isTrue();
+            assertThat(controller.getView().syncingInfo().getText()).isEqualTo(Res.get("wallet.send.syncing"));
+        });
+        fillForm(ADDRESS, "0.5", "Wallet-Pa55!");
+        onFx(() -> controller.onSend());
+
+        onFx(() -> sendResult.completeExceptionally(new WalletException(WalletException.Reason.DAEMON_UNAVAILABLE,
+                "SendToAddress failed", Optional.of("the wallet is still scanning the chain"), null, Optional.empty(),
+                Optional.of(MusigdOutcome.NOT_APPLIED_RETRYABLE), Optional.of(MusigdReason.DAEMON_NOT_READY))));
+
+        assertThat(popupMessages()).containsExactly(Res.get("wallet.send.error.notSent.walletSyncing"));
+        assertKeptFormWithoutRebroadcast();
+        walletSyncing.set(false);
+        onFx(() -> assertThat(controller.getView().syncingInfo().isVisible()).isFalse());
+    }
+
     private void assertKeptFormWithoutRebroadcast() throws Exception {
         // The text of an unknown outcome without the failure at its end: "The payment may have been sent..."
         String mayStillHaveBeenSent = Res.get("wallet.send.error.outcomeUnknown", "").trim();
@@ -616,7 +642,7 @@ class WalletSendControllerTest {
         assertThat(isShown(controller.getView().passwordInput())).as("no input while blocked").isFalse();
         // The check text does not repeat why the send failed; the popup does
         assertThat(popupMessages()).containsExactly(
-                WalletSendErrors.toSendFailureMessage(UNKNOWN_OUTCOME));
+                WalletSendErrors.toSendFailureMessage(UNKNOWN_OUTCOME, false));
 
         fillForm(ADDRESS, "0.5", "Wallet-Pa55!");
         onFx(() -> controller.onSend());
@@ -848,7 +874,7 @@ class WalletSendControllerTest {
 
         onFx(() -> retry.completeExceptionally(refused));
 
-        assertThat(popupMessages()).containsExactly(WalletSendErrors.toSendFailureMessage(refused) + "\n\n"
+        assertThat(popupMessages()).containsExactly(WalletSendErrors.toSendFailureMessage(refused, false) + "\n\n"
                 + Res.get("wallet.send.error.earlierPayment", "0.50000000 BTC", ADDRESS));
     }
 
@@ -1474,7 +1500,7 @@ class WalletSendControllerTest {
         });
 
         assertThat(popupMessages()).containsExactly(
-                WalletSendErrors.toSendFailureMessage(unknown));
+                WalletSendErrors.toSendFailureMessage(unknown, false));
     }
 
     // A resolved send which the screen showed is dismissed on close; a blocking one stays

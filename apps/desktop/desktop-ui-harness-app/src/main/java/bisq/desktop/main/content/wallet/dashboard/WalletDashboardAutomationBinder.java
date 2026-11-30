@@ -30,5 +30,8 @@ public final class WalletDashboardAutomationBinder extends AbstractDesktopAutoma
         scope(view.getRoot(), "wallet-dashboard");
         id(view.sendAction(), "send");
         id(view.receiveAction(), "receive");
+        id(view.syncingInfo(), "syncing-info");
+        // The box decides the visibility, the label carries the text
+        id(view.syncingText(), "syncing-info-text");
     }
 }

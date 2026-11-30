@@ -178,8 +178,14 @@ with a direct call of `PublishWarningTx` (stages 12 and 13), and the own Warning
     after the trade period. It is not offered while the deposit snapshot is missing or conflicted, the network of
     musigd is unknown, or musigd reports the trade on the Warning path, degraded or in an error state (musigd refuses
     the step there).
-21. `MuSigTradeService.publishOwnWarningTx` is refused while trading is halted or a newer version is required: starting
-    an own Warning Tx is deferred then (ADR-0008 D6). Otherwise, in a task of the trade and under the monitor, it
+21. `MuSigTradeService.publishOwnWarningTx` is refused while trading is halted or a newer version is required
+    ([Trade restrictions](../trade-restrictions.md) rule 1b): it throws `TradeRestrictedException`, the user sees the
+    reason and starts the Warning Tx again after the end of the restriction. Nothing holds the request back until then.
+    A restriction which begins after the trade service accepted the request is read again by the protocol under its
+    lock, right before the step (`MuSigProtocol.isHeldBackByTradeRestriction`): the step then calls no daemon, and the
+    trade shows the request as refused (`MuSigOwnWarningTxOutcome.refused`). Messages of the peer which a restriction
+    holds follow rule 1a of the trade restrictions. The submission again of a Warning Tx which musigd already decided is
+    not refused (rule 23; both cases in `PublishOwnWarningTxStepTest`). Otherwise, in a task of the trade and under the monitor, it
     applies the pending dispute and settlement messages, checks rule 20 again and fires `PublishOwnWarningTxEvent`. The
     handler (`PublishOwnWarningTxEventHandler`) is a daemon step (`step-failures.md` rules 22 to 25): its check runs
     under the monitor, `PublishWarningTx` without it. A successful answer must carry the own Warning Tx of the setup

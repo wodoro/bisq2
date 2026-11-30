@@ -23,13 +23,16 @@ import bisq.desktop.common.utils.ClipboardUtil;
 import bisq.desktop.common.utils.KeyHandlerUtil;
 import bisq.desktop.common.view.Controller;
 import bisq.i18n.Res;
+import bisq.wallet.UnusedAddressRefusal;
 import bisq.wallet.WalletService;
+import bisq.wallet.receive_address.ReceiveAddressEntry;
 import javafx.beans.property.ReadOnlyStringProperty;
 import javafx.scene.input.KeyEvent;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 @Slf4j
@@ -40,6 +43,9 @@ public class WalletReceiveAddressController implements Controller {
     private final WalletService walletService;
     private final Runnable onNextHandler;
     private final Consumer<Boolean> navigationButtonsVisibleHandler;
+    // On the UI thread. A callback of an earlier request, which a retry can still send after the cancel, changes nothing
+    private int requestGeneration;
+    private Optional<CompletableFuture<ReceiveAddressEntry>> unusedAddressRequest = Optional.empty();
 
     public WalletReceiveAddressController(ServiceProvider serviceProvider,
                                           Consumer<Boolean> navigationButtonsVisibleHandler,
@@ -50,16 +56,6 @@ public class WalletReceiveAddressController implements Controller {
         model = new WalletReceiveAddressModel();
         view = new WalletReceiveAddressView(model, this);
         walletService = serviceProvider.getWalletService().orElseThrow();
-
-        walletService.getUnusedAddress().
-                thenAccept(receiveAddressEntry -> {
-                    UIThread.run(() -> {
-                        model.getReceiveAddressEntry().set(receiveAddressEntry);
-                        model.getReceiveAddress().set(receiveAddressEntry.getAddress());
-                        model.getReceiveAddressNote().set(receiveAddressEntry.getNote().orElse(null));
-                        updateIsNewAddress(false);
-                    });
-                });
     }
 
     public ReadOnlyStringProperty getReceiveAddress() {
@@ -67,6 +63,7 @@ public class WalletReceiveAddressController implements Controller {
     }
 
     public void reset() {
+        cancelRequest();
         model.reset();
     }
 
@@ -87,14 +84,23 @@ public class WalletReceiveAddressController implements Controller {
     @Override
     public void onActivate() {
         model.getSkipSavingAddressNote().set(false);
+        // Back from the QR code the screen keeps its address, which can be a new one the user created
+        if (model.getReceiveAddress().get() == null) {
+            requestUnusedAddress();
+        }
     }
 
     @Override
     public void onDeactivate() {
+        cancelRequest();
     }
 
     void onGenerateQrCode() {
         onNextHandler.run();
+    }
+
+    void onTryAgain() {
+        requestUnusedAddress();
     }
 
     void onCopyToClipboard() {
@@ -162,6 +168,55 @@ public class WalletReceiveAddressController implements Controller {
     void onKeyPressedWhileShowingOverlay(KeyEvent keyEvent) {
         KeyHandlerUtil.handleEnterKeyEvent(keyEvent, this::onProceedOverlay);
         KeyHandlerUtil.handleEscapeKeyEvent(keyEvent, this::onCloseOverlay);
+    }
+
+    private void requestUnusedAddress() {
+        // One request per screen: an older one would ask on until the wallet recovers, unseen
+        cancelRequest();
+        int generation = ++requestGeneration;
+        model.getAddressStatus().set(null);
+        model.getAddressStatusIsError().set(false);
+        model.getCanTryAgain().set(false);
+        // A wallet whose first scan of the chain is not done gives no address yet, so the service asks again until it
+        // does. Its callback runs once per refusal, also before getUnusedAddressWhileRecovering returns.
+        CompletableFuture<ReceiveAddressEntry> request = walletService.getUnusedAddressWhileRecovering(() ->
+                UIThread.run(() -> {
+                    if (generation == requestGeneration) {
+                        model.getAddressStatus().set(Res.get("wallet.receive.recovering"));
+                    }
+                }));
+        unusedAddressRequest = Optional.of(request);
+        request.whenComplete((receiveAddressEntry, throwable) -> UIThread.run(() -> {
+            if (generation != requestGeneration) {
+                return;
+            }
+            if (throwable == null) {
+                model.getAddressStatus().set(null);
+                model.getReceiveAddressEntry().set(receiveAddressEntry);
+                model.getReceiveAddress().set(receiveAddressEntry.getAddress());
+                model.getReceiveAddressNote().set(receiveAddressEntry.getNote().orElse(null));
+                updateIsNewAddress(false);
+            } else {
+                boolean noChainSource = UnusedAddressRefusal.find(throwable)
+                        .filter(UnusedAddressRefusal.NO_CHAIN_SOURCE::equals)
+                        .isPresent();
+                // No request runs any more, so the screen says how to get an address
+                model.getAddressStatus().set(noChainSource
+                        ? Res.get("wallet.receive.noChainSource")
+                        : Res.get("wallet.receive.noAddress"));
+                model.getAddressStatusIsError().set(true);
+                // A transient failure, such as a restart of the daemon during a long scan, can pass. Without a chain
+                // source no request gives an address
+                model.getCanTryAgain().set(!noChainSource);
+                log.warn("No unused receive address", throwable);
+            }
+        }));
+    }
+
+    private void cancelRequest() {
+        requestGeneration++;
+        unusedAddressRequest.ifPresent(request -> request.cancel(false));
+        unusedAddressRequest = Optional.empty();
     }
 
     private void updateIsNewAddress(boolean isNewAddress) {

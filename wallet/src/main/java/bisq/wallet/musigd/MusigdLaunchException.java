@@ -40,7 +40,9 @@ public final class MusigdLaunchException extends Exception {
         INVALID_CONFIG(-1),
         NOT_STARTED(-1),
         NO_COOKIE(-1),
-        COOKIE_REJECTED(-1);
+        COOKIE_REJECTED(-1),
+        // A wallet off regtest without a wallet peer, which musigd refuses with 78
+        NO_WALLET_PEER(-1);
 
         private final int exitCode;
 
@@ -72,6 +74,7 @@ public final class MusigdLaunchException extends Exception {
                 case NOT_STARTED -> "notStarted";
                 case NO_COOKIE -> "noCookie";
                 case COOKIE_REJECTED -> "cookieRejected";
+                case NO_WALLET_PEER -> "noWalletPeer";
             };
         }
     }

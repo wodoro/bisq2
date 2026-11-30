@@ -227,6 +227,21 @@ class WalletServiceConfigTest {
         assertEquals(WalletService.Config.MockSendRefusal.BROADCAST_FAILED, WalletService.Config.from(
                 ConfigFactory.parseString("enabled=true, mock=true, mockSendRefusal=broadcast_failed"), true)
                 .getMockSendRefusal());
+        assertEquals(WalletService.Config.MockAddressRefusal.RECOVERING, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockAddressRefusal=recovering"), true)
+                .getMockAddressRefusal());
+        assertEquals(WalletService.Config.MockAddressRefusal.NO_CHAIN_SOURCE, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockAddressRefusal=no_chain_source"), true)
+                .getMockAddressRefusal());
+        assertEquals(WalletService.Config.MockAddressRefusal.STORE_FAILURE, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockAddressRefusal=store_failure"), true)
+                .getMockAddressRefusal());
+        assertEquals(WalletService.Config.MockAddressRefusal.NONE, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mock=true, mockAddressRefusal=sometimes"), true)
+                .getMockAddressRefusal());
+        assertEquals(WalletService.Config.MockAddressRefusal.NONE, WalletService.Config.from(
+                ConfigFactory.parseString("enabled=true, mockAddressRefusal=recovering"), true)
+                .getMockAddressRefusal(), "ignored without the mock");
     }
 
     @Test

@@ -24,15 +24,17 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 /**
  * A musigd which the wallet e2e test owns, started with the arguments of the toolchain's maker and taker
- * daemons: regtest, the local node as wallet peer and broadcaster, and a wallet poll of 1 s. Its data directory is the
- * musigd data directory of an app data directory, so that the cookie path of the public WalletService constructor
- * finds it. Both logs are appended to, so the leak scan of the harness sees every process of a run.
+ * daemons: regtest, the local node as wallet peer and broadcaster, and a wallet poll of 1 s. A daemon without a
+ * wallet peer, which musigd allows on regtest only, has no chain data source, so its wallet never syncs. Its data
+ * directory is the musigd data directory of an app data directory, so that the cookie path of the public WalletService
+ * constructor finds it. Both logs are appended to, so the leak scan of the harness sees every process of a run.
  */
 @Slf4j
 final class WalletE2eDaemon implements AutoCloseable {
@@ -45,16 +47,23 @@ final class WalletE2eDaemon implements AutoCloseable {
     private final Path logFile;
     private final Path stdoutFile;
     private final Path bitcoinRpcCookie;
+    private final boolean withWalletPeer;
     private Optional<Process> process = Optional.empty();
 
     WalletE2eDaemon(Path binary, Path appDataDir, Path walletDir, Path logFile, Path stdoutFile,
                     Path bitcoinRpcCookie) {
+        this(binary, appDataDir, walletDir, logFile, stdoutFile, bitcoinRpcCookie, true);
+    }
+
+    WalletE2eDaemon(Path binary, Path appDataDir, Path walletDir, Path logFile, Path stdoutFile,
+                    Path bitcoinRpcCookie, boolean withWalletPeer) {
         this.binary = binary;
         this.appDataDir = appDataDir;
         this.walletDir = walletDir;
         this.logFile = logFile;
         this.stdoutFile = stdoutFile;
         this.bitcoinRpcCookie = bitcoinRpcCookie;
+        this.withWalletPeer = withWalletPeer;
     }
 
     Path cookieFile() {
@@ -69,16 +78,18 @@ final class WalletE2eDaemon implements AutoCloseable {
         }
         // The node of the toolchain's inner e2e-java-musigd.sh listens on the regtest default ports: P2P 18444 and
         // RPC 18443
-        List<String> command = List.of(binary.toString(),
+        List<String> command = new ArrayList<>(List.of(binary.toString(),
                 "--data-dir", MusigdCookie.defaultDataDir(appDataDir).toString(),
                 "--port", "0",
                 "--wallet-dir", walletDir.toString(),
-                "--wallet-network", "regtest",
-                "--wallet-peer", "127.0.0.1:18444",
-                "--bitcoin-rpc-url", "http://127.0.0.1:18443",
+                "--wallet-network", "regtest"));
+        if (withWalletPeer) {
+            command.addAll(List.of("--wallet-peer", "127.0.0.1:18444"));
+        }
+        command.addAll(List.of("--bitcoin-rpc-url", "http://127.0.0.1:18443",
                 "--bitcoin-rpc-credentials-file", bitcoinRpcCookie.toString(),
                 "--wallet-poll-secs", "1",
-                "--log-file", logFile.toString());
+                "--log-file", logFile.toString()));
         Process started = new ProcessBuilder(command)
                 .redirectErrorStream(true)
                 .redirectOutput(ProcessBuilder.Redirect.appendTo(stdoutFile.toFile()))

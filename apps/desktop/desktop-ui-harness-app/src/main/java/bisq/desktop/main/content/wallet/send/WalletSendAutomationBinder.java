@@ -37,5 +37,6 @@ public final class WalletSendAutomationBinder extends AbstractDesktopAutomationV
         id(view.stopWaitingAction(), "stop-waiting");
         id(view.checkStatus(), "check-status");
         id(view.checkTransactions(), "check-transactions");
+        id(view.syncingInfo(), "syncing-info");
     }
 }

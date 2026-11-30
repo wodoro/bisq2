@@ -52,6 +52,7 @@ import bisq.offer.price.spec.FixPriceSpec;
 import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.offer.price.spec.PriceSpec;
 import bisq.settings.SettingsService;
+import bisq.trade.TradeRestrictedException;
 import bisq.user.banned.RateLimitExceededException;
 import com.google.common.collect.ImmutableMap;
 import javafx.scene.Node;
@@ -224,6 +225,27 @@ class MuSigCreateOfferReviewControllerTest {
                 "create-offer-publish-error-popup"));
         onFx(() -> popupButton(Res.get("action.close")).fire());
         onFx(() -> controller.publishOffer());
+        verify(muSigService, times(2)).publishOffer(offer);
+    }
+
+    // A restricted node publishes no offer (trade-restrictions.md rule 1d); the user sees the text of the restriction,
+    // not the generic publish error, and can publish once the restriction has ended
+    @Test
+    void aPublishRefusedByATradeRestrictionShowsTheTextOfTheRestriction() throws Exception {
+        when(muSigService.publishOffer(offer)).thenThrow(TradeRestrictedException.haltTrading())
+                .thenThrow(TradeRestrictedException.minVersionRequired("9.9.9"));
+
+        onFx(() -> controller.publishOffer());
+
+        assertThat(popupTexts()).contains(Res.get("trade.error.tradingHalted"));
+        assertThat(controller.getModel().isPublishInFlight()).isFalse();
+        assertThat(closedTo).isEmpty();
+        onFx(() -> popupButton(Res.get("action.close")).fire());
+
+        onFx(() -> controller.publishOffer());
+
+        assertThat(popupTexts()).contains(Res.get("trade.error.minVersionRequired", "9.9.9"));
+        onFx(() -> popupButton(Res.get("action.close")).fire());
         verify(muSigService, times(2)).publishOffer(offer);
     }
 

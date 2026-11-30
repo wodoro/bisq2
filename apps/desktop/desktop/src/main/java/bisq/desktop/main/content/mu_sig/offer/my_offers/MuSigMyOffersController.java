@@ -27,6 +27,7 @@ import bisq.common.util.StringUtils;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.threading.UIScheduler;
 import bisq.desktop.common.threading.UIThread;
+import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.common.view.Navigation;
 import bisq.desktop.components.overlay.Popup;
@@ -45,6 +46,7 @@ import bisq.offer.mu_sig.MuSigOfferPolicyException;
 import bisq.offer.mu_sig.MuSigTriggerPriceMetException;
 import bisq.presentation.formatters.PriceFormatter;
 import bisq.settings.SettingsService;
+import bisq.trade.TradeRestrictedException;
 import bisq.trade.mu_sig.MuSigNewTradesNotAllowedException;
 import bisq.trade.mu_sig.NoUsableBurningmanSnapshotException;
 import bisq.user.banned.RateLimitExceededException;
@@ -269,6 +271,8 @@ public class MuSigMyOffersController implements Controller {
             return Optional.of(Res.get("muSig.offer.mine.activate.rateLimitsExceeded.warning"));
         } else if (cause instanceof MuSigNewTradesNotAllowedException) {
             return Optional.of(Res.get("muSig.offer.mine.activate.newTradesNotAllowed.warning"));
+        } else if (cause instanceof TradeRestrictedException restrictedException) {
+            return Optional.of(TradeExceptionHandler.localizedMessage(restrictedException));
         } else if (cause instanceof MuSigOfferPolicyException policyException) {
             return Optional.of(MuSigOfferPolicyTexts.get(policyException.getRejection()));
         } else if (cause instanceof NoUsableBurningmanSnapshotException) {
@@ -365,18 +369,31 @@ public class MuSigMyOffersController implements Controller {
         if (!active) {
             return;
         }
+        // The same for every row, and finding one builds an exception, so it is read once per update
+        Optional<String> restriction = findRestrictionText();
         model.getMuSigMyOffersListItems().forEach(item -> model.findRowState(item.getOffer().getId())
-                .ifPresent(rowState -> updateRowState(item.getOffer(), rowState)));
+                .ifPresent(rowState -> updateRowState(item.getOffer(), rowState, restriction)));
+    }
+
+    // Read on every update: a restriction can begin or end while My offers is shown. A halt or a required version
+    // keeps the published offers, but the node ignores every take request and refuses an activation
+    // (trade-restrictions.md rules 1a and 1d)
+    private Optional<String> findRestrictionText() {
+        return muSigService.findTradeRestriction().map(TradeExceptionHandler::localizedMessage);
     }
 
     private void updateRowState(MuSigOffer muSigOffer, MuSigMyOfferRowState rowState) {
+        updateRowState(muSigOffer, rowState, findRestrictionText());
+    }
+
+    private void updateRowState(MuSigOffer muSigOffer, MuSigMyOfferRowState rowState, Optional<String> restriction) {
         boolean activated = !muSigService.isDeactivated(muSigOffer);
         rowState.getActivated().set(activated);
         boolean pending = model.getPendingOfferIds().contains(muSigOffer.getId());
         rowState.getPending().set(pending);
         // Read on every update: MuSig can wind down or come back while My offers is shown
         boolean newTradesAllowed = muSigService.isNewTradesAllowed();
-        boolean activationClosed = !activated && !newTradesAllowed;
+        boolean activationClosed = !activated && (!newTradesAllowed || restriction.isPresent());
         // While new trades are not allowed, the activated offers are withdrawn from the network and every take is
         // refused (activation.md rule 12); they stay activated and are published again when new trades are allowed
         boolean takesClosed = activated && !newTradesAllowed;
@@ -390,13 +407,13 @@ public class MuSigMyOffersController implements Controller {
         rowState.getTriggerPriceMet().set(triggerPrice.isPresent() && isTriggerPriceMet(muSigOffer));
         rowState.getNoFreshMarketPrice().set(triggerPrice.isPresent()
                 && !muSigService.hasFreshMarketPrice(muSigOffer.getMarket()));
-        String markerTooltip = String.join("\n\n", findMarkerReasons(rowState, takesClosed));
+        String markerTooltip = String.join("\n\n", findMarkerReasons(rowState, takesClosed, restriction));
         rowState.getMarkerTooltip().set(markerTooltip);
 
         String switchTooltip;
         if (pending) {
             switchTooltip = Res.get("muSig.offer.mine.table.cell.active.pending.tooltip");
-        } else if (activationClosed) {
+        } else if (!activated && !newTradesAllowed) {
             switchTooltip = Res.get("muSig.offer.mine.table.cell.active.newTradesNotAllowed.tooltip");
         } else if (activated) {
             // The marker names why such an offer is not taken, so the switch does not claim that it can be
@@ -418,7 +435,9 @@ public class MuSigMyOffersController implements Controller {
     // The permanent reason first; while the trigger price is met the missing fresh price changes nothing. A missing
     // fresh price refuses the takes of an active offer only: a deactivated offer is not taken, and its activation is
     // allowed (rule 18 of trigger-price.md), so the reasons of a deactivated offer are the refusals of its activation.
-    private static List<String> findMarkerReasons(MuSigMyOfferRowState rowState, boolean takesClosed) {
+    private static List<String> findMarkerReasons(MuSigMyOfferRowState rowState,
+                                                  boolean takesClosed,
+                                                  Optional<String> restriction) {
         List<String> reasons = new ArrayList<>();
         if (rowState.getAccountCheckFailed().get()) {
             reasons.add(Res.get("muSig.offer.mine.table.cell.accountCheckFailed.tooltip"));
@@ -430,6 +449,7 @@ public class MuSigMyOffersController implements Controller {
         if (takesClosed) {
             reasons.add(Res.get("muSig.offer.mine.table.cell.newTradesNotAllowed.tooltip"));
         }
+        restriction.ifPresent(reasons::add);
         if (rowState.getTriggerPriceMet().get()) {
             reasons.add(Res.get("muSig.offer.mine.table.cell.triggerPrice.met.tooltip"));
         } else if (rowState.getNoFreshMarketPrice().get() && rowState.getActivated().get()) {

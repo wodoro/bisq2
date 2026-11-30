@@ -30,5 +30,7 @@ public final class WalletReceiveAddressAutomationBinder extends AbstractDesktopA
         scope(view.getRoot(), "wallet-receive-address");
         id(view.confirmationInfoLabel(), "confirmation-info");
         id(view.addNoteAction(), "add-note");
+        id(view.addressStatusLabel(), "address-status");
+        id(view.tryAgainAction(), "try-again");
     }
 }

@@ -135,6 +135,8 @@ The absolute maximum depends on the MuSig release phase (`MuSigReleasePhase.curr
 
 Publishing an offer is refused with `MuSigOfferPolicyException` when the release phase does not allow it (`MuSigOfferPolicy`): in BETA and GA only Bitcoin-Fiat markets are allowed (see [Markets and release phases](#markets-and-release-phases)), and the equal security deposit fraction must be a whole number of basis points, exactly 25% in BETA and from 25% to 50% otherwise. This is acceptance policy, not a protocol rule; parsing still accepts every fraction in [0, 1]. Every phase refuses a market without Bitcoin on one leg: deposits, fees and the musigd amounts are sats of the Bitcoin side.
 
+Publishing is also refused with `TradeRestrictedException`, before the other create-side checks of the trade service (release phase, payment methods, burningman snapshot, accounts) but after the checks of `MuSigService` that MuSig is activated and of the maker's profile (ban, rate limit), while a halt of trading or a minimum version for trading which this node does not reach restricts the node (rule 1d of [`../../trade/trade-restrictions.md`](../../trade/trade-restrictions.md)). Status: Proposed (needs maintainer ratification). The create offer review and the activation in My offers show the text of the restriction which the take shows (`TradeExceptionHandler.localizedMessage`), not the generic publish error. Nothing is added to My offers, so the user can publish once the restriction has ended.
+
 Publishing is also refused with `NoUsableBurningmanSnapshotException` while the client holds no usable oracle burningman snapshot (ADR-0007 D4): every taker would be refused with `NO_BURNINGMAN_SNAPSHOT`, so the offer could not be taken.
 
 Publishing is also refused with an `IllegalArgumentException` when a payment method does not support the currency of its side of the market, before the offer is added to My offers (rule 2 of [`../payment-methods.md`](../payment-methods.md)). The create flow offers only payment methods of the selected market, so its own output passes; the check stops a crafted offer.
@@ -353,7 +355,7 @@ the offerbook but stays in My offers until the maker removes it.
   While the call runs, the switch is disabled and a second click does nothing, also after My offers opens again. A busy
   indicator is shown in the place of the marker, so that a running call differs from a switch which is disabled while
   new trades are not allowed.
-* A refused activation changes nothing and shows one text per cause: rate limit, new trades not allowed, release phase
+* A refused activation changes nothing and shows one text per cause: rate limit, new trades not allowed, a restriction of trading (the text of the restriction), release phase
   policy, no usable burningman snapshot, no account for any payment method of the offer, an account which cannot go to
   the peer (see below), and a trigger price which a fresh market price meets (rule 17 of
   [`trigger-price.md`](trigger-price.md)). A refusal can come at once or through the future of the activation; both

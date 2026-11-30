@@ -24,7 +24,7 @@ import static org.mockito.Mockito.mock;
 
 class WalletSendAutomationBinderTest extends DesktopAutomationBinderTestSupport {
     @Test
-    void bindsTheFieldsTheButtonsAndTheCheckOfTheSendForm() {
+    void bindsTheFieldsTheButtonsTheCheckAndTheSyncingInfoOfTheSendForm() {
         WalletSendView view = new WalletSendView(new WalletSendModel(() -> false), mock(WalletSendController.class));
 
         assertNoScope(view.getRoot());
@@ -41,5 +41,6 @@ class WalletSendAutomationBinderTest extends DesktopAutomationBinderTestSupport 
         assertId(view.stopWaitingAction(), "stop-waiting");
         assertId(view.checkStatus(), "check-status");
         assertId(view.checkTransactions(), "check-transactions");
+        assertId(view.syncingInfo(), "syncing-info");
     }
 }

@@ -43,6 +43,12 @@ public class WalletReceiveAddressModel implements Model {
     private final StringProperty addressTextFieldDescription =  new SimpleStringProperty();
     private final BooleanProperty shouldShowOverlay = new SimpleBooleanProperty();
     private final BooleanProperty skipSavingAddressNote = new SimpleBooleanProperty();
+    // Why no address is shown, or null
+    private final StringProperty addressStatus = new SimpleStringProperty();
+    // The status says that no address comes, not that one is still to come
+    private final BooleanProperty addressStatusIsError = new SimpleBooleanProperty();
+    // No request runs, and a new one can give an address
+    private final BooleanProperty canTryAgain = new SimpleBooleanProperty();
 
     private final TextMaxLengthValidator addressNoteMaxLengthValidator =
             new TextMaxLengthValidator(
@@ -63,5 +69,8 @@ public class WalletReceiveAddressModel implements Model {
         addressTextFieldDescription.set(null);
         shouldShowOverlay.set(false);
         skipSavingAddressNote.set(false);
+        addressStatus.set(null);
+        addressStatusIsError.set(false);
+        canTryAgain.set(false);
     }
 }

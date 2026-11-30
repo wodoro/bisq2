@@ -20,6 +20,7 @@ package bisq.wallet;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.persistence.PersistenceService;
 import bisq.wallet.protobuf.IsWalletReadyResponse;
+import bisq.wallet.receive_address.ReceiveAddressEntry;
 import bisq.wallet.protobuf.SendToAddressRequest;
 import bisq.wallet.vo.Transaction;
 import bisq.wallet.vo.TransactionOutput;
@@ -60,6 +61,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -69,14 +71,16 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The wallet of bisq2's {@link WalletService} against a real musigd on regtest: setup, seed words, the BIP86
  * address of the words, a send, two sends whose answer to the app is lost, restart, a change of the password, a lost
- * wallet directory, restore, the event stream and the cookie path of the public constructor, and the refusals of a wrong password (open, send, password change),
- * of a weak new password and of seed words with a bad checksum.
+ * wallet directory, restore and the receive address while the restored wallet recovers, a restore on a daemon without
+ * a wallet peer, the event stream and the cookie path of the public constructor, and the refusals of a wrong password
+ * (open, send, password change), of a weak new password and of seed words with a bad checksum.
  * It runs only inside the toolchain script {@code e2e-java-musigd.sh}, which starts the node and sets
  * {@value #DIR_VARIABLE}; the script runs Gradle with {@code --rerun} and fails a run in which this class was
  * skipped. The test starts its own musigd in {@code wallet/} of the run directory; the maker and taker daemons of the
@@ -462,6 +466,23 @@ class MusigdWalletE2eTest {
         stage("restore", () -> {
             walletService.restoreWallet(seedWords, password).get(120, TimeUnit.SECONDS);
             assertEquals(WalletService.State.OPEN, walletService.getState().get());
+            // Asked before the scan of the restore is applied: until then musigd refuses an address as recovering, as
+            // the restored wallet would give index 0 again, which stage 4 funded. The app asks again after each such
+            // refusal; any other failure ends the request
+            AtomicInteger recoveringRefusals = new AtomicInteger();
+            CompletableFuture<ReceiveAddressEntry> unusedAddress =
+                    walletService.getUnusedAddressWhileRecovering(recoveringRefusals::incrementAndGet);
+            String address;
+            try {
+                address = unusedAddress.get(WAIT.toSeconds(), TimeUnit.SECONDS).getAddress();
+            } finally {
+                unusedAddress.cancel(false);
+            }
+            // Not asserted: a scan which is applied before the first request legitimately gives zero refusals. The retry
+            // itself is pinned by WalletServiceUnusedAddressTest; this stage proves the wiring against musigd
+            log.info("TC02 the restored wallet gave an unused address after {} refusals while it recovered",
+                    recoveringRefusals.get());
+            assertNotEquals(firstReceiveAddress, address, "the restored wallet gave the address which stage 4 used");
             await("restored wallet synced", WAIT, () -> Optional.of(client.isWalletReady().join())
                     .filter(IsWalletReadyResponse::getReady));
 
@@ -475,8 +496,51 @@ class MusigdWalletE2eTest {
         });
     }
 
+    // A daemon without a wallet peer, which musigd allows on regtest only, has no chain data source, so a restored
+    // wallet never recovers: musigd refuses an address for good, and the app does not ask again
     @Test
     @Order(10)
+    void aRestoredWalletWithoutAWalletPeerRefusesAnAddressForGood() throws Exception {
+        stage("restore without a wallet peer", () -> {
+            shutDownWalletService();
+            daemon.stop();
+            Path peerlessAppDataDir = appDataDir.resolveSibling("wallet-app-peerless");
+            Files.createDirectories(peerlessAppDataDir,
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            // The logs of the daemon with a wallet peer, which the log scans read
+            WalletE2eDaemon peerless = new WalletE2eDaemon(Path.of(requiredVariable("BISQ_MUSIGD_BIN")),
+                    peerlessAppDataDir, walletRunDir.resolve("wallet-dir.peerless"),
+                    walletRunDir.resolve("musigd.log"), walletRunDir.resolve("musigd.stdout"),
+                    Path.of(requiredVariable("BISQ_BTC_RPC_COOKIE")), false);
+            try {
+                peerless.start();
+                PersistenceService persistenceService = new PersistenceService(peerlessAppDataDir);
+                client = new WalletGrpcClient(peerless.cookieFile());
+                walletService = new WalletService(new WalletService.Config(true, false), persistenceService, client,
+                        Duration.ofSeconds(30));
+                persistenceService.readAllPersisted().join();
+                assertTrue(walletService.initialize().get(30, TimeUnit.SECONDS), "the client connects");
+                walletService.restoreWallet(seedWords, password).get(120, TimeUnit.SECONDS);
+
+                AtomicInteger recoveringRefusals = new AtomicInteger();
+                WalletException refusal = failure(
+                        walletService.getUnusedAddressWhileRecovering(recoveringRefusals::incrementAndGet))
+                        .orElseThrow(() -> new AssertionError("a wallet which never synced gave an address"));
+                assertEquals(Optional.of(MusigdReason.ILLEGAL_STATE), refusal.getDaemonReason());
+                assertEquals(Optional.of(UnusedAddressRefusal.NO_CHAIN_SOURCE), UnusedAddressRefusal.find(refusal));
+                assertEquals(0, recoveringRefusals.get(), "refusals read as recovering");
+            } finally {
+                try {
+                    shutDownWalletService();
+                } finally {
+                    peerless.close();
+                }
+            }
+        });
+    }
+
+    @Test
+    @Order(11)
     void theEventStreamDeliversAConfirmedTransactionWithoutAPoll() throws Exception {
         stage("event stream", () -> {
             shutDownWalletService();
@@ -499,7 +563,7 @@ class MusigdWalletE2eTest {
     }
 
     @Test
-    @Order(11)
+    @Order(12)
     void thePublicConstructorFindsTheDaemonThroughTheCookie() throws Exception {
         stage("public constructor", () -> {
             shutDownWalletService();
@@ -519,7 +583,7 @@ class MusigdWalletE2eTest {
     }
 
     @Test
-    @Order(12)
+    @Order(13)
     void theDaemonLogsHoldNoPasswordAndNoSeedWords() throws Exception {
         stage("daemon log scan", () -> {
             daemon.stop();

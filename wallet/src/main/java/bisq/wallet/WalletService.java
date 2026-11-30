@@ -66,6 +66,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
@@ -76,6 +77,8 @@ import java.util.stream.Stream;
 @Slf4j
 public class WalletService implements Service {
     private static final Duration DEFAULT_REFRESH_INTERVAL = Duration.ofSeconds(30);
+    // GetUnusedAddress is a local call, so a short wait shows the address soon after the first scan of the chain ended
+    private static final Duration RECOVERY_RETRY_MAX_DELAY = Duration.ofSeconds(10);
     // musigd records a send within 60 s of its arrival or never (bisq-musig 0a07b80, SendToAddress). The 5 s more cover
     // the way of the request to the daemon, on a new connection with the check of it. Until then a check which finds no
     // candidate cannot say that nothing was sent.
@@ -126,7 +129,8 @@ public class WalletService implements Service {
     @Nullable
     private volatile CompletableFuture<?> pollInFlight;
     private final WalletEventStream eventStream;
-    private final WalletEventStream.Timer sendCheckTimer;
+    // The checks of unknown outcome sends and the retries of a receive address while the wallet recovers
+    private final WalletEventStream.Timer taskTimer;
     private final Observable<UnknownOutcomeSend> unknownOutcomeSend = new Observable<>();
     private final AtomicLong unknownOutcomeSendIds = new AtomicLong();
     // Settled sends whose place another payment took, at most one per payment. Guarded by this
@@ -178,6 +182,8 @@ public class WalletService implements Service {
         private final MockPasswordChange mockPasswordChange;
         // A mock wallet of devModeWalletSetup records no verified backup of its seed words
         private final boolean mockSeedBackupUnverified;
+        // How the mock answers a request of a receive address
+        private final MockAddressRefusal mockAddressRefusal;
 
         public Config(boolean enabled, boolean mock) {
             this(enabled, mock, false);
@@ -185,7 +191,8 @@ public class WalletService implements Service {
 
         public Config(boolean enabled, boolean mock, boolean mockSyncing) {
             this(enabled, mock, mockSyncing, Duration.ZERO, MockCoins.DEFAULT, MockSendRefusal.NONE,
-                    Duration.ZERO, MockSendUnknown.NONE, Duration.ZERO, MockPasswordChange.CHECK, false);
+                    Duration.ZERO, MockSendUnknown.NONE, Duration.ZERO, MockPasswordChange.CHECK, false,
+                    MockAddressRefusal.NONE);
         }
 
         // Every fixture is ignored without the mock
@@ -200,7 +207,8 @@ public class WalletService implements Service {
                        MockSendUnknown mockSendUnknown,
                        Duration mockSendCheckDelay,
                        MockPasswordChange mockPasswordChange,
-                       boolean mockSeedBackupUnverified) {
+                       boolean mockSeedBackupUnverified,
+                       MockAddressRefusal mockAddressRefusal) {
             Objects.requireNonNull(mockFirstProbeDelay, "mockFirstProbeDelay");
             Objects.requireNonNull(mockCoins, "mockCoins");
             Objects.requireNonNull(mockSendRefusal, "mockSendRefusal");
@@ -208,6 +216,7 @@ public class WalletService implements Service {
             Objects.requireNonNull(mockSendUnknown, "mockSendUnknown");
             Objects.requireNonNull(mockSendCheckDelay, "mockSendCheckDelay");
             Objects.requireNonNull(mockPasswordChange, "mockPasswordChange");
+            Objects.requireNonNull(mockAddressRefusal, "mockAddressRefusal");
             this.enabled = enabled;
             this.mock = mock;
             this.mockSyncing = mock && mockSyncing;
@@ -219,6 +228,7 @@ public class WalletService implements Service {
             this.mockSendCheckDelay = mock && !mockSendCheckDelay.isNegative() ? mockSendCheckDelay : Duration.ZERO;
             this.mockPasswordChange = mock ? mockPasswordChange : MockPasswordChange.CHECK;
             this.mockSeedBackupUnverified = mock && mockSeedBackupUnverified;
+            this.mockAddressRefusal = mock ? mockAddressRefusal : MockAddressRefusal.NONE;
         }
 
         // Lombok completes this builder. A fixture left out of it keeps its default.
@@ -230,6 +240,7 @@ public class WalletService implements Service {
             private MockSendUnknown mockSendUnknown = MockSendUnknown.NONE;
             private Duration mockSendCheckDelay = Duration.ZERO;
             private MockPasswordChange mockPasswordChange = MockPasswordChange.CHECK;
+            private MockAddressRefusal mockAddressRefusal = MockAddressRefusal.NONE;
         }
 
         public enum MockCoins {
@@ -248,6 +259,28 @@ public class WalletService implements Service {
                 }
                 log.warn("Unknown value of the config key wallet.mockCoins; the mock lists its default coins");
                 return DEFAULT;
+            }
+        }
+
+        // The refusals of a receive address, as musigd 361659d reports them for a wallet whose first scan of the
+        // chain is not done: after a restore, or reloaded before its first sync
+        public enum MockAddressRefusal {
+            NONE,
+            // DAEMON_NOT_READY, not applied, retryable: the recovery scan is not applied yet, for every request
+            RECOVERING,
+            // ILLEGAL_STATE, not applied, permanent: the daemon has no chain data source
+            NO_CHAIN_SOURCE,
+            // STORE_FAILURE, maybe applied: a failure which neither asks again nor has a text of its own
+            STORE_FAILURE;
+
+            static MockAddressRefusal from(String name) {
+                for (MockAddressRefusal value : values()) {
+                    if (value.name().equalsIgnoreCase(name)) {
+                        return value;
+                    }
+                }
+                log.warn("Unknown value of the config key wallet.mockAddressRefusal; the mock gives an address");
+                return NONE;
             }
         }
 
@@ -381,7 +414,9 @@ public class WalletService implements Service {
                         .mockSendCheckDelay(mockDelay(config, "mockSendCheckDelay"))
                         .mockPasswordChange(mockFixture(config, "mockPasswordChange", MockPasswordChange::from,
                                 MockPasswordChange.CHECK))
-                        .mockSeedBackupUnverified(mockFlag(config, "mockSeedBackupUnverified"));
+                        .mockSeedBackupUnverified(mockFlag(config, "mockSeedBackupUnverified"))
+                        .mockAddressRefusal(mockFixture(config, "mockAddressRefusal", MockAddressRefusal::from,
+                                MockAddressRefusal.NONE));
             }
             return builder.build();
         }
@@ -434,10 +469,10 @@ public class WalletService implements Service {
     }
 
     @VisibleForTesting
-    WalletService(Config config, PersistenceService persistenceService, WalletEventStream.Timer sendCheckTimer) {
+    WalletService(Config config, PersistenceService persistenceService, WalletEventStream.Timer taskTimer) {
         this(config, persistenceService,
                 new WalletGrpcClient(MusigdCookie.defaultFile(persistenceService.getAppDataDirPath())),
-                DEFAULT_REFRESH_INTERVAL, WalletService::scheduleReconnect, System::nanoTime, sendCheckTimer);
+                DEFAULT_REFRESH_INTERVAL, WalletService::scheduleReconnect, System::nanoTime, taskTimer);
     }
 
     WalletService(Config config,
@@ -469,7 +504,7 @@ public class WalletService implements Service {
                   WalletEventStream.Timer reconnectTimer,
                   LongSupplier nanoClock) {
         this(config, persistenceService, client, refreshInterval, reconnectTimer, nanoClock,
-                WalletService::scheduleSendCheck);
+                WalletService::scheduleTask);
     }
 
     @VisibleForTesting
@@ -479,9 +514,9 @@ public class WalletService implements Service {
                   Duration refreshInterval,
                   WalletEventStream.Timer reconnectTimer,
                   LongSupplier nanoClock,
-                  WalletEventStream.Timer sendCheckTimer) {
+                  WalletEventStream.Timer taskTimer) {
         this.nanoClock = nanoClock;
-        this.sendCheckTimer = sendCheckTimer;
+        this.taskTimer = taskTimer;
         this.lastFullPollNanos = nanoClock.getAsLong();
         this.eventStream = new WalletEventStream(client::subscribeWalletEvents, reconnectTimer, this::applyWalletEvent,
                 this::onWalletEventStreamLost);
@@ -523,7 +558,7 @@ public class WalletService implements Service {
 
     private synchronized void scheduleWaitingSendCheck(UnknownOutcomeSend send) {
         if (!waitingSendCheckStopped) {
-            cancelWaitingSendCheck = sendCheckTimer.schedule(getWaitLimitRemaining(send),
+            cancelWaitingSendCheck = taskTimer.schedule(getWaitLimitRemaining(send),
                     () -> startCheck(send.id(), send.phase()));
         }
     }
@@ -931,9 +966,72 @@ public class WalletService implements Service {
     }
 
     public CompletableFuture<ReceiveAddressEntry> getUnusedAddress() {
-        return tracked(client.getUnusedAddress()
+        return getUnusedAddress(false);
+    }
+
+    // refusedAsRecoveringBefore: see WalletGrpcClient.getUnusedAddress(boolean)
+    protected CompletableFuture<ReceiveAddressEntry> getUnusedAddress(boolean refusedAsRecoveringBefore) {
+        return tracked(client.getUnusedAddress(refusedAsRecoveringBefore)
                 .thenApply(response -> response.getAddress().getAddress())
                 .thenApply(receiveAddressService::findOrAddReceiveAddressEntry));
+    }
+
+    /**
+     * {@link #getUnusedAddress()}, asked again while the wallet recovers after a restore, or after a reload before its
+     * first sync ({@link UnusedAddressRefusal#RECOVERING}): 1 s after the first refusal, then twice as long after each
+     * further one, at most 10 s, until the daemon gives an address or fails for another reason.
+     * A restore can scan for hours, so there is no limit on the number of tries; the caller cancels the returned future
+     * when it no longer needs the address, which stops the retries. onRecovering runs at each such refusal, on the
+     * thread of the answer; if it throws, the returned future completes with that exception. Each refusal also starts
+     * a probe of the wallet state, as every call whose failure names an unavailable daemon does: one IsWalletReady call
+     * per retry, which supersedes the probe of the regular poll then in flight.
+     * {@link #shutdown()} does not end such a request, so the caller cancels it before (the receive address screen
+     * cancels it when it is left or closed). A retry which still runs after the shutdown fails at the closed client
+     * and ends the request with that failure.
+     */
+    public CompletableFuture<ReceiveAddressEntry> getUnusedAddressWhileRecovering(Runnable onRecovering) {
+        CompletableFuture<ReceiveAddressEntry> result = new CompletableFuture<>();
+        AtomicReference<Runnable> cancelWaitingRetry = new AtomicReference<>(() -> {
+        });
+        result.whenComplete((entry, throwable) -> cancelWaitingRetry.get().run());
+        requestUnusedAddress(result, onRecovering, cancelWaitingRetry, 0);
+        return result;
+    }
+
+    private void requestUnusedAddress(CompletableFuture<ReceiveAddressEntry> result,
+                                      Runnable onRecovering,
+                                      AtomicReference<Runnable> cancelWaitingRetry,
+                                      int refusals) {
+        if (result.isDone()) {
+            return;
+        }
+        // Only the first refusal of a request is a warning: a window kept open during a long scan would otherwise log one
+        // every 10 s for an expected state
+        getUnusedAddress(refusals > 0).whenComplete((entry, throwable) -> {
+            if (throwable == null) {
+                result.complete(entry);
+            } else if (UnusedAddressRefusal.find(throwable).filter(UnusedAddressRefusal.RECOVERING::equals).isEmpty()) {
+                result.completeExceptionally(throwable);
+            } else if (!result.isDone()) {
+                // An exception here would end in the dropped future of whenComplete and leave the request open
+                try {
+                    onRecovering.run();
+                    cancelWaitingRetry.set(taskTimer.schedule(recoveryRetryDelay(refusals),
+                            () -> requestUnusedAddress(result, onRecovering, cancelWaitingRetry, refusals + 1)));
+                } catch (RuntimeException e) {
+                    result.completeExceptionally(e);
+                }
+                // A cancel between the check and the set found the earlier action
+                if (result.isDone()) {
+                    cancelWaitingRetry.get().run();
+                }
+            }
+        });
+    }
+
+    private static Duration recoveryRetryDelay(int refusals) {
+        Duration delay = Duration.ofSeconds(1L << Math.min(refusals, 4));
+        return delay.compareTo(RECOVERY_RETRY_MAX_DELAY) > 0 ? RECOVERY_RETRY_MAX_DELAY : delay;
     }
 
     public CompletableFuture<ReadOnlyObservableSet<String>> requestWalletAddresses() {
@@ -1370,7 +1468,7 @@ public class WalletService implements Service {
     private void onWalletSynced() {
         Optional.ofNullable(unknownOutcomeSend.get())
                 .filter(UnknownOutcomeSend::checksAgainAfterSync)
-                .ifPresent(send -> sendCheckTimer.schedule(Duration.ZERO, () -> startCheck(send.id(), send.phase())));
+                .ifPresent(send -> taskTimer.schedule(Duration.ZERO, () -> startCheck(send.id(), send.phase())));
     }
 
     // Starts a check of the held send if it is still in the given phase, so two triggers never run two checks
@@ -1488,7 +1586,7 @@ public class WalletService implements Service {
         if (checked.phase() == UnknownOutcomeSend.Phase.WAITING_FOR_WAIT_LIMIT) {
             scheduleWaitingSendCheck(checked);
         } else if (recheck) {
-            sendCheckTimer.schedule(Duration.ZERO, () -> startCheck(checked.id(), checked.phase()));
+            taskTimer.schedule(Duration.ZERO, () -> startCheck(checked.id(), checked.phase()));
         }
     }
 
@@ -1536,10 +1634,10 @@ public class WalletService implements Service {
         }
     }
 
-    private static Runnable scheduleSendCheck(Duration delay, Runnable task) {
+    private static Runnable scheduleTask(Duration delay, Runnable task) {
         Scheduler scheduler = Scheduler.run(task)
                 .host(WalletService.class)
-                .runnableName("checkUnknownOutcomeSend")
+                .runnableName("walletServiceTask")
                 .after(delay.toMillis());
         return scheduler::stop;
     }

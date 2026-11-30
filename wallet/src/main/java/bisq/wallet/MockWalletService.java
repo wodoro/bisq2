@@ -48,6 +48,14 @@ public class MockWalletService extends WalletService {
     public static final String MOCK_DEFAULT_PASSWORD = "Mock-Pa55word!";
     static final String MOCK_SENT_TX_ID = "69111c8de670d7a12b8c4db85c67485889b30335cdd3fd7f18924104e88e9fc3";
     static final String MOCK_REFUSED_TX_ID = "4f1c2a9d8b7e6f5a4c3b2a1908f7e6d5c4b3a29180f7e6d5c4b3a2918f7e6d5c";
+    // The descriptions of musigd's refusals of GetUnusedAddress at bisq-musig 361659d (wallet/src/error.rs Recovering,
+    // rpc/src/bmp_wallet_service.rs NoChainSource). musigd describes a failure of unknown outcome by a fixed text, so
+    // the store failure text is the mock's own. The app decides by the reason only, never by a description.
+    static final String MOCK_RECOVERING_DESCRIPTION = "the wallet is still scanning the chain for the history of its "
+            + "seed words; try again once the scan has finished";
+    static final String MOCK_NO_CHAIN_SOURCE_DESCRIPTION = "this wallet has not synced since it was restored or "
+            + "reloaded, and this daemon has no chain source to sync it from; start musigd with --wallet-peer";
+    static final String MOCK_STORE_FAILURE_DESCRIPTION = "the wallet store could not be written";
     // The payment of a send of unknown outcome as the mock lists it (Config.mockSendUnknown), and a second one
     static final String MOCK_UNKNOWN_OUTCOME_TX_ID = "b8e1f04c7d2a93e65f1c0b4d8a7e2f6c3d9b05a1e4f7c2d8b6a3e0f9c5d1b7a2";
     static final String MOCK_SECOND_CANDIDATE_TX_ID = "1d7c3b9a5e2f8d4c0b6a1e7f3d9c5b2a8e4f0d6c1b7a3e9f5d2c8b4a0e6f1d3c";
@@ -229,7 +237,26 @@ public class MockWalletService extends WalletService {
     }
 
     @Override
-    public CompletableFuture<ReceiveAddressEntry> getUnusedAddress() {
+    protected CompletableFuture<ReceiveAddressEntry> getUnusedAddress(boolean refusedAsRecoveringBefore) {
+        switch (config.getMockAddressRefusal()) {
+            case RECOVERING -> {
+                return CompletableFuture.failedFuture(daemonError(WalletException.Reason.DAEMON_UNAVAILABLE,
+                        "GetUnusedAddress", "UNAVAILABLE", MusigdReason.DAEMON_NOT_READY,
+                        MusigdOutcome.NOT_APPLIED_RETRYABLE, MOCK_RECOVERING_DESCRIPTION, Optional.empty()));
+            }
+            case NO_CHAIN_SOURCE -> {
+                return CompletableFuture.failedFuture(daemonError(WalletException.Reason.DAEMON_ERROR,
+                        "GetUnusedAddress", "FAILED_PRECONDITION", MusigdReason.ILLEGAL_STATE,
+                        MusigdOutcome.NOT_APPLIED_PERMANENT, MOCK_NO_CHAIN_SOURCE_DESCRIPTION, Optional.empty()));
+            }
+            case STORE_FAILURE -> {
+                return CompletableFuture.failedFuture(daemonError(WalletException.Reason.DAEMON_ERROR,
+                        "GetUnusedAddress", "INTERNAL", MusigdReason.STORE_FAILURE, MusigdOutcome.MAYBE_APPLIED,
+                        MOCK_STORE_FAILURE_DESCRIPTION, Optional.empty()));
+            }
+            case NONE -> {
+            }
+        }
         String address = "1433be6e1769d40d8bcd7b7765333a4e6a";
         return CompletableFuture.completedFuture(address)
                 .thenApply(receiveAddressService::findOrAddReceiveAddressEntry);

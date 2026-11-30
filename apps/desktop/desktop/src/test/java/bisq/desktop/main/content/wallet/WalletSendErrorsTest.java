@@ -69,10 +69,10 @@ class WalletSendErrorsTest {
                 Optional.empty(), null, Optional.empty(), Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT),
                 Optional.of(MusigdReason.INVALID_REQUEST));
 
-        assertEquals(Res.get("wallet.send.error.refused.noDetails"), WalletSendErrors.toSendFailureMessage(refused));
+        assertEquals(Res.get("wallet.send.error.refused.noDetails"), WalletSendErrors.toSendFailureMessage(refused, false));
         assertEquals(Res.get("wallet.send.error.refused.noDetails"), WalletSendErrors.toMessage(refused));
-        assertFalse(WalletSendErrors.toSendFailureMessage(refused).contains("SendToAddress"));
-        assertFalse(WalletSendErrors.toSendFailureMessage(refused).contains("password"));
+        assertFalse(WalletSendErrors.toSendFailureMessage(refused, false).contains("SendToAddress"));
+        assertFalse(WalletSendErrors.toSendFailureMessage(refused, false).contains("password"));
     }
 
     @Test
@@ -82,9 +82,9 @@ class WalletSendErrorsTest {
                 Optional.of(MusigdReason.WALLET_NOT_OPEN));
 
         assertEquals(Res.get("wallet.send.error.walletNotOpen"), WalletSendErrors.toMessage(locked));
-        assertEquals(Res.get("wallet.send.error.walletNotOpen"), WalletSendErrors.toSendFailureMessage(locked));
+        assertEquals(Res.get("wallet.send.error.walletNotOpen"), WalletSendErrors.toSendFailureMessage(locked, false));
         assertEquals(Res.get("wallet.send.error.walletNotOpen"), WalletSendErrors.toSendFailureMessage(
-                new WalletException(WalletException.Reason.WALLET_NOT_OPEN, "not open", Optional.empty(), null)));
+                new WalletException(WalletException.Reason.WALLET_NOT_OPEN, "not open", Optional.empty(), null), false));
     }
 
     @Test
@@ -114,13 +114,13 @@ class WalletSendErrorsTest {
                 Optional.of("Insufficient funds"), null);
 
         assertEquals(Res.get("wallet.send.error.outcomeUnknown", Res.get("wallet.protectWallet.error.daemonUnavailable")),
-                WalletSendErrors.toSendFailureMessage(unavailable));
+                WalletSendErrors.toSendFailureMessage(unavailable, false));
         assertEquals(Res.get("wallet.send.error.outcomeUnknown", Res.get("wallet.protectWallet.error.daemonError")),
-                WalletSendErrors.toSendFailureMessage(new CompletionException(undescribed)));
+                WalletSendErrors.toSendFailureMessage(new CompletionException(undescribed), false));
         assertEquals(Res.get("wallet.send.error.outcomeUnknown", "Details from the wallet daemon: Insufficient funds"),
-                WalletSendErrors.toSendFailureMessage(described));
+                WalletSendErrors.toSendFailureMessage(described, false));
         assertEquals(Res.get("wallet.send.error.outcomeUnknown", Res.get("wallet.protectWallet.error.daemonError")),
-                WalletSendErrors.toSendFailureMessage(new RuntimeException("boom")));
+                WalletSendErrors.toSendFailureMessage(new RuntimeException("boom"), false));
     }
 
     // A popup cuts a long message at its end
@@ -129,12 +129,12 @@ class WalletSendErrorsTest {
         WalletException described = new WalletException(WalletException.Reason.DAEMON_ERROR, "internal",
                 Optional.of("x".repeat(5_000) + "\n\u202E"), null);
 
-        String text = WalletSendErrors.toSendFailureMessage(described);
+        String text = WalletSendErrors.toSendFailureMessage(described, false);
 
         assertTrue(text.startsWith("The payment may have been sent."));
         assertTrue(text.length() < 1_000, "length " + text.length());
         assertTrue(WalletSendErrors.toSendFailureMessage(new WalletException(WalletException.Reason.CALL_TIMED_OUT,
-                "deadline", Optional.empty(), null)).endsWith("The wallet daemon did not answer in time."));
+                "deadline", Optional.empty(), null), false).endsWith("The wallet daemon did not answer in time."));
     }
 
     @ParameterizedTest
@@ -155,9 +155,9 @@ class WalletSendErrorsTest {
         WalletException locked = new WalletException(WalletException.Reason.WALLET_NOT_OPEN, "not open",
                 Optional.of("wallet not open"), null);
 
-        assertEquals(WalletSendErrors.toMessage(wrongPassword), WalletSendErrors.toSendFailureMessage(wrongPassword));
-        assertEquals(WalletSendErrors.toMessage(invalidAddress), WalletSendErrors.toSendFailureMessage(invalidAddress));
-        assertEquals(WalletSendErrors.toMessage(locked), WalletSendErrors.toSendFailureMessage(locked));
+        assertEquals(WalletSendErrors.toMessage(wrongPassword), WalletSendErrors.toSendFailureMessage(wrongPassword, false));
+        assertEquals(WalletSendErrors.toMessage(invalidAddress), WalletSendErrors.toSendFailureMessage(invalidAddress, false));
+        assertEquals(WalletSendErrors.toMessage(locked), WalletSendErrors.toSendFailureMessage(locked, false));
     }
 
     @Test
@@ -179,9 +179,9 @@ class WalletSendErrorsTest {
                 Optional.of("store failure"), null, Optional.empty(), Optional.of(MusigdOutcome.MAYBE_APPLIED));
 
         assertEquals(Res.get("wallet.send.error.notSent", "insufficient funds"),
-                WalletSendErrors.toSendFailureMessage(refusedInternal));
+                WalletSendErrors.toSendFailureMessage(refusedInternal, false));
         assertEquals(Res.get("wallet.send.error.outcomeUnknown", WalletSendErrors.toMessage(maybePaid)),
-                WalletSendErrors.toSendFailureMessage(maybePaid));
+                WalletSendErrors.toSendFailureMessage(maybePaid, false));
     }
 
     // wallet-state.md, broadcast failure rule 1: the daemon took a payment back which the node refused
@@ -197,9 +197,9 @@ class WalletSendErrorsTest {
                 Optional.of(MusigdReason.CHAIN_BACKEND_UNAVAILABLE));
 
         assertEquals(Res.get("wallet.send.error.notSent.nodeRefused", "payment refused by the node"),
-                WalletSendErrors.toSendFailureMessage(takenBack));
+                WalletSendErrors.toSendFailureMessage(takenBack, false));
         assertEquals(Res.get("wallet.send.error.notSent.nodeStartingUp"),
-                WalletSendErrors.toSendFailureMessage(nodeStarting));
+                WalletSendErrors.toSendFailureMessage(nodeStarting, false));
         assertTrue(WalletSendErrors.findUnbroadcastTxId(takenBack).isEmpty(), "no recorded transaction to rebroadcast");
     }
 
@@ -209,7 +209,7 @@ class WalletSendErrorsTest {
         WalletException timedOut = new WalletException(WalletException.Reason.CALL_TIMED_OUT, "deadline",
                 Optional.empty(), null);
 
-        String message = WalletSendErrors.toSendFailureMessage(timedOut);
+        String message = WalletSendErrors.toSendFailureMessage(timedOut, false);
 
         assertEquals(Res.get("wallet.send.error.outcomeUnknown", Res.get("wallet.send.error.timedOut")), message);
         assertFalse(message.toLowerCase().contains("try again"), message);
@@ -221,7 +221,7 @@ class WalletSendErrorsTest {
         WalletException refused = new WalletException(WalletException.Reason.SEND_UNRESOLVED, "unresolved",
                 Optional.empty(), null);
 
-        assertEquals(Res.get("wallet.send.error.sendUnresolved"), WalletSendErrors.toSendFailureMessage(refused));
+        assertEquals(Res.get("wallet.send.error.sendUnresolved"), WalletSendErrors.toSendFailureMessage(refused, false));
     }
 
     // musigd refuses a send which waited 60 s for the locks of other wallet operations (bisq-musig 0a07b80,
@@ -234,8 +234,42 @@ class WalletSendErrorsTest {
                 Optional.of(detail), null, Optional.empty(), Optional.of(MusigdOutcome.NOT_APPLIED_RETRYABLE),
                 Optional.of(MusigdReason.DAEMON_NOT_READY));
 
-        assertEquals(Res.get("wallet.send.error.notSent.walletBusy"), WalletSendErrors.toSendFailureMessage(busy));
+        assertEquals(Res.get("wallet.send.error.notSent.walletBusy"), WalletSendErrors.toSendFailureMessage(busy, false));
+        assertEquals(Res.get("wallet.send.error.notSent.walletBusy"),
+                WalletSendErrors.toSendFailureMessage(busy, false));
         assertFalse(WalletCallOutcome.isUnknown(busy));
+    }
+
+    // bisq-musig 361659d: a restored wallet whose scan is not applied yet refuses a send with DAEMON_NOT_READY as well.
+    // The reason alone cannot tell it from the wait limit, so while the wallet syncs the text names the sync, which
+    // also holds for a sync which kept the wallet busy
+    @Test
+    void aSendRefusedWithDaemonNotReadyWhileTheWalletSyncsSaysThatItSyncs() {
+        String detail = "the wallet is still scanning the chain for the history of its seed words";
+        WalletException recovering = new WalletException(WalletException.Reason.DAEMON_UNAVAILABLE,
+                "SendToAddress failed with UNAVAILABLE (DAEMON_NOT_READY, NOT_APPLIED_RETRYABLE): " + detail,
+                Optional.of(detail), null, Optional.empty(), Optional.of(MusigdOutcome.NOT_APPLIED_RETRYABLE),
+                Optional.of(MusigdReason.DAEMON_NOT_READY));
+
+        assertEquals(Res.get("wallet.send.error.notSent.walletSyncing"),
+                WalletSendErrors.toSendFailureMessage(recovering, true));
+    }
+
+    // bisq-musig 361659d: a restored wallet of a daemon without a chain data source refuses a send for good with
+    // ILLEGAL_STATE, whose description names --wallet-peer. The send text says that nothing was sent and gives it
+    @Test
+    void aSendOfAWalletWithoutAChainSourceSaysThatNothingWasSentWithTheDaemonsText() {
+        String detail = "the wallet has no chain data source: start musigd with --wallet-peer";
+        WalletException noChainSource = new WalletException(WalletException.Reason.DAEMON_ERROR,
+                "SendToAddress failed with FAILED_PRECONDITION (ILLEGAL_STATE, NOT_APPLIED_PERMANENT): " + detail,
+                Optional.of(detail), null, Optional.empty(), Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT),
+                Optional.of(MusigdReason.ILLEGAL_STATE));
+
+        assertEquals(Res.get("wallet.send.error.notSent", detail),
+                WalletSendErrors.toSendFailureMessage(noChainSource, false));
+        assertEquals(Res.get("wallet.send.error.notSent", detail),
+                WalletSendErrors.toSendFailureMessage(noChainSource, true));
+        assertFalse(WalletCallOutcome.isUnknown(noChainSource));
     }
 
     // Without musigd's reason the stated outcome alone still says that nothing was sent, without naming the node
@@ -250,10 +284,10 @@ class WalletSendErrorsTest {
                 Optional.empty(), null, Optional.empty(), Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT));
 
         assertEquals(Res.get("wallet.send.error.notSent.daemonUnavailable"),
-                WalletSendErrors.toSendFailureMessage(unavailable));
+                WalletSendErrors.toSendFailureMessage(unavailable, false));
         assertEquals(Res.get("wallet.send.error.notSent.daemonUnavailable"),
-                WalletSendErrors.toSendFailureMessage(neverSent));
-        assertEquals(Res.get("wallet.send.error.notSent.noReason"), WalletSendErrors.toSendFailureMessage(undescribed));
+                WalletSendErrors.toSendFailureMessage(neverSent, false));
+        assertEquals(Res.get("wallet.send.error.notSent.noReason"), WalletSendErrors.toSendFailureMessage(undescribed, false));
     }
 
     // A refusal with its own text keeps it, also with a stated outcome
@@ -266,9 +300,9 @@ class WalletSendErrorsTest {
                 Optional.of("invalid address: base58 error"), null, Optional.empty(),
                 Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT), Optional.of(MusigdReason.INVALID_REQUEST));
 
-        assertEquals(Res.get("wallet.send.error.wrongPassword"), WalletSendErrors.toSendFailureMessage(wrongPassword));
+        assertEquals(Res.get("wallet.send.error.wrongPassword"), WalletSendErrors.toSendFailureMessage(wrongPassword, false));
         assertEquals(Res.get("wallet.send.error.refused", "invalid address: base58 error"),
-                WalletSendErrors.toSendFailureMessage(invalidAddress));
+                WalletSendErrors.toSendFailureMessage(invalidAddress, false));
     }
 
     // RW-07: the texts of musigd c6b980a for a payment the node refused, as the client receives them
@@ -281,7 +315,7 @@ class WalletSendErrorsTest {
                 Optional.of(detail), null, Optional.empty(), Optional.of(MusigdOutcome.NOT_APPLIED_PERMANENT),
                 Optional.of(MusigdReason.BROADCAST_REJECTED));
 
-        assertEquals(Res.get("wallet.send.error.notSent.nodeRefused", detail), WalletSendErrors.toSendFailureMessage(refused));
+        assertEquals(Res.get("wallet.send.error.notSent.nodeRefused", detail), WalletSendErrors.toSendFailureMessage(refused, false));
         assertTrue(WalletSendErrors.findUnbroadcastTxId(refused).isEmpty());
     }
 
@@ -305,9 +339,9 @@ class WalletSendErrorsTest {
                 Optional.of("raw text of the daemon"), null));
 
         assertEquals(Res.get("wallet.send.error.notStarted", Res.get("wallet.send.error.notStarted.timedOut")),
-                WalletSendErrors.toSendFailureMessage(timedOut));
+                WalletSendErrors.toSendFailureMessage(timedOut, false));
         assertEquals(Res.get("wallet.send.error.notStarted", Res.get("wallet.protectWallet.error.daemonError")),
-                WalletSendErrors.toSendFailureMessage(daemonError));
+                WalletSendErrors.toSendFailureMessage(daemonError, false));
         assertFalse(WalletCallOutcome.isUnknown(timedOut));
     }
 

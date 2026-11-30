@@ -87,6 +87,7 @@ class MuSigTradeServiceApiSurfaceTest {
             "Optional<Account<? extends PaymentMethod<?>, ?>> findMyAccount(MuSigTrade)",
             "Optional<MuSigTrade> findOpenTrade(String)",
             "Optional<MuSigProtocol> findProtocol(String)",
+            "Optional<TradeRestrictedException> findTradeRestriction()",
             "ReadOnlyObservableSet<MuSigClosedTrade> getClosedTrades()",
             "long getMinimumRedirectReserveOfANewTake()",
             "MuSigDaemonInfoProvider getMuSigDaemonInfoProvider()",

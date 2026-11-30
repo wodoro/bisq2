@@ -63,6 +63,7 @@ import bisq.presentation.formatters.PriceFormatter;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.settings.SettingsService;
+import bisq.trade.TradeRestrictedException;
 import bisq.trade.mu_sig.MuSigNewTradesNotAllowedException;
 import bisq.trade.mu_sig.NoUsableBurningmanSnapshotException;
 import bisq.user.banned.RateLimitExceededException;
@@ -95,6 +96,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.LoggerFactory;
 import org.testfx.api.FxRobot;
 import org.testfx.util.WaitForAsyncUtils;
@@ -111,6 +115,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -510,6 +515,86 @@ class MuSigMyOffersControllerTest {
         assertThat(rowState(deactivated).getSwitchDisabled().get()).isTrue();
         assertThat(rowState(deactivated).getSwitchTooltip().get())
                 .isEqualTo(Res.get("muSig.offer.mine.table.cell.active.newTradesNotAllowed.tooltip"));
+    }
+
+    static Stream<Arguments> tradeRestrictions() {
+        return Stream.of(
+                Arguments.of(TradeRestrictedException.haltTrading(), "trade.error.tradingHalted"),
+                Arguments.of(TradeRestrictedException.minVersionRequired("9.9.9"), "trade.error.minVersionRequired"));
+    }
+
+    // A halt or a required version keeps the published offers (trade-restrictions.md rule 1d), but no take of them
+    // completes and none can be activated, so the rows name the restriction and offer only the deactivation
+    @ParameterizedTest
+    @MethodSource("tradeRestrictions")
+    void whileTradingIsRestrictedTheRowsNameTheRestrictionAndOnlyTheDeactivationIsOffered(
+            TradeRestrictedException restriction, String textKey) {
+        when(muSigService.findTradeRestriction()).thenReturn(Optional.of(restriction));
+        MuSigOffer active = offer("offer-restricted-active");
+        MuSigOffer deactivated = offer("offer-restricted-deactivated");
+        myOffers.add(active);
+        myOffers.add(deactivated);
+        deactivatedOfferIds.add(deactivated.getId());
+
+        activate();
+
+        String restrictionText = Res.get(textKey, "9.9.9");
+        assertThat(rowState(active).getMarkerTooltip().get()).isEqualTo(restrictionText);
+        assertThat(rowState(active).getSwitchTooltip().get())
+                .isEqualTo(Res.get("muSig.offer.mine.table.cell.active.activated.notTaken.tooltip"));
+        assertThat(rowState(active).getSwitchDisabled().get()).isFalse();
+        assertThat(rowState(deactivated).getMarkerTooltip().get()).isEqualTo(restrictionText);
+        assertThat(rowState(deactivated).getSwitchTooltip().get())
+                .isEqualTo(Res.get("muSig.offer.mine.table.cell.active.deactivated.activationRefused.tooltip"));
+        assertThat(rowState(deactivated).getSwitchDisabled().get()).isTrue();
+    }
+
+    // The rows read the restriction at each update, so a restriction which begins or ends while My offers is shown
+    // reaches them with the next update, as a change of whether new trades are allowed does
+    @Test
+    void aRestrictionWhichBeginsAndEndsWhileMyOffersIsShownReachesTheRows() {
+        MuSigOffer active = offer("offer-restriction-comes-active");
+        MuSigOffer deactivated = offer("offer-restriction-comes-deactivated");
+        myOffers.add(active);
+        myOffers.add(deactivated);
+        deactivatedOfferIds.add(deactivated.getId());
+        activate();
+        assertThat(rowState(deactivated).getSwitchDisabled().get()).isFalse();
+
+        when(muSigService.findTradeRestriction()).thenReturn(Optional.of(TradeRestrictedException.haltTrading()));
+        marketPrices.put(BTC_USD, freshPrice(61_000));
+        WaitForAsyncUtils.waitForFxEvents();
+
+        String halted = Res.get("trade.error.tradingHalted");
+        assertThat(rowState(active).getMarkerTooltip().get()).isEqualTo(halted);
+        assertThat(rowState(deactivated).getMarkerTooltip().get()).isEqualTo(halted);
+        assertThat(rowState(deactivated).getSwitchDisabled().get()).isTrue();
+
+        when(muSigService.findTradeRestriction()).thenReturn(Optional.empty());
+        marketPrices.put(BTC_USD, freshPrice(61_500));
+        WaitForAsyncUtils.waitForFxEvents();
+
+        assertThat(rowState(active).getMarkerTooltip().get()).isEmpty();
+        assertThat(rowState(deactivated).getMarkerTooltip().get()).isEmpty();
+        assertThat(rowState(deactivated).getSwitchDisabled().get()).isFalse();
+        assertThat(rowState(deactivated).getSwitchTooltip().get())
+                .isEqualTo(Res.get("muSig.offer.mine.table.cell.active.deactivated.tooltip"));
+    }
+
+    // The restriction is the same for every row, and finding one builds an exception, so an update of the rows reads
+    // it once
+    @Test
+    void anUpdateOfTheRowsReadsTheRestrictionOnce() {
+        myOffers.add(offer("offer-restriction-read-a"));
+        myOffers.add(offer("offer-restriction-read-b"));
+        myOffers.add(offer("offer-restriction-read-c"));
+        activate();
+        clearInvocations(muSigService);
+
+        marketPrices.put(BTC_USD, freshPrice(61_000));
+        WaitForAsyncUtils.waitForFxEvents();
+
+        verify(muSigService, times(1)).findTradeRestriction();
     }
 
     // While new trades are not allowed, MuSig withdraws the activated offers from the network and refuses every take
@@ -1370,6 +1455,10 @@ class MuSigMyOffersControllerTest {
                 .contains(Res.get("muSig.offer.mine.activate.rateLimitsExceeded.warning"));
         assertThat(MuSigMyOffersController.findActivationRefusal(new MuSigNewTradesNotAllowedException(),
                 noTriggerPrice)).contains(Res.get("muSig.offer.mine.activate.newTradesNotAllowed.warning"));
+        assertThat(MuSigMyOffersController.findActivationRefusal(TradeRestrictedException.haltTrading(),
+                noTriggerPrice)).contains(Res.get("trade.error.tradingHalted"));
+        assertThat(MuSigMyOffersController.findActivationRefusal(TradeRestrictedException.minVersionRequired("9.9.9"),
+                noTriggerPrice)).contains(Res.get("trade.error.minVersionRequired", "9.9.9"));
         for (MuSigOfferPolicy.Rejection rejection : MuSigOfferPolicy.Rejection.values()) {
             assertThat(MuSigMyOffersController.findActivationRefusal(
                     new MuSigOfferPolicyException(rejection, "policy"), noTriggerPrice))

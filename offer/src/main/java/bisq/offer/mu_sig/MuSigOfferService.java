@@ -116,12 +116,18 @@ public class MuSigOfferService implements Service {
     // API
     /* --------------------------------------------------------------------- */
 
+    /**
+     * Publishes without any gate. MuSigService.publishOffer is the entry for a new offer: it applies the trade
+     * restriction, the release phase policy, the burningman snapshot and the account checks first (trade-restrictions.md
+     * rule 1d, create-offer.md).
+     */
     public CompletableFuture<BroadcastResult> publishAndAddOffer(String offerId) {
         return findOffer(offerId)
                 .map(this::publishAndAddOffer)
                 .orElseGet(() -> CompletableFuture.failedFuture(new RuntimeException("Offer not found. OfferID=" + offerId)));
     }
 
+    // Without any gate, as publishAndAddOffer(String)
     public CompletableFuture<BroadcastResult> publishAndAddOffer(MuSigOffer offer) {
         return addAndPublish(offer, () -> myMuSigOffersService.addOffer(offer));
     }

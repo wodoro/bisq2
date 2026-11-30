@@ -599,6 +599,11 @@
     -fx-background-radius: 8 8 8 8;
 }
 
+/* The notices above the balance are hints, not cards: the padding of bisq-common-bg would make them as tall as one */
+.wallet-dashboard .bisq-common-bg.wallet-dashboard-notice {
+    -fx-padding: 10 20 10 20;
+}
+
 .wallet-dashboard .dashboard-headline {
     -fx-font-size: 2.5em;
     -fx-font-family: "IBM Plex Sans Light";

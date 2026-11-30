@@ -701,6 +701,40 @@ class MuSigTradeServicePendingMessageHandoffTest {
         assertThatCode(() -> service.verifyOfferCanBePublished(offer)).doesNotThrowAnyException();
     }
 
+    // trade-restrictions.md rule 1d: a restricted node publishes no new offer and activates none, with the reason of
+    // the restriction, before the policy and the snapshot checks; the end of the restriction allows it again
+    @Test
+    void offerPublicationIsRefusedWhileTheNodeIsRestricted() throws Exception {
+        service.initialize().get(5, SECONDS);
+        MuSigBurningmanSnapshotService regtestSnapshotService = MuSigTestTrades.regtestSnapshotService();
+        when(serviceProvider.getMuSigBurningmanSnapshotService()).thenReturn(regtestSnapshotService);
+        MuSigOffer offer = createOffer("restricted-offer", List.of(new CollateralOption(0.25, 0.25)));
+        // One the phase does not allow: the restriction is named before the policy
+        MuSigOffer onePercentOffer = createOffer("restricted-one-percent-offer",
+                List.of(new CollateralOption(0.01, 0.01)));
+        AuthorizedAlertData halt = haltOfTrading();
+        alerts.add(halt);
+
+        assertThatThrownBy(() -> service.verifyOfferCanBePublished(offer))
+                .isInstanceOfSatisfying(TradeRestrictedException.class, e -> assertThat(e.getRestriction())
+                        .isEqualTo(TradeRestrictedException.Restriction.HALT_TRADING));
+        assertThatThrownBy(() -> service.verifyOfferCanBePublished(onePercentOffer))
+                .isInstanceOf(TradeRestrictedException.class);
+
+        alerts.remove(halt);
+        AuthorizedAlertData minVersion = minVersionForTrading("999.0.0");
+        alerts.add(minVersion);
+
+        assertThatThrownBy(() -> service.verifyOfferCanBePublished(offer))
+                .isInstanceOfSatisfying(TradeRestrictedException.class, e -> {
+                    assertThat(e.getRestriction()).isEqualTo(TradeRestrictedException.Restriction.MIN_VERSION_REQUIRED);
+                    assertThat(e.findMinRequiredVersion()).contains("999.0.0");
+                });
+
+        alerts.remove(minVersion);
+        assertThatCode(() -> service.verifyOfferCanBePublished(offer)).doesNotThrowAnyException();
+    }
+
     // INV-0008-04: the create side refuses an offer the release phase does not allow, also when a
     // usable snapshot exists.
     @Test
@@ -2641,6 +2675,22 @@ class MuSigTradeServicePendingMessageHandoffTest {
     // The public constructor stamps the version of this build, which is also the version of this node
     private static MuSigOffer offerCreatedByVersion(MuSigOffer offer, String appVersion) throws Exception {
         return MuSigOffer.fromProto(offer.toProto(false).toBuilder().setAppVersion(appVersion).build());
+    }
+
+    private static AuthorizedAlertData haltOfTrading() {
+        return new AuthorizedAlertData("haltId",
+                System.currentTimeMillis(),
+                AlertType.EMERGENCY,
+                Optional.empty(),
+                Optional.of("Halt"),
+                true,
+                false,
+                Optional.empty(),
+                Optional.empty(),
+                "1".repeat(40),
+                false,
+                Optional.empty(),
+                AppType.DESKTOP);
     }
 
     private static AuthorizedAlertData minVersionForTrading(String minVersion) {

@@ -28,6 +28,7 @@ import bisq.common.monetary.PriceQuote;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.KeyHandlerUtil;
+import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.common.view.Controller;
 import bisq.desktop.main.content.mu_sig.MuSigSecurityDepositDisplay;
 import bisq.desktop.main.content.mu_sig.MuSigTradeFeeDisplay;
@@ -58,6 +59,7 @@ import bisq.offer.price.spec.PriceSpec;
 import bisq.presentation.formatters.AmountFormatter;
 import bisq.presentation.formatters.PercentageFormatter;
 import bisq.presentation.formatters.PriceFormatter;
+import bisq.trade.TradeRestrictedException;
 import bisq.trade.mu_sig.MuSigNewTradesNotAllowedException;
 import bisq.trade.mu_sig.NoUsableBurningmanSnapshotException;
 import bisq.user.banned.RateLimitExceededException;
@@ -215,6 +217,9 @@ public class MuSigCreateOfferReviewController implements Controller {
             return;
         } catch (MuSigNewTradesNotAllowedException e) {
             onPublishRefused(Res.get("muSig.offer.create.newTradesNotAllowed.warning"));
+            return;
+        } catch (TradeRestrictedException e) {
+            onPublishRefused(TradeExceptionHandler.localizedMessage(e));
             return;
         } catch (MuSigOfferAccountNotShareableException e) {
             // The offer domain refuses it as well; the check above explains it before the call in the usual case

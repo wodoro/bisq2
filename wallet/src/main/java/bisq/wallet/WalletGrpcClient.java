@@ -204,8 +204,18 @@ public class WalletGrpcClient implements Service {
     }
 
     public CompletableFuture<GetUnusedAddressResponse> getUnusedAddress() {
+        return getUnusedAddress(false);
+    }
+
+    /**
+     * @param refusedAsRecoveringBefore an earlier try of the same request was refused because the wallet recovers, so
+     *                                  this refusal is expected and logged at DEBUG; another failure stays a warning
+     */
+    public CompletableFuture<GetUnusedAddressResponse> getUnusedAddress(boolean refusedAsRecoveringBefore) {
         var request = GetUnusedAddressRequest.newBuilder().build();
-        return call("GetUnusedAddress", stub -> stub.getUnusedAddress(request));
+        return call("GetUnusedAddress", stub -> stub.getUnusedAddress(request), callDeadline, false,
+                description -> false,
+                refusedAsRecoveringBefore ? Set.of(MusigdReason.DAEMON_NOT_READY) : Set.of());
     }
 
     public CompletableFuture<GetWalletAddressesResponse> requestWalletAddresses() {
@@ -301,7 +311,8 @@ public class WalletGrpcClient implements Service {
             @Override
             public void onError(Throwable throwable) {
                 if (!cancelled.get()) {
-                    listener.onError(toWalletException("SubscribeWalletEvents", throwable, false, description -> false));
+                    listener.onError(toWalletException("SubscribeWalletEvents", throwable, false, description -> false,
+                            Set.of()));
                 }
             }
 
@@ -315,7 +326,7 @@ public class WalletGrpcClient implements Service {
         try {
             stub.subscribeWalletEvents(SubscribeWalletEventsRequest.newBuilder().build(), observer);
         } catch (RuntimeException e) {
-            listener.onError(toWalletException("SubscribeWalletEvents", e, false, description -> false));
+            listener.onError(toWalletException("SubscribeWalletEvents", e, false, description -> false, Set.of()));
         }
         return () -> {
             if (cancelled.compareAndSet(false, true)) {
@@ -344,6 +355,15 @@ public class WalletGrpcClient implements Service {
                                           Duration deadline,
                                           boolean changesState,
                                           Predicate<String> quotesSecret) {
+        return call(rpcName, invocation, deadline, changesState, quotesSecret, Set.of());
+    }
+
+    private <T> CompletableFuture<T> call(String rpcName,
+                                          Function<WalletGrpc.WalletFutureStub, ListenableFuture<T>> invocation,
+                                          Duration deadline,
+                                          boolean changesState,
+                                          Predicate<String> quotesSecret,
+                                          Set<MusigdReason> expectedReasons) {
         WalletGrpc.WalletFutureStub stub = futureStub;
         if (stub == null) {
             return CompletableFuture.failedFuture(clientNotReady(rpcName));
@@ -353,7 +373,8 @@ public class WalletGrpcClient implements Service {
         try {
             source = toCompletableFuture(invocation.apply(stub));
         } catch (RuntimeException e) {
-            return CompletableFuture.failedFuture(toWalletException(rpcName, e, changesState, quotesSecret));
+            return CompletableFuture.failedFuture(toWalletException(rpcName, e, changesState, quotesSecret,
+                    expectedReasons));
         }
         CompletableFuture<T> result = new CompletableFuture<>();
         source.whenComplete((response, throwable) -> {
@@ -362,7 +383,8 @@ public class WalletGrpcClient implements Service {
             } else if (source.isCancelled()) {
                 result.cancel(false);
             } else {
-                result.completeExceptionally(toWalletException(rpcName, throwable, changesState, quotesSecret));
+                result.completeExceptionally(toWalletException(rpcName, throwable, changesState, quotesSecret,
+                        expectedReasons));
             }
         });
         result.whenComplete((response, throwable) -> {
@@ -388,10 +410,12 @@ public class WalletGrpcClient implements Service {
 
     // musigd's error detail decides where it sent one (ADR-0009 D3). The status code alone decides only for statuses
     // without a detail: those of the gRPC library, of the transport, and of daemons before ADR-0009.
+    // A failure whose daemon reason the caller expects is logged at DEBUG instead of WARN.
     private static WalletException toWalletException(String rpcName,
                                                      Throwable throwable,
                                                      boolean changesState,
-                                                     Predicate<String> quotesSecret) {
+                                                     Predicate<String> quotesSecret,
+                                                     Set<MusigdReason> expectedReasons) {
         Status status = Status.fromThrowable(throwable);
         boolean quotedSecret = status.getDescription() != null && quotesSecret.test(status.getDescription());
         boolean dropDescription = quotedSecret
@@ -420,7 +444,11 @@ public class WalletGrpcClient implements Service {
                 + Optional.ofNullable(status.getDescription()).map(d -> ": " + d).orElse("")
                 + unbroadcastTxId.map(txId -> "; the daemon recorded the transaction " + txId).orElse("")
                 + (quotedSecret ? "; its description quoted the password of the request and was dropped" : "");
-        log.warn(message);
+        if (daemonError.isHasDaemonDetail() && expectedReasons.contains(daemonError.getReason())) {
+            log.debug(message);
+        } else {
+            log.warn(message);
+        }
         // Known if the daemon stated it, or if the client never sent the call (no usable cookie or daemon)
         Optional<MusigdOutcome> daemonOutcome = daemonError.isHasDaemonDetail()
                 || daemonError.getReason() == MusigdReason.NOT_SENT

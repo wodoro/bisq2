@@ -62,6 +62,9 @@ public class WalletReceiveWizardController extends NavigationController {
                 this::setMainButtonsVisibleState,
                 this::onNext);
         walletAddressQrCodeController = new WalletAddressQrCodeController(serviceProvider);
+        // The QR code needs an address; the address screen says why there is none yet
+        model.getNextButtonDisabled().bind(model.getCurrentIndex().isEqualTo(0)
+                .and(walletReceiveAddressController.getReceiveAddress().isNull()));
     }
 
     @Override

@@ -24,7 +24,7 @@ import static org.mockito.Mockito.mock;
 
 class WalletReceiveAddressAutomationBinderTest extends DesktopAutomationBinderTestSupport {
     @Test
-    void bindsTheConfirmationInfoAndTheNoteToggle() {
+    void bindsTheConfirmationInfoTheNoteToggleTheAddressStatusAndTryAgain() {
         WalletReceiveAddressView view = new WalletReceiveAddressView(new WalletReceiveAddressModel(),
                 mock(WalletReceiveAddressController.class));
 
@@ -35,5 +35,7 @@ class WalletReceiveAddressAutomationBinderTest extends DesktopAutomationBinderTe
         assertScope(view.getRoot(), "wallet-receive-address");
         assertId(view.confirmationInfoLabel(), "confirmation-info");
         assertId(view.addNoteAction(), "add-note");
+        assertId(view.addressStatusLabel(), "address-status");
+        assertId(view.tryAgainAction(), "try-again");
     }
 }

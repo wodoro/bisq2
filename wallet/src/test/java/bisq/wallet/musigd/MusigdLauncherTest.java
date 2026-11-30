@@ -93,6 +93,43 @@ class MusigdLauncherTest {
                 .satisfies(e -> assertThat(e.getMessage()).doesNotContain("secret"));
     }
 
+    // musigd exits 78 at its start for a wallet without a wallet peer on any network but regtest, as that wallet never
+    // syncs; bisq2 refuses the same options before any start, with a reason of its own
+    @Test
+    void aWalletWithoutAWalletPeerOffRegtestIsRefusedBeforeTheStart() throws Exception {
+        AtomicReference<List<String>> started = new AtomicReference<>();
+        MusigdLauncher launcher = new MusigdLauncher((command, environment) -> {
+            started.set(command);
+            return new FakeProcess(4242);
+        }, Duration.ofSeconds(5), Duration.ofMillis(10));
+        for (String network : List.of("signet", "testnet", "testnet4", "bitcoin")) {
+            MusigdLauncher.Config config = walletConfig(Optional.of(network), List.of());
+
+            assertThatThrownBy(() -> launcher.launch(config))
+                    .isInstanceOfSatisfying(MusigdLaunchException.class, e -> {
+                        assertThat(e.getReason()).isEqualTo(MusigdLaunchException.Reason.NO_WALLET_PEER);
+                        assertThat(e.getMessage()).contains("--wallet-peer").contains(network);
+                        assertThat(e.toUserMessage()).doesNotContain("wallet.musigd");
+                        assertThat(e.getReason().isRetryable()).isFalse();
+                    });
+            assertThat(started.get()).as("no start on %s", network).isNull();
+        }
+
+        assertThat(MusigdLauncher.command(walletConfig(Optional.of("signet"), List.of("127.0.0.1:38333")),
+                Optional.empty())).contains("--wallet-peer", "127.0.0.1:38333");
+        assertThat(MusigdLauncher.command(walletConfig(Optional.of("regtest"), List.of()), Optional.empty()))
+                .contains("--wallet-network", "regtest").doesNotContain("--wallet-peer");
+        // Without --wallet-network musigd runs on regtest
+        assertThat(MusigdLauncher.command(walletConfig(Optional.empty(), List.of()), Optional.empty()))
+                .contains("--wallet-dir").doesNotContain("--wallet-network");
+        // A malformed network is a malformed option first, also for a wallet without a wallet peer
+        assertInvalid(walletConfig(Optional.of("--dev"), List.of()));
+        // Without a wallet there is nothing to sync
+        assertThat(MusigdLauncher.command(new MusigdLauncher.Config(dir.resolve("musigd"), dir, Optional.empty(),
+                Optional.of("signet"), List.of(), Optional.empty(), Optional.empty(), Optional.empty()),
+                Optional.empty())).contains("--wallet-network", "signet");
+    }
+
     // The daemon writes its cookie into --data-dir; the clients read MusigdCookie.defaultFile of the app data directory
     @Test
     void theDaemonWritesItsCookieWhereTheClientsReadIt() throws MusigdLaunchException {
@@ -231,6 +268,11 @@ class MusigdLauncherTest {
     private MusigdLauncher.Config minimalConfig() {
         return new MusigdLauncher.Config(dir.resolve("bin/musigd"), dir, Optional.empty(),
                 Optional.empty(), List.of(), Optional.empty(), Optional.empty(), Optional.empty());
+    }
+
+    private MusigdLauncher.Config walletConfig(Optional<String> network, List<String> peers) {
+        return new MusigdLauncher.Config(dir.resolve("musigd"), dir, Optional.of(dir.resolve("wallet")), network, peers,
+                Optional.empty(), Optional.empty(), Optional.empty());
     }
 
     private void assertInvalid(MusigdLauncher.Config config) {

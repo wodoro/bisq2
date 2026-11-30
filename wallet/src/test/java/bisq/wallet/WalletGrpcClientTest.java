@@ -976,6 +976,46 @@ class WalletGrpcClientTest {
         assertEquals(exception.getDaemonReason(), mock.getDaemonReason());
     }
 
+    // The screens are checked against the dev-mode mock, so its refusals of a receive address must be what the client
+    // makes of musigd's
+    @ParameterizedTest
+    @EnumSource(value = WalletService.Config.MockAddressRefusal.class, names = "NONE",
+            mode = EnumSource.Mode.EXCLUDE)
+    void anAddressRefusalIsReadAsTheMockGivesIt(WalletService.Config.MockAddressRefusal refusal,
+                                                @TempDir Path appDataDir) {
+        StatusRuntimeException error = switch (refusal) {
+            case RECOVERING -> MusigdTestErrors.failure(Status.Code.UNAVAILABLE,
+                    MockWalletService.MOCK_RECOVERING_DESCRIPTION, Reason.REASON_DAEMON_NOT_READY,
+                    Outcome.OUTCOME_NOT_APPLIED_RETRYABLE);
+            case NO_CHAIN_SOURCE -> MusigdTestErrors.failure(Status.Code.FAILED_PRECONDITION,
+                    MockWalletService.MOCK_NO_CHAIN_SOURCE_DESCRIPTION, Reason.REASON_ILLEGAL_STATE,
+                    Outcome.OUTCOME_NOT_APPLIED_PERMANENT);
+            case STORE_FAILURE -> MusigdTestErrors.failure(Status.Code.INTERNAL,
+                    MockWalletService.MOCK_STORE_FAILURE_DESCRIPTION, Reason.REASON_STORE_FAILURE,
+                    Outcome.OUTCOME_MAYBE_APPLIED);
+            case NONE -> throw new IllegalArgumentException("not a refusal");
+        };
+        doAnswer(invocation -> {
+            StreamObserver<GetUnusedAddressResponse> responseObserver = invocation.getArgument(1);
+            responseObserver.onError(error);
+            return null;
+        }).when(serviceImpl).getUnusedAddress(any(GetUnusedAddressRequest.class), any());
+
+        WalletException exception = getWalletException(client.getUnusedAddress());
+
+        WalletException mock = assertInstanceOf(WalletException.class, assertThrows(ExecutionException.class,
+                () -> new MockWalletService(WalletService.Config.builder().enabled(true).mock(true)
+                        .mockAddressRefusal(refusal).build(), new PersistenceService(appDataDir))
+                        .getUnusedAddress().get())
+                .getCause());
+        assertEquals(exception.getReason(), mock.getReason());
+        assertEquals(exception.getMessage(), mock.getMessage());
+        assertEquals(exception.getDetail(), mock.getDetail());
+        assertEquals(exception.getDaemonOutcome(), mock.getDaemonOutcome());
+        assertEquals(exception.getDaemonReason(), mock.getDaemonReason());
+        assertEquals(UnusedAddressRefusal.find(exception), UnusedAddressRefusal.find(mock));
+    }
+
     @Test
     void theDaemonsWrongPasswordAndUnavailableReasonsKeepTheirMeaning() {
         doAnswer(invocation -> {

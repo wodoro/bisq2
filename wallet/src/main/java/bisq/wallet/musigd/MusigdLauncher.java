@@ -80,6 +80,7 @@ public final class MusigdLauncher {
             "TEMP", "TMP");
     private static final Duration DEFAULT_COOKIE_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration DEFAULT_POLL_INTERVAL = Duration.ofMillis(100);
+    private static final String REGTEST = "regtest";
     private static final Pattern NETWORK = Pattern.compile("[a-z0-9]{1,16}");
     private static final Pattern PEER = Pattern.compile("[A-Za-z0-9.\\-]{1,253}:[0-9]{1,5}|\\[[0-9A-Fa-f:]{2,39}]:[0-9]{1,5}");
 
@@ -134,6 +135,7 @@ public final class MusigdLauncher {
      * bisq2 has ended ({@code --owner-pid}, not supported on Windows yet).
      *
      * @throws MusigdLaunchException INVALID_CONFIG for a relative path, a malformed value, or a URL with credentials
+     *                               NO_WALLET_PEER for a wallet directory without a wallet peer off regtest
      */
     @VisibleForTesting
     static List<String> command(Config config, Optional<Long> ownerPid) throws MusigdLaunchException {
@@ -155,6 +157,7 @@ public final class MusigdLauncher {
             command.add("--wallet-network");
             command.add(checked(config.walletNetwork().get(), NETWORK, "wallet network"));
         }
+        checkWalletSource(config);
         for (String peer : config.walletPeers()) {
             command.add("--wallet-peer");
             command.add(checked(peer, PEER, "wallet peer"));
@@ -231,6 +234,17 @@ public final class MusigdLauncher {
         Process process = builder.start();
         process.getOutputStream().close();
         return process;
+    }
+
+    // musigd refuses a wallet without a wallet peer on any network but regtest (exit 78), as no peer means no sync: the
+    // wallet shows no funds, and a restored or reloaded wallet hands out no address and makes no payment. Without
+    // --wallet-network musigd runs on regtest.
+    private static void checkWalletSource(Config config) throws MusigdLaunchException {
+        String network = config.walletNetwork().orElse(REGTEST);
+        if (config.walletDir().isPresent() && config.walletPeers().isEmpty() && !REGTEST.equals(network)) {
+            throw new MusigdLaunchException(MusigdLaunchException.Reason.NO_WALLET_PEER,
+                    "A musigd wallet on " + network + " needs a --wallet-peer");
+        }
     }
 
     private static String absolute(Path path, String name) throws MusigdLaunchException {

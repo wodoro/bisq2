@@ -41,6 +41,7 @@ public class WalletReceiveWizardModel extends NavigationModel {
     private final StringProperty nextButtonText = new SimpleStringProperty();
     private final BooleanProperty backButtonVisible = new SimpleBooleanProperty();
     private final BooleanProperty nextButtonVisible = new SimpleBooleanProperty(true);
+    private final BooleanProperty nextButtonDisabled = new SimpleBooleanProperty();
     private final ObjectProperty<NavigationTarget> selectedChildTarget = new SimpleObjectProperty<>();
     private final List<NavigationTarget> childTargets = List.of(
         NavigationTarget.WALLET_RECEIVE_ADDRESS,

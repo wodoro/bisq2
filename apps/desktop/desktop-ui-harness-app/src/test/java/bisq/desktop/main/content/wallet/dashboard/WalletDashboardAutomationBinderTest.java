@@ -24,7 +24,7 @@ import static org.mockito.Mockito.mock;
 
 class WalletDashboardAutomationBinderTest extends DesktopAutomationBinderTestSupport {
     @Test
-    void bindsTheSendAndTheReceiveButton() {
+    void bindsTheSendAndTheReceiveButtonAndTheSyncingInfo() {
         WalletDashboardView view = new WalletDashboardView(new WalletDashboardModel(),
                 mock(WalletDashboardController.class));
 
@@ -35,5 +35,7 @@ class WalletDashboardAutomationBinderTest extends DesktopAutomationBinderTestSup
         assertScope(view.getRoot(), "wallet-dashboard");
         assertId(view.sendAction(), "send");
         assertId(view.receiveAction(), "receive");
+        assertId(view.syncingInfo(), "syncing-info");
+        assertId(view.syncingText(), "syncing-info-text");
     }
 }

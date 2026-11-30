@@ -20,6 +20,7 @@ package bisq.desktop.main.content.wallet.send;
 import bisq.common.monetary.Coin;
 import bisq.common.observable.Pin;
 import bisq.desktop.ServiceProvider;
+import bisq.desktop.common.observable.FxBindings;
 import bisq.desktop.common.threading.UIScheduler;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.ClipboardUtil;
@@ -50,7 +51,7 @@ public class WalletSendController implements Controller {
     private final WalletService walletService;
     private final MuSigService muSigService;
     private boolean activated;
-    private Pin unknownOutcomeSendPin;
+    private Pin unknownOutcomeSendPin, walletSyncingPin;
     private Optional<SeenAnswer> seenAnswer = Optional.empty();
     // Shows "Stop waiting" once the daemon can no longer record the send
     private Optional<UIScheduler> waitLimitTimer = Optional.empty();
@@ -78,6 +79,7 @@ public class WalletSendController implements Controller {
     @Override
     public void onActivate() {
         activated = true;
+        walletSyncingPin = FxBindings.bind(model.getWalletSyncing()).to(walletService.getWalletSyncing());
         walletService.isWalletEncrypted()
                 .thenAccept(isWalletEncrypted -> UIThread.run(() -> model.getIsPasswordVisible().set(isWalletEncrypted)));
         // WalletService holds a send of unknown outcome beyond this screen, so a reopened screen shows it again
@@ -95,6 +97,7 @@ public class WalletSendController implements Controller {
     @Override
     public void onDeactivate() {
         activated = false;
+        walletSyncingPin.unbind();
         UnknownOutcomeSend shown = model.getUnknownOutcomeSend().get();
         if (shown != null && shown.phase().isResolved()) {
             walletService.dismissUnknownOutcomeSend(shown.id());
@@ -259,9 +262,9 @@ public class WalletSendController implements Controller {
             // Send disabled (wallet-state.md, Broadcast failure of a send rule 8).
             // The popup keeps the reason of the failure, which the check text does not repeat
             model.getPassword().set("");
-            show(new Popup().warning(WalletSendErrors.toSendFailureMessage(throwable)));
+            show(new Popup().warning(WalletSendErrors.toSendFailureMessage(throwable, walletService.getWalletSyncing().get())));
         } else if (throwable != null) {
-            show(new Popup().warning(WalletSendErrors.toSendFailureMessage(throwable)
+            show(new Popup().warning(WalletSendErrors.toSendFailureMessage(throwable, walletService.getWalletSyncing().get())
                     + earlier.map(send -> "\n\n" + WalletSendCheckTexts.earlierPayment(send)).orElse("")));
         } else if (activated) {
             clearForm();

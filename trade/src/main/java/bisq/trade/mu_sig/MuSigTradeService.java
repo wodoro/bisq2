@@ -1504,8 +1504,9 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
      * MuSigOwnWarningTxEligibility, which the step checks again under the monitor, after the pending dispute and
      * settlement messages of the trade.
      *
-     * @throws bisq.trade.exceptions.TradeRestrictedException while trading is halted or a newer version is required:
-     *                                                        starting an own Warning Tx is deferred then (ADR-0008 D6)
+     * @throws TradeRestrictedException while trading is halted or a newer version is required: the request is refused
+     *                                  and nothing is held back (warning-path.md rule 21, trade-restrictions.md rule
+     *                                  1b)
      */
     public void publishOwnWarningTx(MuSigTrade trade) {
         verifyTradingAllowed();
@@ -1748,8 +1749,11 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
      * The create-side checks of a MuSig offer, in one place so that the publish path has one call to
      * make (INV-0008-04, ADR-0007 D4). The release phase must allow the offer, and a usable burningman
      * snapshot must exist, because without one nobody could take the offer. The lookup reads only
-     * stored oracle data and makes no network call, so it may run on the caller's thread.
+     * stored oracle data and makes no network call, so it may run on the caller's thread. A node which a halt of
+     * trading or a minimum version restricts publishes no offer: its takes would end only by the setup expiry, as the
+     * restricted maker ignores them (trade-restrictions.md rule 1d).
      *
+     * @throws TradeRestrictedException           if a halt of trading or a minimum version restricts this node
      * @throws MuSigNewTradesNotAllowedException  if MuSig winds down or is not available
      * @throws MuSigOfferPolicyException          if the release phase does not allow the offer
      * @throws IllegalArgumentException            if a payment method does not support the currency of its side
@@ -1757,6 +1761,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
      * @throws NoUsableBurningmanSnapshotException if no usable snapshot exists
      */
     public void verifyOfferCanBePublished(MuSigOffer muSigOffer) {
+        verifyTradingAllowed();
         verifyNewTradesAllowed();
         MuSigOfferPolicy.validate(muSigOffer);
         muSigOffer.verifyPaymentMethodsSupportMarket();
@@ -3694,6 +3699,13 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
      */
     public boolean isTradeRestricted() {
         return tradeRestriction.isRestricted();
+    }
+
+    /**
+     * The refusal of {@link #verifyTradingAllowed()} without throwing it, for a screen which shows the restriction.
+     */
+    public Optional<TradeRestrictedException> findTradeRestriction() {
+        return tradeRestriction.findViolation();
     }
 
     private void handleDisputeMessage(String tradeId, EnvelopePayloadMessage message) {

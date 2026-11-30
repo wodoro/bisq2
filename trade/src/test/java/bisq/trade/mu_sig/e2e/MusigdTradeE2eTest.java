@@ -1002,9 +1002,9 @@ class MusigdTradeE2eTest {
             // A filter node of musigd which lost its only peer starts again at the next call and answers it with
             // CHAIN_BACKEND_UNAVAILABLE until it synced. The taker's message D keeps its step, and the setup goes on
             // with the retry which the trade service runs
-            taker.failSignDepositTxOnce = true;
+            taker.failNextCallOnce = "SignDepositTx";
             int depositHeight = openTradesUntilTheDepositIsConfirmed();
-            assertThat(taker.failSignDepositTxOnce).as("the injected failure was used").isFalse();
+            assertThat(taker.failNextCallOnce).as("the injected failure was used").isNull();
             // A real outage of musigd's chain backend can add a refused request and a retry to the injected one;
             // musigd still signs the DepositTx once
             assertThat(taker.retriedSteps).as("the steps the pump retried").contains("SetupTradeMessage_D");
@@ -1091,7 +1091,14 @@ class MusigdTradeE2eTest {
             int depositHeight = openTradesUntilTheDepositIsConfirmed();
             taker.protocol.handle(new PaymentInitiatedEvent());
             pumpMessages();
+            // The seller's SignSwapTx of its release reads the tip (bisq-musig 361659d, sign_swap_tx). One answer
+            // of a chain backend without a tip keeps the step, and the retry after the confirmation runs it again,
+            // as the trade service does; message F stays undelivered on purpose
+            maker.failNextCallOnce = "SignSwapTx";
             maker.protocol.handle(new PaymentReceiptConfirmedEvent());
+            retryKeptStepsWithoutDelivering();
+            assertThat(maker.failNextCallOnce).as("the injected failure was used").isNull();
+            assertThat(maker.retriedSteps).as("the kept steps which ran again").contains("PaymentReceiptConfirmedEvent");
             taker.inbox.clear();
             assertThat(maker.trade.getTradeState()).as(describe(maker))
                     .isEqualTo(MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT);
@@ -1155,10 +1162,8 @@ class MusigdTradeE2eTest {
 
             // The maker answers message A, so its musigd locks the inputs of its half deposit at GetNonceShares;
             // message B never reaches the taker
-            taker.protocol.handle(new MuSigTakeOfferEvent());
-            TradeMessage messageA = maker.inbox.poll();
-            assertThat(messageA).as("message A").isNotNull();
-            maker.protocol.handle(messageA);
+            takeTheOffer();
+            handOverTheNextMessage(maker);
             taker.inbox.clear();
             assertThat(maker.trade.getTradeState()).as(describe(maker))
                     .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
@@ -1221,12 +1226,16 @@ class MusigdTradeE2eTest {
             Set<String> coinsLockedBefore = lockedCoins(maker);
             createTrades();
 
-            taker.protocol.handle(new MuSigTakeOfferEvent());
+            // The maker's SignDepositTx of message C reads the tip, as it starts the deposit clock (bisq-musig
+            // 361659d, sign_deposit_tx). One answer of a chain backend without a tip keeps the step, and the hand-over
+            // runs it again before the stage goes on
+            maker.failNextCallOnce = "SignDepositTx";
+            takeTheOffer();
             for (Trader receiver : List.of(maker, taker, maker)) {
-                TradeMessage message = receiver.inbox.poll();
-                assertThat(message).as("message to the %s", receiver.role).isNotNull();
-                receiver.protocol.handle(message);
+                handOverTheNextMessage(receiver);
             }
+            assertThat(maker.failNextCallOnce).as("the injected failure was used").isNull();
+            assertThat(maker.retriedSteps).as("the kept steps which ran again").contains("SetupTradeMessage_C");
             taker.inbox.clear();
             assertThat(maker.trade.getTradeState()).as(describe(maker))
                     .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
@@ -1289,10 +1298,8 @@ class MusigdTradeE2eTest {
                     trader.inbox.clear();
                 }
                 createTrades();
-                taker.protocol.handle(new MuSigTakeOfferEvent());
-                TradeMessage messageA = maker.inbox.poll();
-                assertThat(messageA).as("message A of setup %s", cycle).isNotNull();
-                maker.protocol.handle(messageA);
+                takeTheOffer();
+                handOverTheNextMessage(maker);
                 taker.inbox.clear();
                 assertThat(maker.trade.getTradeState()).as(describe(maker))
                         .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
@@ -1354,11 +1361,9 @@ class MusigdTradeE2eTest {
             Set<String> lockedBefore = lockedCoins(maker);
             createTrades();
 
-            taker.protocol.handle(new MuSigTakeOfferEvent());
+            takeTheOffer();
             for (Trader receiver : List.of(maker, taker, maker)) {
-                TradeMessage message = receiver.inbox.poll();
-                assertThat(message).as("message to the %s", receiver.role).isNotNull();
-                receiver.protocol.handle(message);
+                handOverTheNextMessage(receiver);
             }
             // Message D: the taker does not sign and publish the DepositTx
             taker.inbox.clear();
@@ -1444,6 +1449,10 @@ class MusigdTradeE2eTest {
         MusigdE2eEnvironment.await("the maker's trade is live again", WAIT, () -> Optional.of(maker.tradeStatus())
                 .filter(status -> status.status() == MuSigDaemonTradeStatus.Status.LIVE));
 
+        // The replay of message C reads no tip, unlike the taker's publish after its restart: the restarted daemon
+        // watches the reloaded live trade again from its store, and the deposit clock of the trade already runs, so
+        // SignDepositTx skips the tip and GetPartialSignatures never reads it (bisq-musig 361659d, sign_deposit_tx,
+        // durable_trades.rs track). No retry follows, and the request counts below stay exact
         maker.protocol.continueTrade(() -> false);
 
         assertThat(maker.trade.getTradeState()).as(describe(maker))
@@ -1518,17 +1527,17 @@ class MusigdTradeE2eTest {
             }
             createTrades();
 
-            taker.protocol.handle(new MuSigTakeOfferEvent());
+            takeTheOffer();
             for (Trader receiver : List.of(maker, taker)) {
-                TradeMessage message = receiver.inbox.poll();
-                assertThat(message).as("message to the %s", receiver.role).isNotNull();
-                receiver.protocol.handle(message);
+                handOverTheNextMessage(receiver);
             }
             // Message C stays in the maker's inbox, as the stage changes it before the maker handles it
-            retryChainBackendKeptStepsWithoutDelivering();
             SetupTradeMessage_C messageC = (SetupTradeMessage_C) maker.inbox.poll();
             assertThat(messageC).as("message C").isNotNull();
             maker.protocol.handle(withAnotherRedirectTxSignature(messageC));
+            // The maker's SignDepositTx reads the tip before it checks the signatures. A refusal for the chain backend
+            // runs again here, until musigd refuses the signature for good; the expected kept step has no fail-fast
+            retryChainBackendKeptStepsWithoutDelivering();
 
             assertThat(maker.trade.getTradeState()).as(describe(maker))
                     .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
@@ -1795,6 +1804,8 @@ class MusigdTradeE2eTest {
         taker.protocol.handle(new PaymentInitiatedEvent());
         pumpMessages();
         maker.protocol.handle(new PaymentReceiptConfirmedEvent());
+        // The seller's SignSwapTx reads the tip; message F stays undelivered on purpose
+        retryKeptStepsWithoutDelivering();
         taker.inbox.clear();
         assertThat(maker.trade.getTradeState()).as(describe(maker))
                 .isEqualTo(MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT);
@@ -1805,7 +1816,13 @@ class MusigdTradeE2eTest {
     private void crashTheTakerAfterThePublish(Direction makersDirection, boolean confirmsBeforeTheRestart)
             throws Exception {
         taker.storedBeforeThePublish = null;
+        // As in stage 'own warning tx', message D meets a filter node of musigd which starts again, so the taker's step
+        // is kept and the helper runs it again before the crash
+        taker.failNextCallOnce = "SignDepositTx";
         openTradesUntilTheTakerPublishedTheDeposit(makersDirection);
+        assertThat(taker.failNextCallOnce).as("the injected failure was used").isNull();
+        assertThat(taker.retriedSteps).as("the retried steps").contains("SetupTradeMessage_D");
+        int signDepositTxCalls = taker.sentRequests("SignDepositTx", DepositTxSignatureRequest.class).size();
         String depositTxId = taker.trade.getDepositTxId();
         TradeMessage lost = maker.inbox.poll();
         assertThat(lost).as("the first run's message to the maker")
@@ -1849,7 +1866,8 @@ class MusigdTradeE2eTest {
         // A refusal for musigd's chain backend adds a request with the same content, not an answer
         List<PublishDepositTxRequest> publishes = taker.sentRequests("PublishDepositTx", PublishDepositTxRequest.class);
         assertThat(publishes).hasSizeGreaterThanOrEqualTo(2).allMatch(publishes.get(0)::equals);
-        assertThat(taker.sentRequests("SignDepositTx", DepositTxSignatureRequest.class)).hasSize(1);
+        // The restart signs the DepositTx no more
+        assertThat(taker.sentRequests("SignDepositTx", DepositTxSignatureRequest.class)).hasSize(signDepositTxCalls);
         assertThat(env.isInMempool(depositTxId)).isEqualTo(!confirmsBeforeTheRestart);
 
         assertThat(maker.inbox).singleElement().isInstanceOfSatisfying(SendAccountPayloadAndDepositTxMessage.class,
@@ -1865,7 +1883,8 @@ class MusigdTradeE2eTest {
         assertThat(env.rawTransaction(depositTxId)).contains("\"confirmations\": " + (confirmsBeforeTheRestart ? 2 : 1));
     }
 
-    // Runs the setup message by message and gives message D; the taker's message to the maker waits in its inbox
+    // Runs the setup message by message and gives message D, running a step kept for the chain backend again after each
+    // hand-over; the taker's message to the maker waits in its inbox
     private SetupTradeMessage_D openTradesUntilTheTakerPublishedTheDeposit(Direction makersDirection) {
         fundBothWallets();
         for (Trader trader : List.of(maker, taker)) {
@@ -1875,15 +1894,15 @@ class MusigdTradeE2eTest {
             trader.inbox.clear();
         }
         createTrades(Optional.empty(), makersDirection);
-        taker.protocol.handle(new MuSigTakeOfferEvent());
+        takeTheOffer();
         for (Trader receiver : List.of(maker, taker, maker)) {
-            TradeMessage message = receiver.inbox.poll();
-            assertThat(message).as("message to the %s", receiver.role).isNotNull();
-            receiver.protocol.handle(message);
+            handOverTheNextMessage(receiver);
         }
         SetupTradeMessage_D messageD = (SetupTradeMessage_D) taker.inbox.poll();
         assertThat(messageD).as("message D").isNotNull();
         taker.protocol.handle(messageD);
+        // SignDepositTx and the taker's PublishDepositTx read the tip
+        retryKeptStepsWithoutDelivering();
         assertThat(taker.trade.getTradeState()).as(describe(taker))
                 .isEqualTo(MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
         String depositTxId = taker.trade.getDepositTxId();
@@ -2203,6 +2222,33 @@ class MusigdTradeE2eTest {
         });
     }
 
+    // As pumpMessages for a stage which withholds or changes a message: the retries and the fail-fast, without the
+    // delivery
+    private void retryKeptStepsWithoutDelivering() {
+        retryChainBackendKeptStepsWithoutDelivering();
+        failOnAStepKeptForAnotherRetry();
+    }
+
+    // The taker's take for a stage which hands the setup messages over one at a time. Its InitTrade reads the wallet's
+    // checkpoint, not the chain backend (bisq-musig 361659d), so it is not kept for CHAIN_BACKEND_UNAVAILABLE; the
+    // retry and the fail-fast run here as after every other hand-over, for uniformity
+    private void takeTheOffer() {
+        taker.protocol.handle(new MuSigTakeOfferEvent());
+        retryKeptStepsWithoutDelivering();
+    }
+
+    // Hands the next message in the receiver's inbox over, as the network would, and then runs a step which its handling
+    // kept for the chain backend again, so that the next message is in the peer's inbox before the stage polls it. Of
+    // the setup steps, SignDepositTx (the maker's on message C, the taker's on D) and the taker's PublishDepositTx read
+    // the tip (bisq-musig 361659d); GetNonceShares and GetPartialSignatures do not, so the hand-overs of A and B retry
+    // for uniformity only
+    private void handOverTheNextMessage(Trader receiver) {
+        TradeMessage message = receiver.inbox.poll();
+        assertThat(message).as("message to the %s", receiver.role).isNotNull();
+        receiver.protocol.handle(message);
+        retryKeptStepsWithoutDelivering();
+    }
+
     private void failOnAStepKeptForAnotherRetry() {
         for (Trader trader : List.of(maker, taker)) {
             if (trader.tradeRestricted) {
@@ -2438,8 +2484,9 @@ class MusigdTradeE2eTest {
         private MuSigProtocol protocol;
         private TradeChainStatusSubscription chainStatus;
         private volatile boolean holdDepositSigningMarkerOnce;
-        // The next SignDepositTx fails once as musigd answers it while its chain backend gives no tip
-        private volatile boolean failSignDepositTxOnce;
+        // The next call of this method, if not null, fails once as musigd answers it while its chain backend gives no
+        // tip
+        private volatile String failNextCallOnce;
         // The kept steps which pumpMessages ran again in the current stage, as the trade service's retry timer would
         private final List<String> retriedSteps = new CopyOnWriteArrayList<>();
         // What the mocked trade service answers to isTradeRestricted, as for a halt or a minimum version
@@ -2503,7 +2550,7 @@ class MusigdTradeE2eTest {
             MuSigTradeService tradeService = mock(MuSigTradeService.class);
             when(tradeService.getMusigBlockingStub())
                     .thenAnswer(invocation -> musig.getBlockingStub()
-                            .withInterceptors(new FailSignDepositTxOnce(), new Recorder()));
+                            .withInterceptors(new FailTheNextCallOnce(), new Recorder()));
             when(tradeService.getMusigAsyncStub()).thenAnswer(invocation -> musig.getAsyncStub());
             when(tradeService.findDaemonNetwork()).thenReturn(Optional.of(BitcoinNetwork.REGTEST));
             when(tradeService.isTradeRestricted()).thenAnswer(invocation -> tradeRestricted);
@@ -2604,15 +2651,16 @@ class MusigdTradeE2eTest {
 
         // Answers the call in place of musigd, with the status and the detail which musigd sends while its chain
         // backend gives no tip. The Recorder runs before it and records the call.
-        private final class FailSignDepositTxOnce implements ClientInterceptor {
+        private final class FailTheNextCallOnce implements ClientInterceptor {
             @Override
             public <Q, R> ClientCall<Q, R> interceptCall(MethodDescriptor<Q, R> method, CallOptions options,
                                                        Channel next) {
-                if (!"SignDepositTx".equals(method.getBareMethodName()) || !failSignDepositTxOnce) {
+                String failing = failNextCallOnce;
+                if (failing == null || !failing.equals(method.getBareMethodName())) {
                     return next.newCall(method, options);
                 }
-                failSignDepositTxOnce = false;
-                log.info("TC02 {} answers SignDepositTx once with CHAIN_BACKEND_UNAVAILABLE", role);
+                failNextCallOnce = null;
+                log.info("TC02 {} answers {} once with CHAIN_BACKEND_UNAVAILABLE", role, failing);
                 return new ClientCall<>() {
                     private Listener<R> listener;
 
