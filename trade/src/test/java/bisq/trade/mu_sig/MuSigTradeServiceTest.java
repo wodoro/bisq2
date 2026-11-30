@@ -34,6 +34,7 @@ import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigDisputeAgentType;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
+import bisq.common.application.ApplicationVersion;
 import bisq.common.application.DevMode;
 import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.common.data.ByteArray;
@@ -3537,6 +3538,93 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // trade-restrictions.md rule 3a: a minimum version for trading which came after the take, here before a restart,
+    // stops the kept take offer step of a maker below it, as the take itself would have been refused. The maker's node
+    // would drop the take offer request, so the step sends none and ends the setup, which releases its coins
+    @Test
+    void theResumeOfAKeptTakeOfferStepEndsTheSetupOfAMakerBelowANewMinimumVersion() throws Exception {
+        MuSigTrade storedTrade = withOfferOfVersion(createMediatedTrade(false, true, MuSigTradeState.INIT,
+                Optional.empty(), System.currentTimeMillis()), "1.0.0");
+        storedTrade.setDaemonProblem(problemOfStep("MuSigTakeOfferEvent", MuSigStepDecision.RETRY));
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.abortAnswers.add(released());
+            String requiredVersion = ApplicationVersion.getVersion().toString();
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(minimumVersionForTrading(requiredVersion));
+
+            fixture.initialize();
+            fixture.service.awaitSetupReleaseCalls(Duration.ofSeconds(5));
+
+            verifyTheSetupEndedForTheMakersVersion(fixture, storedTrade, requiredVersion);
+        }
+    }
+
+    // The same for the run of the kept take offer step at the end of a halt, which a running node makes: the minimum
+    // version came during the halt
+    @Test
+    void theRunOfAKeptTakeOfferStepAfterAHaltEndsTheSetupOfAMakerBelowANewMinimumVersion() throws Exception {
+        MuSigTrade storedTrade = withOfferOfVersion(createMediatedTrade(false, true, MuSigTradeState.INIT,
+                Optional.empty(), System.currentTimeMillis()), "1.0.0");
+        storedTrade.setDaemonProblem(problemOfStep("MuSigTakeOfferEvent", MuSigStepDecision.RETRY));
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.rpc.abortAnswers.add(released());
+            AuthorizedAlertData halt = haltOfTrading();
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(halt);
+            fixture.initialize();
+            assertThat(storedTrade.getTradeState()).isEqualTo(MuSigTradeState.INIT);
+            String requiredVersion = ApplicationVersion.getVersion().toString();
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().add(minimumVersionForTrading(requiredVersion));
+
+            fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(halt);
+            awaitCondition(() -> storedTrade.getTradeState() == MuSigTradeState.FAILED);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            fixture.service.awaitSetupReleaseCalls(Duration.ofSeconds(5));
+
+            verifyTheSetupEndedForTheMakersVersion(fixture, storedTrade, requiredVersion);
+        }
+    }
+
+    // The control: a maker whose offer was created by the required version passes, and the kept step runs again
+    @Test
+    void theResumeOfAKeptTakeOfferStepRunsTheStepForAMakerAtTheMinimumVersion() throws Exception {
+        MuSigTrade storedTrade = createMediatedTrade(false, true, MuSigTradeState.INIT, Optional.empty(),
+                System.currentTimeMillis());
+        storedTrade.setDaemonProblem(problemOfStep("MuSigTakeOfferEvent", MuSigStepDecision.RETRY));
+        try (MediationFixture fixture = new MediationFixture(storedTrade, false)) {
+            fixture.service.getAlertService().getAuthorizedAlertDataSet()
+                    .add(minimumVersionForTrading(ApplicationVersion.getVersion().toString()));
+
+            fixture.initialize();
+
+            assertThat(fixture.rpc.initTradeCalls.get()).isEqualTo(1);
+            assertThat(storedTrade.getTradeProtocolFailure()).isNotEqualTo(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH);
+        }
+    }
+
+    private static void verifyTheSetupEndedForTheMakersVersion(MediationFixture fixture,
+                                                               MuSigTrade trade,
+                                                               String requiredVersion) {
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+        assertThat(trade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH);
+        assertThat(trade.getErrorMessage())
+                .isEqualTo(TradeRestrictedException.makerVersionBelowMinRequired(requiredVersion).getMessage());
+        assertThat(fixture.rpc.initTradeCalls.get()).isZero();
+        // The report of the end is the only message, as for any end of a setup; no take offer request left
+        fixture.verifyOneReportToThePeer(TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH);
+        verify(fixture.networkService, never()).confidentialSend(isA(SetupTradeMessage_A.class), any(), any());
+        assertThat(fixture.rpc.abortedTradeIds).containsExactly(trade.getId());
+    }
+
+    // The trade with an offer which this version of the app created; the check of the maker's version reads it
+    private static MuSigTrade withOfferOfVersion(MuSigTrade trade, String appVersion) throws Exception {
+        bisq.trade.protobuf.Trade proto = trade.toProto(false);
+        bisq.contract.protobuf.Contract contract = proto.getContract();
+        MuSigTrade copy = MuSigTrade.fromProto(proto.toBuilder()
+                .setContract(contract.toBuilder().setOffer(contract.getOffer().toBuilder().setAppVersion(appVersion)))
+                .build());
+        copy.setProtocolVersion(trade.getProtocolVersion());
+        return copy;
+    }
+
     /* --------------------------------------------------------------------- */
     // The release of an ended setup (mu-sig-pending-setups.md rule 8)
     /* --------------------------------------------------------------------- */
@@ -6780,6 +6868,10 @@ class MuSigTradeServiceTest {
 
     // The minimum version is above the version of every node, so the node of the test is restricted
     private static AuthorizedAlertData minimumVersionForTrading() {
+        return minimumVersionForTrading("99.0.0");
+    }
+
+    private static AuthorizedAlertData minimumVersionForTrading(String minVersion) {
         return new AuthorizedAlertData("alertId",
                 System.currentTimeMillis(),
                 AlertType.EMERGENCY,
@@ -6787,7 +6879,7 @@ class MuSigTradeServiceTest {
                 Optional.of("Update to trade"),
                 false,
                 true,
-                Optional.of("99.0.0"),
+                Optional.of(minVersion),
                 Optional.empty(),
                 "1".repeat(40),
                 false,

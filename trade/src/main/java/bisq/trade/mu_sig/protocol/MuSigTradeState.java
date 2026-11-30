@@ -116,6 +116,12 @@ public enum MuSigTradeState implements State {
     private static final Set<MuSigTradeState> WARNING_STATES = EnumSet.of(
             OWN_WARNING_TX_POSTED,
             PEERS_WARNING_TX_SEEN);
+    // The first state of each side, before the peer's message A (maker) or B (taker). Every other state, UNSPECIFIED
+    // of an unknown stored state included, counts as signed: a mediation button disabled in a committed trade would be
+    // worse than one which the service refuses
+    private static final Set<MuSigTradeState> AWAITING_PEERS_CONTRACT_SIGNATURE = EnumSet.of(
+            INIT,
+            TAKER_INITIALIZED_TRADE);
     private static final Set<MuSigTradeState> WARNING_PATH_CLOSURES = EnumSet.of(
             OWN_REDIRECT_CLOSED_TRADE,
             PEERS_REDIRECT_CLOSED_TRADE,
@@ -145,6 +151,14 @@ public enum MuSigTradeState implements State {
      */
     public boolean isWarningState() {
         return WARNING_STATES.contains(this);
+    }
+
+    /**
+     * Whether the trade has the contract signature of the peer by its state: the maker gets it with message A, the
+     * taker with message B. A mediation or arbitration request needs both contract signatures.
+     */
+    public boolean hasPeersContractSignature() {
+        return !AWAITING_PEERS_CONTRACT_SIGNATURE.contains(this);
     }
 
     /**

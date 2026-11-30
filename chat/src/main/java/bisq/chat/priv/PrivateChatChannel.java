@@ -36,7 +36,9 @@ public abstract class PrivateChatChannel<M extends PrivateChatMessage<?>> extend
     @Getter
     protected final UserIdentity myUserIdentity;
     // We persist the messages as they are NOT persisted in the P2P data store.
+    // The text of a message can carry payment account data, which a log line of the channel must not print.
     @Getter
+    @ToString.Exclude
     protected final ObservableSet<M> chatMessages = new ObservableSet<>();
 
     private final transient Set<String> authorIdsSentLeaveMessage = new HashSet<>();

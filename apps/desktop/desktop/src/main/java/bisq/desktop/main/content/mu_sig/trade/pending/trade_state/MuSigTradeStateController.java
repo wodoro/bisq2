@@ -174,6 +174,7 @@ public class MuSigTradeStateController implements Controller {
             muSigTradeDataHeader.setSelectedChannel(channel);
             muSigTradePhaseBox.setSelectedChannel(channel);
             muSigTradePhaseBox.setMyProfileBanned(false);
+            muSigTradePhaseBox.setPeerBanned(false);
 
             removeChannelRelatedBindings();
 
@@ -956,14 +957,9 @@ public class MuSigTradeStateController implements Controller {
         if (!peerBanned || !runsTheNormalWay(state)) {
             return Optional.empty();
         }
-        return Optional.of(Res.get(hasPeersContractSignature(state)
+        return Optional.of(Res.get(state.hasPeersContractSignature()
                 ? "muSig.trade.pending.peerBanned"
                 : "muSig.trade.pending.peerBanned.setup"));
-    }
-
-    // The maker gets the contract signature of the taker with message A, the taker the one of the maker with message B
-    private static boolean hasPeersContractSignature(MuSigTradeState state) {
-        return state != MuSigTradeState.INIT && state != MuSigTradeState.TAKER_INITIALIZED_TRADE;
     }
 
     // A trade which ended, or which is on the Warning path, sends no more trade message
@@ -995,6 +991,7 @@ public class MuSigTradeStateController implements Controller {
         model.getMyProfileBanned().set(myProfileBanned);
         model.getPeerBanned().set(peerBanned);
         muSigTradePhaseBox.setMyProfileBanned(myProfileBanned);
+        muSigTradePhaseBox.setPeerBanned(peerBanned);
         if (banChanged && trade != null) {
             updateOwnWarningTx(trade, tradeSelectionVersion);
             updateMediationBannerText();

@@ -22,11 +22,14 @@ import bisq.bonded_roles.security_manager.alert.AuthorizedAlertData;
 import bisq.bonded_roles.security_manager.alert.AuthorizedAlertDataUtils;
 import bisq.common.application.ApplicationVersion;
 import bisq.common.platform.Version;
+import bisq.offer.Offer;
+import bisq.user.profile.UserProfile;
 
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 /**
  * A halt of trading and the minimum version for trading of the applicable emergency alerts, and the minimum version
@@ -74,6 +77,41 @@ public record TradeRestriction(boolean haltTrading,
         Optional<TradeRestrictedException> violation = findViolation();
         if (violation.isPresent()) {
             throw violation.get();
+        }
+    }
+
+    /**
+     * A node of a version which the alert restricts acknowledges a take offer request and drops it, so the take would
+     * hang without an error. The node of the taker refuses the take instead. The version of the maker is the higher of
+     * the version of its user profile, which the maker signed when it published the profile, and the version which
+     * created the offer. Before the cutoff date of signature V1, a relay can change the version of an offer without
+     * signature V2. A maker without a readable version is refused. The app type of the maker is unknown, so the
+     * highest minimum version of any app type which makes offers applies, independent of the app type of this node
+     * (see docs/specifications/trade/trade-restrictions.md).
+     *
+     * @param makerProfile The user profile of the maker, if the node knows it
+     */
+    public void verifyMakerMeetsMinVersion(Offer<?, ?> offer, Optional<UserProfile> makerProfile) {
+        if (minRequiredVersionOfMaker.isPresent()
+                && !isMakerVersionAtLeast(offer, makerProfile, new Version(minRequiredVersionOfMaker.get()))) {
+            throw TradeRestrictedException.makerVersionBelowMinRequired(minRequiredVersionOfMaker.get());
+        }
+    }
+
+    private static boolean isMakerVersionAtLeast(Offer<?, ?> offer,
+                                                 Optional<UserProfile> makerProfile,
+                                                 Version requiredVersion) {
+        Stream<String> versionOfProfile = makerProfile.map(UserProfile::getApplicationVersion).stream();
+        return Stream.concat(versionOfProfile, Stream.of(offer.getAppVersion()))
+                .anyMatch(version -> isAtLeast(version, requiredVersion));
+    }
+
+    private static boolean isAtLeast(String version, Version requiredVersion) {
+        try {
+            return new Version(version).aboveOrEqual(requiredVersion);
+        } catch (RuntimeException e) {
+            // An empty or malformed version, or a part which does not fit into an int
+            return false;
         }
     }
 

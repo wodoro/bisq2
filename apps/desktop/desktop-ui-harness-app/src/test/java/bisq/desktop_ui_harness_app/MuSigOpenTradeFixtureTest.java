@@ -590,6 +590,8 @@ class MuSigOpenTradeFixtureTest {
                 MuSigTradeState.BUYER_INITIATED_PAYMENT, Optional.empty());
         assertLoads(MuSigOpenTradeFixture.Stage.BUYER_PAID_PEER_BAN, true, Optional.empty(),
                 MuSigTradeState.BUYER_INITIATED_PAYMENT, Optional.empty());
+        assertLoads(MuSigOpenTradeFixture.Stage.SETUP_PEER_BAN, false, Optional.empty(),
+                MuSigTradeState.TAKER_INITIALIZED_TRADE, Optional.empty());
     }
 
     // The stage of an acceptance in doubt must keep the doubt at the start, so that the screen shows it: the trade
@@ -627,18 +629,21 @@ class MuSigOpenTradeFixtureTest {
         assertThat(trade.getEventQueue()).isEmpty();
     }
 
-    // The peer ban stage bans the peer and queues no message: a banned peer sends nothing
+    // The peer ban stages ban the peer and queue no message: a banned peer sends nothing
     @Test
-    void thePeerBanStageBansThePeerWithoutAHeldMessage() throws Exception {
-        MuSigOpenTradeFixture.OpenTrade banned = MuSigOpenTradeFixture.create(new MuSigOpenTradeFixture.Request(
-                MuSigOpenTradeFixture.Stage.BUYER_PAID_PEER_BAN, true, Optional.empty()), NOW);
-        MuSigTrade trade = MuSigTrade.fromProto(banned.trade());
+    void thePeerBanStagesBanThePeerWithoutAHeldMessage() throws Exception {
+        for (MuSigOpenTradeFixture.Stage stage : List.of(MuSigOpenTradeFixture.Stage.BUYER_PAID_PEER_BAN,
+                MuSigOpenTradeFixture.Stage.SETUP_PEER_BAN)) {
+            MuSigOpenTradeFixture.OpenTrade banned = MuSigOpenTradeFixture.create(new MuSigOpenTradeFixture.Request(
+                    stage, true, Optional.empty()), NOW);
+            MuSigTrade trade = MuSigTrade.fromProto(banned.trade());
 
-        assertThat(banned.haltsTrading()).isFalse();
-        assertThat(banned.bannedUserProfile()).hasValueSatisfying(profile ->
-                assertThat(profile.getId()).isEqualTo(trade.getPeer().getNetworkId().getId()));
-        assertThat(trade.getEventQueue()).isEmpty();
-        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.BUYER_INITIATED_PAYMENT);
+            assertThat(banned.haltsTrading()).as(stage.name()).isFalse();
+            assertThat(banned.bannedUserProfile()).as(stage.name()).hasValueSatisfying(profile ->
+                    assertThat(profile.getId()).isEqualTo(trade.getPeer().getNetworkId().getId()));
+            assertThat(trade.getEventQueue()).as(stage.name()).isEmpty();
+            assertThat(trade.getTradeState()).as(stage.name()).isEqualTo(stage.state);
+        }
     }
 
     @Test
@@ -747,7 +752,7 @@ class MuSigOpenTradeFixtureTest {
         assertThat(trade.getPeer().getAccountPayload().isPresent()).isEqualTo(hasPeerAccountData);
         // The kept step names an event of the trade protocol, as a daemon problem of a real step does
         Class<?> expectedStep = switch (stage) {
-            case SETUP, SETUP_UNFUNDED, PEER_SETUP_UNFUNDED, SETUP_VERSION_MISMATCH,
+            case SETUP, SETUP_PEER_BAN, SETUP_UNFUNDED, PEER_SETUP_UNFUNDED, SETUP_VERSION_MISMATCH,
                  PEER_SETUP_VERSION_MISMATCH, PEER_DEPOSIT_TIMED_OUT -> MuSigTakeOfferEvent.class;
             case DEPOSIT_WAIT, DEPOSIT_TIMED_OUT, SETUP_PUBLISHED -> PublishDepositTxEvent.class;
             case SELLER_CLOSING, REPLACED_CLOSURE -> SellersCloseTradeTimeoutEvent.class;

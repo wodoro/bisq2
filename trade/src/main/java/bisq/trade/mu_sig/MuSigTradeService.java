@@ -1775,7 +1775,11 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                                               Optional<UserProfile> arbitrator,
                                               PriceSpec priceSpec,
                                               long marketPrice) {
-        verifyTradingAllowed();
+        // One read, so that the own check and the check of the maker see the same alerts
+        TradeRestriction restriction = tradeRestriction;
+        restriction.verifyTradingAllowed();
+        restriction.verifyMakerMeetsMinVersion(muSigOffer,
+                userProfileService.findUserProfile(muSigOffer.getMakersUserProfileId()));
         verifyNewTradesAllowed();
         // BI-24: the fund-safety rule lives here; the take offer review checks it first only to explain it
         if (!walletSynced.get()) {
@@ -2952,13 +2956,18 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     void runKeptStep(MuSigProtocol protocol) {
         MuSigTrade trade = protocol.getTrade();
         String tradeId = trade.getId();
+        // One read, so that the own check and the check of the maker see the same alerts
+        TradeRestriction restriction = tradeRestriction;
         try {
-            verifyTradingAllowed();
+            restriction.verifyTradingAllowed();
         } catch (TradeRestrictedException e) {
             log.warn("We do not run the kept step of trade {} as trading is currently not allowed: {}", tradeId,
                     e.getMessage());
             trade.findDaemonProblem().ifPresent(problem -> scheduleStepRetry(tradeId,
                     MuSigStepFailurePolicy.retryDelay(Integer.MAX_VALUE)));
+            return;
+        }
+        if (endTakeOfAMakerBelowMinVersion(protocol, restriction)) {
             return;
         }
         // A daemon which is unknown or not ready would fail the step again; the trade resumes when it is ready (BI-24)
@@ -3061,6 +3070,36 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         // No protocol ever takes them: the trade is final
         pendingTradeMessages.removeMessagesOfTrade(trade.getId());
         return true;
+    }
+
+    // trade-restrictions.md rule 3a: a minimum version which came after the take refuses a maker below it before the
+    // kept take offer step sends the take offer request, which the maker's node would drop. A taker in INIT has not
+    // sent it yet. The end is that of any setup before the commit point, so the release of its coins follows
+    private boolean endTakeOfAMakerBelowMinVersion(MuSigProtocol protocol, TradeRestriction restriction) {
+        MuSigTrade trade = protocol.getTrade();
+        if (!trade.isTaker() || trade.getTradeState() != MuSigTradeState.INIT) {
+            return false;
+        }
+        MuSigOffer offer = trade.getOffer();
+        try {
+            restriction.verifyMakerMeetsMinVersion(offer,
+                    userProfileService.findUserProfile(offer.getMakersUserProfileId()));
+            return false;
+        } catch (TradeRestrictedException refusal) {
+            synchronized (protocol) {
+                protocol.awaitNoStepInFlight();
+                if (trade.getTradeState() != MuSigTradeState.INIT) {
+                    return false;
+                }
+                log.info("We end the setup of trade {} before its take offer request: {}", trade.getId(),
+                        refusal.getMessage());
+                // No failure of its own without a proto change: the maker runs a version which cannot trade with us
+                protocol.failAfterReconciliation(refusal.getMessage(), new TradeProtocolException(refusal.getMessage(),
+                        TradeProtocolFailure.PROTOCOL_VERSION_MISMATCH));
+            }
+            pendingTradeMessages.removeMessagesOfTrade(trade.getId());
+            return true;
+        }
     }
 
     private long expiryStart(MuSigTrade trade) {

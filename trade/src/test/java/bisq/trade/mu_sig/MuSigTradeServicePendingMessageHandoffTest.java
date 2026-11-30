@@ -31,10 +31,13 @@ import bisq.bonded_roles.market_price.MarketPriceProviderInfo;
 import bisq.bonded_roles.market_price.MarketPriceService;
 import bisq.bonded_roles.release.AppType;
 import bisq.bonded_roles.security_manager.alert.AlertService;
+import bisq.bonded_roles.security_manager.alert.AlertType;
+import bisq.bonded_roles.security_manager.alert.AuthorizedAlertData;
 import bisq.burningman.BurningmanService;
 import bisq.burningman.mu_sig.MuSigBurningmanSnapshotService;
 import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
+import bisq.common.application.ApplicationVersion;
 import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.common.data.ByteArray;
 import bisq.common.fsm.Event;
@@ -94,6 +97,7 @@ import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
 import bisq.user.identity.UserIdentity;
 import bisq.user.identity.UserIdentityService;
+import bisq.trade.TradeRestrictedException;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
 import ch.qos.logback.classic.Level;
@@ -195,6 +199,8 @@ class MuSigTradeServicePendingMessageHandoffTest {
     private MuSigTrade trade;
     private MuSigTradeService service;
     private Persistence<MuSigTradeStore> persistence;
+    private ObservableSet<AuthorizedAlertData> alerts;
+    private UserProfileService userProfileService;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -220,11 +226,13 @@ class MuSigTradeServicePendingMessageHandoffTest {
         BannedUserService bannedUserService = mock(BannedUserService.class);
         when(bannedUserService.getBannedUserProfileDataSet()).thenReturn(new ObservableSet<>());
         when(userService.getBannedUserService()).thenReturn(bannedUserService);
-        when(userService.getUserProfileService()).thenReturn(mock(UserProfileService.class));
+        userProfileService = mock(UserProfileService.class);
+        when(userService.getUserProfileService()).thenReturn(userProfileService);
 
         BondedRolesService bondedRolesService = mock(BondedRolesService.class);
         AlertService alertService = mock(AlertService.class);
-        when(alertService.getAuthorizedAlertDataSet()).thenReturn(new ObservableSet<>());
+        alerts = new ObservableSet<>();
+        when(alertService.getAuthorizedAlertDataSet()).thenReturn(alerts);
         when(bondedRolesService.getAlertService()).thenReturn(alertService);
 
         SettingsService settingsService = mock(SettingsService.class);
@@ -558,6 +566,68 @@ class MuSigTradeServicePendingMessageHandoffTest {
                         .isEqualTo(MuSigTakeOfferRefusedException.Reason.NO_BURNINGMAN_SNAPSHOT));
         assertThat(service.getTrades()).hasSize(numTrades);
         assertThat(service.getTradeProtocolById()).hasSize(numProtocols);
+    }
+
+    // A maker of a version which the alert restricts drops the take offer request, so the take would time out. The
+    // node of the taker refuses it before any trade, protocol or message exists (trade-restrictions.md rule 3)
+    @Test
+    void takeOfAMakerBelowTheMinimumVersionIsRefusedBeforeAnyTradeExists() throws Exception {
+        service.initialize().get(5, SECONDS);
+        String requiredVersion = ApplicationVersion.getVersion().toString();
+        alerts.add(minVersionForTrading(requiredVersion));
+        MuSigOffer offer = offerCreatedByVersion(createOffer("older-maker-offer",
+                List.of(new CollateralOption(0.25, 0.25))), "2.1.13");
+        when(userProfileService.findUserProfile(offer.getMakersUserProfileId()))
+                .thenReturn(Optional.of(userProfile(myNetworkId, "older-maker")));
+        int numTrades = service.getTrades().size();
+        int numProtocols = service.getTradeProtocolById().size();
+
+        assertThatThrownBy(() -> service.takerCreatesProtocol(identity,
+                offer,
+                Coin.asBtcFromValue(100_000),
+                Fiat.fromValue(3_500_000, "EUR"),
+                PaymentMethodSpecUtil.createPaymentMethodSpec(PAYMENT_METHOD, MARKET.getQuoteCurrencyCode()),
+                mock(AccountPayload.class),
+                Optional.empty(),
+                Optional.empty(),
+                new MarketPriceSpec(),
+                0))
+                .isInstanceOfSatisfying(TradeRestrictedException.class, e -> {
+                    assertThat(e.getRestriction())
+                            .isEqualTo(TradeRestrictedException.Restriction.MAKER_VERSION_BELOW_MIN_REQUIRED);
+                    assertThat(e.findMinRequiredVersion()).contains(requiredVersion);
+                });
+        assertThat(service.getTrades()).hasSize(numTrades);
+        assertThat(service.getTradeProtocolById()).hasSize(numProtocols);
+        verify(networkService, never()).confidentialSend(any(), any(), any());
+    }
+
+    // The offer was created by the required version, so the take passes the version check of the maker and stops only
+    // at the next check, the missing burningman snapshot
+    @Test
+    void takeOfAMakerWhoseOfferHasTheMinimumVersionPassesTheVersionCheck() throws Exception {
+        service.initialize().get(5, SECONDS);
+        alerts.add(minVersionForTrading(ApplicationVersion.getVersion().toString()));
+        BurningmanService burningmanService = mock(BurningmanService.class);
+        when(burningmanService.getCurrentlyAuthorizedBurningmanLists()).thenReturn(List.of());
+        when(serviceProvider.getMuSigBurningmanSnapshotService())
+                .thenReturn(new MuSigBurningmanSnapshotService(burningmanService, BitcoinNetwork.MAINNET));
+        MuSigOffer offer = createOffer("current-maker-offer", List.of(new CollateralOption(0.25, 0.25)));
+        when(userProfileService.findUserProfile(offer.getMakersUserProfileId()))
+                .thenReturn(Optional.of(userProfile(myNetworkId, "updated-maker")));
+
+        assertThatThrownBy(() -> service.takerCreatesProtocol(identity,
+                offer,
+                Coin.asBtcFromValue(100_000),
+                Fiat.fromValue(3_500_000, "EUR"),
+                PaymentMethodSpecUtil.createPaymentMethodSpec(PAYMENT_METHOD, MARKET.getQuoteCurrencyCode()),
+                mock(AccountPayload.class),
+                Optional.empty(),
+                Optional.empty(),
+                new MarketPriceSpec(),
+                0))
+                .isInstanceOfSatisfying(MuSigTakeOfferRefusedException.class, e -> assertThat(e.getReason())
+                        .isEqualTo(MuSigTakeOfferRefusedException.Reason.NO_BURNINGMAN_SNAPSHOT));
     }
 
     // BI-24: the service refuses a take from a wallet which has not completed its sync, whoever calls it, before any
@@ -2566,6 +2636,27 @@ class MuSigTradeServicePendingMessageHandoffTest {
     private MuSigOffer createOffer(String offerId, List<OfferOption> offerOptions) {
         return new MuSigOffer(offerId, myNetworkId, Direction.SELL, MARKET, new BaseSideFixedAmountSpec(100_000),
                 new MarketPriceSpec(), List.of(PAYMENT_METHOD), offerOptions, MuSigProtocol.VERSION);
+    }
+
+    // The public constructor stamps the version of this build, which is also the version of this node
+    private static MuSigOffer offerCreatedByVersion(MuSigOffer offer, String appVersion) throws Exception {
+        return MuSigOffer.fromProto(offer.toProto(false).toBuilder().setAppVersion(appVersion).build());
+    }
+
+    private static AuthorizedAlertData minVersionForTrading(String minVersion) {
+        return new AuthorizedAlertData("alertId",
+                System.currentTimeMillis(),
+                AlertType.EMERGENCY,
+                Optional.empty(),
+                Optional.of("Update to trade"),
+                false,
+                true,
+                Optional.of(minVersion),
+                Optional.empty(),
+                "1".repeat(40),
+                false,
+                Optional.empty(),
+                AppType.DESKTOP);
     }
 
     // The trade which the maker creates from a take offer request of the peer with this offer and take offer date

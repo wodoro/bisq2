@@ -24,6 +24,18 @@ activation date of rule 1 and rules 3 to 19, with their reasons and known limita
    trade (`MuSigTradeDisputeService.findContractSignatures`). A trade which has not both well-formed signatures sends
    no request and keeps its dispute state, since the agent would refuse it and the trade would wait for an answer
    which never comes.
+   Rule 4a. Status: Proposed (needs maintainer ratification). Before the contract signature of the peer arrives (the
+   maker gets it with message A, the taker with message B, so in the states `INIT` and `TAKER_INITIALIZED_TRADE`,
+   `MuSigTradeState.hasPeersContractSignature`), the desktop disables the "Request mediation" button of the open
+   trade and shows below it that no deposit transaction is signed yet, so the funds are still in the wallet, and that
+   mediation can be requested once the trade peer has signed the trade contract; the button's accessible help says the
+   same, as a disabled button shows no tooltip. A ban line of the screen takes the place of that line: under a ban of
+   the own profile the line is hidden and the help names the own ban; under a ban of the trade peer the line is hidden
+   and the help says in one sentence that the trade peer is banned and has not signed the trade contract, so
+   mediation is not available for the trade, as the peer cannot sign the contract while the ban lasts (rule 1c of
+   [Trade restrictions](../trade/trade-restrictions.md)); the full advice of the peer ban line for a setup state,
+   which the screen shows above the button, is not read again. The own ban outranks the ban of the peer.
+   A click which the trade service would refuse without a word is not offered.
 5. A trader signs the contract with the key of its identity, and each trader checks the peer's signature under the
    peer's key of the contract before the commit point: the maker in `MuSigTakeOfferRequestValidator`, the taker in
    `MuSigContractVerifier`. A trade keeps both signatures across a restart (`MuSigTradeParty`).
@@ -129,7 +141,7 @@ activation date of rule 1 and rules 3 to 19, with their reasons and known limita
     trader request the agent's current case state.
 - **Trades without both signatures.** A trade which went through a restart on a build before rule 5 lost its contract
   signatures for good; it sends no dispute request (rule 4; developer mode only, the requester logs a warning and the
-  UI does not tell the trader).
+  UI does not tell the trader: the button of rule 4a follows the state of the trade, not its stored signatures).
   - Why it is not removed now: the signatures of such a trade are gone, so the trade cannot be repaired; it exists
     only in the store of a developer mode build. The trade store does not skip a stored trade of another protocol
     version, so a different BETA version (criterion 7 of `activation.md`, PM-01) alone does not keep such a trade away.

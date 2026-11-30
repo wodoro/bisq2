@@ -209,7 +209,9 @@ public class ChatService implements Service {
         } else if (chatChannel instanceof MuSigOpenTradeChannel) {
             return Optional.ofNullable(muSigOpenTradeChannelService);
         } else {
-            throw new RuntimeException("Unexpected chatChannel instance. chatChannel=" + chatChannel);
+            // The text of a channel can print its chat messages
+            throw new RuntimeException("Unexpected chatChannel instance. chatChannel ID=" + chatChannel.getId()
+                    + ", type=" + chatChannel.getClass().getSimpleName());
         }
     }
 

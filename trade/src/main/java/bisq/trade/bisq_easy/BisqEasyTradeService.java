@@ -28,7 +28,6 @@ import bisq.common.monetary.Monetary;
 import bisq.common.observable.Pin;
 import bisq.common.observable.collection.CollectionObserver;
 import bisq.common.observable.collection.ReadOnlyObservableSet;
-import bisq.common.platform.Version;
 import bisq.common.timer.Scheduler;
 import bisq.common.util.ExceptionUtil;
 import bisq.common.util.StringUtils;
@@ -93,7 +92,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Stream;
 
 import static bisq.trade.bisq_easy.protocol.messages.BisqEasyReportErrorMessage.MAX_LENGTH_ERROR_MESSAGE;
 import static bisq.trade.bisq_easy.protocol.messages.BisqEasyReportErrorMessage.MAX_LENGTH_STACKTRACE;
@@ -368,7 +366,8 @@ public class BisqEasyTradeService extends WriteWithoutDropPersistenceClient<Bisq
                                                  long marketPrice) {
         TradeRestriction restriction = tradeRestriction;
         restriction.verifyTradingAllowed();
-        verifyMakerMeetsMinVersionForTrading(bisqEasyOffer, restriction.minRequiredVersionOfMaker());
+        restriction.verifyMakerMeetsMinVersion(bisqEasyOffer,
+                userProfileService.findUserProfile(bisqEasyOffer.getMakersUserProfileId()));
         validateOfferAmount(bisqEasyOffer, baseSideAmount.getValue(), quoteSideAmount.getValue());
         // As buyer the taker sends the fiat first, so the seller's reputation is its only security. The node of the
         // buyer checks it for every client, also for the REST API and the mobile node, which do not use the take offer
@@ -713,38 +712,6 @@ public class BisqEasyTradeService extends WriteWithoutDropPersistenceClient<Bisq
 
     private void verifyTradingAllowed() {
         tradeRestriction.verifyTradingAllowed();
-    }
-
-    // A node of a version which the alert restricts acknowledges a take offer request and drops it, so the take would
-    // hang without an error. The node of the taker refuses the take instead. The version of the maker is the higher of
-    // the version of its user profile, which the maker signed when it published the profile, and the version which
-    // created the offer. Before the cutoff date of signature V1, a relay can change the version of an offer without
-    // signature V2. A maker without a readable version is refused. The app type of the maker is unknown, so the
-    // highest min. version of any app type which makes offers applies, independent of the app type of this node
-    // (see docs/specifications/trade/trade-restrictions.md).
-    private void verifyMakerMeetsMinVersionForTrading(BisqEasyOffer bisqEasyOffer,
-                                                      Optional<String> minRequiredVersion) {
-        if (minRequiredVersion.isPresent()
-                && !isMakerVersionAtLeast(bisqEasyOffer, new Version(minRequiredVersion.get()))) {
-            throw TradeRestrictedException.makerVersionBelowMinRequired(minRequiredVersion.get());
-        }
-    }
-
-    private boolean isMakerVersionAtLeast(BisqEasyOffer bisqEasyOffer, Version requiredVersion) {
-        Stream<String> versionOfProfile = userProfileService.findUserProfile(bisqEasyOffer.getMakersUserProfileId())
-                .map(UserProfile::getApplicationVersion)
-                .stream();
-        return Stream.concat(versionOfProfile, Stream.of(bisqEasyOffer.getAppVersion()))
-                .anyMatch(version -> isAtLeast(version, requiredVersion));
-    }
-
-    private static boolean isAtLeast(String version, Version requiredVersion) {
-        try {
-            return new Version(version).aboveOrEqual(requiredVersion);
-        } catch (RuntimeException e) {
-            // An empty or malformed version, or a part which does not fit into an int
-            return false;
-        }
     }
 
 

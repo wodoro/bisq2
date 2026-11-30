@@ -22,6 +22,7 @@ import bisq.common.observable.Pin;
 import bisq.common.observable.map.HashMapObserver;
 import bisq.common.timer.Scheduler;
 import bisq.network.NetworkService;
+import bisq.network.identity.NetworkId;
 import bisq.network.identity.NetworkIdWithKeyPair;
 import bisq.network.p2p.node.Node;
 import bisq.network.p2p.services.confidential.ack.MessageDeliveryStatus;
@@ -30,6 +31,7 @@ import bisq.persistence.DbSubDirectory;
 import bisq.persistence.Persistence;
 import bisq.persistence.RateLimitedPersistenceClient;
 import bisq.persistence.PersistenceService;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
@@ -39,10 +41,13 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -52,27 +57,55 @@ public class ResendMessageService extends RateLimitedPersistenceClient<ResendMes
     private static final long RESEND_ON_FAILURE_INTERVAL = TimeUnit.SECONDS.toMillis(15);
     private static final int MAX_AUTO_RESENDS = 2;
     private static final int MAX_MANUAL_RESENDS = 3;
+    private static final long RESEND_FAILED_MESSAGES_AFTER_START_DELAY = TimeUnit.SECONDS.toMillis(10);
 
     private final ResendMessageStore persistableStore = new ResendMessageStore();
     private final Persistence<ResendMessageStore> persistence;
     private final NetworkService networkService;
     private final MessageDeliveryStatusService messageDeliveryStatusService;
     private final Map<String, Pin> messageDeliveryStatusPinByMessageId = new HashMap<>();
-    private final Map<String, Scheduler> schedulerByMessageId = new HashMap<>();
+    // Written from the status observers, the resend timers and the user thread of a manual resend
+    private final Map<String, Scheduler> schedulerByMessageId = new ConcurrentHashMap<>();
     private final Set<Pin> nodeStatePins = new HashSet<>();
     @Nullable
     private Pin messageDeliveryStatusByMessageIdPin;
     @Nullable
     private Scheduler resendMessageAllFailedMessagesScheduler;
     private volatile boolean isShutdown;
+    // The network layer does not know user profiles, so the user layer sets the check of a ban
+    private volatile Predicate<NetworkId> isBanned = networkId -> false;
+    // Messages whose resend a ban refused since the last resend, so that only the first refusal logs at info
+    @Getter(AccessLevel.NONE)
+    private final Set<String> messageIdsHeldByBan = ConcurrentHashMap.newKeySet();
+
+    @Getter(AccessLevel.NONE)
+    private final long resendInterval;
+    @Getter(AccessLevel.NONE)
+    private final long resendOnFailureInterval;
+    @Getter(AccessLevel.NONE)
+    private final long resendFailedMessagesAfterStartDelay;
 
     public ResendMessageService(PersistenceService persistenceService,
                                 NetworkService networkService,
                                 MessageDeliveryStatusService messageDeliveryStatusService) {
+        this(persistenceService, networkService, messageDeliveryStatusService,
+                RESEND_INTERVAL, RESEND_ON_FAILURE_INTERVAL, RESEND_FAILED_MESSAGES_AFTER_START_DELAY);
+    }
+
+    // Tests run the timers with short intervals
+    ResendMessageService(PersistenceService persistenceService,
+                         NetworkService networkService,
+                         MessageDeliveryStatusService messageDeliveryStatusService,
+                         long resendInterval,
+                         long resendOnFailureInterval,
+                         long resendFailedMessagesAfterStartDelay) {
 
         persistence = persistenceService.getOrCreatePersistence(this, DbSubDirectory.PRIVATE, persistableStore);
         this.networkService = networkService;
         this.messageDeliveryStatusService = messageDeliveryStatusService;
+        this.resendInterval = resendInterval;
+        this.resendOnFailureInterval = resendOnFailureInterval;
+        this.resendFailedMessagesAfterStartDelay = resendFailedMessagesAfterStartDelay;
     }
 
     @Override
@@ -120,7 +153,7 @@ public class ResendMessageService extends RateLimitedPersistenceClient<ResendMes
                     resendMessageAllFailedMessagesScheduler = Scheduler.run(this::resendMessageAllFailedMessages)
                             .host(this)
                             .runnableName("resendMessageAllFailedMessages")
-                            .after(10, TimeUnit.SECONDS);
+                            .after(resendFailedMessagesAfterStartDelay);
                 }
             });
             nodeStatePins.add(pin);
@@ -155,6 +188,15 @@ public class ResendMessageService extends RateLimitedPersistenceClient<ResendMes
     // API
     /* --------------------------------------------------------------------- */
 
+    /**
+     * Sets the check whether a network ID belongs to a profile which a moderator banned. No message is sent again while
+     * its sender or its receiver is banned (docs/specifications/network/confidential-messages.md rule 6). Without this
+     * call no network ID counts as banned, which fits only a node without user profiles.
+     */
+    public void setBanCheck(Predicate<NetworkId> isBanned) {
+        this.isBanned = Objects.requireNonNull(isBanned, "isBanned");
+    }
+
     public void registerResendMessageData(ResendMessageData resendMessageData) {
         if (isShutdown) {
             return;
@@ -172,15 +214,18 @@ public class ResendMessageService extends RateLimitedPersistenceClient<ResendMes
     }
 
     public boolean canManuallyResendMessage(String messageId) {
-        return Optional.ofNullable(getNumResendsByMessageId().get(messageId))
-                .map(AtomicInteger::get)
-                .orElse(0) <= MAX_MANUAL_RESENDS &&
-                findResendMessageData(messageId).isPresent();
+        return hasResendLeft(messageId, MAX_MANUAL_RESENDS) &&
+                findResendMessageData(messageId).filter(data -> !isSenderOrReceiverBanned(data)).isPresent();
     }
 
+    /**
+     * The pending messages which the node stores in the mailbox at shutdown. A message whose sender or receiver is
+     * banned is left out, as no resend sends it during the ban; it stays and is checked again after the next start.
+     */
     public Set<ResendMessageData> getPendingResendMessageDataSet() {
         return getResendMessageDataByMessageId().values().stream()
                 .filter(e -> e.getMessageDeliveryStatus().get().isPending())
+                .filter(e -> !isSenderOrReceiverBanned(e))
                 .collect(Collectors.toSet());
     }
 
@@ -191,14 +236,34 @@ public class ResendMessageService extends RateLimitedPersistenceClient<ResendMes
 
     private void resendMessage(ResendMessageData data, int maxResends) {
         String messageId = data.getId();
-        getNumResendsByMessageId().putIfAbsent(messageId, new AtomicInteger(1));
-        AtomicInteger numResends = getNumResendsByMessageId().get(messageId);
-        if (numResends.get() > maxResends) {
+        if (isSenderOrReceiverBanned(data)) {
+            // Neither counted nor dropped: a ban can be mistaken, and the receiver holds the messages of a banned
+            // trade peer until the ban ends. The later check makes an automatic resend, so it is armed only while one
+            // is left; it sends the message once the ban has ended.
+            if (messageIdsHeldByBan.add(messageId)) {
+                log.info("Do not resend message with ID {} while its sender or its receiver is banned", messageId);
+            } else {
+                log.debug("Do not resend message with ID {} while its sender or its receiver is banned", messageId);
+            }
+            if (!data.isExpired() && hasResendLeft(messageId, MAX_AUTO_RESENDS)) {
+                restartResendTimer(data, resendInterval);
+            } else {
+                messageIdsHeldByBan.remove(messageId);
+            }
+            return;
+        }
+        // A timer task runs on its own thread and can meet the shutdown; checked after the ban check, right before
+        // the send
+        if (isShutdown) {
+            return;
+        }
+        messageIdsHeldByBan.remove(messageId);
+        if (!hasResendLeft(messageId, maxResends)) {
             log.warn("Do not resend message with ID {} because we have already sent {} times", messageId, maxResends);
             return;
-        } else {
-            numResends.getAndIncrement();
         }
+        getNumResendsByMessageId().putIfAbsent(messageId, new AtomicInteger(1));
+        getNumResendsByMessageId().get(messageId).getAndIncrement();
         persist();
 
         log.info("Resending message with ID {}; status={}", messageId, data.getMessageDeliveryStatus());
@@ -206,6 +271,17 @@ public class ResendMessageService extends RateLimitedPersistenceClient<ResendMes
         networkService.confidentialSend(data.getEnvelopePayloadMessage(),
                 data.getReceiverNetworkId(),
                 senderNetworkIdWithKeyPair);
+    }
+
+    // The counter of a message starts at 1 with its first resend
+    private boolean hasResendLeft(String messageId, int maxResends) {
+        return Optional.ofNullable(getNumResendsByMessageId().get(messageId))
+                .map(AtomicInteger::get)
+                .orElse(1) <= maxResends;
+    }
+
+    private boolean isSenderOrReceiverBanned(ResendMessageData data) {
+        return isBanned.test(data.getSenderNetworkId()) || isBanned.test(data.getReceiverNetworkId());
     }
 
     private void addMessageDeliveryStatusObserver(String messageId) {
@@ -224,11 +300,11 @@ public class ResendMessageService extends RateLimitedPersistenceClient<ResendMes
                     case CONNECTING:
                     case SENT:
                     case TRY_ADD_TO_MAILBOX:
-                        restartResendTimer(resendMessageData, RESEND_INTERVAL);
+                        restartResendTimer(resendMessageData, resendInterval);
                         break;
 
                     case FAILED:
-                        restartResendTimer(resendMessageData, RESEND_ON_FAILURE_INTERVAL);
+                        restartResendTimer(resendMessageData, resendOnFailureInterval);
                         break;
 
                     case ADDED_TO_MAILBOX:
@@ -243,6 +319,7 @@ public class ResendMessageService extends RateLimitedPersistenceClient<ResendMes
                         stopResendTimer(resendMessageData);
                         getResendMessageDataByMessageId().remove(messageId);
                         getNumResendsByMessageId().remove(messageId);
+                        messageIdsHeldByBan.remove(messageId);
                         Optional.ofNullable(messageDeliveryStatusPinByMessageId.get(messageId)).ifPresent(Pin::unbind);
                         messageDeliveryStatusPinByMessageId.remove(messageId);
                         break;
@@ -279,32 +356,32 @@ public class ResendMessageService extends RateLimitedPersistenceClient<ResendMes
         }
         String messageId = resendMessageData.getId();
         log.debug("restartResendTimer {}; status={}", messageId, resendMessageData.getMessageDeliveryStatus());
-        if (schedulerByMessageId.containsKey(messageId)) {
-            schedulerByMessageId.get(messageId).stop();
-        }
         if (resendMessageData.getMessageDeliveryStatus().get().isReceived() ||
                 resendMessageData.getMessageDeliveryStatus().get() == MessageDeliveryStatus.ADDED_TO_MAILBOX) {
+            stopResendTimer(resendMessageData);
             log.warn("We got called startResendTimer with an unexpected messageDeliveryStatus: {}",
                     resendMessageData.getMessageDeliveryStatus());
             return;
         }
         Scheduler scheduler = Scheduler.run(() -> resendMessage(resendMessageData, MAX_AUTO_RESENDS))
                 .host(this)
-                .runnableName("resendMessage")
-                .after(interval);
-        schedulerByMessageId.put(messageId, scheduler);
+                .runnableName("resendMessage");
+        // Replaced in one step, so that two concurrent restarts leave one live timer. It starts once it is in the map,
+        // so that a re-arm from its own run replaces it and is not replaced by it.
+        Optional.ofNullable(schedulerByMessageId.put(messageId, scheduler)).ifPresent(Scheduler::stop);
+        scheduler.after(interval);
+        // A shutdown between the check above and the put cleared the map before this timer was in it
+        if (isShutdown) {
+            scheduler.stop();
+            schedulerByMessageId.remove(messageId, scheduler);
+        }
     }
 
     private void stopResendTimer(ResendMessageData resendMessageData) {
         if (isShutdown) {
             return;
         }
-        String messageId = resendMessageData.getId();
-        if (schedulerByMessageId.containsKey(messageId)) {
-            Scheduler scheduler = schedulerByMessageId.get(messageId);
-            scheduler.stop();
-            schedulerByMessageId.remove(messageId);
-        }
+        Optional.ofNullable(schedulerByMessageId.remove(resendMessageData.getId())).ifPresent(Scheduler::stop);
     }
 
     private Map<String, AtomicInteger> getNumResendsByMessageId() {

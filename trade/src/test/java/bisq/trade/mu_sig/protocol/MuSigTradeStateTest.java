@@ -55,6 +55,8 @@ class MuSigTradeStateTest {
                 BUYER_INITIATED_PAYMENT, SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE, SELLER_CONFIRMED_PAYMENT_RECEIPT,
                 CUSTOM_PAYOUT_SIGNED, OWN_WARNING_TX_POSTED, PEERS_WARNING_TX_SEEN);
         Set<MuSigTradeState> warningStates = EnumSet.of(OWN_WARNING_TX_POSTED, PEERS_WARNING_TX_SEEN);
+        // Only the first state of each side lacks the contract signature of the peer
+        Set<MuSigTradeState> awaitingPeersContractSignature = EnumSet.of(INIT, TAKER_INITIALIZED_TRADE);
         Set<MuSigTradeState> warningPathClosures = EnumSet.of(OWN_REDIRECT_CLOSED_TRADE, PEERS_REDIRECT_CLOSED_TRADE,
                 OWN_CLAIM_CLOSED_TRADE, PEERS_CLAIM_CLOSED_TRADE, PENALTY_CLOSED_TRADE);
         Set<MuSigTradeState> knownStates = EnumSet.of(UNSPECIFIED, INIT, TAKER_INITIALIZED_TRADE,
@@ -73,6 +75,8 @@ class MuSigTradeStateTest {
             assertThat(state.isPastCommitPoint()).as(state.name()).isEqualTo(pastCommitPoint.contains(state));
             assertThat(state.isWarningState()).as(state.name()).isEqualTo(warningStates.contains(state));
             assertThat(state.isWarningPathClosure()).as(state.name()).isEqualTo(warningPathClosures.contains(state));
+            assertThat(state.hasPeersContractSignature()).as(state.name())
+                    .isEqualTo(!awaitingPeersContractSignature.contains(state));
         }
     }
 

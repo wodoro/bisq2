@@ -20,6 +20,8 @@ package bisq.trade;
 import bisq.bonded_roles.release.AppType;
 import bisq.bonded_roles.security_manager.alert.AlertType;
 import bisq.bonded_roles.security_manager.alert.AuthorizedAlertData;
+import bisq.offer.Offer;
+import bisq.user.profile.UserProfile;
 import org.junit.jupiter.api.Test;
 
 import java.util.AbstractCollection;
@@ -30,7 +32,10 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class TradeRestrictionTest {
     @Test
@@ -107,6 +112,8 @@ class TradeRestrictionTest {
         assertThat(restriction.isRestricted()).isFalse();
         assertThat(restriction.minRequiredVersion()).isEmpty();
         assertThat(restriction.minRequiredVersionOfMaker()).contains("99.0.0");
+        assertThatThrownBy(() -> restriction.verifyMakerMeetsMinVersion(offerOfVersion("2.1.13"), Optional.empty()))
+                .isInstanceOf(TradeRestrictedException.class);
     }
 
     private static AuthorizedAlertData alert(boolean haltTrading, Optional<String> minVersion) {
@@ -136,5 +143,54 @@ class TradeRestrictionTest {
                 .isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> new TradeRestriction(true, Optional.empty(), null))
                 .isInstanceOf(NullPointerException.class);
+    }
+
+    // The version of the maker is the higher of the version of its profile and the version which created the offer
+    @Test
+    void aMakerBelowTheMinimumVersionIsRefused() {
+        TradeRestriction restriction = new TradeRestriction(false, Optional.empty(), Optional.of("2.1.14"));
+
+        assertThatThrownBy(() -> restriction.verifyMakerMeetsMinVersion(offerOfVersion("2.1.13"),
+                Optional.of(profileOfVersion("2.1.13"))))
+                .isInstanceOfSatisfying(TradeRestrictedException.class, e -> {
+                    assertThat(e.getRestriction())
+                            .isEqualTo(TradeRestrictedException.Restriction.MAKER_VERSION_BELOW_MIN_REQUIRED);
+                    assertThat(e.findMinRequiredVersion()).contains("2.1.14");
+                });
+        assertThatThrownBy(() -> restriction.verifyMakerMeetsMinVersion(offerOfVersion("2.1.13"), Optional.empty()))
+                .isInstanceOf(TradeRestrictedException.class);
+        assertThatThrownBy(() -> restriction.verifyMakerMeetsMinVersion(offerOfVersion("x"),
+                Optional.of(profileOfVersion(""))))
+                .isInstanceOf(TradeRestrictedException.class);
+    }
+
+    @Test
+    void aMakerWhoseProfileOrOfferHasTheMinimumVersionIsAccepted() {
+        TradeRestriction restriction = new TradeRestriction(false, Optional.empty(), Optional.of("2.1.14"));
+
+        assertThatCode(() -> restriction.verifyMakerMeetsMinVersion(offerOfVersion("2.1.13"),
+                Optional.of(profileOfVersion("2.1.14")))).doesNotThrowAnyException();
+        assertThatCode(() -> restriction.verifyMakerMeetsMinVersion(offerOfVersion("2.1.14"),
+                Optional.of(profileOfVersion("2.1.13")))).doesNotThrowAnyException();
+        assertThatCode(() -> restriction.verifyMakerMeetsMinVersion(offerOfVersion("2.1.14"), Optional.empty()))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void withoutAMinimumVersionTheMakerIsNotChecked() {
+        assertThatCode(() -> TradeRestriction.NONE.verifyMakerMeetsMinVersion(offerOfVersion(""), Optional.empty()))
+                .doesNotThrowAnyException();
+    }
+
+    private static Offer<?, ?> offerOfVersion(String appVersion) {
+        Offer<?, ?> offer = mock(Offer.class);
+        when(offer.getAppVersion()).thenReturn(appVersion);
+        return offer;
+    }
+
+    private static UserProfile profileOfVersion(String version) {
+        UserProfile profile = mock(UserProfile.class);
+        when(profile.getApplicationVersion()).thenReturn(version);
+        return profile;
     }
 }

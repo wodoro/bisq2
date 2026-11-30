@@ -98,14 +98,34 @@ class MuSigTradePhaseBox {
         controller.model.getMyProfileBanned().set(myProfileBanned);
     }
 
+    // In a setup state the ban line of the trade peer says that mediation is not available
+    void setPeerBanned(boolean peerBanned) {
+        controller.model.getPeerBanned().set(peerBanned);
+    }
+
     @VisibleForTesting
     boolean isRequestMediationDisabled() {
         return controller.model.getRequestMediationDisabled().get();
     }
 
     @VisibleForTesting
+    boolean isRequestMediationReasonVisible() {
+        return controller.model.getRequestMediationReasonVisible().get();
+    }
+
+    @VisibleForTesting
+    boolean isPeerBanned() {
+        return controller.model.getPeerBanned().get();
+    }
+
+    @VisibleForTesting
     Button getRequestMediationButton() {
         return controller.view.requestMediationButton;
+    }
+
+    @VisibleForTesting
+    Label getRequestMediationReasonLabel() {
+        return controller.view.requestMediationReasonLabel;
     }
 
     int getPhaseIndex() {
@@ -242,6 +262,7 @@ class MuSigTradePhaseBox {
                     return;
                 }
                 model.getRequestMediationButtonVisible().set(!state.isFinalState());
+                model.getPeersContractSignatureMissing().set(!state.hasPeersContractSignature());
                 findPhaseIndex(state).ifPresent(model.getPhaseIndex()::set);
                 model.getPhasesVisible().set(showsPhases(state));
                 model.getTradePeriodVisible().set(showsTradePeriod(state));
@@ -310,7 +331,17 @@ class MuSigTradePhaseBox {
         private final BooleanProperty requestMediationButtonVisible = new SimpleBooleanProperty();
         private final BooleanProperty isInMediation = new SimpleBooleanProperty();
         private final BooleanProperty myProfileBanned = new SimpleBooleanProperty();
-        private final BooleanBinding requestMediationDisabled = isInMediation.or(myProfileBanned);
+        private final BooleanProperty peerBanned = new SimpleBooleanProperty();
+        // MuSigTradeDisputeService sends no mediation request without both contract signatures
+        private final BooleanProperty peersContractSignatureMissing = new SimpleBooleanProperty();
+        private final BooleanBinding requestMediationDisabled = isInMediation.or(myProfileBanned)
+                .or(peersContractSignatureMissing);
+        // The ban line of the screen explains a disabled button under a ban: the own one in every state, the one of the
+        // peer in a setup state, where it says that mediation is not available for the trade
+        private final BooleanBinding requestMediationReasonVisible = requestMediationButtonVisible
+                .and(peersContractSignatureMissing)
+                .and(myProfileBanned.not())
+                .and(peerBanned.not());
         private final IntegerProperty phaseIndex = new SimpleIntegerProperty();
         private final BooleanProperty phasesVisible = new SimpleBooleanProperty(true);
         private final BooleanProperty tradePeriodVisible = new SimpleBooleanProperty(true);
@@ -328,6 +359,8 @@ class MuSigTradePhaseBox {
             requestMediationButtonVisible.set(false);
             isInMediation.set(false);
             myProfileBanned.set(false);
+            peerBanned.set(false);
+            peersContractSignatureMissing.set(false);
             phaseIndex.set(0);
             phasesVisible.set(true);
             tradePeriodVisible.set(true);
@@ -347,6 +380,7 @@ class MuSigTradePhaseBox {
         private final Label phase1Label, phase2Label, phase3Label, phase4Label,
                 maxPeriod, remainingTimeLabel;
         private final Button requestMediationButton;
+        private final Label requestMediationReasonLabel = new Label();
         private final BisqMenuItem openTradeGuide;
         private final List<Triple<HBox, Label, Badge>> phaseItems;
         private final VBox phasesVBox;
@@ -400,10 +434,15 @@ class MuSigTradePhaseBox {
 
             requestMediationButton = new Button(Res.get("muSig.trade.requestMediation"));
             requestMediationButton.getStyleClass().addAll("outlined-button", "request-mediation-button");
+            requestMediationReasonLabel.setText(Res.get("muSig.trade.requestMediation.peersContractSignatureMissing"));
+            requestMediationReasonLabel.getStyleClass().add("bisq-text-4");
+            requestMediationReasonLabel.setWrapText(true);
+            requestMediationReasonLabel.setMinHeight(Region.USE_PREF_SIZE);
 
             VBox.setMargin(phase1HBox, new Insets(25, 0, 0, 0));
             VBox.setMargin(tradeOptionsVBox, new Insets(40, 0, 0, 0));
             VBox.setMargin(requestMediationButton, new Insets(20, 0, 0, 0));
+            VBox.setMargin(requestMediationReasonLabel, new Insets(8, 30, 0, 0));
             phasesVBox = new VBox(
                     phase1HBox,
                     getVLine(),
@@ -416,7 +455,8 @@ class MuSigTradePhaseBox {
                     phasesVBox,
                     Spacer.fillVBox(),
                     tradeOptionsVBox,
-                    requestMediationButton);
+                    requestMediationButton,
+                    requestMediationReasonLabel);
         }
 
         @Override
@@ -430,10 +470,16 @@ class MuSigTradePhaseBox {
             requestMediationButton.visibleProperty().bind(model.getRequestMediationButtonVisible());
             requestMediationButton.managedProperty().bind(model.getRequestMediationButtonVisible());
             requestMediationButton.disableProperty().bind(model.getRequestMediationDisabled());
-            // A disabled button shows no tooltip, so a screen reader names the reason of the ban
+            // A disabled button shows no tooltip, so a screen reader names the reason
             requestMediationButton.accessibleHelpProperty().bind(Bindings.when(model.getMyProfileBanned())
                     .then(Res.get("muSig.trade.requestMediation.myProfileBanned"))
-                    .otherwise((String) null));
+                    .otherwise(Bindings.when(model.getPeersContractSignatureMissing())
+                            .then(Bindings.when(model.getPeerBanned())
+                                    .then(Res.get("muSig.trade.requestMediation.peerBannedSetup"))
+                                    .otherwise(Res.get("muSig.trade.requestMediation.peersContractSignatureMissing")))
+                            .otherwise((String) null)));
+            requestMediationReasonLabel.visibleProperty().bind(model.getRequestMediationReasonVisible());
+            requestMediationReasonLabel.managedProperty().bind(model.getRequestMediationReasonVisible());
 
             maxPeriod.textProperty().bind(model.getMaxPeriod());
             for (Node node : List.of(maxPeriod, remainingTimeProgressBar, remainingTimeLabel)) {
@@ -473,6 +519,8 @@ class MuSigTradePhaseBox {
             requestMediationButton.managedProperty().unbind();
             requestMediationButton.disableProperty().unbind();
             requestMediationButton.accessibleHelpProperty().unbind();
+            requestMediationReasonLabel.visibleProperty().unbind();
+            requestMediationReasonLabel.managedProperty().unbind();
 
             maxPeriod.textProperty().unbind();
             remainingTimeLabel.textProperty().unbind();

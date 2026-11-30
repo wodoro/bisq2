@@ -628,6 +628,37 @@ class MuSigTradeStateControllerLateAccountDataTest {
                 .doesNotContain("Request mediation")
                 .contains("mediation is not available")
                 .contains("your chat messages do not reach your trade peer");
+        // The line below the mediation button, which says that mediation comes once the peer signed, gives way
+        assertThat(isRequestMediationDisabled()).isTrue();
+        assertThat(isRequestMediationReasonVisible()).isFalse();
+    }
+
+    // Without the ban the setup state keeps the line below the disabled mediation button
+    @Test
+    void theSetupStateWithoutABanExplainsTheDisabledMediationButton() {
+        MuSigTrade trade = tradeIn(MuSigDesktopTestTrades.takersTrade("no-ban-setup"),
+                MuSigTradeState.TAKER_INITIALIZED_TRADE);
+        selectedStep(trade);
+
+        assertThat(isRequestMediationDisabled()).isTrue();
+        assertThat(isRequestMediationReasonVisible()).isTrue();
+    }
+
+    // A channel without an open trade leaves the phase box with no ban of the trade peer of the trade shown before
+    @Test
+    void aChannelWithoutAnOpenTradeClearsThePeerBanOfThePhaseBox() {
+        MuSigTrade trade = tradeIn(MuSigDesktopTestTrades.takersTrade("peer-ban-then-no-trade"),
+                MuSigTradeState.TAKER_INITIALIZED_TRADE);
+        when(muSigTradeService.isSenderBanned(trade.getPeer().getNetworkId())).thenReturn(true);
+        selectedStep(trade);
+        assertThat(isPeerBannedInPhaseBox()).isTrue();
+
+        MuSigOpenTradeChannel channel = mock(MuSigOpenTradeChannel.class, RETURNS_DEEP_STUBS);
+        when(channel.getTradeId()).thenReturn("no-open-trade");
+        when(muSigTradeService.findOpenTrade("no-open-trade")).thenReturn(Optional.empty());
+        JavaFxToolkitExtension.runOnFxThread(() -> controller.setSelectedChannel(channel));
+
+        assertThat(isPeerBannedInPhaseBox()).isFalse();
     }
 
     // On the Warning path the trade sends no more trade message, so the line of a message which a ban of the peer holds
@@ -683,6 +714,19 @@ class MuSigTradeStateControllerLateAccountDataTest {
         JavaFxToolkitExtension.runOnFxThread(() -> disabled.set(controller.getMuSigTradePhaseBox()
                 .isRequestMediationDisabled()));
         return disabled.get();
+    }
+
+    private boolean isRequestMediationReasonVisible() {
+        AtomicBoolean visible = new AtomicBoolean();
+        JavaFxToolkitExtension.runOnFxThread(() -> visible.set(controller.getMuSigTradePhaseBox()
+                .isRequestMediationReasonVisible()));
+        return visible.get();
+    }
+
+    private boolean isPeerBannedInPhaseBox() {
+        AtomicBoolean banned = new AtomicBoolean();
+        JavaFxToolkitExtension.runOnFxThread(() -> banned.set(controller.getMuSigTradePhaseBox().isPeerBanned()));
+        return banned.get();
     }
 
     private boolean myProfileBanned() {

@@ -36,6 +36,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -51,6 +53,7 @@ final class MusigdE2eEnvironment {
     static final String DIR_VARIABLE = "BISQ_MUSIGD_E2E_DIR";
     private static final Duration CLI_TIMEOUT = Duration.ofSeconds(60);
     private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
+    private static final Pattern FILTER_INDEX_HEIGHT = Pattern.compile("\"best_block_height\"\\s*:\\s*(\\d+)");
 
     private final Path dir;
 
@@ -186,9 +189,26 @@ final class MusigdE2eEnvironment {
         bitcoinCli("-rpcwallet=miner", "sendtoaddress", address, BigDecimal.valueOf(sats, 8).toPlainString());
     }
 
+    /**
+     * Mines the blocks one at a time, each after the block filter index of bitcoind reached the tip. Bitcoin Core
+     * leaves a getcfheaders request for a range above its filter index unanswered, and the filter node of a musigd,
+     * with this node as its only peer, stops after one unanswered request. In a burst the index lags the tip long
+     * enough for the request of a daemon to fall into that gap.
+     */
     void mine(int blocks) {
         String address = bitcoinCli("-rpcwallet=miner", "getnewaddress");
-        bitcoinCli("generatetoaddress", String.valueOf(blocks), address);
+        for (int i = 0; i < blocks; i++) {
+            bitcoinCli("generatetoaddress", "1", address);
+            awaitTheFilterIndexAtTheTip();
+        }
+    }
+
+    private void awaitTheFilterIndexAtTheTip() {
+        int tip = blockCount();
+        await("the block filter index of bitcoind at height " + tip, CLI_TIMEOUT, () -> {
+            Matcher height = FILTER_INDEX_HEIGHT.matcher(bitcoinCli("getindexinfo", "basic block filter index"));
+            return height.find() && Integer.parseInt(height.group(1)) >= tip ? Optional.of(true) : Optional.empty();
+        });
     }
 
     int blockCount() {

@@ -79,6 +79,9 @@ public class UserService implements Service {
         bannedUserService = new BannedUserService(persistenceService,
                 bondedRolesService.getAuthorizedBondedRolesService(),
                 config.isRateLimitEnabled());
+        // Set before the network service starts, so that no resend runs without it
+        networkService.getResendMessageService()
+                .ifPresent(service -> service.setBanCheck(bannedUserService::isUserProfileBanned));
 
         reputationService = new ReputationService(persistenceService,
                 networkService,

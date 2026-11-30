@@ -153,6 +153,142 @@ class MuSigTradePhaseBoxTest {
         assertThat(checkedButton.get()).isNotNull();
     }
 
+    // MuSigTradeDisputeService sends no mediation request before the contract signature of the peer arrived (the
+    // maker gets it with message A, the taker with message B), as the mediator needs both. The button says so instead
+    // of a click which does nothing.
+    @Test
+    void theMediationRequestIsDisabledWithItsReasonUntilThePeerSignedTheContract() {
+        Res.setAndApplyLanguageTag("en");
+        SettingsService settingsService = mock(SettingsService.class);
+        when(settingsService.getUseAnimations()).thenReturn(new Observable<>(false));
+        Transitions.setSettingsService(settingsService);
+        Observable<MuSigTradeState> state = new Observable<>(MuSigTradeState.TAKER_INITIALIZED_TRADE);
+        MuSigTrade trade = spy(MuSigDesktopTestTrades.takersTrade("phase-box-setup"));
+        doReturn(state).when(trade).tradeStateObservable();
+        AtomicReference<MuSigTradePhaseBox> phaseBox = new AtomicReference<>();
+        String reason = Res.get("muSig.trade.requestMediation.peersContractSignatureMissing");
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigTradePhaseBox box = new MuSigTradePhaseBox(mock(ServiceProvider.class, RETURNS_DEEP_STUBS));
+            phaseBox.set(box);
+            Stage stage = new Stage();
+            stage.setScene(new Scene(box.getRoot()));
+            box.setMuSigTrade(trade);
+        });
+        WaitForAsyncUtils.waitForFxEvents();
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigTradePhaseBox box = phaseBox.get();
+            assertThat(box.isRequestMediationDisabled()).isTrue();
+            assertThat(box.getRequestMediationButton().getAccessibleHelp()).isEqualTo(reason);
+            assertThat(box.getRequestMediationReasonLabel().getText()).isEqualTo(reason);
+            assertThat(box.getRequestMediationReasonLabel().isVisible()).isTrue();
+        });
+
+        state.set(MuSigTradeState.TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES);
+        WaitForAsyncUtils.waitForFxEvents();
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigTradePhaseBox box = phaseBox.get();
+            assertThat(box.isRequestMediationDisabled()).isFalse();
+            assertThat(box.getRequestMediationButton().getAccessibleHelp()).isNull();
+            assertThat(box.getRequestMediationReasonLabel().isVisible()).isFalse();
+            box.reset();
+            assertThat(box.isRequestMediationDisabled()).isFalse();
+        });
+    }
+
+    // The maker gets the contract signature of the taker with message A, so its first state has none either
+    @Test
+    void theMakersMediationRequestIsDisabledWithItsReasonBeforeMessageA() {
+        MuSigTradePhaseBox box = showTradeIn(MuSigDesktopTestTrades.makersTrade("phase-box-maker-init", false),
+                MuSigTradeState.INIT);
+        String reason = Res.get("muSig.trade.requestMediation.peersContractSignatureMissing");
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            assertThat(box.isRequestMediationDisabled()).isTrue();
+            assertThat(box.getRequestMediationButton().getAccessibleHelp()).isEqualTo(reason);
+            assertThat(box.getRequestMediationReasonLabel().isVisible()).isTrue();
+        });
+    }
+
+    // The own ban line explains the disabled button, so the line about the missing signature gives way
+    @Test
+    void theOwnBanTakesThePlaceOfTheMissingSignatureAsTheReason() {
+        MuSigTradePhaseBox box = showTradeIn(MuSigDesktopTestTrades.takersTrade("phase-box-setup-own-ban"),
+                MuSigTradeState.TAKER_INITIALIZED_TRADE);
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            box.setMyProfileBanned(true);
+            assertThat(box.isRequestMediationDisabled()).isTrue();
+            assertThat(box.getRequestMediationButton().getAccessibleHelp())
+                    .isEqualTo(Res.get("muSig.trade.requestMediation.myProfileBanned"));
+            assertThat(box.getRequestMediationReasonLabel().isVisible()).isFalse();
+        });
+    }
+
+    // In a setup state the ban line of the trade peer says that mediation is not available for the trade, as the peer
+    // cannot sign the contract while the ban lasts. A line which says that mediation comes once the peer signed would
+    // contradict it.
+    @Test
+    void thePeerBanTakesThePlaceOfTheMissingSignatureAsTheReason() {
+        MuSigTradePhaseBox box = showTradeIn(MuSigDesktopTestTrades.takersTrade("phase-box-setup-peer-ban"),
+                MuSigTradeState.TAKER_INITIALIZED_TRADE);
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            box.setPeerBanned(true);
+            assertThat(box.isRequestMediationDisabled()).isTrue();
+            assertThat(box.getRequestMediationReasonLabel().isVisible()).isFalse();
+            assertThat(box.getRequestMediationButton().getAccessibleHelp())
+                    .isEqualTo(Res.get("muSig.trade.requestMediation.peerBannedSetup"));
+
+            box.setPeerBanned(false);
+            assertThat(box.getRequestMediationReasonLabel().isVisible()).isTrue();
+            assertThat(box.getRequestMediationButton().getAccessibleHelp())
+                    .isEqualTo(Res.get("muSig.trade.requestMediation.peersContractSignatureMissing"));
+
+            box.setPeerBanned(true);
+            box.reset();
+            assertThat(box.getRequestMediationReasonLabel().isVisible()).isFalse();
+        });
+    }
+
+    // The node refuses the mediation request of a banned profile in every state, so the own ban names the reason also
+    // while the peer is banned in a setup state
+    @Test
+    void theOwnBanOutranksThePeerBanAsTheReasonInASetupState() {
+        MuSigTradePhaseBox box = showTradeIn(MuSigDesktopTestTrades.takersTrade("phase-box-setup-both-bans"),
+                MuSigTradeState.TAKER_INITIALIZED_TRADE);
+
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            box.setPeerBanned(true);
+            box.setMyProfileBanned(true);
+            assertThat(box.isRequestMediationDisabled()).isTrue();
+            assertThat(box.getRequestMediationReasonLabel().isVisible()).isFalse();
+            assertThat(box.getRequestMediationButton().getAccessibleHelp())
+                    .isEqualTo(Res.get("muSig.trade.requestMediation.myProfileBanned"));
+        });
+    }
+
+    // A box in a window, showing the trade in the given state
+    private static MuSigTradePhaseBox showTradeIn(MuSigTrade muSigTrade, MuSigTradeState tradeState) {
+        Res.setAndApplyLanguageTag("en");
+        SettingsService settingsService = mock(SettingsService.class);
+        when(settingsService.getUseAnimations()).thenReturn(new Observable<>(false));
+        Transitions.setSettingsService(settingsService);
+        MuSigTrade trade = spy(muSigTrade);
+        doReturn(new Observable<>(tradeState)).when(trade).tradeStateObservable();
+        AtomicReference<MuSigTradePhaseBox> phaseBox = new AtomicReference<>();
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigTradePhaseBox box = new MuSigTradePhaseBox(mock(ServiceProvider.class, RETURNS_DEEP_STUBS));
+            phaseBox.set(box);
+            Stage stage = new Stage();
+            stage.setScene(new Scene(box.getRoot()));
+            box.setMuSigTrade(trade);
+        });
+        WaitForAsyncUtils.waitForFxEvents();
+        assertThat(phaseBox.get()).isNotNull();
+        return phaseBox.get();
+    }
+
     // The remaining time of a trade which ended means nothing, so its clock stops. The states are listed, so that a
     // change of isFinalState shows here.
     // warning-path.md: the regular phases end with the Warning Tx, so the box shows none of them

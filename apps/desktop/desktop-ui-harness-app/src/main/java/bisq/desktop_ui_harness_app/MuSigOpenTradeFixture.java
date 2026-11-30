@@ -238,7 +238,10 @@ final class MuSigOpenTradeFixture {
         BUYER_PAID_OWN_BAN(true, MuSigTradeState.BUYER_INITIATED_PAYMENT, DepositTxConfirmedEvent.class),
         // As BUYER_PAID, but a ban of the peer in the ban store of this harness profile and no held message, as a banned
         // peer sends nothing (trade-restrictions.md rule 1c, peer ban)
-        BUYER_PAID_PEER_BAN(true, MuSigTradeState.BUYER_INITIATED_PAYMENT, DepositTxConfirmedEvent.class);
+        BUYER_PAID_PEER_BAN(true, MuSigTradeState.BUYER_INITIATED_PAYMENT, DepositTxConfirmedEvent.class),
+        // As SETUP, but a ban of the peer in the ban store of this harness profile: before the contract signature of
+        // the peer arrived, the ban line says that mediation is not available (trade-restrictions.md rule 1c, peer ban)
+        SETUP_PEER_BAN(true, MuSigTradeState.TAKER_INITIALIZED_TRADE, MuSigTakeOfferEvent.class);
 
         final boolean isBuyer;
         final boolean isTaker;
@@ -270,7 +273,7 @@ final class MuSigOpenTradeFixture {
         }
 
         boolean isCommitted() {
-            return this != SETUP && this != SETUP_UNFUNDED && this != PEER_SETUP_UNFUNDED
+            return this != SETUP && this != SETUP_PEER_BAN && this != SETUP_UNFUNDED && this != PEER_SETUP_UNFUNDED
                     && this != SETUP_VERSION_MISMATCH && this != PEER_SETUP_VERSION_MISMATCH
                     && this != PEER_DEPOSIT_TIMED_OUT;
         }
@@ -637,7 +640,7 @@ final class MuSigOpenTradeFixture {
                     MuSigProtocol.VERSION, peerNetworkId, myNetworkId, new byte[32]).toValueProto(false));
         }
         Optional<UserProfile> bannedUserProfile = switch (stage) {
-            case MAKER_SELLER_BANNED_PEER, BUYER_PAID_PEER_BAN -> Optional.of(peerUserProfile);
+            case MAKER_SELLER_BANNED_PEER, BUYER_PAID_PEER_BAN, SETUP_PEER_BAN -> Optional.of(peerUserProfile);
             case BUYER_PAID_OWN_BAN -> Optional.of(MuSigClosedTradeFixture.createUserProfile("HarnessUser", myNetworkId));
             default -> Optional.empty();
         };
