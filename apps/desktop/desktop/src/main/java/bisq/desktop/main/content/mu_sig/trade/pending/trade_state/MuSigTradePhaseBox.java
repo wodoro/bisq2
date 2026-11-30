@@ -38,6 +38,9 @@ import bisq.presentation.formatters.TimeFormatter;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import com.google.common.annotations.VisibleForTesting;
+import javafx.beans.binding.Bindings;
+import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.DoubleProperty;
 import javafx.beans.property.IntegerProperty;
@@ -88,6 +91,21 @@ class MuSigTradePhaseBox {
 
     void reset() {
         controller.model.reset();
+    }
+
+    // The node refuses a mediation request of a banned profile (trade-restrictions.md rule 1c, own ban)
+    void setMyProfileBanned(boolean myProfileBanned) {
+        controller.model.getMyProfileBanned().set(myProfileBanned);
+    }
+
+    @VisibleForTesting
+    boolean isRequestMediationDisabled() {
+        return controller.model.getRequestMediationDisabled().get();
+    }
+
+    @VisibleForTesting
+    Button getRequestMediationButton() {
+        return controller.view.requestMediationButton;
     }
 
     int getPhaseIndex() {
@@ -269,6 +287,9 @@ class MuSigTradePhaseBox {
         }
 
         void onRequestMediation() {
+            if (model.getRequestMediationDisabled().get()) {
+                return;
+            }
             MuSigPendingTTradesUtils.requestMediation(model.getTrade(), tradeService);
         }
 
@@ -288,6 +309,8 @@ class MuSigTradePhaseBox {
         private MuSigTrade trade;
         private final BooleanProperty requestMediationButtonVisible = new SimpleBooleanProperty();
         private final BooleanProperty isInMediation = new SimpleBooleanProperty();
+        private final BooleanProperty myProfileBanned = new SimpleBooleanProperty();
+        private final BooleanBinding requestMediationDisabled = isInMediation.or(myProfileBanned);
         private final IntegerProperty phaseIndex = new SimpleIntegerProperty();
         private final BooleanProperty phasesVisible = new SimpleBooleanProperty(true);
         private final BooleanProperty tradePeriodVisible = new SimpleBooleanProperty(true);
@@ -304,6 +327,7 @@ class MuSigTradePhaseBox {
             trade = null;
             requestMediationButtonVisible.set(false);
             isInMediation.set(false);
+            myProfileBanned.set(false);
             phaseIndex.set(0);
             phasesVisible.set(true);
             tradePeriodVisible.set(true);
@@ -405,7 +429,11 @@ class MuSigTradePhaseBox {
             phasesVBox.managedProperty().bind(model.getPhasesVisible());
             requestMediationButton.visibleProperty().bind(model.getRequestMediationButtonVisible());
             requestMediationButton.managedProperty().bind(model.getRequestMediationButtonVisible());
-            requestMediationButton.disableProperty().bind(model.getIsInMediation());
+            requestMediationButton.disableProperty().bind(model.getRequestMediationDisabled());
+            // A disabled button shows no tooltip, so a screen reader names the reason of the ban
+            requestMediationButton.accessibleHelpProperty().bind(Bindings.when(model.getMyProfileBanned())
+                    .then(Res.get("muSig.trade.requestMediation.myProfileBanned"))
+                    .otherwise((String) null));
 
             maxPeriod.textProperty().bind(model.getMaxPeriod());
             for (Node node : List.of(maxPeriod, remainingTimeProgressBar, remainingTimeLabel)) {
@@ -444,6 +472,7 @@ class MuSigTradePhaseBox {
             requestMediationButton.visibleProperty().unbind();
             requestMediationButton.managedProperty().unbind();
             requestMediationButton.disableProperty().unbind();
+            requestMediationButton.accessibleHelpProperty().unbind();
 
             maxPeriod.textProperty().unbind();
             remainingTimeLabel.textProperty().unbind();

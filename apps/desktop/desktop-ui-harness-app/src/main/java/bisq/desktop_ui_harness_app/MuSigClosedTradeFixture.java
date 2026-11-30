@@ -230,6 +230,14 @@ final class MuSigClosedTradeFixture {
                                            NetworkId takerNetworkId,
                                            boolean isTakerBuyer,
                                            long takeOfferDate) {
+        return createXmrContract(makerNetworkId, takerNetworkId, isTakerBuyer, takeOfferDate, Optional.empty());
+    }
+
+    static MuSigContract createXmrContract(NetworkId makerNetworkId,
+                                           NetworkId takerNetworkId,
+                                           boolean isTakerBuyer,
+                                           long takeOfferDate,
+                                           Optional<UserProfile> mediator) {
         Direction makerDirection = isTakerBuyer ? Direction.BUY : Direction.SELL;
         MuSigOffer offer = MuSigOfferFixture.createOffer(makerNetworkId,
                 new MuSigOfferFixture.Request(makerDirection, 0, false, 0, MuSigOfferFixture.MarketChoice.XMR,
@@ -243,7 +251,7 @@ final class MuSigClosedTradeFixture {
                 quoteSideAmount,
                 PaymentMethodSpecUtil.createPaymentMethodSpec(new CryptoPaymentMethod("XMR"), "XMR"),
                 new byte[20],
-                Optional.empty(),
+                mediator,
                 Optional.empty(),
                 new MarketPriceSpec(),
                 XMR_PRICE_SATS,

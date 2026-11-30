@@ -22,9 +22,13 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.Transitions;
 import bisq.desktop.main.content.mu_sig.MuSigDesktopTestTrades;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
+import bisq.i18n.Res;
 import bisq.settings.SettingsService;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import javafx.scene.Scene;
+import javafx.scene.control.Button;
+import javafx.stage.Stage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -94,6 +98,59 @@ class MuSigTradePhaseBoxTest {
             assertThat(MuSigTradePhaseBox.findPhaseIndex(state)).as("Phase of %s", state)
                     .isEqualTo(EXPECTED_PHASE.get(state));
         }
+    }
+
+    // The node refuses a mediation request of a banned profile (trade-restrictions.md rule 1c, own ban)
+    @Test
+    void theMediationRequestIsDisabledWhileTheOwnProfileIsBanned() {
+        AtomicReference<MuSigTradePhaseBox> phaseBox = new AtomicReference<>();
+        // The view reads the animation setting
+        SettingsService settingsService = mock(SettingsService.class);
+        when(settingsService.getUseAnimations()).thenReturn(new Observable<>(false));
+        Transitions.setSettingsService(settingsService);
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigTradePhaseBox box = new MuSigTradePhaseBox(mock(ServiceProvider.class, RETURNS_DEEP_STUBS));
+            phaseBox.set(box);
+            assertThat(box.isRequestMediationDisabled()).isFalse();
+            box.setMyProfileBanned(true);
+            assertThat(box.isRequestMediationDisabled()).isTrue();
+            box.setMyProfileBanned(false);
+            assertThat(box.isRequestMediationDisabled()).isFalse();
+            box.setMyProfileBanned(true);
+            box.reset();
+            assertThat(box.isRequestMediationDisabled()).isFalse();
+        });
+        assertThat(phaseBox.get()).isNotNull();
+    }
+
+    // A disabled button shows no tooltip, so a screen reader names the reason of the ban
+    @Test
+    void theButtonOfTheMediationRequestIsDisabledWithItsReasonWhileTheOwnProfileIsBanned() {
+        Res.setAndApplyLanguageTag("en");
+        SettingsService settingsService = mock(SettingsService.class);
+        when(settingsService.getUseAnimations()).thenReturn(new Observable<>(false));
+        Transitions.setSettingsService(settingsService);
+        AtomicReference<Button> checkedButton = new AtomicReference<>();
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigTradePhaseBox box = new MuSigTradePhaseBox(mock(ServiceProvider.class, RETURNS_DEEP_STUBS));
+            // The view binds its controls when its scene has a window
+            Stage stage = new Stage();
+            stage.setScene(new Scene(box.getRoot()));
+            Button button = box.getRequestMediationButton();
+            checkedButton.set(button);
+            assertThat(button.isDisabled()).isFalse();
+            assertThat(button.getAccessibleHelp()).isNull();
+
+            box.setMyProfileBanned(true);
+            assertThat(button.isDisabled()).isTrue();
+            assertThat(button.getAccessibleHelp())
+                    .isEqualTo(Res.get("muSig.trade.requestMediation.myProfileBanned"));
+
+            box.setMyProfileBanned(false);
+            assertThat(button.isDisabled()).isFalse();
+            assertThat(button.getAccessibleHelp()).isNull();
+        });
+        assertThat(checkedButton.get()).isNotNull();
     }
 
     // The remaining time of a trade which ended means nothing, so its clock stops. The states are listed, so that a

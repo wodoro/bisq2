@@ -17,12 +17,15 @@
 
 package bisq.trade.mu_sig.messages.network.mu_sig_data;
 
+import bisq.common.encoding.Hex;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.trade.mu_sig.MuSigTestKeys;
 import bisq.trade.mu_sig.messages.grpc.DepositPsbt;
 import bisq.trade.mu_sig.messages.grpc.NonceSharesMessage;
 import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.Test;
+
+import java.util.Arrays;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -82,6 +85,22 @@ class NonceSharesTest {
                 .setBuyersClaimTxInputNonceShare(nonce)
                 .setSellersClaimTxInputNonceShare(nonce)
                 .build();
+    }
+
+    // Messages B and C print their nonce shares, so the half deposit PSBT and the addresses of the trader stay out of
+    // the text of the nonce shares, also if the class gets a printing toString later
+    @Test
+    void theHalfDepositPsbtAndTheAddressesAreNotPrinted() throws UnresolvableProtobufException {
+        byte[] psbt = {0x70, 0x73, 0x62, 0x74, (byte) 0xff, 0x11, 0x22, 0x33};
+        NonceShares nonceShares = NonceShares.fromProto(withHalfDepositPsbt(psbt));
+
+        String decimal = Arrays.toString(psbt);
+        assertThat(nonceShares.toString())
+                .doesNotContainIgnoringCase(Hex.encode(psbt))
+                .doesNotContain(decimal.substring(1, decimal.length() - 1))
+                .doesNotContain(nonceShares.getWarningTxFeeBumpAddress())
+                .doesNotContain(nonceShares.getRedirectTxFeeBumpAddress())
+                .doesNotContain(nonceShares.getClaimTxPayoutAddress());
     }
 
     // A valid peer message with the given half deposit PSBT

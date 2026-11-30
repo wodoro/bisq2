@@ -48,7 +48,9 @@ public final class MuSigDisputeCasePaymentDetailsResponse implements MailboxMess
     public static final MetaData META_DATA = new MetaData(TTL_10_DAYS, StoragePriority.HIGH, MuSigDisputeCasePaymentDetailsResponse.class.getSimpleName());
     private final String tradeId;
     private final NetworkId senderNetworkId;
+    @ToString.Exclude
     private final AccountPayload<?> takerAccountPayload;
+    @ToString.Exclude
     private final AccountPayload<?> makerAccountPayload;
 
     public MuSigDisputeCasePaymentDetailsResponse(String tradeId,

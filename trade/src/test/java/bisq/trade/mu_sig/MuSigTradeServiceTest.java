@@ -2287,6 +2287,27 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // trade-restrictions.md, known limitation "A confirmation under a ban moves only the own trade": the confirmation
+    // of the receipt commits the seller's trade, while the sender refuses message F to the banned peer before the
+    // confidential send, so the network keeps no copy to send again
+    @Test
+    void aReceiptConfirmedUnderABanOfThePeerMovesOnlyTheOwnTrade() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false)) {
+            when(fixture.bannedUserService.isUserProfileBanned(fixture.trade.getPeer().getNetworkId())).thenReturn(true);
+            showTheDepositConfirmedOnRegtest(fixture.trade);
+
+            fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT);
+            StreamObserver<SwapTxSignatureResponse> response = fixture.rpc.swapSigning.get(5, SECONDS);
+            response.onNext(SwapTxSignatureResponse.newBuilder()
+                    .setPeerOutputPrvKeyShare(ByteString.copyFrom(MuSigTestKeys.scalar(4))).build());
+            response.onCompleted();
+            fixture.finishProcessing();
+
+            assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT);
+            verify(fixture.networkService, never()).confidentialSend(any(PaymentReceivedMessage_F.class), any(), any());
+        }
+    }
+
     // BI-22: before, all trades shared one worker and the step held the monitor of its trade across the daemon call.
     // Now the call of one trade runs outside of the monitor, and the tasks of another trade run meanwhile.
     @Test

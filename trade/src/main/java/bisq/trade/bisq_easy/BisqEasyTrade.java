@@ -48,8 +48,11 @@ import static com.google.common.base.Preconditions.checkNotNull;
 // Equal by the trade ID of Trade
 @EqualsAndHashCode(callSuper = true, onlyExplicitlyIncluded = true)
 public final class BisqEasyTrade extends Trade<BisqEasyOffer, BisqEasyContract, BisqEasyTradeParty> {
+    @ToString.Exclude
     private final Observable<Optional<String>> paymentAccountData = new Observable<>(Optional.empty());
+    @ToString.Exclude
     private final Observable<Optional<String>> bitcoinPaymentData = new Observable<>(Optional.empty()); // btc address in case of mainChain, or LN invoice if LN is used
+    @ToString.Exclude
     private final Observable<Optional<String>> paymentProof = new Observable<>(Optional.empty()); // txId in case of mainChain, or preimage if LN is used
 
     // The role who cancelled or rejected the trade

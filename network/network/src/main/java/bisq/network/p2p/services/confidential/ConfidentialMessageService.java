@@ -479,7 +479,7 @@ public class ConfidentialMessageService implements Node.Listener, DataService.Li
                                                          ConfidentialMessage confidentialMessage) {
         SendConfidentialMessageResult result;
         if (isShutdownInProgress) {
-            log.warn("We started already the shutdown process when storeInMailbox is called and ignore that message. Message {}", envelopePayloadMessage);
+            log.warn("We started already the shutdown process when storeInMailbox is called and ignore that message. Message {}", describe(envelopePayloadMessage));
             return new SendConfidentialMessageResult(MessageDeliveryStatus.FAILED);
         }
         if (envelopePayloadMessage instanceof MailboxMessage) {
@@ -488,10 +488,19 @@ public class ConfidentialMessageService implements Node.Listener, DataService.Li
             result = storeMailBoxMessage(((MailboxMessage) envelopePayloadMessage).getMetaData(),
                     confidentialMessage, receiverPubKey, senderKeyPair);
         } else {
-            log.warn("Sending message failed and message is not type of MailboxMessage. message={}", envelopePayloadMessage);
+            log.warn("Sending message failed and message is not type of MailboxMessage. message={}", describe(envelopePayloadMessage));
             result = new SendConfidentialMessageResult(MessageDeliveryStatus.FAILED).setErrorMsg("Sending message failed and message is not type of MailboxMessage. Reason=" + reason);
         }
         return result;
+    }
+
+    // A message can carry private data, such as the payment account data of the user or the bytes of a deposit PSBT,
+    // so the log names only its type and ID
+    private static String describe(EnvelopePayloadMessage envelopePayloadMessage) {
+        String type = envelopePayloadMessage.getClass().getSimpleName();
+        return envelopePayloadMessage instanceof AckRequestingMessage ackRequestingMessage
+                ? type + " with ID " + ackRequestingMessage.getAckRequestingMessageId()
+                : type;
     }
 
     private void handleResult(EnvelopePayloadMessage envelopePayloadMessage, SendConfidentialMessageResult result) {

@@ -35,6 +35,8 @@ import java.util.Optional;
 public final class BisqEasyConfirmBtcSentMessage extends BisqEasyTradeMessage {
     public static final MetaData META_DATA = createMetaData(BisqEasyConfirmBtcSentMessage.class);
 
+    // The txId of the payment leads to the Bitcoin address of the buyer, and a preimage belongs to the invoice
+    @ToString.Exclude
     private final Optional<String> paymentProof;
 
     public BisqEasyConfirmBtcSentMessage(String id,

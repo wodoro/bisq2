@@ -76,6 +76,7 @@ import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.PeerCustomPayoutPsbt;
 import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
+import bisq.trade.mu_sig.protocol.MuSigHeldPeerMessageCause;
 import bisq.trade.mu_sig.protocol.MuSigHeldPeerMessages;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.wallet.WalletService;
@@ -157,6 +158,11 @@ public class MuSigTradeStateController implements Controller {
         return model;
     }
 
+    @VisibleForTesting
+    MuSigTradePhaseBox getMuSigTradePhaseBox() {
+        return muSigTradePhaseBox;
+    }
+
     @Override
     public void onActivate() {
         walletService.ifPresent(wallet -> walletSyncingPin = wallet.getWalletSyncing().addObserver(syncing ->
@@ -167,6 +173,7 @@ public class MuSigTradeStateController implements Controller {
         channelPin = EasyBind.subscribe(model.getChannel(), channel -> {
             muSigTradeDataHeader.setSelectedChannel(channel);
             muSigTradePhaseBox.setSelectedChannel(channel);
+            muSigTradePhaseBox.setMyProfileBanned(false);
 
             removeChannelRelatedBindings();
 
@@ -418,7 +425,7 @@ public class MuSigTradeStateController implements Controller {
 
     public void onResendMediationRequest() {
         MuSigTrade trade = model.getTrade().get();
-        if (trade != null) {
+        if (trade != null && model.getTryRequestMediationAgainAvailable().get()) {
             String mediationRequestId = MuSigMediationRequest.createMessageId(trade.getId());
             resendMessageService.ifPresent(service -> service.manuallyResendMessage(mediationRequestId));
         }
@@ -508,7 +515,8 @@ public class MuSigTradeStateController implements Controller {
         }
         new Popup().headline(Res.get("muSig.trade.pending.ownWarningTx.confirm.headline"))
                 .warning(ownWarningTxConfirmationText(MuSigTimelocks.of(network.get()),
-                        hasMediationPayout(trade.getTradeState(), model.getDisputeState().get())))
+                        hasMediationPayout(trade.getTradeState(), model.getDisputeState().get()),
+                        tradeBan()))
                 .actionButtonText(Res.get("muSig.trade.pending.ownWarningTx.confirm.publish"))
                 .onAction(() -> TradeExceptionHandler.run(() -> tradeService.publishOwnWarningTx(trade)))
                 .closeButtonText(Res.get("action.cancel"))
@@ -523,7 +531,7 @@ public class MuSigTradeStateController implements Controller {
                 MuSigOwnWarningTxEligibility.Eligibility eligibility =
                         MuSigOwnWarningTxEligibility.check(trade, tradeService.findDaemonNetwork());
                 Optional<OwnWarningTxBox> box = ownWarningTxBox(trade.getTradeState(), trade.isBuyer(), eligibility,
-                        trade.ownWarningTxOutcomeObservable().get());
+                        trade.ownWarningTxOutcomeObservable().get(), tradeBan());
                 model.getShowOwnWarningTx().set(box.isPresent());
                 model.getOwnWarningTxText().set(box.map(OwnWarningTxBox::text).orElse(null));
                 model.getOwnWarningTxActionEnabled().set(box.filter(OwnWarningTxBox::actionEnabled).isPresent());
@@ -539,6 +547,32 @@ public class MuSigTradeStateController implements Controller {
     record OwnWarningTxBox(String text, boolean actionEnabled) {
     }
 
+    /**
+     * A ban which changes the advice before the own Warning Tx (trade-restrictions.md rule 1c). Under either ban no
+     * message passes between the two nodes, so the user cannot see whether the peer still answers. A banned profile
+     * cannot request mediation either; under a ban of the peer mediation works, the trade chat does not.
+     */
+    @VisibleForTesting
+    enum TradeBan {
+        NONE(""),
+        OWN_PROFILE(".myProfileBanned"),
+        PEER(".peerBanned");
+
+        private final String keySuffix;
+
+        TradeBan(String keySuffix) {
+            this.keySuffix = keySuffix;
+        }
+    }
+
+    // The own ban outranks a ban of the peer, as the own profile can neither chat nor request mediation
+    private TradeBan tradeBan() {
+        if (model.getMyProfileBanned().get()) {
+            return TradeBan.OWN_PROFILE;
+        }
+        return model.getPeerBanned().get() ? TradeBan.PEER : TradeBan.NONE;
+    }
+
     // The reasons of a refusal of musigd which the screen explains with a next step of their own
     private static final Set<MusigdReason> OWN_WARNING_TX_REFUSALS_WITH_OWN_TEXT = EnumSet.of(
             MusigdReason.TX_NOT_YET_VALID,
@@ -550,12 +584,14 @@ public class MuSigTradeStateController implements Controller {
 
     // warning-path.md rule 20: shown in the states from which musigd moves to the own Warning state, also before the
     // warning lock ends, so that the trader knows the block. A request in this run tells its outcome instead, until a
-    // block lifts a refusal which only a block could lift (rule 26)
+    // block lifts a refusal which only a block could lift (rule 26). Under a ban, the texts before the request name only
+    // the advice which still works (trade-restrictions.md rule 1c)
     @VisibleForTesting
     static Optional<OwnWarningTxBox> ownWarningTxBox(@Nullable MuSigTradeState state,
                                                      boolean isBuyer,
                                                      MuSigOwnWarningTxEligibility.Eligibility eligibility,
-                                                     MuSigOwnWarningTxOutcome requestOutcome) {
+                                                     MuSigOwnWarningTxOutcome requestOutcome,
+                                                     TradeBan ban) {
         if (state == null || !MuSigOwnWarningTxEligibility.isPossibleInState(state, isBuyer)) {
             return Optional.empty();
         }
@@ -570,24 +606,24 @@ public class MuSigTradeStateController implements Controller {
                     .filter(OWN_WARNING_TX_REFUSALS_WITH_OWN_TEXT::contains)
                     .map(reason -> Res.get("muSig.trade.pending.ownWarningTx.refused." + reason.name()))
                     .orElseGet(() -> Res.get("muSig.trade.pending.ownWarningTx.refused"));
-            case NONE, POSTED -> eligibilityText(eligibility);
+            case NONE, POSTED -> eligibilityText(eligibility, ban);
         };
         return Optional.of(new OwnWarningTxBox(text, actionEnabled));
     }
 
-    private static String eligibilityText(MuSigOwnWarningTxEligibility.Eligibility eligibility) {
+    private static String eligibilityText(MuSigOwnWarningTxEligibility.Eligibility eligibility, TradeBan ban) {
         if (eligibility.isEligible()) {
-            return Res.get("muSig.trade.pending.ownWarningTx.available");
+            return Res.get("muSig.trade.pending.ownWarningTx.available" + ban.keySuffix);
         }
         return switch (eligibility.blocker().orElseThrow()) {
             case WARNING_LOCK_NOT_ENDED -> {
                 int blocksLeft = eligibility.findBlocksLeft().orElseThrow();
-                yield Res.get("muSig.trade.pending.ownWarningTx.lockNotEnded",
+                yield Res.get("muSig.trade.pending.ownWarningTx.lockNotEnded" + ban.keySuffix,
                         String.valueOf(eligibility.firstTip().orElseThrow()), String.valueOf(blocksLeft),
                         MuSigFormUtils.approximateTimeForBlocks(blocksLeft));
             }
-            case DEPOSIT_NOT_CONFIRMED -> Res.get("muSig.trade.pending.ownWarningTx.depositNotKnown");
-            case NETWORK_UNKNOWN -> Res.get("muSig.trade.pending.ownWarningTx.networkUnknown");
+            case DEPOSIT_NOT_CONFIRMED -> Res.get("muSig.trade.pending.ownWarningTx.depositNotKnown" + ban.keySuffix);
+            case NETWORK_UNKNOWN -> Res.get("muSig.trade.pending.ownWarningTx.networkUnknown" + ban.keySuffix);
             case DAEMON_STATUS, NOT_IN_THIS_STATE -> Res.get("muSig.trade.pending.ownWarningTx.daemonStatus");
         };
     }
@@ -604,9 +640,13 @@ public class MuSigTradeStateController implements Controller {
     }
 
     @VisibleForTesting
-    static String ownWarningTxConfirmationText(MuSigTimelocks timelocks, boolean hasMediationPayout) {
-        String text = Res.get("muSig.trade.pending.ownWarningTx.confirm.msg", String.valueOf(timelocks.claim()),
-                MuSigFormUtils.approximateTimeForBlocks(timelocks.claim()));
+    static String ownWarningTxConfirmationText(MuSigTimelocks timelocks,
+                                               boolean hasMediationPayout,
+                                               TradeBan ban) {
+        String intro = Res.get("muSig.trade.pending.ownWarningTx.confirm.intro" + ban.keySuffix);
+        String details = Res.get("muSig.trade.pending.ownWarningTx.confirm.details",
+                String.valueOf(timelocks.claim()), MuSigFormUtils.approximateTimeForBlocks(timelocks.claim()));
+        String text = intro + "\n\n" + details;
         return hasMediationPayout
                 ? text + "\n\n" + Res.get("muSig.trade.pending.ownWarningTx.confirm.mediation")
                 : text;
@@ -735,7 +775,7 @@ public class MuSigTradeStateController implements Controller {
         } else {
             String deliveryStatus = getMessageDeliveryStatusDisplayString(status);
             if (status == MessageDeliveryStatus.FAILED) {
-                String resendRequest = model.getShouldShowTryRequestMediationAgain().get()
+                String resendRequest = model.getTryRequestMediationAgainAvailable().get()
                         ? " " + Res.get("muSig.trade.requestMediation.resendRequest")
                         : "";
                 model.getMediationBannerText().set(deliveryStatus + resendRequest);
@@ -900,22 +940,75 @@ public class MuSigTradeStateController implements Controller {
         });
     }
 
+    // The payment and mediation advice of the ban lines. On the Warning path the trade sends no more trade message, so
+    // a held message of a banned peer is only named there
+    private static String heldPeerMessageText(MuSigHeldPeerMessages held, @Nullable MuSigTradeState state) {
+        return held.cause() == MuSigHeldPeerMessageCause.BAN && !runsTheNormalWay(state)
+                ? Res.get("muSig.trade.pending.heldPeerMessage.ban.warningPath")
+                : heldPeerMessageText(held);
+    }
+
+    // A banned peer sends no message, so none is held, and the own node sends none to it (TradeMessageSender). The
+    // advice of the line applies while the trade runs the normal way. Before the contract signature of the peer
+    // arrived, MuSigTradeDisputeService sends no mediation request, so that form does not advise one
+    private static Optional<String> peerBannedText(MuSigTrade trade, boolean peerBanned) {
+        MuSigTradeState state = trade.getTradeState();
+        if (!peerBanned || !runsTheNormalWay(state)) {
+            return Optional.empty();
+        }
+        return Optional.of(Res.get(hasPeersContractSignature(state)
+                ? "muSig.trade.pending.peerBanned"
+                : "muSig.trade.pending.peerBanned.setup"));
+    }
+
+    // The maker gets the contract signature of the taker with message A, the taker the one of the maker with message B
+    private static boolean hasPeersContractSignature(MuSigTradeState state) {
+        return state != MuSigTradeState.INIT && state != MuSigTradeState.TAKER_INITIALIZED_TRADE;
+    }
+
+    // A trade which ended, or which is on the Warning path, sends no more trade message
+    private static boolean runsTheNormalWay(@Nullable MuSigTradeState state) {
+        return state != null && !state.isFinalState() && !state.isWarningState();
+    }
+
     @VisibleForTesting
     boolean isCauseCheckRunning() {
         return causeCheckScheduler != null;
     }
 
     // On the UI thread. A hold changes no state, and neither the event queue nor the ban check of a profile has an
-    // observable, so the selected trade is read again periodically. A ban of the own profile replaces the line of a
-    // held message, whose advice a banned profile cannot follow (trade-restrictions.md rule 1c)
+    // observable, so the selected trade is read again periodically (trade-restrictions.md rule 1c)
     @VisibleForTesting
     void updateCauseLines() {
         MuSigTrade trade = model.getTrade().get();
+        updateBans(trade);
+        updateHeldPeerMessageLine(trade);
+    }
+
+    // A ban of the own profile disables the mediation request, which the node refuses. Either ban changes the text of
+    // the own Warning Tx and the offer to send a failed mediation request again
+    private void updateBans(@Nullable MuSigTrade trade) {
         boolean myProfileBanned = trade != null && tradeService.isMyProfileBanned(trade);
+        boolean peerBanned = trade != null && tradeService.isSenderBanned(trade.getPeer().getNetworkId());
+        boolean banChanged = model.getMyProfileBanned().get() != myProfileBanned
+                || model.getPeerBanned().get() != peerBanned;
         model.getMyProfileBanned().set(myProfileBanned);
-        Optional<String> text = trade == null || myProfileBanned
+        model.getPeerBanned().set(peerBanned);
+        muSigTradePhaseBox.setMyProfileBanned(myProfileBanned);
+        if (banChanged && trade != null) {
+            updateOwnWarningTx(trade, tradeSelectionVersion);
+            updateMediationBannerText();
+        }
+    }
+
+    // Without a held message, a ban of the peer gets its own text in the same line. The own ban line replaces it, as a
+    // banned profile cannot follow its advice
+    private void updateHeldPeerMessageLine(@Nullable MuSigTrade trade) {
+        Optional<String> text = trade == null || model.getMyProfileBanned().get()
                 ? Optional.empty()
-                : tradeService.findHeldPeerMessages(trade).map(MuSigTradeStateController::heldPeerMessageText);
+                : tradeService.findHeldPeerMessages(trade)
+                .map(held -> heldPeerMessageText(held, trade.getTradeState()))
+                .or(() -> peerBannedText(trade, model.getPeerBanned().get()));
         model.getShowHeldPeerMessage().set(text.isPresent());
         model.getHeldPeerMessageText().set(text.orElse(null));
     }

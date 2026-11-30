@@ -25,6 +25,7 @@ import lombok.ToString;
 @Getter
 @EqualsAndHashCode(callSuper = true)
 public class BisqEasyAccountDataEvent extends BisqEasyTradeEvent {
+    @ToString.Exclude
     private final String paymentAccountData;
 
     public BisqEasyAccountDataEvent(String paymentAccountData) {

@@ -119,6 +119,24 @@ class MuSigTradeStoreFixtureWriteTest {
     }
 
     @Test
+    void thePeerBanStageWritesABanOfThePeer(@TempDir Path appDataDir) throws Exception {
+        Map<String, String> properties = fixtureProperties();
+        properties.put(MuSigOpenTradeFixture.STAGE_PROPERTY, "BUYER_PAID_PEER_BAN");
+
+        Optional<MuSigOpenTradeFixture.OpenTrade> openTrade =
+                DesktopUiHarnessApp.writeTradesInDevModeOnly(args(appDataDir), properties::get, NOW);
+
+        assertThat(openTrade).isPresent();
+        bisq.user.protobuf.BannedUserStore banStore;
+        try (InputStream inputStream = Files.newInputStream(MuSigOpenTradeFixture.banStoreFile(appDataDir))) {
+            banStore = Any.parseDelimitedFrom(inputStream).unpack(bisq.user.protobuf.BannedUserStore.class);
+        }
+        assertThat(banStore.getBannedUserProfileDataSetList()).hasSize(1);
+        assertThat(UserProfile.fromProto(banStore.getBannedUserProfileDataSet(0).getUserProfile()).getId())
+                .isEqualTo(MuSigTrade.fromProto(openTrade.get().trade()).getPeer().getNetworkId().getId());
+    }
+
+    @Test
     void noBanIsWrittenForAStageWithoutABan(@TempDir Path appDataDir) {
         assertThat(DesktopUiHarnessApp.writeTradesInDevModeOnly(args(appDataDir), fixtureProperties()::get, NOW))
                 .isPresent();

@@ -27,7 +27,9 @@ import java.util.Optional;
 @Getter
 @EqualsAndHashCode(callSuper = true)
 public class BisqEasyConfirmBtcSentEvent extends BisqEasyTradeEvent {
-    private final Optional<String> paymentProof; // txId or preimage
+    // txId or preimage. The txId leads to the Bitcoin address of the buyer
+    @ToString.Exclude
+    private final Optional<String> paymentProof;
 
     public BisqEasyConfirmBtcSentEvent(Optional<String> paymentProof) {
         this.paymentProof = paymentProof;

@@ -57,7 +57,9 @@ public class LeavePrivateChatManager {
         PrivateChatChannelService<?, ? extends PrivateChatMessage<?>, ? extends PrivateChatChannel<?>, ?> channelService = findChannelService(chatChannelDomain);
         Optional<? extends PrivateChatChannel<?>> optionalChannel = channelService.findChannel(chatChannel.getId());
         if (optionalChannel.isEmpty()) {
-            log.warn("channel not found in channelService. chatChannel={}, channelService={}", chatChannel, channelService);
+            // Not the channel itself: its toString prints the chat messages, which can carry payment account data
+            log.warn("Channel not found in its channel service. channelId={}, chatChannelDomain={}",
+                    chatChannel.getId(), chatChannelDomain);
             return;
         }
         channelService.leaveChannel(chatChannel.getId());

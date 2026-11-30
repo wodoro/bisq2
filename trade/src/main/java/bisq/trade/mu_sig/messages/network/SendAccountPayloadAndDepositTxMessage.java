@@ -36,7 +36,9 @@ import lombok.extern.slf4j.Slf4j;
 public final class SendAccountPayloadAndDepositTxMessage extends MuSigTradeMessage {
     public static final MetaData META_DATA = createMetaData(SendAccountPayloadAndDepositTxMessage.class);
 
+    @ToString.Exclude
     private final ByteArray depositTx;
+    @ToString.Exclude
     private final AccountPayload<?> accountPayload;
 
     public SendAccountPayloadAndDepositTxMessage(String id,

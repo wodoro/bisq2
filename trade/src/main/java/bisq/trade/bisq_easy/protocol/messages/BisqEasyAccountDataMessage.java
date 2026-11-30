@@ -36,6 +36,7 @@ public final class BisqEasyAccountDataMessage extends BisqEasyTradeMessage {
 
     public final static int MAX_LENGTH = 1000;
 
+    @ToString.Exclude
     private final String paymentAccountData;
     private final BisqEasyOffer bisqEasyOffer;
 

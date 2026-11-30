@@ -73,7 +73,9 @@ public final class MuSigArbitrationRequest implements
     private final UserProfile requester;
     @EqualsAndHashCode.Exclude
     private final UserProfile peer;
+    // The trade chat can carry payment account data
     @EqualsAndHashCode.Exclude
+    @ToString.Exclude
     private final List<MuSigOpenTradeMessage> chatMessages;
     @EqualsAndHashCode.Exclude
     private final NetworkId arbitratorNetworkId;

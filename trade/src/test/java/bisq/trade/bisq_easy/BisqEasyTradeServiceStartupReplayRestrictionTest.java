@@ -31,14 +31,22 @@ import bisq.user.banned.BannedUserService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.stubbing.Answer;
 
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -48,6 +56,7 @@ import static org.mockito.Mockito.when;
  * example from its mailbox. A replayed trade message must not pass a halt of trading which the node knows.
  */
 class BisqEasyTradeServiceStartupReplayRestrictionTest {
+    private ServiceProvider serviceProvider;
     private ObservableSet<AuthorizedAlertData> alerts;
     private BannedUserService bannedUserService;
     private BisqEasyTradeMessage replayedMessage;
@@ -55,7 +64,7 @@ class BisqEasyTradeServiceStartupReplayRestrictionTest {
 
     @BeforeEach
     void setUp() {
-        ServiceProvider serviceProvider = mock(ServiceProvider.class, RETURNS_DEEP_STUBS);
+        serviceProvider = mock(ServiceProvider.class, RETURNS_DEEP_STUBS);
         alerts = new ObservableSet<>();
         when(serviceProvider.getBondedRolesService().getAlertService().getAuthorizedAlertDataSet()).thenReturn(alerts);
         BisqEasyOpenTradeChannelService channelService = mock(BisqEasyOpenTradeChannelService.class);
@@ -100,6 +109,69 @@ class BisqEasyTradeServiceStartupReplayRestrictionTest {
         verify(bannedUserService).isUserProfileBanned(replayedMessage.getSender());
     }
 
+    // The restriction is read at the arrival of a message, without the lock of the recompute. One change of the
+    // alerts which ends a halt and starts a minimum version above the running version must never read as
+    // unrestricted while the recompute runs, so a message which arrives meanwhile is dropped
+    @Test
+    void aMessageArrivingDuringAChangeFromAHaltToAMinimumVersionIsIgnored() {
+        service.initialize();
+        alerts.add(haltOfTrading());
+        NetworkId probeSender = mock(NetworkId.class);
+        BisqEasyTradeMessage probe = mock(BisqEasyTradeMessage.class);
+        when(probe.getTradeId()).thenReturn("probeTradeId");
+        when(probe.getSender()).thenReturn(probeSender);
+        List<Boolean> passedTheRestriction = new CopyOnWriteArrayList<>();
+        AuthorizedAlertData minimumVersion = spy(minimumVersionForTrading("99.0.0"));
+        // The recompute reads the halt and the minimum version of the alert, in either order, so each read shows what
+        // an arriving message would see at that moment. The service checks the sender only after the restrictions.
+        Answer<Object> probeTheRestriction = invocation -> {
+            long before = senderChecksOf(probeSender);
+            try {
+                service.onMessage(probe);
+            } catch (RuntimeException ignore) {
+                // A message which passed the restriction may fail later at the mocks; the probe only reads the check
+            }
+            passedTheRestriction.add(senderChecksOf(probeSender) > before);
+            return invocation.callRealMethod();
+        };
+        doAnswer(probeTheRestriction).when(minimumVersion).isHaltTrading();
+        doAnswer(probeTheRestriction).when(minimumVersion).getMinVersion();
+
+        alerts.setAll(List.of(minimumVersion));
+
+        assertThat(passedTheRestriction).isNotEmpty().containsOnly(false);
+        service.onMessage(probe);
+        assertThat(senderChecksOf(probeSender)).isZero();
+    }
+
+    // The halt and the minimum version come from one copy of the alerts. A set which shows its content to its first
+    // stream only stands for a change between two reads: two reads would combine no halt with no minimum version
+    @Test
+    void theRestrictionIsComputedFromOneReadOfTheAlerts() {
+        ObservableSet<AuthorizedAlertData> changingAlerts = new ObservableSet<>(List.of(
+                minimumVersionForTrading("99.0.0"))) {
+            private final AtomicInteger streams = new AtomicInteger();
+
+            @Override
+            public Stream<AuthorizedAlertData> stream() {
+                return streams.getAndIncrement() == 0 ? super.stream() : Stream.empty();
+            }
+        };
+        when(serviceProvider.getBondedRolesService().getAlertService().getAuthorizedAlertDataSet())
+                .thenReturn(changingAlerts);
+
+        service.initialize();
+
+        verify(bannedUserService, never()).isUserProfileBanned(any(NetworkId.class));
+    }
+
+    private long senderChecksOf(NetworkId sender) {
+        return mockingDetails(bannedUserService).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("isUserProfileBanned"))
+                .filter(invocation -> invocation.getArguments()[0] == sender)
+                .count();
+    }
+
     private static AuthorizedAlertData haltOfTrading() {
         return new AuthorizedAlertData("alertId",
                 System.currentTimeMillis(),
@@ -109,6 +181,22 @@ class BisqEasyTradeServiceStartupReplayRestrictionTest {
                 true,
                 false,
                 Optional.empty(),
+                Optional.empty(),
+                "1".repeat(40),
+                false,
+                Optional.empty(),
+                AppType.DESKTOP);
+    }
+
+    private static AuthorizedAlertData minimumVersionForTrading(String minVersion) {
+        return new AuthorizedAlertData("minVersionAlertId",
+                System.currentTimeMillis() + 1,
+                AlertType.EMERGENCY,
+                Optional.empty(),
+                Optional.of("Update to trade"),
+                false,
+                true,
+                Optional.of(minVersion),
                 Optional.empty(),
                 "1".repeat(40),
                 false,

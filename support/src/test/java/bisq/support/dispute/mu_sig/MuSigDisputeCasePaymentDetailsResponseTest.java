@@ -18,11 +18,13 @@
 package bisq.support.dispute.mu_sig;
 
 import bisq.account.accounts.AccountPayload;
+import bisq.account.accounts.fiat.ZelleAccountPayload;
 import bisq.support.dispute.SerializedSizeExceededException;
 import org.junit.jupiter.api.Test;
 
 import static bisq.support.dispute.ChatMessagePruning.MAX_SERIALIZED_SIZE;
 import static bisq.support.mu_sig.MuSigRequestSizeTestFixtures.createUserProfile;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -42,6 +44,22 @@ class MuSigDisputeCasePaymentDetailsResponseTest {
         assertThatThrownBy(() -> new MuSigDisputeCasePaymentDetailsResponse("trade-details",
                 createUserProfile("trader").getNetworkId(), small, large))
                 .isInstanceOf(SerializedSizeExceededException.class);
+    }
+
+    // Log statements and exceptions can print the message; it holds the payment account data of both traders
+    @Test
+    void theAccountDataOfBothTradersIsNotPrinted() {
+        MuSigDisputeCasePaymentDetailsResponse response = new MuSigDisputeCasePaymentDetailsResponse("trade-details",
+                createUserProfile("trader").getNetworkId(),
+                new ZelleAccountPayload("taker-account", "Private Taker Name", "private.taker@example.com"),
+                new ZelleAccountPayload("maker-account", "Private Maker Name", "private.maker@example.com"));
+
+        assertThat(response.toString())
+                .contains("trade-details")
+                .doesNotContain("Private Taker Name")
+                .doesNotContain("private.taker@example.com")
+                .doesNotContain("Private Maker Name")
+                .doesNotContain("private.maker@example.com");
     }
 
     private static AccountPayload<?> payloadOfSize(int idLength) {

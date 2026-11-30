@@ -56,6 +56,7 @@ import java.util.Set;
 import static bisq.support.dispute.ChatMessagePruning.MAX_SERIALIZED_SIZE;
 import static bisq.support.dispute.ChatMessageTestFixtures.withTooLongCitationId;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -287,6 +288,26 @@ class BisqEasyMediationRequestTest {
                         .setPayload(Any.pack(innerProto)))
                 .build()
                 .getSerializedSize();
+    }
+
+    // The trade chat can carry payment account data, for example the trade log message with the account data of a
+    // Bisq Easy seller, so a log statement or an exception which prints the message must not print the chat
+    @Test
+    void theChatMessagesAreNotPrinted() {
+        UserProfile requester = createUserProfile("requester");
+        UserProfile peer = createUserProfile("peer");
+        UserProfile mediator = createUserProfile("mediator");
+        BisqEasyContract contract = createContract(requester, peer, mediator);
+        BisqEasyMediationRequest request = new BisqEasyMediationRequest(TradeId.fromContract(contract),
+                contract,
+                requester,
+                peer,
+                createBoundaryChatMessages(requester, peer, 40),
+                mediator.getNetworkId());
+
+        String text = request.toString();
+        assertTrue(text.contains(TradeId.fromContract(contract)), text);
+        assertFalse(text.contains("x".repeat(40)) || text.contains("y".repeat(40)), text);
     }
 
     private List<BisqEasyOpenTradeMessage> createBoundaryChatMessages(UserProfile requester,

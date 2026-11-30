@@ -39,6 +39,7 @@ import static bisq.support.mu_sig.MuSigRequestSizeTestFixtures.findBoundaryTextL
 import static bisq.support.mu_sig.MuSigRequestSizeTestFixtures.findLargestAcceptedTextLength;
 import static bisq.support.mu_sig.MuSigRequestSizeTestFixtures.wrappedEnvelopeSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -113,6 +114,25 @@ class MuSigMediationRequestTest {
                 mediator.getNetworkId());
 
         assertCanBeEncrypted(request.serialize(), mediator.getNetworkId());
+    }
+
+    // The trade chat can carry payment account data, for example the trade log message with the account data of a
+    // Bisq Easy seller, so a log statement or an exception which prints the message must not print the chat
+    @Test
+    void theChatMessagesAreNotPrinted() {
+        UserProfile requester = createUserProfile("requester");
+        UserProfile peer = createUserProfile("peer");
+        UserProfile mediator = createUserProfile("mediator");
+        MuSigMediationRequest request = new MuSigMediationRequest(TRADE_ID,
+                createMediationContract(requester, peer, mediator),
+                requester,
+                peer,
+                createBoundaryChatMessages(requester, peer, 40),
+                mediator.getNetworkId());
+
+        String text = request.toString();
+        assertTrue(text.contains(TRADE_ID), text);
+        assertFalse(text.contains("x".repeat(40)) || text.contains("y".repeat(40)), text);
     }
 
     private MuSigContract createMediationContract(UserProfile maker,

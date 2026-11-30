@@ -48,6 +48,7 @@ import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
 import bisq.trade.mu_sig.events.taker.PublishDepositTxEvent;
 import bisq.trade.mu_sig.messages.grpc.CustomPayoutPsbt;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
+import bisq.trade.mu_sig.protocol.MuSigAcceptanceDoubt;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.user.identity.UserIdentity;
 import bisq.user.profile.UserProfile;
@@ -587,6 +588,29 @@ class MuSigOpenTradeFixtureTest {
                 MuSigTradeState.BUYER_INITIATED_PAYMENT, Optional.empty());
         assertLoads(MuSigOpenTradeFixture.Stage.BUYER_PAID_OWN_BAN, true, Optional.empty(),
                 MuSigTradeState.BUYER_INITIATED_PAYMENT, Optional.empty());
+        assertLoads(MuSigOpenTradeFixture.Stage.BUYER_PAID_PEER_BAN, true, Optional.empty(),
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, Optional.empty());
+    }
+
+    // The stage of an acceptance in doubt must keep the doubt at the start, so that the screen shows it: the trade
+    // service ends a doubt at once when the acceptance can no longer be signed, which a contract without a mediator
+    // or a mediation result without a valid signature of the mediator means (MuSigAcceptanceDoubt.isImpossibleForGood)
+    // Both markets of the open trade fixture, so that MARKET=XMR does not show the screen of an ended doubt
+    @Test
+    void theInDoubtStageHasAMediationResultWhichTheMediatorOfTheContractSigned() throws Exception {
+        for (MuSigOfferFixture.MarketChoice market : List.of(MuSigOfferFixture.MarketChoice.USD,
+                MuSigOfferFixture.MarketChoice.XMR)) {
+            MuSigOpenTradeFixture.OpenTrade openTrade = MuSigOpenTradeFixture.create(new MuSigOpenTradeFixture.Request(
+                    MuSigOpenTradeFixture.Stage.MEDIATION_RESULT_ALERT_IN_DOUBT, true, Optional.empty(),
+                    Optional.empty(), Optional.empty(), Optional.empty(), market), NOW);
+            MuSigTrade trade = MuSigTrade.fromProto(openTrade.trade());
+
+            assertThat(trade.getContract().getMediator()).as(market.name()).isPresent();
+            assertThat(trade.getTradeDispute().getMediationResultSignature()).as(market.name()).isPresent();
+            assertThat(MuSigCustomPayoutEligibility.canSign(trade)).as(market.name()).isTrue();
+            assertThat(MuSigAcceptanceDoubt.isImpossibleForGood(trade)).as(market.name()).isFalse();
+            assertThat(trade.findDaemonProblem()).as(market.name()).isPresent();
+        }
     }
 
     // The own ban stage bans the profile of the trade, which BannedUserService matches by the ID of its network ID,
@@ -601,6 +625,20 @@ class MuSigOpenTradeFixtureTest {
         assertThat(banned.bannedUserProfile()).hasValueSatisfying(profile ->
                 assertThat(profile.getId()).isEqualTo(trade.getMyIdentity().getNetworkId().getId()));
         assertThat(trade.getEventQueue()).isEmpty();
+    }
+
+    // The peer ban stage bans the peer and queues no message: a banned peer sends nothing
+    @Test
+    void thePeerBanStageBansThePeerWithoutAHeldMessage() throws Exception {
+        MuSigOpenTradeFixture.OpenTrade banned = MuSigOpenTradeFixture.create(new MuSigOpenTradeFixture.Request(
+                MuSigOpenTradeFixture.Stage.BUYER_PAID_PEER_BAN, true, Optional.empty()), NOW);
+        MuSigTrade trade = MuSigTrade.fromProto(banned.trade());
+
+        assertThat(banned.haltsTrading()).isFalse();
+        assertThat(banned.bannedUserProfile()).hasValueSatisfying(profile ->
+                assertThat(profile.getId()).isEqualTo(trade.getPeer().getNetworkId().getId()));
+        assertThat(trade.getEventQueue()).isEmpty();
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.BUYER_INITIATED_PAYMENT);
     }
 
     @Test
@@ -715,7 +753,7 @@ class MuSigOpenTradeFixtureTest {
             case SELLER_CLOSING, REPLACED_CLOSURE -> SellersCloseTradeTimeoutEvent.class;
             case BUYER, SELLER, OWN_WARNING, PEERS_WARNING, REDIRECT_CLOSED, CLAIM_CLOSED, PENALTY_CLOSED,
                  MAKER_SETUP_CONFIRMED, MAKER_SELLER, MAKER_SELLER_HELD_PAYMENT, MAKER_SELLER_BANNED_PEER, BUYER_PAID,
-                 BUYER_PAID_OWN_BAN ->
+                 BUYER_PAID_OWN_BAN, BUYER_PAID_PEER_BAN ->
                     DepositTxConfirmedEvent.class;
             case CUSTOM_PAYOUT_SIGNED, MEDIATION_RESULT, MEDIATION_RESULT_ALERT, MEDIATION_RESULT_ALERT_IN_DOUBT,
                  CUSTOM_PAYOUT_MISMATCH,

@@ -55,6 +55,8 @@ public final class MuSigDisputeCaseDataMessage implements MailboxMessage, Extern
     private final String tradeId;
     private final NetworkId senderNetworkId;
     private final byte[] contractHash;
+    // The trade chat can carry payment account data
+    @ToString.Exclude
     private final List<MuSigOpenTradeMessage> chatMessages;
 
     public MuSigDisputeCaseDataMessage(String tradeId,

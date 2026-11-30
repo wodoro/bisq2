@@ -21,10 +21,8 @@ import bisq.account.payment_method.BitcoinPaymentMethodSpec;
 import bisq.account.payment_method.fiat.FiatPaymentMethodSpec;
 import bisq.bonded_roles.release.AppType;
 import bisq.bonded_roles.security_manager.alert.AlertService;
-import bisq.bonded_roles.security_manager.alert.AuthorizedAlertDataUtils;
 import bisq.chat.bisq_easy.open_trades.BisqEasyOpenTradeChannel;
 import bisq.chat.bisq_easy.open_trades.BisqEasyOpenTradeChannelService;
-import bisq.common.application.ApplicationVersion;
 import bisq.common.application.Service;
 import bisq.common.monetary.Monetary;
 import bisq.common.observable.Pin;
@@ -52,6 +50,7 @@ import bisq.settings.SettingsService;
 import bisq.trade.ServiceProvider;
 import bisq.trade.TradeActionNotAppliedException;
 import bisq.trade.TradeRestrictedException;
+import bisq.trade.TradeRestriction;
 import bisq.trade.bisq_easy.protocol.BisqEasyBuyerAsMakerProtocol;
 import bisq.trade.bisq_easy.protocol.BisqEasyBuyerAsTakerProtocol;
 import bisq.trade.bisq_easy.protocol.BisqEasyClosedTrade;
@@ -124,10 +123,9 @@ public class BisqEasyTradeService extends WriteWithoutDropPersistenceClient<Bisq
     private final ContactListService contactListService;
     private final UserProfileService userProfileService;
     private final BisqEasyOpenTradeChannelService bisqEasyOpenTradeChannelService;
-    // Written from the alert-set observer thread, read from trade calls on other threads
-    private volatile boolean haltTrading;
-    private volatile Optional<String> minRequiredVersionForTrading = Optional.empty();
-    private volatile Optional<String> minRequiredVersionOfMaker = Optional.empty();
+    // Written from the alert-set observer thread, read from trade calls on other threads. One immutable value, so that
+    // a reader never sees the halt of one alert set with the minimum version of another
+    private volatile TradeRestriction tradeRestriction = TradeRestriction.NONE;
     // Two changes of the alerts can run at the same time. The lock lets each change compare the restrictions before and
     // after its own update, so that no change misses the end of a restriction.
     private final Object tradeRestrictionsLock = new Object();
@@ -243,8 +241,7 @@ public class BisqEasyTradeService extends WriteWithoutDropPersistenceClient<Bisq
     public void onMessage(EnvelopePayloadMessage envelopePayloadMessage) {
         if (envelopePayloadMessage instanceof BisqEasyTradeMessage bisqEasyTradeMessage) {
             try {
-                verifyTradingNotOnHalt();
-                verifyMinVersionForTrading();
+                verifyTradingAllowed();
             } catch (TradeRestrictedException e) {
                 log.warn("Ignoring inbound trade message as trading is currently not allowed: {}", e.getMessage());
                 return;
@@ -315,8 +312,7 @@ public class BisqEasyTradeService extends WriteWithoutDropPersistenceClient<Bisq
     // (see docs/specifications/trade/queued-trade-messages.md).
     private void handleQueuedEventsOfStoredTrades() {
         try {
-            verifyTradingNotOnHalt();
-            verifyMinVersionForTrading();
+            verifyTradingAllowed();
         } catch (TradeRestrictedException e) {
             log.warn("We do not apply the queued events of the stored trades as trading is currently not allowed: {}",
                     e.getMessage());
@@ -370,9 +366,9 @@ public class BisqEasyTradeService extends WriteWithoutDropPersistenceClient<Bisq
                                                  FiatPaymentMethodSpec fiatPaymentMethodSpec,
                                                  Optional<UserProfile> mediator,
                                                  long marketPrice) {
-        verifyTradingNotOnHalt();
-        verifyMinVersionForTrading();
-        verifyMakerMeetsMinVersionForTrading(bisqEasyOffer);
+        TradeRestriction restriction = tradeRestriction;
+        restriction.verifyTradingAllowed();
+        verifyMakerMeetsMinVersionForTrading(bisqEasyOffer, restriction.minRequiredVersionOfMaker());
         validateOfferAmount(bisqEasyOffer, baseSideAmount.getValue(), quoteSideAmount.getValue());
         // As buyer the taker sends the fiat first, so the seller's reputation is its only security. The node of the
         // buyer checks it for every client, also for the REST API and the mobile node, which do not use the take offer
@@ -461,8 +457,7 @@ public class BisqEasyTradeService extends WriteWithoutDropPersistenceClient<Bisq
     // message only if this method returns normally. Otherwise a peer which cancelled or failed the trade would still get
     // the data.
     private void applyUserTradeAction(BisqEasyTrade trade, BisqEasyTradeEvent event) {
-        verifyTradingNotOnHalt();
-        verifyMinVersionForTrading();
+        verifyTradingAllowed();
         String tradeId = trade.getId();
         BisqEasyProtocol protocol = findProtocol(tradeId).orElseThrow(() ->
                 new TradeActionNotAppliedException("The trade has no protocol anymore. tradeId=" + tradeId));
@@ -477,8 +472,7 @@ public class BisqEasyTradeService extends WriteWithoutDropPersistenceClient<Bisq
     }
 
     private void handleBisqEasyTradeEvent(BisqEasyTrade trade, BisqEasyTradeEvent event) {
-        verifyTradingNotOnHalt();
-        verifyMinVersionForTrading();
+        verifyTradingAllowed();
         String tradeId = trade.getId();
         findProtocol(tradeId).ifPresentOrElse(protocol -> protocol.handle(event),
                 () -> log.info("Protocol with tradeId {} not found. This is expected if the trade have been closed already", tradeId));
@@ -703,14 +697,10 @@ public class BisqEasyTradeService extends WriteWithoutDropPersistenceClient<Bisq
     private void updateTradeRestrictions() {
         boolean hasRestrictionEnded;
         synchronized (tradeRestrictionsLock) {
-            boolean wasTradingRestricted = isTradingRestricted();
-            haltTrading = AuthorizedAlertDataUtils.isTradingHalted(
-                    alertService.getAuthorizedAlertDataSet().stream(), appType);
-            minRequiredVersionForTrading = AuthorizedAlertDataUtils.findMinRequiredVersionForTrading(
-                    alertService.getAuthorizedAlertDataSet().stream(), appType);
-            minRequiredVersionOfMaker = AuthorizedAlertDataUtils.findMinRequiredVersionForTradingOfAnyMaker(
-                    alertService.getAuthorizedAlertDataSet());
-            hasRestrictionEnded = wasTradingRestricted && !isTradingRestricted();
+            boolean wasTradingRestricted = tradeRestriction.isRestricted();
+            TradeRestriction restriction = TradeRestriction.of(alertService.getAuthorizedAlertDataSet(), appType);
+            tradeRestriction = restriction;
+            hasRestrictionEnded = wasTradingRestricted && !restriction.isRestricted();
         }
         if (hasRestrictionEnded) {
             handleQueuedEventsOfStoredTrades();
@@ -718,27 +708,11 @@ public class BisqEasyTradeService extends WriteWithoutDropPersistenceClient<Bisq
     }
 
     private boolean isTradingRestricted() {
-        try {
-            verifyTradingNotOnHalt();
-            verifyMinVersionForTrading();
-            return false;
-        } catch (TradeRestrictedException e) {
-            return true;
-        }
+        return tradeRestriction.isRestricted();
     }
 
-    private void verifyTradingNotOnHalt() {
-        if (haltTrading) {
-            throw TradeRestrictedException.haltTrading();
-        }
-    }
-
-    private void verifyMinVersionForTrading() {
-        Optional<String> minRequiredVersion = minRequiredVersionForTrading;
-        if (minRequiredVersion.isPresent()
-                && !ApplicationVersion.getVersion().aboveOrEqual(new Version(minRequiredVersion.get()))) {
-            throw TradeRestrictedException.minVersionRequired(minRequiredVersion.get());
-        }
+    private void verifyTradingAllowed() {
+        tradeRestriction.verifyTradingAllowed();
     }
 
     // A node of a version which the alert restricts acknowledges a take offer request and drops it, so the take would
@@ -748,8 +722,8 @@ public class BisqEasyTradeService extends WriteWithoutDropPersistenceClient<Bisq
     // signature V2. A maker without a readable version is refused. The app type of the maker is unknown, so the
     // highest min. version of any app type which makes offers applies, independent of the app type of this node
     // (see docs/specifications/trade/trade-restrictions.md).
-    private void verifyMakerMeetsMinVersionForTrading(BisqEasyOffer bisqEasyOffer) {
-        Optional<String> minRequiredVersion = minRequiredVersionOfMaker;
+    private void verifyMakerMeetsMinVersionForTrading(BisqEasyOffer bisqEasyOffer,
+                                                      Optional<String> minRequiredVersion) {
         if (minRequiredVersion.isPresent()
                 && !isMakerVersionAtLeast(bisqEasyOffer, new Version(minRequiredVersion.get()))) {
             throw TradeRestrictedException.makerVersionBelowMinRequired(minRequiredVersion.get());

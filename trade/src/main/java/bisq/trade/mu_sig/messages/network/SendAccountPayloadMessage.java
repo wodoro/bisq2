@@ -33,6 +33,7 @@ import lombok.extern.slf4j.Slf4j;
 public final class SendAccountPayloadMessage extends MuSigTradeMessage {
     public static final MetaData META_DATA = createMetaData(SendAccountPayloadMessage.class);
 
+    @ToString.Exclude
     private final AccountPayload<?> accountPayload;
 
     public SendAccountPayloadMessage(String id,

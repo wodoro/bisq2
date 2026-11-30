@@ -17,11 +17,14 @@
 
 package bisq.trade.mu_sig.messages.network.mu_sig_data;
 
+import bisq.common.encoding.Hex;
 import bisq.common.proto.UnresolvableProtobufException;
 import bisq.trade.mu_sig.messages.grpc.PartialSignaturesMessage;
 import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -84,6 +87,32 @@ class PartialSignaturesTest {
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("swapTxOutputsHash");
         assertThatThrownBy(withoutSighash::verifySellersSwapTxHashes)
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("swapTxInputSighash");
+    }
+
+    // Log statements and exceptions can print messages C and D, which hold these signatures and, from the seller, the
+    // Swap Tx fields. The class has no toString of its own; this keeps a later one from printing them
+    @Test
+    void theSignaturesAndTheSwapTxFieldsAreNotPrinted() throws UnresolvableProtobufException {
+        List<byte[]> values = List.of(filled(32, 0x11), filled(32, 0x12), filled(32, 0x13), filled(32, 0x14),
+                filled(32, 0x15), filled(32, 0x16), filled(32, 0x17));
+        PartialSignatures partialSignatures = PartialSignatures.from(PartialSignaturesMessage.fromProto(
+                bisq.trade.protobuf.PartialSignaturesMessage.newBuilder()
+                        .setPeersWarningTxBuyerInputPartialSignature(ByteString.copyFrom(values.get(0)))
+                        .setPeersWarningTxSellerInputPartialSignature(ByteString.copyFrom(values.get(1)))
+                        .setPeersRedirectTxInputPartialSignature(ByteString.copyFrom(values.get(2)))
+                        .setPeersClaimTxInputPartialSignature(ByteString.copyFrom(values.get(3)))
+                        .setSwapTxInputPartialSignature(ByteString.copyFrom(values.get(4)))
+                        .setSwapTxInputSighash(ByteString.copyFrom(values.get(5)))
+                        .setSwapTxOutputsHash(ByteString.copyFrom(values.get(6)))
+                        .build()), false);
+
+        String text = partialSignatures.toString();
+        for (byte[] value : values) {
+            String decimal = Arrays.toString(value);
+            assertThat(text)
+                    .doesNotContainIgnoringCase(Hex.encode(value))
+                    .doesNotContain(decimal.substring(1, decimal.length() - 1));
+        }
     }
 
     static bisq.trade.protobuf.PartialSignaturesMessage sellersDaemonAnswer() {

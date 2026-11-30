@@ -59,6 +59,10 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
 
 class MuSigTradeStateControllerTest {
+    private static final MuSigTradeStateController.TradeBan NO_BAN = MuSigTradeStateController.TradeBan.NONE;
+    private static final MuSigTradeStateController.TradeBan OWN_BAN = MuSigTradeStateController.TradeBan.OWN_PROFILE;
+    private static final MuSigTradeStateController.TradeBan PEER_BAN = MuSigTradeStateController.TradeBan.PEER;
+
     private static final String TX_ID = "ab".repeat(32);
 
     // Every test reads texts, so none depends on another test having loaded the bundles first
@@ -464,6 +468,43 @@ class MuSigTradeStateControllerTest {
                 .isEqualTo(Res.get("muSig.trade.pending.heldPeerMessage.ban.paymentReport"));
     }
 
+    // trade-restrictions.md rule 1c: whether a message of the banned peer happened to be held before the ban or not,
+    // the line gives the same advice, as a payment, a confirmation or an acceptance does not reach the peer. The lines
+    // which a buyer can see name the payment only if it is not sent yet; the held payment report reaches only the
+    // seller, who sends no payment
+    @Test
+    void aHeldMessageUnderABanOfThePeerGivesTheAdviceOfThePeerBanLine() {
+        Set<Class<? extends TradeMessage>> other = Set.of(PaymentReceivedMessage_F.class);
+        Set<Class<? extends TradeMessage>> paymentReport = Set.of(PaymentInitiatedMessage_E.class);
+        String heldPaymentReport = heldText(MuSigHeldPeerMessageCause.BAN, paymentReport);
+        for (String line : List.of(heldText(MuSigHeldPeerMessageCause.BAN, other), heldPaymentReport,
+                Res.get("muSig.trade.pending.peerBanned"))) {
+            assertThat(line)
+                    .containsIgnoringCase("do not confirm or accept anything in this trade while the ban lasts.")
+                    .contains("Request mediation and follow the advice of the mediator.")
+                    .contains("your chat messages do not reach your trade peer")
+                    .doesNotContain("Do not send a payment");
+        }
+        for (String line : List.of(heldText(MuSigHeldPeerMessageCause.BAN, other),
+                Res.get("muSig.trade.pending.peerBanned"))) {
+            assertThat(line).contains("If you have not paid yet, do not send a payment, and do not confirm or accept");
+        }
+        assertThat(heldPaymentReport).doesNotContain("send a payment")
+                .contains("Do not confirm or accept anything in this trade while the ban lasts.");
+    }
+
+    // trade-restrictions.md rule 1c, own ban: a buyer who already paid reads the line too. A payment outside of Bisq
+    // reaches the peer under a ban; only the report and the confirmations of the trade do not
+    @Test
+    void theOwnBanLineNamesThePaymentOnlyIfItIsNotSentYetAndLosesOnlyTheReport() {
+        assertThat(Res.get("muSig.trade.pending.myProfileBanned"))
+                .contains("If you have not paid yet, do not send a payment, and do not confirm or accept anything in "
+                        + "this trade meanwhile")
+                .contains("your trade peer would not receive your payment report or your confirmation")
+                .doesNotContain("Do not send a payment")
+                .doesNotContain("would not receive it");
+    }
+
     private static String heldText(MuSigHeldPeerMessageCause cause, Set<Class<? extends TradeMessage>> types) {
         return MuSigTradeStateController.heldPeerMessageText(new MuSigHeldPeerMessages(cause, types));
     }
@@ -513,23 +554,23 @@ class MuSigTradeStateControllerTest {
     void theOwnWarningTxBoxShowsTheFirstBlockAndEnablesOnlyAnEligibleRequest() {
         MuSigOwnWarningTxEligibility.Eligibility beforeTheLock = eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 103);
         Optional<MuSigTradeStateController.OwnWarningTxBox> before = MuSigTradeStateController.ownWarningTxBox(
-                MuSigTradeState.BUYER_INITIATED_PAYMENT, true, beforeTheLock, MuSigOwnWarningTxOutcome.NONE);
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, true, beforeTheLock, MuSigOwnWarningTxOutcome.NONE, NO_BAN);
         assertThat(before).isPresent();
         assertThat(before.get().actionEnabled()).isFalse();
         assertThat(before.get().text()).contains("block 104").contains("blocks left: 1");
 
         MuSigOwnWarningTxEligibility.Eligibility atTheLock = eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 104);
         MuSigTradeStateController.OwnWarningTxBox at = MuSigTradeStateController.ownWarningTxBox(
-                MuSigTradeState.BUYER_INITIATED_PAYMENT, true, atTheLock, MuSigOwnWarningTxOutcome.NONE).orElseThrow();
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, true, atTheLock, MuSigOwnWarningTxOutcome.NONE, NO_BAN).orElseThrow();
         assertThat(at.actionEnabled()).isTrue();
         assertThat(at.text()).isEqualTo(Res.get("muSig.trade.pending.ownWarningTx.available"));
 
         // A request in flight is not sent twice; an uncertain one can be repeated
         assertThat(MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.BUYER_INITIATED_PAYMENT, true, atTheLock,
-                MuSigOwnWarningTxOutcome.PUBLISHING).orElseThrow().actionEnabled()).isFalse();
+                MuSigOwnWarningTxOutcome.PUBLISHING, NO_BAN).orElseThrow().actionEnabled()).isFalse();
         MuSigTradeStateController.OwnWarningTxBox maybe = MuSigTradeStateController.ownWarningTxBox(
                 MuSigTradeState.BUYER_INITIATED_PAYMENT, true, atTheLock,
-                new MuSigOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.Status.MAYBE_POSTED, Optional.empty()))
+                new MuSigOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.Status.MAYBE_POSTED, Optional.empty()), NO_BAN)
                 .orElseThrow();
         assertThat(maybe.actionEnabled()).isTrue();
         assertThat(maybe.text()).isEqualTo(Res.get("muSig.trade.pending.ownWarningTx.maybePosted"));
@@ -542,10 +583,10 @@ class MuSigTradeStateControllerTest {
                 MuSigTradeState.OWN_WARNING_TX_POSTED, MuSigTradeState.PEERS_WARNING_TX_SEEN,
                 MuSigTradeState.TAKER_INITIALIZED_TRADE, MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE)) {
             assertThat(MuSigTradeStateController.ownWarningTxBox(state, false, eligibility(state, 200),
-                    MuSigOwnWarningTxOutcome.NONE)).as(state.name()).isEmpty();
+                    MuSigOwnWarningTxOutcome.NONE, NO_BAN)).as(state.name()).isEmpty();
         }
         assertThat(MuSigTradeStateController.ownWarningTxBox(null, true,
-                eligibility(MuSigTradeState.DEPOSIT_TX_CONFIRMED, 200), MuSigOwnWarningTxOutcome.NONE)).isEmpty();
+                eligibility(MuSigTradeState.DEPOSIT_TX_CONFIRMED, 200), MuSigOwnWarningTxOutcome.NONE, NO_BAN)).isEmpty();
     }
 
     // Every refusal tells that nothing was published; the reasons with a next step of their own have their own text
@@ -555,14 +596,14 @@ class MuSigTradeStateControllerTest {
         for (MusigdReason reason : MusigdReason.values()) {
             String text = MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.DEPOSIT_TX_CONFIRMED, true,
                             eligible, new MuSigOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.Status.REFUSED,
-                                    Optional.of(reason)))
+                                    Optional.of(reason)), NO_BAN)
                     .orElseThrow().text();
             assertThat(text).as(reason.name()).startsWith("Your Bisq wallet did not publish your Warning transaction")
                     .doesNotContain("muSig.");
         }
         assertThat(MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.DEPOSIT_TX_CONFIRMED, true, eligible,
                         new MuSigOwnWarningTxOutcome(MuSigOwnWarningTxOutcome.Status.REFUSED,
-                                Optional.of(MusigdReason.INSUFFICIENT_FUNDS)))
+                                Optional.of(MusigdReason.INSUFFICIENT_FUNDS)), NO_BAN)
                 .orElseThrow().text()).contains("Add funds");
     }
 
@@ -576,15 +617,15 @@ class MuSigTradeStateControllerTest {
                 Optional.of(MusigdReason.INSUFFICIENT_FUNDS), Optional.of(104));
 
         assertThat(MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.BUYER_INITIATED_PAYMENT, true,
-                eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 104), notYetValid).orElseThrow().text())
+                eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 104), notYetValid, NO_BAN).orElseThrow().text())
                 .isEqualTo(Res.get("muSig.trade.pending.ownWarningTx.refused.TX_NOT_YET_VALID"));
         MuSigTradeStateController.OwnWarningTxBox nextBlock = MuSigTradeStateController.ownWarningTxBox(
                 MuSigTradeState.BUYER_INITIATED_PAYMENT, true,
-                eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 105), notYetValid).orElseThrow();
+                eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 105), notYetValid, NO_BAN).orElseThrow();
         assertThat(nextBlock.text()).isEqualTo(Res.get("muSig.trade.pending.ownWarningTx.available"));
         assertThat(nextBlock.actionEnabled()).isTrue();
         assertThat(MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.BUYER_INITIATED_PAYMENT, true,
-                eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 105), noFunds).orElseThrow().text())
+                eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 105), noFunds, NO_BAN).orElseThrow().text())
                 .isEqualTo(Res.get("muSig.trade.pending.ownWarningTx.refused.INSUFFICIENT_FUNDS"));
     }
 
@@ -593,7 +634,7 @@ class MuSigTradeStateControllerTest {
     @Test
     void theOwnWarningTxConfirmationNamesTheRedirectTheClaimLockAndTheFees() {
         String text = MuSigTradeStateController.ownWarningTxConfirmationText(MuSigTimelocks.of(BitcoinNetwork.MAINNET),
-                false);
+                false, NO_BAN);
         assertThat(text).contains("cannot take it back")
                 .contains("Redirect transaction")
                 .contains("not available in this version")
@@ -618,7 +659,100 @@ class MuSigTradeStateControllerTest {
         }
         assertThat(MuSigTradeStateController.hasMediationPayout(null, null)).isFalse();
         assertThat(MuSigTradeStateController.ownWarningTxConfirmationText(MuSigTimelocks.of(BitcoinNetwork.MAINNET),
-                true)).endsWith(Res.get("muSig.trade.pending.ownWarningTx.confirm.mediation"));
+                true, NO_BAN)).endsWith(Res.get("muSig.trade.pending.ownWarningTx.confirm.mediation"));
+    }
+
+    // A banned profile can still publish its own Warning Tx, but cannot use the trade chat or request mediation first
+    // (trade-restrictions.md rule 1c, own ban). The button keeps its state, as the request still works
+    @Test
+    void theOwnWarningTxBoxOfABannedProfileNamesNoTradeChatOrMediationBeforeIt() {
+        MuSigOwnWarningTxEligibility.Eligibility beforeTheLock = eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 103);
+        MuSigTradeStateController.OwnWarningTxBox before = MuSigTradeStateController.ownWarningTxBox(
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, true, beforeTheLock, MuSigOwnWarningTxOutcome.NONE, OWN_BAN)
+                .orElseThrow();
+        assertThat(before.actionEnabled()).isFalse();
+        assertThat(before.text()).contains("block 104").contains("blocks left: 1")
+                .contains("As your profile is banned").doesNotContain("Until then");
+        assertNoSilenceCriterion(before.text());
+
+        MuSigOwnWarningTxEligibility.Eligibility atTheLock = eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 104);
+        MuSigTradeStateController.OwnWarningTxBox at = MuSigTradeStateController.ownWarningTxBox(
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, true, atTheLock, MuSigOwnWarningTxOutcome.NONE, OWN_BAN)
+                .orElseThrow();
+        assertThat(at.actionEnabled()).isTrue();
+        assertThat(at.text()).isEqualTo(Res.get("muSig.trade.pending.ownWarningTx.available.myProfileBanned"))
+                .doesNotContain("mediation did not help");
+        assertNoSilenceCriterion(at.text());
+    }
+
+    // Under a ban of the peer no message passes and the trade chat works in neither direction, so the box and the popup
+    // name mediation only and no silence of the peer, which the user cannot see (trade-restrictions.md rule 1c)
+    @Test
+    void theOwnWarningTxTextsUnderABanOfThePeerNameMediationOnly() {
+        MuSigOwnWarningTxEligibility.Eligibility beforeTheLock = eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 103);
+        String before = MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.BUYER_INITIATED_PAYMENT, true,
+                beforeTheLock, MuSigOwnWarningTxOutcome.NONE, PEER_BAN).orElseThrow().text();
+        assertThat(before).contains("block 104").contains("blocks left: 1").contains("request mediation");
+        assertNoChatOrSilenceUnderAPeerBan(before);
+
+        MuSigOwnWarningTxEligibility.Eligibility atTheLock = eligibility(MuSigTradeState.BUYER_INITIATED_PAYMENT, 104);
+        MuSigTradeStateController.OwnWarningTxBox at = MuSigTradeStateController.ownWarningTxBox(
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, true, atTheLock, MuSigOwnWarningTxOutcome.NONE, PEER_BAN)
+                .orElseThrow();
+        assertThat(at.actionEnabled()).isTrue();
+        assertThat(at.text()).contains("Request mediation first");
+        assertNoChatOrSilenceUnderAPeerBan(at.text());
+
+        String popup = MuSigTradeStateController.ownWarningTxConfirmationText(MuSigTimelocks.of(BitcoinNetwork.MAINNET),
+                false, PEER_BAN);
+        assertThat(popup).startsWith("Your trade peer is banned").contains("only if mediation did not help")
+                .doesNotContain("stopped answering").contains("within 1440 blocks");
+    }
+
+    private static void assertNoChatOrSilenceUnderAPeerBan(String text) {
+        assertThat(text).contains("As your trade peer is banned").contains("cannot show whether your trade peer")
+                .doesNotContain("use the trade chat").doesNotContain("stops answering")
+                .doesNotContain("stopped answering");
+    }
+
+    // Under an own ban the node of the peer sends nothing to the own node, so the peer always seems to have stopped
+    // answering. That is no criterion for the Warning Tx; the texts ask to contact Bisq support first
+    private static void assertNoSilenceCriterion(String text) {
+        assertThat(text).doesNotContain("stopped answering").doesNotContain("stops answering")
+                .contains("cannot show whether your trade peer").contains("Contact Bisq support");
+    }
+
+    // The popup covers the line of the own ban, so it says itself that mediation is not possible first
+    @Test
+    void theOwnWarningTxConfirmationOfABannedProfileDoesNotAskForMediationFirst() {
+        String text = MuSigTradeStateController.ownWarningTxConfirmationText(MuSigTimelocks.of(BitcoinNetwork.MAINNET),
+                false, OWN_BAN);
+        assertThat(text).startsWith("Your profile is banned")
+                .doesNotContain("mediation did not help")
+                .doesNotContain("stopped answering")
+                .contains("cannot show whether your trade peer")
+                .contains("Contact Bisq support")
+                .contains("cannot take it back")
+                .contains("Redirect transaction")
+                .contains("within 1440 blocks")
+                .doesNotContain("{");
+        assertThat(MuSigTradeStateController.ownWarningTxConfirmationText(MuSigTimelocks.of(BitcoinNetwork.MAINNET),
+                true, OWN_BAN)).endsWith(Res.get("muSig.trade.pending.ownWarningTx.confirm.mediation"));
+        assertThat(Res.get("muSig.trade.pending.myProfileBanned")).doesNotContain("may still be online")
+                .contains("cannot show whether your trade peer");
+    }
+
+    // Only the first paragraph depends on the ban, so a change of the worst case, the Claim lock or the fees reaches
+    // both texts
+    @Test
+    void theOwnWarningTxConfirmationOfABannedProfileDiffersOnlyInItsFirstParagraph() {
+        MuSigTimelocks timelocks = MuSigTimelocks.of(BitcoinNetwork.MAINNET);
+        String normal = MuSigTradeStateController.ownWarningTxConfirmationText(timelocks, true, NO_BAN);
+        String banned = MuSigTradeStateController.ownWarningTxConfirmationText(timelocks, true, OWN_BAN);
+
+        assertThat(banned.substring(banned.indexOf("\n\n"))).isEqualTo(normal.substring(normal.indexOf("\n\n")));
+        assertThat(banned.substring(0, banned.indexOf("\n\n")))
+                .isNotEqualTo(normal.substring(0, normal.indexOf("\n\n")));
     }
 
     // An unknown network of musigd is not an unconfirmed deposit
@@ -630,8 +764,40 @@ class MuSigTradeStateControllerTest {
 
         assertThat(noNetwork.blocker()).contains(MuSigOwnWarningTxEligibility.Blocker.NETWORK_UNKNOWN);
         assertThat(MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.DEPOSIT_TX_CONFIRMED, true, noNetwork,
-                MuSigOwnWarningTxOutcome.NONE).orElseThrow().text())
+                MuSigOwnWarningTxOutcome.NONE, NO_BAN).orElseThrow().text())
                 .isEqualTo(Res.get("muSig.trade.pending.ownWarningTx.networkUnknown"));
+    }
+
+    // The forms before the deposit or the network of musigd is known follow the ban as the other forms before the
+    // publication do: a banned user cannot see the silence of the peer, and a banned profile cannot request mediation
+    @Test
+    void theOwnWarningTxFormsBeforeTheDepositAndTheNetworkAreKnownFollowTheBan() {
+        MuSigOwnWarningTxEligibility.Eligibility noDeposit = MuSigOwnWarningTxEligibility.check(
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, true, null, Optional.empty(),
+                Optional.of(BitcoinNetwork.REGTEST));
+        MuSigOwnWarningTxEligibility.Eligibility noNetwork = MuSigOwnWarningTxEligibility.check(
+                MuSigTradeState.BUYER_INITIATED_PAYMENT, true, new MuSigDepositTxStatus("ab".repeat(32), 5, 104),
+                Optional.empty(), Optional.empty());
+        assertThat(noDeposit.blocker()).contains(MuSigOwnWarningTxEligibility.Blocker.DEPOSIT_NOT_CONFIRMED);
+        assertThat(noNetwork.blocker()).contains(MuSigOwnWarningTxEligibility.Blocker.NETWORK_UNKNOWN);
+
+        for (MuSigOwnWarningTxEligibility.Eligibility eligibility : List.of(noDeposit, noNetwork)) {
+            String own = ownWarningTxBoxText(eligibility, OWN_BAN);
+            assertThat(own).contains("As your profile is banned");
+            assertNoSilenceCriterion(own);
+
+            String peer = ownWarningTxBoxText(eligibility, PEER_BAN);
+            assertThat(peer).contains("request mediation and follow the advice of the mediator");
+            assertNoChatOrSilenceUnderAPeerBan(peer);
+
+            assertThat(ownWarningTxBoxText(eligibility, NO_BAN)).startsWith("If your trade peer stops answering");
+        }
+    }
+
+    private static String ownWarningTxBoxText(MuSigOwnWarningTxEligibility.Eligibility eligibility,
+                                              MuSigTradeStateController.TradeBan ban) {
+        return MuSigTradeStateController.ownWarningTxBox(MuSigTradeState.BUYER_INITIATED_PAYMENT, true, eligibility,
+                MuSigOwnWarningTxOutcome.NONE, ban).orElseThrow().text();
     }
 
     // A regtest deposit at height 100 (W 5): the first tip of the Warning Tx is 104

@@ -33,6 +33,8 @@ import lombok.extern.slf4j.Slf4j;
 public final class PaymentReceivedMessage_F extends MuSigTradeMessage {
     public static final MetaData META_DATA = createMetaData(PaymentReceivedMessage_F.class);
 
+    // Holds the seller's private key share for the buyer's output
+    @ToString.Exclude
     private final SwapTxSignature swapTxSignature;
 
     public PaymentReceivedMessage_F(String id,

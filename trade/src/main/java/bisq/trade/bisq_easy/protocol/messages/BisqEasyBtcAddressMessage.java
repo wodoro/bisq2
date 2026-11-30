@@ -36,6 +36,7 @@ public final class BisqEasyBtcAddressMessage extends BisqEasyTradeMessage {
 
     public final static int MAX_LENGTH = 1000;
 
+    @ToString.Exclude
     private final String bitcoinPaymentData;
     private final BisqEasyOffer bisqEasyOffer;
 

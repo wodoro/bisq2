@@ -74,8 +74,13 @@ public class MuSigTradeStateModel implements Model {
     // A moderator banned the profile of this trade: the line above the steps replaces the held message line, whose
     // advice (the trade chat, mediation) a banned profile cannot follow (trade-restrictions.md rule 1c)
     private final BooleanProperty myProfileBanned = new SimpleBooleanProperty();
+    // A moderator banned the peer of this trade: no message passes in either direction, also in the trade chat
+    private final BooleanProperty peerBanned = new SimpleBooleanProperty();
     // A line above the steps names the cause of the wait, so the waits hide the causes which the app cannot see
     private final BooleanBinding knownCauseShown = showHeldPeerMessage.or(myProfileBanned);
+    // A banned profile cannot send a mediation request, also not a failed one again
+    private final BooleanBinding tryRequestMediationAgainAvailable =
+            shouldShowTryRequestMediationAgain.and(myProfileBanned.not());
     private final StringProperty tradeAlertText = new SimpleStringProperty();
     // The own Warning Tx (warning-path.md rules 20 and 25)
     private final BooleanProperty showOwnWarningTx = new SimpleBooleanProperty();
@@ -117,6 +122,7 @@ public class MuSigTradeStateModel implements Model {
         showHeldPeerMessage.set(false);
         heldPeerMessageText.set(null);
         myProfileBanned.set(false);
+        peerBanned.set(false);
         showOwnWarningTx.set(false);
         ownWarningTxText.set(null);
         ownWarningTxActionEnabled.set(false);

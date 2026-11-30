@@ -33,6 +33,7 @@ import java.util.Arrays;
 public final class PaymentInitiatedMessage_E extends MuSigTradeMessage {
     public static final MetaData META_DATA = createMetaData(PaymentInitiatedMessage_E.class);
 
+    @ToString.Exclude
     private final byte[] swapTxInputPartialSignature;
 
     public PaymentInitiatedMessage_E(String id,

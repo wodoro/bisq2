@@ -287,7 +287,7 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
             }
         });
 
-        shouldShowTryRequestMediationAgainPin = EasyBind.subscribe(model.getShouldShowTryRequestMediationAgain(),
+        shouldShowTryRequestMediationAgainPin = EasyBind.subscribe(model.getTryRequestMediationAgainAvailable(),
                 showTryAgain -> {
                     tryAgainMenuItem.setVisible(showTryAgain);
                     tryAgainMenuItem.setManaged(showTryAgain);

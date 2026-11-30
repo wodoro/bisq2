@@ -31,6 +31,7 @@ import bisq.common.mu_sig.MusigdOutcome;
 import bisq.common.mu_sig.MusigdReason;
 import bisq.common.mu_sig.MusigdReserveShortfall;
 import bisq.common.observable.ReadOnlyObservable;
+import bisq.common.proto.UnresolvableProtobufException;
 import bisq.common.timer.Scheduler;
 import bisq.common.util.StringUtils;
 import bisq.contract.ContractService;
@@ -44,6 +45,8 @@ import bisq.security.keys.I2PKeyGeneration;
 import bisq.security.keys.KeyBundle;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.TorKeyGeneration;
+import bisq.support.mediation.mu_sig.MuSigMediationResult;
+import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigCustomPayoutAcceptance;
@@ -78,6 +81,8 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.GeneralSecurityException;
+import java.security.KeyPair;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -230,7 +235,10 @@ final class MuSigOpenTradeFixture {
         BUYER_PAID(true, MuSigTradeState.BUYER_INITIATED_PAYMENT, DepositTxConfirmedEvent.class),
         // As BUYER_PAID, but a ban of the profile of the trade in the ban store of this harness profile
         // (trade-restrictions.md rule 1c, own ban)
-        BUYER_PAID_OWN_BAN(true, MuSigTradeState.BUYER_INITIATED_PAYMENT, DepositTxConfirmedEvent.class);
+        BUYER_PAID_OWN_BAN(true, MuSigTradeState.BUYER_INITIATED_PAYMENT, DepositTxConfirmedEvent.class),
+        // As BUYER_PAID, but a ban of the peer in the ban store of this harness profile and no held message, as a banned
+        // peer sends nothing (trade-restrictions.md rule 1c, peer ban)
+        BUYER_PAID_PEER_BAN(true, MuSigTradeState.BUYER_INITIATED_PAYMENT, DepositTxConfirmedEvent.class);
 
         final boolean isBuyer;
         final boolean isTaker;
@@ -481,10 +489,19 @@ final class MuSigOpenTradeFixture {
         NetworkId makerNetworkId = stage.isTaker ? peerNetworkId : myNetworkId;
         NetworkId takerNetworkId = stage.isTaker ? myNetworkId : peerNetworkId;
         boolean isTakerBuyer = stage.isTaker == stage.isBuyer;
+        // The trade service ends a doubt of the acceptance at the start when the acceptance can no longer be signed
+        // (MuSigAcceptanceDoubt.isImpossibleForGood), so the stage of the doubt has a mediator in its contract who
+        // signs the mediation result
+        Optional<KeyPair> mediatorKeyPair = stage == Stage.MEDIATION_RESULT_ALERT_IN_DOUBT
+                ? Optional.of(KeyGeneration.generateDefaultEcKeyPair())
+                : Optional.empty();
+        Optional<UserProfile> mediator = mediatorKeyPair.map(keyPair -> MuSigClosedTradeFixture.createUserProfile(
+                "HarnessMediator", MuSigOfferFixture.createNetworkId(keyPair)));
         MuSigContract contract = isXmr
-                ? MuSigClosedTradeFixture.createXmrContract(makerNetworkId, takerNetworkId, isTakerBuyer, takeOfferDate)
+                ? MuSigClosedTradeFixture.createXmrContract(makerNetworkId, takerNetworkId, isTakerBuyer, takeOfferDate,
+                mediator)
                 : MuSigClosedTradeFixture.createContract(makerNetworkId, takerNetworkId, isTakerBuyer, USD_AMOUNT,
-                takeOfferDate);
+                takeOfferDate, mediator, Optional.empty());
         Identity myIdentity = new Identity(StringUtils.createUid(),
                 myNetworkId,
                 new KeyBundle(StringUtils.createUid(),
@@ -599,6 +616,7 @@ final class MuSigOpenTradeFixture {
             long buyersPayout = pot * 3 / 5;
             setCustomPayoutMediationResult(muSigTrade, ContractService.getContractHash(contract), now,
                     buyersPayout, pot - buyersPayout);
+            mediatorKeyPair.ifPresent(keyPair -> signMediationResult(muSigTrade, keyPair));
         }
         if (stage == Stage.MEDIATION_RESULT_RATES_DAMAGED) {
             // One rate only is damaged: the trade loads and stays visible, and getFeeRates refuses
@@ -619,7 +637,7 @@ final class MuSigOpenTradeFixture {
                     MuSigProtocol.VERSION, peerNetworkId, myNetworkId, new byte[32]).toValueProto(false));
         }
         Optional<UserProfile> bannedUserProfile = switch (stage) {
-            case MAKER_SELLER_BANNED_PEER -> Optional.of(peerUserProfile);
+            case MAKER_SELLER_BANNED_PEER, BUYER_PAID_PEER_BAN -> Optional.of(peerUserProfile);
             case BUYER_PAID_OWN_BAN -> Optional.of(MuSigClosedTradeFixture.createUserProfile("HarnessUser", myNetworkId));
             default -> Optional.empty();
         };
@@ -635,8 +653,8 @@ final class MuSigOpenTradeFixture {
                 Optional.empty(), Optional.empty());
     }
 
-    // The harness does not compile against the support module, which owns the mediation result, so the stored result
-    // is set by the field names of support.proto. The trade reads it back with MuSigMediationResult.fromProto.
+    // The stored result is set by the field names of support.proto. The trade reads it back with
+    // MuSigMediationResult.fromProto.
     private static void setCustomPayoutMediationResult(bisq.trade.protobuf.MuSigTrade.Builder muSigTrade,
                                                        byte[] contractHash,
                                                        long date,
@@ -656,6 +674,19 @@ final class MuSigOpenTradeFixture {
                 .setField(type.findFieldByName("proposedBuyerPayoutAmount"), buyersPayout)
                 .setField(type.findFieldByName("proposedSellerPayoutAmount"), sellersPayout);
         dispute.setField(resultField, result.build());
+    }
+
+    // As the mediator signs the result which it sends (MuSigMediationResultService)
+    private static void signMediationResult(bisq.trade.protobuf.MuSigTrade.Builder muSigTrade,
+                                            KeyPair mediatorKeyPair) {
+        bisq.trade.protobuf.MuSigTradeDispute.Builder dispute = muSigTrade.getTradeDisputeBuilder();
+        try {
+            byte[] signature = MuSigMediationResultService.signMediationResult(
+                    MuSigMediationResult.fromProto(dispute.getMuSigMediationResult()), mediatorKeyPair);
+            dispute.setMediationResultSignature(ByteString.copyFrom(signature));
+        } catch (GeneralSecurityException | UnresolvableProtobufException e) {
+            throw new IllegalStateException("The harness could not sign the mediation result", e);
+        }
     }
 
     static MuSigDaemonTradeStatus toDaemonTradeStatus(DaemonStatus daemonStatus) {

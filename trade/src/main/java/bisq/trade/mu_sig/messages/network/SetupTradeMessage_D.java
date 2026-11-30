@@ -38,6 +38,7 @@ public final class SetupTradeMessage_D extends MuSigTradeMessage {
     public static final MetaData META_DATA = createMetaData(SetupTradeMessage_D.class);
 
     private final PartialSignatures partialSignatures;
+    @ToString.Exclude
     private final byte[] depositPsbt;
 
     public SetupTradeMessage_D(String id,

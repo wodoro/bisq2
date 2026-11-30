@@ -40,6 +40,7 @@ import static bisq.support.mu_sig.MuSigRequestSizeTestFixtures.findBoundaryTextL
 import static bisq.support.mu_sig.MuSigRequestSizeTestFixtures.findLargestAcceptedTextLength;
 import static bisq.support.mu_sig.MuSigRequestSizeTestFixtures.wrappedEnvelopeSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -99,6 +100,22 @@ class MuSigDisputeCaseDataMessageTest {
                 chatMessages);
 
         assertCanBeEncrypted(message.serialize(), sender.getNetworkId());
+    }
+
+    // The trade chat can carry payment account data, for example the trade log message with the account data of a
+    // Bisq Easy seller, so a log statement or an exception which prints the message must not print the chat
+    @Test
+    void theChatMessagesAreNotPrinted() {
+        UserProfile sender = createUserProfile("sender");
+        UserProfile peer = createUserProfile("peer");
+        MuSigDisputeCaseDataMessage message = new MuSigDisputeCaseDataMessage(TRADE_ID,
+                sender.getNetworkId(),
+                CONTRACT_HASH,
+                createBoundaryChatMessages(sender, peer, 2, 40));
+
+        String text = message.toString();
+        assertTrue(text.contains(TRADE_ID), text);
+        assertFalse(text.contains("x".repeat(40)), text);
     }
 
     private List<MuSigOpenTradeMessage> createBoundaryChatMessages(UserProfile sender,

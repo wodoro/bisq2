@@ -31,7 +31,6 @@ import bisq.bonded_roles.security_manager.alert.AuthorizedAlertDataUtils;
 import bisq.burningman.mu_sig.BurningmanSnapshot;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
-import bisq.common.application.ApplicationVersion;
 import bisq.common.application.Service;
 import bisq.common.bitcoin.BitcoinNetwork;
 import bisq.common.monetary.Monetary;
@@ -43,7 +42,6 @@ import bisq.common.mu_sig.MusigdReason;
 import bisq.common.observable.Pin;
 import bisq.common.observable.collection.ReadOnlyObservableSet;
 import bisq.common.observable.map.ObservableHashMap;
-import bisq.common.platform.Version;
 import bisq.common.threading.AbortPolicyWithLogging;
 import bisq.common.threading.ExecutorFactory;
 import bisq.common.util.ExceptionUtil;
@@ -73,6 +71,7 @@ import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsRequest;
 import bisq.support.mediation.mu_sig.MuSigMediationStateChangeMessage;
 import bisq.trade.ServiceProvider;
 import bisq.trade.TradeRestrictedException;
+import bisq.trade.TradeRestriction;
 import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
@@ -3605,13 +3604,10 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     private void updateTradeRestrictions() {
         boolean hasRestrictionEnded;
         synchronized (tradeRestrictionsLock) {
-            boolean wasRestricted = tradeRestriction.findViolation().isPresent();
-            TradeRestriction restriction = new TradeRestriction(
-                    AuthorizedAlertDataUtils.isTradingHalted(alertService.getAuthorizedAlertDataSet().stream(), appType),
-                    AuthorizedAlertDataUtils.findMinRequiredVersionForTrading(
-                            alertService.getAuthorizedAlertDataSet().stream(), appType));
+            boolean wasRestricted = tradeRestriction.isRestricted();
+            TradeRestriction restriction = TradeRestriction.of(alertService.getAuthorizedAlertDataSet(), appType);
             tradeRestriction = restriction;
-            hasRestrictionEnded = wasRestricted && restriction.findViolation().isEmpty();
+            hasRestrictionEnded = wasRestricted && !restriction.isRestricted();
         }
         // A resume which the restriction held back has nothing else that runs it again. The resume applies the queued
         // events of the trades (rule 4 of docs/specifications/trade/queued-trade-messages.md)
@@ -3658,7 +3654,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
      * Whether a halt of trading or a minimum version which this version does not reach holds back the trade steps.
      */
     public boolean isTradeRestricted() {
-        return tradeRestriction.findViolation().isPresent();
+        return tradeRestriction.isRestricted();
     }
 
     private void handleDisputeMessage(String tradeId, EnvelopePayloadMessage message) {
@@ -3756,24 +3752,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     }
 
     private void verifyTradingAllowed() {
-        Optional<TradeRestrictedException> violation = tradeRestriction.findViolation();
-        if (violation.isPresent()) {
-            throw violation.get();
-        }
-    }
-
-    // A halt of trading and the minimum version for trading of the applicable emergency alerts
-    private record TradeRestriction(boolean haltTrading, Optional<String> minRequiredVersion) {
-        private static final TradeRestriction NONE = new TradeRestriction(false, Optional.empty());
-
-        private Optional<TradeRestrictedException> findViolation() {
-            if (haltTrading) {
-                return Optional.of(TradeRestrictedException.haltTrading());
-            }
-            return minRequiredVersion
-                    .filter(version -> !ApplicationVersion.getVersion().aboveOrEqual(new Version(version)))
-                    .map(TradeRestrictedException::minVersionRequired);
-        }
+        tradeRestriction.verifyTradingAllowed();
     }
 
 

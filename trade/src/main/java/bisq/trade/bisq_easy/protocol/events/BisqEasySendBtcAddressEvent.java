@@ -25,6 +25,7 @@ import lombok.ToString;
 @Getter
 @EqualsAndHashCode(callSuper = true)
 public class BisqEasySendBtcAddressEvent extends BisqEasyTradeEvent {
+    @ToString.Exclude
     private final String bitcoinPaymentData; // btc address or LN invoice
 
     public BisqEasySendBtcAddressEvent(String bitcoinPaymentData) {

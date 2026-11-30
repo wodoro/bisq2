@@ -28,13 +28,18 @@ import bisq.chat.two_party.TwoPartyPrivateChatChannel;
 import bisq.chat.two_party.TwoPartyPrivateChatChannelService;
 import bisq.common.observable.Observable;
 import bisq.common.observable.collection.ObservableSet;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -104,6 +109,32 @@ class LeavePrivateChatManagerTest {
 
         verify(selectionService, never()).selectChannel(any());
         verify(channelService).leaveChannel("discussion.a-b");
+    }
+
+    // The toString of a channel prints its chat messages, and a trade chat can carry payment account data
+    // (secrets-in-logs.md rule 8), so a channel which is not found is logged by its ID and domain only
+    @Test
+    void aChannelWhichIsNotFoundIsLoggedWithoutItsChatMessages() {
+        TwoPartyPrivateChatChannel unknown = channel("discussion.a-x");
+        when(unknown.toString()).thenReturn("chatMessages=[IBAN DE00 SENTINEL]");
+        when(channelService.findChannel("discussion.a-x")).thenReturn(Optional.empty());
+        Logger logger = (Logger) LoggerFactory.getLogger(LeavePrivateChatManager.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            manager.leaveChannel(unknown);
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+
+        verify(channelService, never()).leaveChannel(any(String.class));
+        assertThat(appender.list).hasSize(1);
+        assertThat(appender.list.get(0).getFormattedMessage())
+                .contains("discussion.a-x")
+                .contains("DISCUSSION")
+                .doesNotContain("SENTINEL");
     }
 
     private static TwoPartyPrivateChatChannel channel(String id) {

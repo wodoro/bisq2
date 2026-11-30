@@ -49,8 +49,12 @@ public final class ResendMessageData implements NetworkProto {
                 data.getDate());
     }
 
+    // A message can carry private data, such as the payment account data of the user, so the text names only its type
+    // and ID
+    @ToString.Exclude
     private final EnvelopePayloadMessage envelopePayloadMessage;
     private final NetworkId receiverNetworkId;
+    @ToString.Exclude
     private final KeyPair senderKeyPair;
     private final NetworkId senderNetworkId;
     @EqualsAndHashCode.Exclude
@@ -128,6 +132,11 @@ public final class ResendMessageData implements NetworkProto {
 
     public String getId() {
         return getAckRequestingMessage().getAckRequestingMessageId();
+    }
+
+    @ToString.Include(name = "envelopePayloadMessage")
+    private String describeEnvelopePayloadMessage() {
+        return envelopePayloadMessage.getClass().getSimpleName() + " with ID " + getId();
     }
 
     public AckRequestingMessage getAckRequestingMessage() {

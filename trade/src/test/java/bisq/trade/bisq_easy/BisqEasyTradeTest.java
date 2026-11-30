@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -100,6 +101,22 @@ class BisqEasyTradeTest {
     @Test
     void tradesWithDifferentIdsAreNotEqual() {
         assertNotEquals(createTrade("offerId"), createTrade("otherOfferId"));
+    }
+
+    // Log statements and exceptions can print a trade; it holds the account data of the seller, the address or
+    // invoice of the buyer and the proof of the payment
+    @Test
+    void toStringLeavesOutThePaymentData() {
+        BisqEasyTrade trade = createTrade();
+        trade.setPaymentAccountData(Optional.of("Private Account Data"));
+        trade.setBitcoinPaymentData(Optional.of("bc1qprivateaddress"));
+        trade.setPaymentProof(Optional.of("private-payment-proof"));
+
+        String text = trade.toString();
+
+        assertFalse(text.contains("Private Account Data"), text);
+        assertFalse(text.contains("bc1qprivateaddress"), text);
+        assertFalse(text.contains("private-payment-proof"), text);
     }
 
     private static BisqEasyTrade createTrade() {
