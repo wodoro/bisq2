@@ -97,7 +97,8 @@ import static com.google.common.base.Preconditions.checkNotNull;
 @Slf4j
 public class MuSigTradeStateController implements Controller {
     private static final Set<TradeProtocolFailure> FAILURES_WITH_OWN_TEXT = EnumSet.of(
-            TradeProtocolFailure.DEPOSIT_TIMED_OUT, TradeProtocolFailure.INSUFFICIENT_FUNDS);
+            TradeProtocolFailure.DEPOSIT_TIMED_OUT, TradeProtocolFailure.INSUFFICIENT_FUNDS,
+            TradeProtocolFailure.SETUP_EXPIRED);
     private static final long CAUSE_CHECK_INTERVAL_MS = 2000;
 
     @Getter

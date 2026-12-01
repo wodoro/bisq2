@@ -231,10 +231,10 @@ it keeps them in step with musigd, and which fields it must carry between the tr
    `RECLAIMED` only for that exact value; every other value, an unknown one included, is pending
    (`DepositTimeout.UNKNOWN`), as the proto asks. `warningObligationsEnded` is read as the daemon sends it; a daemon
    without the field (bisq-musig before 5eefcec, such as 14f58e0) does not send it, and the absent field, like the
-   status of a daemon without `GetTradeStatus`, reads false, the fail-closed value. No decision of bisq2 reads it yet;
-   the redaction of completed trades will. State names that bisq2 compares with are those of the pinned
-   `rpc.proto` (`MuSigDaemonTradeStatusTest`): `TradeClosed:Forced`, the closed prefix `TradeClosed`, and the states
-   of the Warning path (`step-failures.md` rule 13).
+   status of a daemon without `GetTradeStatus`, reads false, the fail-closed value. The removal of the account data of
+   a finished trade reads it (`MuSigAccountDataRedaction`, `closed-trades.md` rule 13g). State names that bisq2
+   compares with are those of the pinned `rpc.proto` (`MuSigDaemonTradeStatusTest`): `TradeClosed:Forced`, the closed
+   prefix `TradeClosed`, and the states of the Warning path (`step-failures.md` rule 13).
 34. `AbortTradeSetup` asks musigd to end a setup which bisq2 gave up and to unlock the coins which the setup reserved (bisq-musig ADR-0004 D5 and D7). The reconciliation of a refused step at the marker also calls it, before the trade ended, to get musigd's word on the commit point: `step-failures.md` rule 11a says when, with which deadline and what its answer decides. The readings below are those of the release of an ended setup. musigd decides from its own record under the lock of the trade, and refuses a trade whose own `SignDepositTx` committed with `TRADE_COMMITTED`, which changes nothing; so a call never unlocks a coin of a committed trade, whatever bisq2 believes. bisq2 reads the answer:
     - OK without `pendingCoins`: the setup is aborted, now or before (`alreadyAborted`), and no coin of it stays locked. The release is done.
     - OK with `pendingCoins`: the setup is aborted, but the wallet refused an unlock, or a stored record which does not load holds coins back. musigd retries them itself; bisq2 calls again as below.

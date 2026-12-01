@@ -97,7 +97,7 @@ Tests: `MuSigOfferPolicyTest` (the payment method rule in BETA, GA and DEV), `Ta
 Exit criteria before any market that is not a Bitcoin-Fiat market may open outside DEV:
 
 1. Concept bisq2#4135 is final, including the stablecoin model (an own market, or a fiat payment method; for the fiat payment method a deliberate chargeback risk class and rail factor).
-2. Each market has a price source with staleness handling. The MuSig create and take paths already refuse without a fresh market price; BSQ has no price source yet.
+2. Each market has a price source with staleness handling. The MuSig take path refuses without a market price younger than 12 hours (`take-offer.md`), while the create path still reads a market price of any age for its price limits and amount limits; BSQ has no price source yet.
 3. Each listed asset has an address validator, and the account form uses it.
 4. A new ADR sets the altcoin cap and a rule for new accounts (ADR-0008 Open point 12).
 5. A signed asset ban or an equivalent emergency stop exists.
@@ -141,7 +141,7 @@ Publishing is also refused with `NoUsableBurningmanSnapshotException` while the 
 
 Publishing is also refused with an `IllegalArgumentException` when a payment method does not support the currency of its side of the market, before the offer is added to My offers (rule 2 of [`../payment-methods.md`](../payment-methods.md)). The create flow offers only payment methods of the selected market, so its own output passes; the check stops a crafted offer.
 
-The maker refuses every take request whose maker account carries a secret that must not go to the peer, such as a Monero account which stores the private view key of its wallet (take-offer.md, Handoff to the trade protocol). So the create offer review does not publish an offer for which one of the selected accounts fails `AccountUtils.canShareWithPeer`, and it shows a popup which names the stored private view key as the cause and asks the user to create a new Monero account, which stores no private view key. Open point: only the create offer review applies this rule. Activating a stored offer in My offers (`MuSigOfferService.activateOffer`) and a publish which does not come from the create offer review (`MuSigService.publishOffer` does not check it) do not apply it yet, so such an offer can be listed, and every take of it is refused with `OFFER_NOT_AVAILABLE`. No secret goes to the peer in that case. The rule belongs in the offer domain at publish and activation.
+The maker refuses every take request whose maker account carries a secret that must not go to the peer, such as a Monero account which stores the private view key of its wallet (take-offer.md, Handoff to the trade protocol). So the create offer review does not publish an offer for which one of the selected accounts fails `AccountUtils.canShareWithPeer`, and it shows a popup which names the stored private view key as the cause and asks the user to create a new Monero account, which stores no private view key. The offer domain applies the same rule to every publish, republish and activation of an own offer (see "Accounts which cannot go to the peer" below), so the review's check is not the only guard.
 
 #### Dependencies / update triggers
 

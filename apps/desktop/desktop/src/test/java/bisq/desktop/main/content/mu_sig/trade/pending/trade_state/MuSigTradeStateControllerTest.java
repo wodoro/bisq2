@@ -278,15 +278,33 @@ class MuSigTradeStateControllerTest {
                 .hasValueSatisfying(text -> assertThat(text).startsWith("Your peer reports")
                         .doesNotContain("No payment is due", "took their deposit funds back"));
         for (TradeProtocolFailure failure : TradeProtocolFailure.values()) {
-            if (failure != TradeProtocolFailure.DEPOSIT_TIMED_OUT && failure != TradeProtocolFailure.INSUFFICIENT_FUNDS) {
+            if (failure != TradeProtocolFailure.DEPOSIT_TIMED_OUT && failure != TradeProtocolFailure.INSUFFICIENT_FUNDS
+                    && failure != TradeProtocolFailure.SETUP_EXPIRED) {
                 assertThat(MuSigTradeStateController.findFailureText(failure, false)).as(failure.name()).isEmpty();
             }
         }
         assertThat(MuSigTradeStateController.findFailureText(null, true)).isEmpty();
     }
 
+    // step-failures.md rule 5 and mu-sig-pending-setups.md rules 5 to 7: an expired setup, or one whose first step a
+    // restart lost, is an expected failure before the commit point with a text of its own instead of the English reason
+    // for the log. The peer's report is unverified, so its text only attributes the claim
+    @Test
+    void anExpiredSetupHasItsOwnFailureText() {
+        Res.setAndApplyLanguageTag("en");
+
+        assertThat(MuSigTradeStateController.findFailureText(TradeProtocolFailure.SETUP_EXPIRED, false))
+                .hasValueSatisfying(text -> assertThat(text).contains("in time", "restart", "Nothing was signed")
+                        .doesNotContain("SETUP_TTL"));
+        assertThat(MuSigTradeStateController.findFailureText(TradeProtocolFailure.SETUP_EXPIRED, true))
+                .hasValueSatisfying(text -> assertThat(text).startsWith("Your peer reports")
+                        .doesNotContain("Nothing was signed", "funds"));
+    }
+
     // step-failures.md rule 5: a setup which the wallet could not fund before SETUP_TTL is an expected failure with a
-    // text of its own instead of the English reason for the log
+    // text of its own instead of the English reason for the log. A failed setup is aborted in musigd, which releases
+    // the coins it set aside (mu-sig-pending-setups.md rule 8), so the peer's text does not send the user to a restart.
+    // The peer's report is unverified and can arrive past the commit point, so the text claims nothing about own funds
     @Test
     void anUnfundedSetupHasItsOwnFailureText() {
         Res.setAndApplyLanguageTag("en");
@@ -296,7 +314,8 @@ class MuSigTradeStateControllerTest {
                         .doesNotContain("SETUP_TTL"));
         assertThat(MuSigTradeStateController.findFailureText(TradeProtocolFailure.INSUFFICIENT_FUNDS, true))
                 .hasValueSatisfying(text -> assertThat(text).startsWith("Your peer reports")
-                        .contains("set aside until you restart your Bisq wallet"));
+                        .contains("cannot verify")
+                        .doesNotContain("restart", "No funds of yours were committed"));
     }
 
     @Test

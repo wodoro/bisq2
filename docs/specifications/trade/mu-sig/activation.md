@@ -199,9 +199,12 @@ shortcuts:
 
 - **Every trade in the store counts as open.** A trade that failed before its deposit was signed keeps MuSig in the
   wind-down until the user closes it.
-  - Why it is not removed now: the node has no persisted marker of a committed trade (signed deposit) yet.
-  - What removes it: the committed marker of ADR-0004 D3 and ADR-0008 D6; then only committed trades keep the
-    wind-down, and setups that are not committed are aborted.
+  - Why it is not removed now: the gate counts every trade of the store (`MuSigService`, `getNumOpenTrades`). The
+    persisted marker of a committed trade exists (`MuSigTrade.isCommitted`, the write-ahead marker of ADR-0009 R1),
+    and a setup which ends before the commit point is aborted in musigd (`mu-sig-pending-setups.md` rule 8), but the
+    count does not read the marker.
+  - What removes it: a count of the committed trades only (ADR-0004 D3 and ADR-0008 D6), with a rule for an open
+    setup which is not committed when the wind-down starts.
   - Who decides: the developers, with ADR-0004.
 - **A restart ends the wind-down.** After a restart without availability the services do not start (rule 14), so the
   open trades wait until MuSig is available again.
@@ -232,8 +235,9 @@ Release criteria to enter BETA (ADR-0008 D5). All must hold:
 6. The maintainers have ratified ADR-0008, decided its Open points 5 and 11, and set the activation date.
 7. The BETA build's `MuSigProtocol.VERSION` differs from every version shipped in a dev mode release.
 8. The daemon allows mainnet trades last, in the daemon release that meets criteria 1 to 7 and 9 to 13.
-9. Open trades survive a restart: the daemon launcher of ADR-0009 D7 and the committed marker of ADR-0004 D3 are
-   implemented, so a restart does not end the wind-down (see "Known limitations").
+9. Open trades survive a restart: the daemon launcher of ADR-0009 D7 is called by the app, and the wind-down reads the
+   committed marker of ADR-0004 D3, which exists (`MuSigTrade.isCommitted`), so a restart does not end the wind-down
+   (see "Known limitations").
 10. The MuSig dispute agent views mark every embedded chat message of a request as not verified, or the chat signs its
     messages, so that an agent can tell the lines of a trader from lines added in the trader's name. The chat signs its
     lines and the agents take only signed lines of the traders (`docs/specifications/chat/mu-sig-trade-chat-signature.md`,

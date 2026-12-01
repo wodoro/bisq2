@@ -129,10 +129,12 @@ into the same RedirectTx receivers and trade fee receiver, and when no MuSig tra
 
 - `MIN_INCLUDED_SHARE_SUM` (0.9) and `MAX_SNAPSHOT_AGE_MS` (7 days) are provisional and need maintainer ratification.
 - The mainnet `REMAINDER_RECEIVER` is not chosen (ADR-0007 Open point 4).
-- bisq2 does not know the Bitcoin network yet; it is regtest in dev mode and mainnet otherwise until the MuSig daemon
-  reports its network.
+- The trade network is the network which musigd reports in `GetInfo` (`activation.md` rule 9). Until the first answer
+  it is regtest in dev mode and mainnet otherwise; no check compares it with a network of the wallet or the settings
+  (`activation.md`, Known limitations).
 - The arbitration flow does not call the check yet: the arbitrator needs the confirmed Redirect from a chain view
-  (ADR-0005 D9, ADR-0006 D9) and the snapshot kept for open disputes beyond the 100-day TTL. The rate bounds of
-  ADR-0003 are not in code yet; the caller passes them.
+  (ADR-0005 D9, ADR-0006 D9) and the snapshot kept for open disputes beyond the 100-day TTL. The floor and the cap of
+  ADR-0003 are in code (`MuSigFeeRateNegotiation`) and a trade stores its agreed prepared rate, but without a caller
+  nothing chooses the bounds of the check yet; the caller passes them.
 - On a `BURNINGMAN_SNAPSHOT_NOT_ACCEPTED` rejection the taker does not retry automatically yet with its second-newest
   snapshot (ADR-0007 D5); the user takes the offer again.
