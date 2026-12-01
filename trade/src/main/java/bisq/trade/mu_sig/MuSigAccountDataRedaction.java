@@ -79,8 +79,8 @@ final class MuSigAccountDataRedaction {
     }
 
     /**
-     * Whether musigd can still replace the closure of the trade from the chain (ADR-0004 D6). A closure of the Warning
-     * path which a read stored before is the closure of the trade and needs no read.
+     * Whether musigd can still replace the closure of the trade from the chain (bisq-musig ADR-0004 D6). A closure of
+     * the Warning path which a read stored before is the closure of the trade and needs no read.
      */
     static boolean needsClosureRead(MuSigTrade trade) {
         return MuSigDaemonClosure.mayChangeClosure(trade.getClosureState());

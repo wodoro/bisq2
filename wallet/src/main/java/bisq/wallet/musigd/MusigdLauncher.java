@@ -36,10 +36,10 @@ import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 /**
- * Starts musigd in managed mode (ADR-0009 D8) and waits for the cookie of the started process. The command line holds
- * no secret: musigd reads the token it creates from its own cookie, and the Bitcoin Core RPC credentials from a file
- * ({@code --bitcoin-rpc-credentials-file}). The environment is reduced to a few variables, so that neither a
- * {@code RUST_LOG} of the user nor any other secret of the bisq2 process reaches musigd.
+ * Starts musigd in managed mode (bisq-musig ADR-0009 D8) and waits for the cookie of the started process. The command
+ * line holds no secret: musigd reads the token it creates from its own cookie, and the Bitcoin Core RPC credentials
+ * from a file ({@code --bitcoin-rpc-credentials-file}). The environment is reduced to a few variables, so that neither
+ * a {@code RUST_LOG} of the user nor any other secret of the bisq2 process reaches musigd.
  */
 @Slf4j
 public final class MusigdLauncher {

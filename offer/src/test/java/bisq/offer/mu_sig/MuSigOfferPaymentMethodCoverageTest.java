@@ -93,7 +93,7 @@ import static org.mockito.Mockito.when;
  * The payment methods which the MuSig create flow can offer follow the payment method rule, so a real offer is
  * published (rule 1 of docs/specifications/offer/payment-methods.md). A stored own offer which breaks the rule loads,
  * is not published, and does not stop the republish of the other own offers (rule 5), and a persisted offer message
- * which breaks it is skipped when the network data store loads (rule 2). BT-15.
+ * which breaks it is skipped when the network data store loads (rule 2).
  */
 @Isolated("Captures the log of MuSigOfferService")
 class MuSigOfferPaymentMethodCoverageTest {

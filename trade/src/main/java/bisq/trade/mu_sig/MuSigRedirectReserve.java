@@ -23,7 +23,7 @@ import static com.google.common.base.Preconditions.checkArgument;
  * The Redirect reserve of a trader (ADR-0003 D4 (e)): a coin of the own wallet which the DepositTx creates and which
  * stays held until the trade ends, so that a CPFP child can lift the largest Redirect Tx of the trade. musigd sizes it
  * and refuses a setup which the wallet cannot fund with it (INSUFFICIENT_FUNDS). The client computes it only to refuse
- * a setup early which musigd would refuse anyway (BT-55).
+ * a setup early which musigd would refuse anyway.
  * <p>
  * R = ceil(T x (444 + 172 n + 674) / 1000) sats, with the reserve rate T = min(cap, max(12,500, 4 x prepared rate))
  * sat/kwu and n the redirect receiver bound. The constants and the rounding must equal bisq-musig protocol/src/fees.rs

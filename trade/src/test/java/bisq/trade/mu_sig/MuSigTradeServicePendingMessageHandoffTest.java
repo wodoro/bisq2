@@ -267,7 +267,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         trade = createStoredSellerAsMakerTrade();
         service = spy(new MuSigTradeService(new MuSigTradeService.Config(TestMusigdCookie.forPort(server.getPort())),
                 serviceProvider, AppType.DESKTOP));
-        // As the application passes a synced wallet (BI-24); the service holds the trades without it
+        // As the application passes a synced wallet; the service holds the trades without it
         service.onWalletSyncedChanged(true, true);
         when(serviceProvider.getMuSigTradeService()).thenReturn(service);
         service.getPersistableStore().addTrade(trade);
@@ -342,7 +342,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
     }
 
     // ADR-0009 R2 through the pending path: a report which arrived before the protocol of a trade with the marker
-    // existed is recorded when the protocol takes it, and the trade goes on (expert-test-engineer-r1-13)
+    // existed is recorded when the protocol takes it, and the trade goes on
     @Test
     void pendingErrorReportOfATradeWithTheMarkerIsRecordedAndTheTradeGoesOn() throws Exception {
         trade.markDepositSigningStarted(1);
@@ -630,7 +630,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
                         .isEqualTo(MuSigTakeOfferRefusedException.Reason.NO_BURNINGMAN_SNAPSHOT));
     }
 
-    // BI-24: the service refuses a take from a wallet which has not completed its sync, whoever calls it, before any
+    // The service refuses a take from a wallet which has not completed its sync, whoever calls it, before any
     // trade, protocol or message exists
     @Test
     void takeFromAWalletWhichHasNotCompletedItsSyncCreatesNoTrade() throws Exception {
@@ -655,7 +655,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         verify(networkService, never()).confidentialSend(any(), any(), any());
     }
 
-    // BT-31: the account payload goes to the maker whole, so an account which carries a Monero private view key is
+    // The account payload goes to the maker whole, so an account which carries a Monero private view key is
     // refused before the contract is built and before any trade, protocol or message exists
     @Test
     void takeWithAnAccountWhichCarriesAMoneroPrivateViewKeyCreatesNoTrade() throws Exception {
@@ -749,7 +749,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
     }
 
     // Rule 2 of docs/specifications/offer/payment-methods.md: a new offer whose payment method does not support the
-    // currency of its market is refused before MuSigService adds it to My offers (BT-15).
+    // currency of its market is refused before MuSigService adds it to My offers.
     @Test
     void offerPublicationRefusesAPaymentMethodWhichDoesNotSupportTheMarket() throws Exception {
         service.initialize().get(5, SECONDS);
@@ -866,7 +866,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         assertThat(service.getTrades()).hasSize(numTrades);
     }
 
-    // BT-09: a late copy of the take request of a closed trade finds the kept trade ID and creates no second trade
+    // A late copy of the take request of a closed trade finds the kept trade ID and creates no second trade
     @Test
     void lateCopyOfTheTakeOfferRequestOfAClosedTradeCreatesNoTrade() throws Exception {
         service.initialize().get(5, SECONDS);
@@ -891,7 +891,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
                 .confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
     }
 
-    // BT-08: a take request whose task cannot run now creates no trade, so that no trade stays in INIT without its
+    // A take request whose task cannot run now creates no trade, so that no trade stays in INIT without its
     // request being handled
     @Test
     void takeOfferRequestWhichCannotRunNowCreatesNoTrade() throws Exception {
@@ -917,7 +917,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         assertThat(service.wasTradeIdUsed(tradeId)).isFalse();
     }
 
-    // BI-24: the maker would fund the DepositTx from a wallet which may still count a spent coin
+    // The maker would fund the DepositTx from a wallet which may still count a spent coin
     @Test
     void takeOfferRequestWhileTheWalletSyncsIsRejectedWithoutATrade() throws Exception {
         service.initialize().get(5, SECONDS);
@@ -942,7 +942,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         assertThat(report.getValue().getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.OFFER_NOT_AVAILABLE);
     }
 
-    // BT-31: the maker's account payload goes to the taker whole. An offer backed by an account which carries a Monero
+    // The maker's account payload goes to the taker whole. An offer backed by an account which carries a Monero
     // private view key is refused before a trade exists. The taker gets the generic answer; only the maker's log names
     // the cause.
     @Test
@@ -991,7 +991,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
                 && ThrowableProxyUtil.asString(event.getThrowableProxy()).contains("private-view-key"));
     }
 
-    // BI-24: the sync is checked after the identity, so a sender which is not the taker of the signed contract gets the
+    // The sync is checked after the identity, so a sender which is not the taker of the signed contract gets the
     // rejection of its identity and does not learn that the maker's wallet syncs
     @Test
     void takeOfferRequestOfAnotherSenderWhileTheWalletSyncsGetsTheIdentityRejection() throws Exception {
@@ -1185,7 +1185,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
     }
 
     // A closed trade never gets a protocol again, so its late message is dropped instead of kept as pending (rule 7 of
-    // docs/specifications/trade/pending-trade-messages.md). The store keeps the ID of the closed trade (BT-09).
+    // docs/specifications/trade/pending-trade-messages.md). The store keeps the ID of the closed trade.
     @Test
     void messageOfAClosedTradeIsDroppedInsteadOfKeptAsPending() throws Exception {
         service.initialize().get(5, SECONDS);
@@ -1326,7 +1326,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
     }
 
     // The close must reach the disk: the written store holds the trade as closed only, and a start from its bytes
-    // shows the same history (test-engineer-r2-3)
+    // shows the same history
     @Test
     void closeTradePersistsTheClosedTradeAndNotTheOpenTrade() throws Exception {
         service.initialize().get(5, SECONDS);
@@ -1874,7 +1874,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         }
     }
 
-    // BU-20: a deactivated own offer is not one of the activated offers, so the maker refuses its take before any trade
+    // A deactivated own offer is not one of the activated offers, so the maker refuses its take before any trade
     // exists; after its activation it is taken again. Two bisq2 nodes cannot run in the test environment, so the take
     // of the peer is the take request which the service receives
     @Test
@@ -1900,7 +1900,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         }
     }
 
-    // BT-30: the evaluator of the trigger price deactivates the offer in My offers (MuSigOfferService.deactivateOffer). A
+    // The evaluator of the trigger price deactivates the offer in My offers (MuSigOfferService.deactivateOffer). A
     // trade which a take of the offer started before keeps its trade and its protocol, and no report is sent.
     // A regression pin: no trade code reads the deactivated flag after the take, so this case cannot fail today. It
     // fails once a later change couples a running trade to the deactivation of its offer
@@ -2147,7 +2147,7 @@ class MuSigTradeServicePendingMessageHandoffTest {
         assertThat(waitingTrade.getTradeProtocolFailure()).isEqualTo(TradeProtocolFailure.SETUP_EXPIRED);
     }
 
-    // BT-56, the maker's side: an unfunded taker ends its setup after UNFUNDED_SETUP_GRACE and reports
+    // The maker's side: an unfunded taker ends its setup after UNFUNDED_SETUP_GRACE and reports
     // INSUFFICIENT_FUNDS. The maker's trade, which waits for message C, fails at the peer, no longer counts as a
     // pending setup, and the same taker can take the offer again at once
     @Test
@@ -2184,11 +2184,12 @@ class MuSigTradeServicePendingMessageHandoffTest {
         }
     }
 
-    // BT-56 residual (mu-sig-pending-setups.md, rule 5 and limitations), the bisq2 half: a taker which sends message A
-    // and then nothing (no message C, no report) leaves the maker's setup waiting until SETUP_TTL, when the sweep ends
-    // it. A take of another taker is admitted only while the spendable balance which the application reports covers
-    // it; the test sets that balance itself. That the maker's musigd keeps the coins of the ended setup out of that
-    // balance until it restarts is read from bisq-musig (TODO(RP-04), protocol/src/psbt.rs), not tested here
+    // The residual of an unfunded taker (mu-sig-pending-setups.md, rule 5 and limitations), the bisq2 half: a taker
+    // which sends message A and then nothing (no message C, no report) leaves the maker's setup waiting until
+    // SETUP_TTL, when the sweep ends it. A take of another taker is admitted only while the spendable balance which the
+    // application reports covers it; the test sets that balance itself. That the maker's musigd keeps the coins of the
+    // ended setup out of that balance until it restarts is read from bisq-musig (a TODO in protocol/src/psbt.rs), not
+    // tested here
     @Test
     void aSilentTakersSetupEndsAtTheSetupTtlAndAnotherTakeStillNeedsFundsOfItsOwn() throws Exception {
         long pastSetupTtl = -(MuSigStepFailurePolicy.SETUP_TTL.toMillis() + Duration.ofHours(1).toMillis());
@@ -2224,11 +2225,11 @@ class MuSigTradeServicePendingMessageHandoffTest {
         }
     }
 
-    // BT-56 residual, the report-and-retake cycle (mu-sig-pending-setups.md, limitations): two setups of a taker which
-    // ended with its failure report do not stop a third take of the same offer by the same taker profile. Each setup
-    // lets the maker's musigd reserve coins until it restarts (RP-04). The test pins that the ended setups are not
-    // counted as pending; it does not show that no bound exists, as a bound above two or one on the admission date
-    // (which the stored trades lack after a restart) would leave it green
+    // The residual of an unfunded taker, the report-and-retake cycle (mu-sig-pending-setups.md, limitations): two
+    // setups of a taker which ended with its failure report do not stop a third take of the same offer by the same
+    // taker profile. Each setup lets the maker's musigd reserve coins until it restarts. The test pins that the ended
+    // setups are not counted as pending; it does not show that no bound exists, as a bound above two or one on the
+    // admission date (which the stored trades lack after a restart) would leave it green
     @Test
     void aTakerWhoseEarlierSetupsOfTheOfferEndedWithItsReportCanTakeItAgain() throws Exception {
         for (long takeOfferDateOffset : List.of(1000L, 2000L)) {
@@ -2249,9 +2250,9 @@ class MuSigTradeServicePendingMessageHandoffTest {
         }
     }
 
-    // BT-55 through the admission (take-offer.md, maker funds check): the balance which the application passed reaches
-    // the check. A maker whose wallet cannot fund the setup rejects the request with OFFER_NOT_AVAILABLE before any
-    // trade exists; with enough funds, or without a reported balance, it admits the request
+    // The Redirect reserve through the admission (take-offer.md, maker funds check): the balance which the application
+    // passed reaches the check. A maker whose wallet cannot fund the setup rejects the request with OFFER_NOT_AVAILABLE
+    // before any trade exists; with enough funds, or without a reported balance, it admits the request
     @Test
     void aMakerWhoseWalletCannotFundTheSetupRejectsTheRequestBeforeAnyTrade() throws Exception {
         service.initialize().get(5, SECONDS);

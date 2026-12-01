@@ -38,7 +38,7 @@ import static bisq.support.mu_sig.MuSigRequestSizeTestFixtures.createUserProfile
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
-// DR-11: the acceptance chain which the mediator service runs on a request before a case exists
+// The acceptance chain which the mediator service runs on a request before a case exists
 class MuSigMediatorRequestChecksTest {
     private final KeyPair makerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
     private final KeyPair takerKeyPair = KeyGeneration.generateDefaultEcKeyPair();

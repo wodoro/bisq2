@@ -24,8 +24,8 @@ import java.util.Optional;
 import java.util.OptionalInt;
 
 /**
- * A failed musigd call, decided by the daemon's {@code ErrorDetail} where it sent one (ADR-0009 D3). It holds no
- * gRPC type, so that domain code can handle it without a dependency on the transport.
+ * A failed musigd call, decided by the daemon's {@code ErrorDetail} where it sent one (bisq-musig ADR-0009 D3). It
+ * holds no gRPC type, so that domain code can handle it without a dependency on the transport.
  */
 @Getter
 public final class MusigdException extends RuntimeException {

@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// BT-31: the subaddress derivation is a stub (bisq2#4373) and a stored private view key goes to the trade peer, so
+// The subaddress derivation is a stub (bisq2#4373) and a stored private view key goes to the trade peer, so
 // while subaddress creation is not available the form creates no account with subaddress data, whatever the inputs
 // hold, and no account with autoconfirm values while autoconfirm is paused.
 @ExtendWith(JavaFxToolkitExtension.class)

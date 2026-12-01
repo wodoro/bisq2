@@ -37,9 +37,10 @@ import java.util.Optional;
 import java.util.OptionalInt;
 
 /**
- * Decodes a failed musigd call into a {@link MusigdException} (ADR-0009 D3). musigd puts a {@code google.rpc.Status}
- * with one {@code musigd.ErrorDetail} into the {@code grpc-status-details-bin} trailer of every error. The client
- * decodes the two wrapper messages by hand, so it needs no protobuf classes of the google common protos.
+ * Decodes a failed musigd call into a {@link MusigdException} (bisq-musig ADR-0009 D3). musigd puts a {@code
+ * google.rpc.Status} with one {@code musigd.ErrorDetail} into the {@code grpc-status-details-bin} trailer of every
+ * error. The client decodes the two wrapper messages by hand, so it needs no protobuf classes of the google common
+ * protos.
  * <p>
  * Rules: a detail decides over the status code; an unknown reason is decided by its outcome; an unknown outcome is
  * MAYBE_APPLIED. Without a detail, UNAUTHENTICATED is NOT_APPLIED_RETRYABLE (the next call reads the cookie again),

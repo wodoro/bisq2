@@ -95,7 +95,7 @@ public class MuSigOfferbookService implements Service, DataService.Listener {
     // API
     /* --------------------------------------------------------------------- */
 
-    // The offer message verifies the offer, and a stored own offer can break a rule of the message (BT-15). Such a
+    // The offer message verifies the offer, and a stored own offer can break a rule of the message. Such a
     // failure is returned as a failed future, so that a caller can always remove the offer and a withdraw of several
     // offers reaches all of them. The callers log the failure.
     public CompletableFuture<BroadcastResult> publishToNetwork(MuSigOffer muSigOffer) {

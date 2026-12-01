@@ -195,7 +195,8 @@ class MuSigFeeRateAgreementPathTest {
                 .contains(PREPARED_RANGE);
     }
 
-    // A daemon without the negotiation (before bisq-musig WP-05b) answers without ranges: no message A leaves
+    // A daemon without the negotiation (a bisq-musig build before the fee rate negotiation) answers without ranges: no
+    // message A leaves
     @Test
     void aTakersDaemonWithoutRangesEndsTheTakeAsNotAgreed() throws Exception {
         MuSigTrade trade = createTakersTrade(MuSigTradeState.INIT);
@@ -255,7 +256,7 @@ class MuSigFeeRateAgreementPathTest {
         assertThat(messageA.getPreparedTxFeeRateRange()).contains(PREPARED_RANGE);
     }
 
-    // queued-trade-messages.md, "Local events" (BT-62): a restart loses the kept take, as the event queue stores only
+    // queued-trade-messages.md, "Local events": a restart loses the kept take, as the event queue stores only
     // trade messages. The restored trade keeps the problem of its step, so continueTrade fires the take again and
     // message A leaves
     @Test
@@ -658,7 +659,7 @@ class MuSigFeeRateAgreementPathTest {
         assertThat(trade.getAgreedFeeRates()).isEmpty();
     }
 
-    // BT-56: the taker's GetNonceShares on message B is refused for wallet funds. The setup waits for funds, without
+    // The taker's GetNonceShares on message B is refused for wallet funds. The setup waits for funds, without
     // a report, and ends one hour after the first refusal with INSUFFICIENT_FUNDS, which it reports to the maker, whose
     // daemon holds the coins of its half deposit for the setup
     @Test
@@ -680,7 +681,7 @@ class MuSigFeeRateAgreementPathTest {
         verify(blockingStub, never()).getPartialSignatures(any());
     }
 
-    // BT-56 for the maker: its own GetNonceShares on message A gets the same grace, so the taker does not wait 24 h
+    // The same for the maker: its own GetNonceShares on message A gets the same grace, so the taker does not wait 24 h
     @Test
     void anUnfundedMakerEndsItsSetupAnHourAfterTheFirstRefusalAndTellsTheTaker() throws Exception {
         MuSigTrade trade = createMakersTrade();
@@ -697,7 +698,7 @@ class MuSigFeeRateAgreementPathTest {
         verify(networkService, never()).confidentialSend(any(SetupTradeMessage_B.class), any(), any());
     }
 
-    // BT-56: the hour counts from the first refusal for funds, not from an earlier failure of the step for another
+    // The hour counts from the first refusal for funds, not from an earlier failure of the step for another
     // reason, so that a long wait for a fee estimate does not end the setup at its first refusal for funds
     @Test
     void theHourOfAnUnfundedSetupStartsAtItsFirstRefusalForFunds() throws Exception {

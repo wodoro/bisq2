@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 // INV-0007-12 (unit part): the arbitrator recomputes the Redirect receivers from its own snapshot
 // and the confirmed tx, and accepts only an exact match.
 class MuSigRedirectReceiverCheckTest {
-    // The bounds of ADR-0003 (FEE_RATE_FLOOR, FEE_RATE_CAP) in sat/kwu.
+    // The bounds of bisq-musig ADR-0003 (FEE_RATE_FLOOR, FEE_RATE_CAP) in sat/kwu.
     private static final long MIN_RATE = 250;
     private static final long MAX_RATE = 250_000;
     private static final long REDIRECT_INPUT_SATS = 1_000_000;

@@ -63,7 +63,7 @@ class PaymentAccountsRestApiExamplesTest {
         }
     }
 
-    // DC-01: version 2.1.15 stored these autoconfirm values; they are now dropped instead of refused
+    // Version 2.1.15 stored these autoconfirm values; they are now dropped instead of refused
     @Test
     void theOtherCryptoExampleOfVersion2115IsAcceptedWithoutItsAutoconfirmValues() throws Exception {
         CreatePaymentAccountDto request = parse(LTC_EXAMPLE_2_1_15);

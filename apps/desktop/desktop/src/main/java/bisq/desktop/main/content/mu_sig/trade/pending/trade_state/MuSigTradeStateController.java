@@ -786,11 +786,11 @@ public class MuSigTradeStateController implements Controller {
         }
     }
 
-    // The state of the custom payout which this trader signed (ADR-0006), from the daemon's send state, or how the trade
-    // ended when the payout lost a conflict. The trade's own txid stands in for a status which did not arrive yet. The
-    // daemon reads an unknown send state as QUEUED, which never claims a published payout. A peer's PSBT of another
-    // transaction cannot complete this trader's payout: the trade sends and finalizes nothing, and the user needs to
-    // tell the mediator.
+    // The state of the custom payout which this trader signed (bisq-musig ADR-0006), from the daemon's send state, or
+    // how the trade ended when the payout lost a conflict. The trade's own txid stands in for a status which did not
+    // arrive yet. The daemon reads an unknown send state as QUEUED, which never claims a published payout. A peer's
+    // PSBT of another transaction cannot complete this trader's payout: the trade sends and finalizes nothing, and the
+    // user needs to tell the mediator.
     @VisibleForTesting
     static Optional<String> customPayoutBannerText(@Nullable MuSigTradeState state,
                                                    Optional<MuSigDaemonTradeStatus> daemonStatus,
@@ -1197,7 +1197,7 @@ public class MuSigTradeStateController implements Controller {
         model.getTradeAlertText().set(text.orElse(null));
     }
 
-    // RP-30: an unfunded setup names the reserve and what the wallet lacks, when the daemon gave them
+    // An unfunded setup names the reserve and what the wallet lacks, when the daemon gave them
     @VisibleForTesting
     static Optional<String> alertBannerText(Optional<MuSigTradeAlert> tradeAlert,
                                             boolean onTheWarningPath,
@@ -1213,7 +1213,7 @@ public class MuSigTradeStateController implements Controller {
         return alertBannerTextKey(tradeAlert, onTheWarningPath, tradeOpen, walletSyncing).map(Res::get);
     }
 
-    // A trade alert comes first; otherwise an open trade tells that the wallet still syncs (BI-24)
+    // A trade alert comes first; otherwise an open trade tells that the wallet still syncs
     @VisibleForTesting
     static Optional<String> alertBannerTextKey(Optional<MuSigTradeAlert> tradeAlert,
                                                boolean tradeOpen,

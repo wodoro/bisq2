@@ -27,7 +27,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// BT-31: the whole account payload goes to the trade peer (MoneroPrivateViewKeyPeerExposureTest). A Monero private
+// The whole account payload goes to the trade peer (MoneroPrivateViewKeyPeerExposureTest). A Monero private
 // view key shows every incoming payment of the wallet, so a payload which carries one must not be shared.
 class AccountUtilsCanShareWithPeerTest {
     private static final byte[] SALT = new byte[32];

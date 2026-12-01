@@ -276,7 +276,7 @@ public class MuSigOpenTradeChannelService extends PrivateGroupChatChannelService
         }
     }
 
-    // SR-32 (rule 6 of docs/specifications/chat/mu-sig-trade-chat-signature.md): a line without a valid signature of its
+    // Rule 6 of docs/specifications/chat/mu-sig-trade-chat-signature.md: a line without a valid signature of its
     // sender is dropped on receipt. A dispute agent drops such a line from the copy of a trader, so a line which a
     // trader sees but no agent can read would let a modified client say one thing to the peer and another to the agent.
     // Checked at admission, before a channel is found or created and before anything is kept as pending

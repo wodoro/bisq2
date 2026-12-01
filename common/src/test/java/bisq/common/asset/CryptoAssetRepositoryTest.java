@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// BT-31: XMR autoconfirm is paused by the maintainers (bisq2#4178), so no code offers it while the switch is off
+// XMR autoconfirm is paused by the maintainers (bisq2#4178), so no code offers it while the switch is off
 class CryptoAssetRepositoryTest {
     @Test
     void autoconfirmIsOffForMoneroWhileItIsPaused() {

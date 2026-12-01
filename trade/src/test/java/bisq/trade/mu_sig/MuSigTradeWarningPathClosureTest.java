@@ -24,8 +24,8 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-// ADR-0004 D6, warning-path.md: the closure of the Warning path which replaced the closure of a closed trade in the
-// daemon is stored beside the trade state (MuSigTrade field 12)
+// bisq-musig ADR-0004 D6, warning-path.md: the closure of the Warning path which replaced the closure of a closed trade
+// in the daemon is stored beside the trade state (MuSigTrade field 12)
 class MuSigTradeWarningPathClosureTest {
     @Test
     void theReplacedClosureSurvivesARestart() throws Exception {

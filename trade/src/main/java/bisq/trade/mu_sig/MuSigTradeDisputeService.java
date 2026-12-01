@@ -116,7 +116,7 @@ final class MuSigTradeDisputeService {
             muSigTraderMediationService.requestMediation(trade.getId(), trade.getMyIdentity(),
                     trade.getPeer(), mediator.get(), contract, contractSignatures, channel);
         } else {
-            // DR-24: the UI offers no request without a mediator; a call without one is a bug, not a silent no-op
+            // The UI offers no request without a mediator; a call without one is a bug, not a silent no-op
             log.warn("Cannot request mediation for trade {} because its contract has no mediator.", trade.getId());
         }
     }
@@ -475,7 +475,7 @@ final class MuSigTradeDisputeService {
                         message.getTradeId());
                 return false;
             }
-            // DR-12: the arbitrator's close checked the amounts; the trader does not trust that the arbitrator did
+            // The arbitrator's close checked the amounts; the trader does not trust that the arbitrator did
             if (!MuSigArbitrationPayoutResolver.hasValidPayouts(contract, message.getMuSigArbitrationResult().orElseThrow())) {
                 log.warn("Ignoring MuSigArbitrationResult for trade {} because its payouts are invalid.",
                         message.getTradeId());

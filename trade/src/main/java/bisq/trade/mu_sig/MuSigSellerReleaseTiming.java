@@ -28,9 +28,9 @@ import static com.google.common.base.Preconditions.checkArgument;
  * (seller-release-cutoff.md). F gives the buyer the seller's key share, and the seller's only exit is then the Swap
  * Tx. From the swap cutoff t_cut = h_D + W - 1 - swap_margin on, musigd sends the Swap Tx at once and it has at most
  * swap_margin blocks before the buyer's Warning Tx can confirm (exactly swap_margin at t_cut); a buyer's Warning Tx
- * confirmed first is answered with the Redirect Tx, which pays the escrow to the Burningman receivers (ADR-0002 D4).
- * Not confirming does not protect a seller who was paid: the buyer can post the Warning Tx from h_D + W - 1 either way.
- * So a late release is never refused; it needs the acknowledgement of its stage.
+ * confirmed first is answered with the Redirect Tx, which pays the escrow to the Burningman receivers (bisq-musig
+ * ADR-0002 D4). Not confirming does not protect a seller who was paid: the buyer can post the Warning Tx from h_D + W -
+ * 1 either way. So a late release is never refused; it needs the acknowledgement of its stage.
  */
 public final class MuSigSellerReleaseTiming {
     // Judgment values of the stage windows, in blocks before the cutoff, the same on every network: the last day

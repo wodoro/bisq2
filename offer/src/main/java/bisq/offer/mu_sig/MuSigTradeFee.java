@@ -24,7 +24,7 @@ import lombok.ToString;
 import static com.google.common.base.Preconditions.checkArgument;
 
 /**
- * The maker and taker trade fee of a MuSig trade (ADR-0007 D2), derived from the contract's Bitcoin
+ * The maker and taker trade fee of a MuSig trade (bisq-musig ADR-0007 D2), derived from the contract's Bitcoin
  * amount in integer arithmetic and not stored in the contract. The schedule is a trade protocol
  * constant: changing it needs a new MuSigProtocol.VERSION.
  */
@@ -37,7 +37,7 @@ public final class MuSigTradeFee {
     // Needs maintainer ratification (ADR-0007 Open point 2). Zero rates mean no fee output, so no
     // fee is charged before maintainers set the values. The fee of a trade is recomputed from this value
     // when it is read, so changing it once trades exist needs the rule set to be chosen by the trade's
-    // protocol version first (contract field tradeProtocolVersion, WP-16).
+    // protocol version first (contract field tradeProtocolVersion).
     public static final Schedule SCHEDULE = new Schedule(0, 0, MIN_FEE_OUTPUT_SATS, 0);
 
     private static final int BASIS_POINTS_PER_UNIT = 10_000;

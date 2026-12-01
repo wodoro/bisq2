@@ -53,7 +53,7 @@ class MuSigDaemonProblemTest {
         assertThat(other.getFirstDate()).isEqualTo(300);
     }
 
-    // BT-56: the reason's first date restarts when the reason of the step changes and stays while it does not. The
+    // The reason's first date restarts when the reason of the step changes and stays while it does not. The
     // first date of the step and the attempts do not restart. A problem stored without the field reads its first date
     @Test
     void theFirstDateOfAReasonRestartsWhenTheReasonOfTheStepChanges() {
@@ -97,7 +97,7 @@ class MuSigDaemonProblemTest {
         return MusigdTestFailures.failure(Status.Code.FAILED_PRECONDITION, reason, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE);
     }
 
-    // ADR-0009: a PublishDepositTx failure after the broadcast is MAYBE_APPLIED with the txid
+    // bisq-musig ADR-0009: a PublishDepositTx failure after the broadcast is MAYBE_APPLIED with the txid
     @Test
     void theTxIdOfABroadcastInDoubtIsKept() {
         MuSigDaemonProblem problem = MuSigDaemonProblem.next(Optional.empty(), "PublishDepositTxEvent",
@@ -115,7 +115,7 @@ class MuSigDaemonProblemTest {
         assertThat(next.getTxId()).contains("ab".repeat(32));
     }
 
-    // RP-30: the reserve and the missing amount of INSUFFICIENT_FUNDS are kept with the problem and survive a restart
+    // The reserve and the missing amount of INSUFFICIENT_FUNDS are kept with the problem and survive a restart
     @Test
     void theReserveShortfallIsKeptAndStored() {
         MuSigDaemonProblem problem = MuSigDaemonProblem.next(Optional.empty(), "SetupTradeMessage_A",
@@ -138,7 +138,7 @@ class MuSigDaemonProblemTest {
         assertThat(next.getReserveShortfall()).isEmpty();
     }
 
-    // ErrorDetail.txid leaves the byte order open (ChrisSon15-r2-5)
+    // ErrorDetail.txid leaves the byte order open
     @Test
     void aNamedTxIdInEitherByteOrderIsTheSameTx() {
         String txId = "00".repeat(31) + "ff";

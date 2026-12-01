@@ -34,7 +34,7 @@ import java.util.Arrays;
 import java.util.Optional;
 
 /**
- * The contract signatures of both traders, which a dispute request carries (DR-11). With them a dispute agent knows
+ * The contract signatures of both traders, which a dispute request carries. With them a dispute agent knows
  * that both traders agreed to the contract of the request: a trader cannot open a dispute with a contract of its own
  * making, nor with a contract which the trade's peer did not sign, and so cannot lock out the peer's request of the
  * same trade.

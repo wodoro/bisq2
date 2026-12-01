@@ -36,9 +36,9 @@ import java.time.Duration;
 import java.util.Optional;
 
 /**
- * Decides what a failed trade step does to the trade (ADR-0009 D3, FSM rules R1 to R3). A step is the handler of one
- * event. The decision depends on how far the trade is: before the commit point a trade may still fail, after it no
- * daemon error ends the trade.
+ * Decides what a failed trade step does to the trade (bisq-musig ADR-0009 D3, FSM rules R1 to R3). A step is the
+ * handler of one event. The decision depends on how far the trade is: before the commit point a trade may still fail,
+ * after it no daemon error ends the trade.
  * <p>
  * The policy is pure: the protocol applies its decision under the monitor of the trade, and the trade service runs the
  * retries and the reconciliation outside of it.
@@ -46,7 +46,7 @@ import java.util.Optional;
 public final class MuSigStepFailurePolicy {
     // ADR-0002 D2: retries before the commit point end at this age of the trade
     public static final Duration SETUP_TTL = Duration.ofHours(24);
-    // BT-56: a step which the daemon refuses for wallet funds ends its setup this long after its first failure. The
+    // A step which the daemon refuses for wallet funds ends its setup this long after its first failure. The
     // peer's daemon holds the coins which it reserved for the setup until the setup ends, so the peer must not wait for
     // SETUP_TTL; one hour lets the user send funds and wait for their confirmation
     public static final Duration UNFUNDED_SETUP_GRACE = Duration.ofHours(1);
@@ -161,7 +161,7 @@ public final class MuSigStepFailurePolicy {
                                                       boolean stepWasRefused) {
         boolean committed = position != MuSigCommitPosition.BEFORE_COMMIT_POINT;
         if (status.isEmpty() || status.get().status() == MuSigDaemonTradeStatus.Status.UNLOADABLE) {
-            // Lost keys past the commit point: only the dispute path is left (ADR-0009 R2, RP-03)
+            // Lost keys past the commit point: only the dispute path is left (ADR-0009 R2)
             return committed ? MuSigStepDecision.ALERT : MuSigStepDecision.FAIL;
         }
         MuSigDaemonTradeStatus.Status daemonStatus = status.get().status();

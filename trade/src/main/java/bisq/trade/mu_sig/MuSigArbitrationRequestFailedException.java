@@ -18,7 +18,7 @@
 package bisq.trade.mu_sig;
 
 /**
- * The rejection of the mediation result is stored, but the arbitration request which goes with it failed (SR-60). The
+ * The rejection of the mediation result is stored, but the arbitration request which goes with it failed. The
  * rejection is final, so the caller must not report it as not stored.
  */
 public class MuSigArbitrationRequestFailedException extends IllegalStateException {

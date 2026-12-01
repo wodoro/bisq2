@@ -142,7 +142,7 @@ public record MuSigDaemonTradeStatus(Status status,
     }
 
     /**
-     * CustomPayoutStatus.sendState (RD-20). New values may be added; the proto tells a client to read an unknown value
+     * CustomPayoutStatus.sendState. New values may be added; the proto tells a client to read an unknown value
      * as QUEUED.
      */
     public enum SendState {

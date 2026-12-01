@@ -27,11 +27,12 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
- * Applies the activation gate (ADR-0008 D5, D6) to the MuSig services of this node. Available: new offers and takes
- * are allowed and the services run. Not available with open trades: MuSig winds down; own offers leave the network,
- * new offers, takes and take requests are refused, and open trades run on until they are closed. Not available without
- * open trades: the services stop. A transition that is still running evaluates the gate again when it completes.
- * The decisions are the pure functions of {@link MuSigActivation}; this class keeps the state between evaluations.
+ * Applies the activation gate (bisq-musig ADR-0008 D5, D6) to the MuSig services of this node. Available: new offers
+ * and takes are allowed and the services run. Not available with open trades: MuSig winds down; own offers leave the
+ * network, new offers, takes and take requests are refused, and open trades run on until they are closed. Not available
+ * without open trades: the services stop. A transition that is still running evaluates the gate again when it
+ * completes. The decisions are the pure functions of {@link MuSigActivation}; this class keeps the state between
+ * evaluations.
  */
 @Slf4j
 final class MuSigActivationGate {

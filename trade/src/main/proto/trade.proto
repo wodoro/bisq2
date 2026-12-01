@@ -296,7 +296,7 @@ message MuSigTrade {
   // The daemon problem of ADR-0009 R2: a failed step which the trade keeps
   optional MuSigDaemonProblem daemonProblem = 6;
   optional burningman.MuSigBurningmanSnapshot burningmanSnapshot = 8;
-  // The start of the close timeout (BT-22), so that a restart keeps its deadline
+  // The start of the close timeout, so that a restart keeps its deadline
   optional sint64 closeTradeTimeoutStartDate = 9;
   // The fee rates in sat/kwu which maker and taker agreed in messages A and B (ADR-0003 D2), both or none. A trade
   // without them was set up with the constant rates of MuSigFeeRateProvider
@@ -318,9 +318,9 @@ message MuSigDaemonProblem {
   sint64 firstDate = 6;
   sint64 lastDate = 7;
   optional string txId = 8;
-  // INSUFFICIENT_FUNDS: what the wallet lacked to fund the deposit, its fee and the Redirect reserve (RP-30)
+  // INSUFFICIENT_FUNDS: what the wallet lacked to fund the deposit, its fee and the Redirect reserve
   optional MuSigReserveShortfall reserveShortfall = 9;
-  // The first of the failures of the step with this reason since its last failure with another reason (BT-56). Absent
+  // The first of the failures of the step with this reason since its last failure with another reason. Absent
   // in a problem stored before the field: then firstDate
   optional sint64 reasonFirstDate = 10;
 }
@@ -355,7 +355,7 @@ message MuSigReducedTrade {
 
 message MuSigTradeStore {
   map<string, Trade> tradeById = 1;
-  // The ID of every trade which the node had, also of closed trades (BT-09)
+  // The ID of every trade which the node had, also of closed trades
   repeated string tradeIds = 2;
   // The trades which the user closed, for the trade history. Not in v2.1.13, which drops it when it writes the store
   // (closed-trades.md rule 13d).

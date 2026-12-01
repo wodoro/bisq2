@@ -23,25 +23,25 @@ import bisq.common.bitcoin.BitcoinNetwork;
 import java.util.Optional;
 
 /**
- * The rules that decide whether MuSig runs on this node (ADR-0008 D5 and D6, docs/specifications/trade/mu-sig/activation.md).
- * All rules are pure functions of their inputs. The overloads without inputs read dev mode, the clock and the shipped
- * constants. No other MuSig code path decides activation, the dispute agent services or the dev shortcuts on dev mode;
- * activation.md lists the remaining readers of dev mode.
+ * The rules that decide whether MuSig runs on this node (bisq-musig ADR-0008 D5 and D6,
+ * docs/specifications/trade/mu-sig/activation.md). All rules are pure functions of their inputs. The overloads without
+ * inputs read dev mode, the clock and the shipped constants. No other MuSig code path decides activation, the dispute
+ * agent services or the dev shortcuts on dev mode; activation.md lists the remaining readers of dev mode.
  */
 public final class MuSigActivation {
     /**
      * The time (ms since epoch) from which a BETA or GA release may activate MuSig outside dev mode. Not set: the
-     * maintainers set it with the release that enters BETA (ADR-0008 D5 criterion 6, PM-01). While it is empty, no
+     * maintainers set it with the release that enters BETA (ADR-0008 D5 criterion 6). While it is empty, no
      * phase activates MuSig outside dev mode.
      * <p>
      * Setting it also starts the dispute agent services outside dev mode. The code does not check these preconditions
-     * of PM-01: the DepositTx confirmation from the chain (ADR-0005, criterion 2), the complete arbitrator checks
-     * (criterion 3), musigd GetInfo in place of {@link MuSigDaemonInfo#untilReported} (criteria 4 and 8), and the daemon
-     * launcher with the committed marker (criterion 9). Nor does it check criterion 13: the own Warning Tx button
-     * (MuSigOwnWarningTxEligibility) is offered in every phase, and while the Redirect has no return path one confirmed
-     * click can lead to a Redirect of the whole escrow (activation.md criterion 13, a maintainer decision). Nor does
-     * it check criterion 15: the seller's warning before a late release (seller-release-cutoff.md) still needs the
-     * ratification of its specification.
+     * of the activation decision (activation.md): the DepositTx confirmation from the chain (ADR-0005, criterion 2),
+     * the complete arbitrator checks (criterion 3), musigd GetInfo in place of {@link MuSigDaemonInfo#untilReported}
+     * (criteria 4 and 8), and the daemon launcher with the committed marker (criterion 9). Nor does it check criterion
+     * 13: the own Warning Tx button (MuSigOwnWarningTxEligibility) is offered in every phase, and while the Redirect
+     * has no return path one confirmed click can lead to a Redirect of the whole escrow (activation.md criterion 13, a
+     * maintainer decision). Nor does it check criterion 15: the seller's warning before a late release
+     * (seller-release-cutoff.md) still needs the ratification of its specification.
      */
     public static final Optional<Long> ACTIVATION_DATE = Optional.empty();
 

@@ -18,7 +18,7 @@
 package bisq.trade.mu_sig;
 
 /**
- * No usable oracle burningman list exists (ADR-0007 D4), so no MuSig offer can be published: no
+ * No usable oracle burningman list exists (bisq-musig ADR-0007 D4), so no MuSig offer can be published: no
  * taker could take it.
  */
 public class NoUsableBurningmanSnapshotException extends RuntimeException {

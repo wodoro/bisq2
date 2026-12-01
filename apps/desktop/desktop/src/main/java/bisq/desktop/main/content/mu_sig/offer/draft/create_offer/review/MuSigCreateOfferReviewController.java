@@ -186,7 +186,7 @@ public class MuSigCreateOfferReviewController implements Controller {
             onPublishRefused(Res.get("muSig.offer.create.publishError.warning"));
             return;
         }
-        // The trade service rejects every take of such an offer, so it is not published (BT-31)
+        // The trade service rejects every take of such an offer, so it is not published
         if (!model.isAccountsShareableWithPeer()) {
             onPublishRefused(Res.get("muSig.offer.create.accountSecretNotShareable.warning"));
             return;

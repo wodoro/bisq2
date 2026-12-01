@@ -51,7 +51,7 @@ public final class MuSigCustomPayoutEligibility {
     /**
      * Whether the trader may sign the custom payout of the mediation result now: the trade is in a signing state, the
      * mediation is closed with a valid signed result which pays out the contract pot, nobody rejected it and the
-     * trader has not signed yet (ADR-0006 D1, D2).
+     * trader has not signed yet (bisq-musig ADR-0006 D1, D2).
      */
     public static boolean canSign(MuSigTrade trade) {
         if (!SIGNING_STATES.contains(trade.getTradeState())) {

@@ -136,7 +136,7 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             if (peersAccountPayload != null) {
                 model.setSellersAccountData(peersAccountPayload.getAccountDataDisplayString());
             }
-            // A Warning Tx of either trader can come while the step is shown (BU-91)
+            // A Warning Tx of either trader can come while the step is shown
             daemonTradeStatusPin = trade.daemonTradeStatusObservable().addObserver(status ->
                     UIThread.run(this::updateConfirmFiatSentButtonDisabled));
 

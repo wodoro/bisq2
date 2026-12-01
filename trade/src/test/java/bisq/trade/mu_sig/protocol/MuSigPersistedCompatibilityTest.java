@@ -220,7 +220,8 @@ class MuSigPersistedCompatibilityTest {
     }
 
     // A maker restored after it wrote the write-ahead marker and before the answer of its SignDepositTx call may have
-    // signed the DepositTx, which the taker can still publish. So the peer's error report must not end it (ADR-0009 R1)
+    // signed the DepositTx, which the taker can still publish. So the peer's error report must not end it (bisq-musig
+    // ADR-0009 R1)
     @ParameterizedTest(name = "{0}")
     @MethodSource("markerRoles")
     void aStoredMakerWithTheMarkerKeepsItsStateAtTheErrorReportOfThePeer(Role role) throws Exception {

@@ -24,7 +24,7 @@ import lombok.ToString;
 
 /**
  * musigd closed the trade on the Custom Payout Tx (TradeClosed:Custom): the peer finalized it and the tx confirmed, or
- * a Warning Tx lost to it (ADR-0006 D5). The trade service fires it from the daemon's trade status.
+ * a Warning Tx lost to it (bisq-musig ADR-0006 D5). The trade service fires it from the daemon's trade status.
  */
 @ToString(callSuper = true)
 @Getter

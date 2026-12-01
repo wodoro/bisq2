@@ -107,7 +107,7 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
         public void onActivate() {
             super.onActivate();
 
-            // The trade domain sets the completed date when the trade completes (BT-39)
+            // The trade domain sets the completed date when the trade completes
             MuSigTrade trade = model.getTrade();
 
             MuSigContract contract = trade.getContract();

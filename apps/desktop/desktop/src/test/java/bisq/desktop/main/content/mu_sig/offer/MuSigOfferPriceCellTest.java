@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// BT-23#2: the marker of an own offer outside the price bound, in the price cell of the offerbook and of My offers
+// The marker of an own offer outside the price bound, in the price cell of the offerbook and of My offers
 @ExtendWith(JavaFxToolkitExtension.class)
 class MuSigOfferPriceCellTest {
     // Tooltip.install keeps the tooltip of a node in its properties under this key

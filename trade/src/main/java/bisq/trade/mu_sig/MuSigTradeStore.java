@@ -46,7 +46,7 @@ import java.util.stream.Collectors;
 final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
     @Getter(AccessLevel.PACKAGE)
     private final ObservableHashMap<String, MuSigTrade> tradeById = new ObservableHashMap<>();
-    // The ID of every trade which was added, also after the trade was closed and removed (BT-09). Guarded by this.
+    // The ID of every trade which was added, also after the trade was closed and removed. Guarded by this.
     private final Set<String> tradeIds = new HashSet<>();
     @Getter(AccessLevel.PACKAGE)
     private final ObservableSet<MuSigClosedTrade> closedTrades = new ObservableSet<>();

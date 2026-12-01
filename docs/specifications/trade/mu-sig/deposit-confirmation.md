@@ -52,7 +52,7 @@ specification defines how bisq2 learns the confirmation and what it shows.
    The taker does not wait for the maker's account data: from `TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX` the event moves
    it to `DEPOSIT_TX_CONFIRMED`. The confirmation ends the deposit timeout (rule 13), so a taker which waited for a
    message of the maker would have no deadline and no exit of its own; with the confirmation alone it reaches its own
-   Warning Tx (`warning-path.md`) and the mediation (BT-65). The taker takes the maker's
+   Warning Tx (`warning-path.md`) and the mediation. The taker takes the maker's
    `SendAccountPayloadMessage` before the confirmation, which moves it to `TAKER_RECEIVED_ACCOUNT_PAYLOAD`, and in
    every open state from `DEPOSIT_TX_CONFIRMED` on, without a change of the state, so that it can also give the data
    to a mediator or an arbitrator on the Warning path or after a mediation. Each time it checks the data against the
@@ -169,7 +169,7 @@ specification defines how bisq2 learns the confirmation and what it shows.
    `MuSigPeerAccountDataBannedException`, after the missing data check). It reads the alerts at each call
    (`AuthorizedAlertDataUtils.isAccountDataBanned`), so a ban which arrives while the step is shown refuses the
    payment, and the payment passes again once the ban is removed. The seller's receipt is not refused for a ban: a
-   payment which arrived can still be confirmed (record BT-35). The buyer's payment step reports a match to the
+   payment which arrived can still be confirmed. The buyer's payment step reports a match to the
    moderators (`MuSigService.reportBannedAccountData`) once per trade in a run of the app, with the text `Account
    data of <name> is banned. Trade <short ID>. Account data: <display string>`. The report carries the displayed
    account data only, not the stored payload, which can hold private data such as a Monero private view key. A
@@ -188,7 +188,7 @@ specification defines how bisq2 learns the confirmation and what it shows.
    that it has received all alerts of the network, so a node which does not hold a ban alert yet, for example a new
    node before its first inventory of the network data, lets the payment pass. "Fail closed" above means only the
    missing bundles, not missing alerts.
-   Until record BT-35 action 3 changes the desktop step, the step shows the ban popup of Bisq Easy, whose text says
+   Until the desktop step handles the ban as a MuSig trade (`activation.md`, criterion 14), the step shows the ban popup of Bisq Easy, whose text says
    that the trade was canceled and can be closed, which is not true for a MuSig trade, and a ban which arrives while
    the payment question is shown reaches the generic error handler of the step. MuSig must not leave dev mode before
    that action.
@@ -197,7 +197,7 @@ specification defines how bisq2 learns the confirmation and what it shows.
     trade follows the wallet. The view asks the explorer only after the user started the lookup with "Ask block
     explorer"; until then it says which explorer would learn the txid. The choice holds for the txid until the app
     stops, so a new opening of the view continues a started lookup. A failed lookup, also for a txid which the
-    explorer does not know yet, is retried after 10 s, doubling to 120 s, while the view is open (BU-41).
+    explorer does not know yet, is retried after 10 s, doubling to 120 s, while the view is open.
 11. There is no way to skip the confirmation, also not in dev mode.
 
 ## Deposit not confirmed

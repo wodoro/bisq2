@@ -143,14 +143,14 @@ Reason for the copy when the write starts: a copy taken when the call arrives an
 could be older than a call which joins it. Then the result `true` would not mean that the state of
 the call is on disk.
 
-Status: decided on the MuSig feature branch (record BT-12), pending upstream ratification.
+Status: decided on the MuSig feature branch, pending upstream ratification.
 
 ## Trade stores
 
 The MuSig and the Bisq Easy trade services write their stores with a client without drop. The
 Bisq Easy trade service has no other write of its store. The MuSig trade service also writes it with
 ordered writes (rule 5): the write of the deposit signing marker and the write before the taker
-publishes the deposit transaction, which wait for their result (ADR-0009 D4), the write of a close
+publishes the deposit transaction, which wait for their result (bisq-musig ADR-0009 D4), the write of a close
 or of a load which removed key and signature material, and the write after the deletion of the
 backups (`closed-trades.md` rule 13). The copy of the two writes which wait is taken under the
 monitor of the trade protocol, so the service calls the ordered write under that monitor. After each
@@ -178,7 +178,7 @@ The copies differ only in which trades the store holds: its open trades, the IDs
 used and its closed trades. All copies are shallow, and the write serializes the trades as they are
 when it runs, so the fields of a trade are never older than at the copy.
 
-Status: decided on the MuSig feature branch (record BT-12), pending upstream ratification. The Bisq
+Status: decided on the MuSig feature branch, pending upstream ratification. The Bisq
 Easy trade service adopts the client in a commit of its own, so that upstream can take or leave it
 separately.
 

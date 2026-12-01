@@ -25,7 +25,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 /**
- * The DepositTx as the daemon's chain watch sees it (SubscribeTradeChainStatus, ADR-0005 D5).
+ * The DepositTx as the daemon's chain watch sees it (SubscribeTradeChainStatus, bisq-musig ADR-0005 D5).
  *
  * @param txId              The txid in the hex of block explorers
  * @param confirmations     0 while the DepositTx is in no block of the scanned chain

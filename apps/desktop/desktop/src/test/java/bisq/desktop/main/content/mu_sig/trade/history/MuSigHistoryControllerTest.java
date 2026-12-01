@@ -31,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 
-// BU-43: the history tab lists the closed MuSig trades
+// The history tab lists the closed MuSig trades
 @ExtendWith(JavaFxToolkitExtension.class)
 class MuSigHistoryControllerTest {
     @Test

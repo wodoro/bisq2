@@ -136,8 +136,7 @@ class MuSigOpenTradeChannelServiceTest {
     }
 
     // Two calls for one trade can overlap on different threads, for example two mediation requests of the traders. The
-    // second call must get the channel of the first one, not a second channel which the set of channels does not keep
-    // (BT-36).
+    // second call must get the channel of the first one, not a second channel which the set of channels does not keep.
     @Test
     void overlappingCallsForOneTradeGetTheSameChannel() throws Exception {
         MuSigOpenTradeChannelService spiedService = spy(service);
@@ -165,7 +164,7 @@ class MuSigOpenTradeChannelServiceTest {
         assertSame(firstChannel, spiedService.findChannelByTradeId(TRADE_ID).orElseThrow());
     }
 
-    // SR-32: a line which the user writes carries the signature of its identity key, so that a dispute agent can check it
+    // A line which the user writes carries the signature of its identity key, so that a dispute agent can check it
     @Test
     void aLineOfTheUserIsSignedWithItsIdentityKey() {
         UserIdentity me = MuSigOpenTradeMessageSenderSignatureTest.createUserIdentity("maker",
@@ -184,7 +183,7 @@ class MuSigOpenTradeChannelServiceTest {
         assertTrue(message.hasValidSenderSignature());
     }
 
-    // SR-32: in a channel with a dispute agent a line goes to each receiver as its own message with the same ID, signed
+    // In a channel with a dispute agent a line goes to each receiver as its own message with the same ID, signed
     // for that receiver. The copies stay one line in the sender's channel, as in the agent's channel which gets the
     // copy of the peer later. A line with the same ID but another text stays a line of its own, so a sender who says
     // one thing to the peer and another to the agent is seen
@@ -224,7 +223,7 @@ class MuSigOpenTradeChannelServiceTest {
         assertEquals(3, channel.getChatMessages().size());
     }
 
-    // SR-32, rule 7 of docs/specifications/chat/mu-sig-trade-chat-signature.md: the identity of a line is its signed
+    // Rule 7 of docs/specifications/chat/mu-sig-trade-chat-signature.md: the identity of a line is its signed
     // content. A requester can embed a genuine line of its peer several times, each copy changed only in fields which
     // the signature does not cover; every copy verifies, and the agent's channel keeps one line. The copies which the
     // peer signed for the agent and for the requester are one line too. Another text stays a line of its own
@@ -303,7 +302,7 @@ class MuSigOpenTradeChannelServiceTest {
         assertTrue(channel.getChatMessages().isEmpty());
     }
 
-    // SR-32, rule 6 of docs/specifications/chat/mu-sig-trade-chat-signature.md: a line of the peer without a valid
+    // Rule 6 of docs/specifications/chat/mu-sig-trade-chat-signature.md: a line of the peer without a valid
     // signature is dropped on receipt, also before its channel exists, so the trader never sees a line which a dispute
     // agent would drop from its copy
     @Test
@@ -448,7 +447,7 @@ class MuSigOpenTradeChannelServiceTest {
         throw new AssertionError(thread.getName() + " neither finished nor waited for " + owner.getName());
     }
 
-    // A profile with a key of its own, so that its lines carry a valid signature (SR-32)
+    // A profile with a key of its own, so that its lines carry a valid signature
     private static UserProfile userProfile(String id) {
         KeyPair keyPair = KeyGeneration.generateDefaultEcKeyPair();
         UserProfile userProfile = mock(UserProfile.class);

@@ -55,7 +55,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * BU-22: the trade limits pages describe the planned account age tiers and trade rate limit. While
+ * The trade limits pages describe the planned account age tiers and trade rate limit. While
  * {@link MuSigTradeAmountLimitsPolicy#ACCOUNT_AGE_TIERS_ACTIVE} is false, each page shows a note that they do not apply
  * in this release.
  */

@@ -30,7 +30,7 @@ import java.math.BigDecimal;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// BU-45: the dashboard showed a fixed "10 000 USD" as the MuSig trade limit, also in the beta release, whose limit
+// The dashboard showed a fixed "10 000 USD" as the MuSig trade limit, also in the beta release, whose limit
 // (MuSigTradeAmountLimitsPolicy) is 1000 USD
 class MusigDashboardColumnsTest {
     @BeforeAll

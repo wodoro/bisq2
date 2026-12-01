@@ -20,7 +20,7 @@ package bisq.common.mu_sig;
 import bisq.common.application.DevMode;
 
 /**
- * The release phase of the MuSig trade protocol (ADR-0008 D5). The phase a release ships with is a
+ * The release phase of the MuSig trade protocol (bisq-musig ADR-0008 D5). The phase a release ships with is a
  * constant in code, so only a release changes it. It selects the trade limits, the allowed markets
  * and the allowed deposit fractions. Whether MuSig runs at all is decided by {@link MuSigActivation}.
  */

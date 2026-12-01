@@ -54,7 +54,7 @@ class DesktopUiHarnessAppTest {
         assertThat(runs).hasValue(1);
     }
 
-    // The fixture adds a made-up maker and offer; outside dev mode it must not (arch-r1-8)
+    // The fixture adds a made-up maker and offer; outside dev mode it must not
     @Test
     void theFixtureAddsNothingOutsideDevMode() {
         AtomicInteger injections = new AtomicInteger();

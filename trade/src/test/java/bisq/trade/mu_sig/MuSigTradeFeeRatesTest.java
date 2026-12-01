@@ -30,7 +30,8 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-// ADR-0003 D2 and D7: the agreed fee rates are stored with the trade, and every later step reads them from there
+// bisq-musig ADR-0003 D2 and D7: the agreed fee rates are stored with the trade, and every later step reads them from
+// there
 class MuSigTradeFeeRatesTest {
     @Test
     void theAgreedRatesSurviveARestart() throws Exception {

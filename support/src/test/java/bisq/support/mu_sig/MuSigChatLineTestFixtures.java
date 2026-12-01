@@ -29,7 +29,7 @@ import java.security.KeyPair;
 import java.util.HashSet;
 import java.util.Optional;
 
-// Lines of a MuSig trade chat for the tests of the dispute agents (SR-32)
+// Lines of a MuSig trade chat for the tests of the dispute agents
 public final class MuSigChatLineTestFixtures {
     private MuSigChatLineTestFixtures() {
     }

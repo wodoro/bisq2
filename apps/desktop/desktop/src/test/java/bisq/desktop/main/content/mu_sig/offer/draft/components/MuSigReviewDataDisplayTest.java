@@ -32,7 +32,7 @@ import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// BU-15: the review header of a crypto market range stacked the two ranges in its one row and showed the price
+// The review header of a crypto market range stacked the two ranges in its one row and showed the price
 @ExtendWith(JavaFxToolkitExtension.class)
 class MuSigReviewDataDisplayTest {
     private static final double REVIEW_WIDTH = 760;
@@ -43,7 +43,7 @@ class MuSigReviewDataDisplayTest {
         }, "mu-sig-review-header-xmr-range");
     }
 
-    // Ranges with two-digit and three-digit amounts of eight decimals each, as a large XMR trade has (javafx-r2-3)
+    // Ranges with two-digit and three-digit amounts of eight decimals each, as a large XMR trade has
     @Test
     void aWideCryptoRangeStillFitsTheReviewWidth() {
         assertTheRangeFits(display -> {

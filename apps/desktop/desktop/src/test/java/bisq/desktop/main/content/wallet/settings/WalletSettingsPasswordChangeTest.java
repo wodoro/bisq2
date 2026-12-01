@@ -58,7 +58,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// BU-29: the wallet password card of the settings (password-protection.md, Change of the wallet password)
+// The wallet password card of the settings (password-protection.md, Change of the wallet password)
 @ExtendWith(JavaFxToolkitExtension.class)
 @ResourceLock(value = "Transitions.settingsService", mode = ResourceAccessMode.READ_WRITE)
 class WalletSettingsPasswordChangeTest {

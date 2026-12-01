@@ -196,7 +196,7 @@ class MuSigArbitratorServiceTest {
         assertThat(verifiedRequester).isEmpty();
     }
 
-    // TC-14: a banned trader opens no arbitration case
+    // A banned trader opens no arbitration case
     @Test
     void verifyArbitrationRequestRejectsABannedRequester() {
         UserProfile requester = createUserProfile(3071);
@@ -207,7 +207,7 @@ class MuSigArbitratorServiceTest {
         assertThat(MuSigArbitratorService.verifyArbitrationRequest(request, bannedUserService)).isEmpty();
     }
 
-    // DR-11: without the contract signatures of both traders a request is refused (MuSigContractSignaturesTest)
+    // Without the contract signatures of both traders a request is refused (MuSigContractSignaturesTest)
     @Test
     void aRequestWithoutTheContractSignaturesOfBothTradersIsRefused() {
         MuSigArbitrationRequest request = createArbitrationRequest("trade-61", createUserProfile(3061),
@@ -267,7 +267,7 @@ class MuSigArbitratorServiceTest {
         assertThat(verifiedCase).isEmpty();
     }
 
-    // ADR-0004: a stored case of an older protocol version (contract without the snapshot reference)
+    // bisq-musig ADR-0004: a stored case of an older protocol version (contract without the snapshot reference)
     // is skipped on its own, and the other cases of the store load.
     @Test
     void storeSkipsAnUnreadableCaseAndLoadsTheOthers() throws Exception {

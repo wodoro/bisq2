@@ -83,7 +83,7 @@ class PaymentAccountsRestApiTest {
                 .doesNotContain("TELE_BIRR", "CASH_APP", "CUSTOM");
     }
 
-    // BT-31: the create request refuses what a closed feature would store, with 400 and before any account is built.
+    // The create request refuses what a closed feature would store, with 400 and before any account is built.
     // A refused request never reaches the account service, which this endpoint gets as null here.
     @Test
     void aMoneroAccountWithAPrivateViewKeyIsRefusedWithBadRequest() {

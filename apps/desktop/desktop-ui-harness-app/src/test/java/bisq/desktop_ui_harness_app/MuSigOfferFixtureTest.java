@@ -209,7 +209,7 @@ class MuSigOfferFixtureTest {
         assertThat(offer.getOfferOptions()).filteredOn(CollateralOption.class::isInstance).hasSize(1);
     }
 
-    // MB02: a fixed price lets a scenario place the offer inside or outside the price bound of the market price
+    // A fixed price lets a scenario place the offer inside or outside the price bound of the market price
     @Test
     void aFixedUsdPriceCanBeChosenForAUsdOffer() {
         MuSigOfferFixture.Request request = MuSigOfferFixture.fromProperties(Map.of(

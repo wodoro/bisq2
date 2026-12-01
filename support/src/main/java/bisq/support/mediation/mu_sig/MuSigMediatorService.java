@@ -334,7 +334,7 @@ public class MuSigMediatorService extends RateLimitedPersistenceClient<MuSigMedi
                 .filter(sender -> isContractSignedByBothTraders(request));
     }
 
-    // DR-11: a request of a contract which both traders did not sign is refused. So no trader opens a case with a
+    // A request of a contract which both traders did not sign is refused. So no trader opens a case with a
     // contract of its own making, and none locks out the request of its peer with a forged contract of the same trade.
     static boolean isContractSignedByBothTraders(MuSigMediationRequest request) {
         if (MuSigContractSignatures.areValidFor(request.getContractSignatures(), request.getContract())) {

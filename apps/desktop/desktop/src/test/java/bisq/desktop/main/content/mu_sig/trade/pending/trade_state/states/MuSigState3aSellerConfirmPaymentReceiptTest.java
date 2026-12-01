@@ -85,7 +85,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// BU-42: the seller confirms the receipt, which cannot be taken back, only after a question
+// The seller confirms the receipt, which cannot be taken back, only after a question
 @ExtendWith(JavaFxToolkitExtension.class)
 @ResourceLock(value = "Transitions.settingsService", mode = ResourceAccessMode.READ_WRITE)
 class MuSigState3aSellerConfirmPaymentReceiptTest {
@@ -281,7 +281,7 @@ class MuSigState3aSellerConfirmPaymentReceiptTest {
         });
     }
 
-    // BU-91: a Warning Tx of either trader ends the trade on the chain, so the seller must not release its side. The
+    // A Warning Tx of either trader ends the trade on the chain, so the seller must not release its side. The
     // status can come while the step is shown, and the handler refuses also when it is called with the disabled button
     @Test
     void aWarningTxOfEitherTraderDisablesTheConfirmation() throws Exception {

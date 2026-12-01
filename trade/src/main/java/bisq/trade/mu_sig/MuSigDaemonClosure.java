@@ -36,15 +36,15 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Which closure of the daemon a waiting trade follows (ADR-0005 D1, ADR-0006 D5 and D7). musigd closes a trade from the
- * chain, so a trade which waits for a message of the peer that may never come ends when the daemon reports the
- * closure:
+ * Which closure of the daemon a waiting trade follows (bisq-musig ADR-0005 D1, ADR-0006 D5 and D7). musigd closes a
+ * trade from the chain, so a trade which waits for a message of the peer that may never come ends when the daemon
+ * reports the closure:
  * <ul>
  *     <li>a trader waiting for the cooperative close (the buyer after message E, the seller after message F), whose
  *     daemon closed the trade Forced, moves to its forced closure;</li>
  *     <li>a trader in CUSTOM_PAYOUT_SIGNED whose daemon closed the trade Custom moves to CUSTOM_PAYOUT_CLOSED_TRADE;</li>
  *     <li>a buyer in CUSTOM_PAYOUT_SIGNED whose daemon closed the trade Forced, because the seller's Swap Tx confirmed,
- *     moves to BUYER_FORCE_CLOSED_TRADE (DR-06: the buyer signed a custom payout after message E and the seller
+ *     moves to BUYER_FORCE_CLOSED_TRADE (the buyer signed a custom payout after message E and the seller
  *     confirmed the receipt, so each waited for the other). The seller in that sequence is in
  *     SELLER_CONFIRMED_PAYMENT_RECEIPT and exits by its Swap Tx;</li>
  *     <li>a trader past the commit point whose daemon is on the Warning path moves to the Warning state or the closure of

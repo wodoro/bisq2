@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The payment method rule is a rule of the offerbook message, not of the offer (rule 3 of
- * docs/specifications/offer/payment-methods.md): a stored mediation case whose offer breaks it still loads (BT-15).
+ * docs/specifications/offer/payment-methods.md): a stored mediation case whose offer breaks it still loads.
  */
 class MuSigMediationCaseStoredOfferPaymentMethodTest {
     @Test

@@ -27,7 +27,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * The checks of the restore form and the texts of its errors (BU-05). No text names a seed word.
+ * The checks of the restore form and the texts of its errors. No text names a seed word.
  */
 public final class WalletRestoreForm {
     private WalletRestoreForm() {

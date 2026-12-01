@@ -58,7 +58,7 @@ import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// BU-26 (#4408): the MuSig offerbook after a restart shows the market type, the market and the favourites which the
+// #4408: the MuSig offerbook after a restart shows the market type, the market and the favourites which the
 // user selected before. The first session writes through the persistence of the settings. The second session starts
 // from the store which that write handed over, applied as the persistence applies a loaded store. That these fields
 // survive the proto bytes of the store is shown by SettingsStoreCompatibilityTest.
@@ -85,7 +85,7 @@ class MuSigOfferbookRestartTest {
         DevMode.setDevMode(wasDevMode);
     }
 
-    // Only dev mode allows the other markets (BT-28#2); outside it a stored other market falls back to a fiat market
+    // Only dev mode allows the other markets; outside it a stored other market falls back to a fiat market
     @Test
     void aMarketOfOtherMarketsAndTheFavouritesOfBothTypesSurviveARestart() {
         DevMode.setDevMode(true);

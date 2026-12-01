@@ -27,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-// BT-31 and DC-01: no crypto asset offers autoconfirm. A request which switches it on is refused; the other
+// No crypto asset offers autoconfirm. A request which switches it on is refused; the other
 // autoconfirm values are dropped, so the payload stores none of them.
 // The cases build the payload only: building the account creates a key pair, which fails in this module's tests
 // because two BouncyCastle jars with different signers are on its test class path.

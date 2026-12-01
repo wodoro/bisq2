@@ -51,7 +51,7 @@ class MarketTest {
     }
 
     // The MuSig market gate (MuSigOfferPolicy.isMarketAllowed) opens only BTC/fiat markets outside DEV, so no stable
-    // coin and no altcoin market may be classed as BTC/fiat (BT-28).
+    // coin and no altcoin market may be classed as BTC/fiat.
     @Test
     @DisplayName("is btc fiat market false for stable coin and altcoin markets")
     void is_btc_fiat_market_false_for_stable_coin_and_altcoin_markets() {

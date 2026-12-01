@@ -34,9 +34,9 @@ import java.util.Optional;
 import static com.google.common.base.Preconditions.checkArgument;
 
 /**
- * A failed trade step which the trade keeps for a retry, a reconciliation or an alert (ADR-0009 R2). It is persisted
- * with the trade, so a restart keeps the alert and the number of attempts. It holds no daemon description, which can
- * name local wallet or host state.
+ * A failed trade step which the trade keeps for a retry, a reconciliation or an alert (bisq-musig ADR-0009 R2). It is
+ * persisted with the trade, so a restart keeps the alert and the number of attempts. It holds no daemon description,
+ * which can name local wallet or host state.
  */
 @Getter
 @ToString
@@ -52,12 +52,12 @@ public final class MuSigDaemonProblem implements PersistableProto {
     private final int attempts;
     private final long firstDate;
     // The first failure of the step with this reason since a failure with another reason. UNFUNDED_SETUP_GRACE counts
-    // from it, so that a step kept for another reason first does not shorten the grace (BT-56)
+    // from it, so that a step kept for another reason first does not shorten the grace
     private final long reasonFirstDate;
     private final long lastDate;
     // The txid which the daemon names, for example of a broadcast in doubt
     private final Optional<String> txId;
-    // What the wallet lacked for a setup refused with INSUFFICIENT_FUNDS, shown to the user (RP-30)
+    // What the wallet lacked for a setup refused with INSUFFICIENT_FUNDS, shown to the user
     private final Optional<MusigdReserveShortfall> reserveShortfall;
 
     public MuSigDaemonProblem(String step,

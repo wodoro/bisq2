@@ -80,7 +80,7 @@ class MuSigMediatorServiceTest {
         when(bannedUserService.isUserProfileBanned(any(NetworkId.class))).thenReturn(false);
     }
 
-    // TC-14: a banned trader opens no mediation case
+    // A banned trader opens no mediation case
     @Test
     void verifyMediationRequestRejectsABannedRequester() {
         UserProfile requester = createUserProfile(1071);
@@ -96,7 +96,7 @@ class MuSigMediatorServiceTest {
         assertThat(MuSigMediatorService.verifyMediationRequest(request, bannedUserService)).isEmpty();
     }
 
-    // DR-11: without the contract signatures of both traders a request is refused (MuSigContractSignaturesTest)
+    // Without the contract signatures of both traders a request is refused (MuSigContractSignaturesTest)
     @Test
     void aRequestWithoutTheContractSignaturesOfBothTradersIsRefused() {
         UserProfile requester = createUserProfile(1061);
@@ -347,7 +347,7 @@ class MuSigMediatorServiceTest {
         assertThat(verifiedCase).isEmpty();
     }
 
-    // ADR-0004: a stored case of an older protocol version (contract without the snapshot reference)
+    // bisq-musig ADR-0004: a stored case of an older protocol version (contract without the snapshot reference)
     // is skipped on its own, and the other cases of the store load.
     @Test
     void storeSkipsAnUnreadableCaseAndLoadsTheOthers() throws Exception {

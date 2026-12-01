@@ -29,7 +29,8 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// ADR-0009 R2, step-failures.md rule 20: what the open trade view shows about a problem which the state does not show
+// bisq-musig ADR-0009 R2, step-failures.md rule 20: what the open trade view shows about a problem which the state does
+// not show
 class MuSigTradeAlertTest {
     private static final String TX_ID = "ab".repeat(32);
 

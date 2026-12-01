@@ -120,7 +120,7 @@ public final class MuSigMediationPayoutResolver {
     }
 
     /**
-     * The check of the mediator's close, for a receiver of the result (DR-12, INV-0006-14): the arbitrator. Untrusted
+     * The check of the mediator's close, for a receiver of the result (INV-0006-14): the arbitrator. Untrusted
      * input: any failure is a false.
      */
     public static boolean hasValidPayouts(MuSigContract contract, MuSigMediationResult result) {

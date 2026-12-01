@@ -305,7 +305,7 @@ class WalletSendErrorsTest {
                 WalletSendErrors.toSendFailureMessage(invalidAddress, false));
     }
 
-    // RW-07: the texts of musigd c6b980a for a payment the node refused, as the client receives them
+    // The texts of musigd c6b980a for a payment the node refused, as the client receives them
     @Test
     void aPaymentTheNodeRefusedShowsTheNodesReasonWithoutAskingToCheckForASend() {
         String detail = "transaction " + "c".repeat(64)

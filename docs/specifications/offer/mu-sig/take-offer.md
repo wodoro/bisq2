@@ -467,14 +467,14 @@ set (fail soft, `AmountLimitsProvidersFailSoftTest`).
 Affordability is deliberately not an amount-limits provider: the amount step never
 bounds the taker by the spendable balance, so a user without funds can walk through the
 whole flow. The check runs at the very end instead, at confirmation, before the trade is
-created (BT-26):
+created:
 
 1. `MuSigTakerFunding.requiredSats` computes the funds which the taker commits to the
    deposit transaction: the taker's security deposit, the taker's trade fee and, when the
    taker is the Bitcoin seller, the trade amount. The mining fee of the deposit
    transaction is not included, as its size depends on the coins which musigd selects;
    musigd refuses a deposit which the wallet cannot pay.
-   The check adds the taker's Redirect reserve (ADR-0003 D4 (e), BT-55): the deposit
+   The check adds the taker's Redirect reserve (ADR-0003 D4 (e)): the deposit
    transaction creates it in the taker's wallet, and it stays held until the trade ends.
    Before the fee rate agreement the taker does not know the prepared tx fee rate, so the
    review counts the least reserve which the take can need:
@@ -496,8 +496,8 @@ created (BT-26):
    funds and the reserve. Otherwise confirmation is blocked with a popup which names both amounts and
    links to the wallet receive screen.
 4. Until the wallet reports that it completed its sync (`WalletService.getWalletSynced`,
-   see `wallet-state.md` rule 9), confirmation is blocked also when the balance is enough
-   (BI-24). A wallet which
+   see `wallet-state.md` rule 9), confirmation is blocked also when the balance is enough.
+   A wallet which
    has not scanned the chain to its end may still count a coin which a later block spent;
    musigd could fund the deposit with it, and the DepositTx would never confirm. The popup
    says that the balance may not be complete and that some coins may be spent already,
@@ -515,8 +515,8 @@ created (BT-26):
 
 ##### Maker funds check
 
-The maker checks its own funds when it admits a take offer request (BT-55,
-`MuSigTakeOfferRequestValidator.validateMakerFunds`), after the sync check of
+The maker checks its own funds when it admits a take offer request
+(`MuSigTakeOfferRequestValidator.validateMakerFunds`), after the sync check of
 step-failures.md rule 16, the economics and the fee rate ranges, and after it validated the
 burningman snapshot and the offer, before it creates the trade, any key or any daemon call:
 
@@ -619,7 +619,7 @@ rejection flows (banned or rate-limited profiles, no mediator, no arbitrator). T
 concrete UX is controller behavior and not specified here, but every synchronous or
 asynchronous failure must leave the flow in a state where the taker can retry or close.
 
-Two rules of the outcome are specified (BT-27):
+Two rules of the outcome are specified:
 
 * The take counts as sent from the moment the confirmation passed its checks, before the
   trade is created, so that a second confirmation cannot create a second trade. A

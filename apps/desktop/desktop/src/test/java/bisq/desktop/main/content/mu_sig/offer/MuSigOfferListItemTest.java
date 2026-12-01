@@ -61,8 +61,8 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// BU-34: the offer list showed a fixed "15%" deposit and threw for an offer whose maker profile was not known yet.
-// BU-24: the amounts of the offer list (create-offer.md, "Amount display precision").
+// The offer list showed a fixed "15%" deposit and threw for an offer whose maker profile was not known yet.
+// The amounts of the offer list (create-offer.md, "Amount display precision").
 class MuSigOfferListItemTest {
     // 100,000.0000 per BTC: a BTC amount in satoshis gives the quote amount with four decimals, for example
     // 12,345,678 sat give 12,345.6780.

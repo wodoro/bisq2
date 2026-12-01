@@ -1,6 +1,6 @@
 # Amount step of a payment method in MuSig trades
 
-Status: Proposed (needs maintainer ratification). This specification records the decision of the MuSig completion work for bisq2#4390 (decision record BT-30, part A). The rules describe the code of this branch.
+Status: Proposed (needs maintainer ratification). This specification records the decision of the MuSig completion work for bisq2#4390. The rules describe the code of this branch.
 
 ## Terms
 

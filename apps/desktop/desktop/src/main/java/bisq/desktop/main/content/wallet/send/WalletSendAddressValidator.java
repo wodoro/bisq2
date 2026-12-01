@@ -29,7 +29,8 @@ import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
-// Test network addresses pass only with the MuSig dev shortcuts: dev mode with a daemon on a test network (ADR-0008 D5).
+// Test network addresses pass only with the MuSig dev shortcuts: dev mode with a daemon on a test network (bisq-musig
+// ADR-0008 D5).
 public class WalletSendAddressValidator extends ValidatorBase {
     private static final Pattern TEST_NETWORK_BECH32_PATTERN = Pattern.compile("^(?i)(tb1|bcrt1)[0-9a-z]{6,87}$");
     private static final Pattern TEST_NETWORK_BASE58_PATTERN = Pattern.compile("^[mn2][a-km-zA-HJ-NP-Z1-9]{25,34}$");

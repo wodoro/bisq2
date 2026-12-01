@@ -46,7 +46,7 @@ public final class SwapTxSignature implements NetworkProto {
         verify();
     }
 
-    // A private key share (musigd Scalar): 32 bytes, not zero, below the group order (SR-24)
+    // A private key share (musigd Scalar): 32 bytes, not zero, below the group order
     @Override
     public void verify() {
         Secp256k1Encodings.checkScalar(peerOutputPrvKeyShare, "peerOutputPrvKeyShare");

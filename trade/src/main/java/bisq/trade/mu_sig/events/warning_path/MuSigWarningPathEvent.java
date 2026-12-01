@@ -23,9 +23,9 @@ import lombok.EqualsAndHashCode;
 import lombok.ToString;
 
 /**
- * musigd moved the trade on the Warning path from the chain (ADR-0004 D6), and the trade follows (MuSigDaemonClosure).
- * The daemon posted, answered or claimed already, so the handler calls nothing. One event class per target state, as
- * the Fsm selects the transition by the state and the event class.
+ * musigd moved the trade on the Warning path from the chain (bisq-musig ADR-0004 D6), and the trade follows
+ * (MuSigDaemonClosure). The daemon posted, answered or claimed already, so the handler calls nothing. One event class
+ * per target state, as the Fsm selects the transition by the state and the event class.
  */
 @ToString(callSuper = true)
 @EqualsAndHashCode(callSuper = true)

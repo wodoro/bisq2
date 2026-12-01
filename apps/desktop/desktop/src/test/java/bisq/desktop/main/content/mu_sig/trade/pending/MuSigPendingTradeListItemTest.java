@@ -31,7 +31,7 @@ class MuSigPendingTradeListItemTest {
     private static final UserProfile PEER = profile("peer-id");
 
     // ChatNotification.getMediator() is empty for a MuSig channel, so a check against it never counted a message of
-    // the mediator as one (BU-40)
+    // the mediator as one
     @Test
     void aMessageOfTheMediatorOfTheChannelIsFromTheMediator() {
         assertThat(MuSigPendingTradeListItem.isFromMediator(Optional.of(profile("mediator-id")), Optional.of(MEDIATOR)))

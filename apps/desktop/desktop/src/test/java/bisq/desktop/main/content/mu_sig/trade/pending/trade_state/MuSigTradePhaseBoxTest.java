@@ -327,7 +327,7 @@ class MuSigTradePhaseBoxTest {
         }
     }
 
-    // BU-42: the update of a state change is queued for the UI thread. If the user selected another trade meanwhile,
+    // The update of a state change is queued for the UI thread. If the user selected another trade meanwhile,
     // the queued update must not move the phase of the trade which is shown now.
     @Test
     void aStateChangeOfATradeWhichIsNoLongerShownKeepsThePhaseOfTheShownTrade() {

@@ -123,7 +123,7 @@ class MuSigContractVerifierTest {
                         peerKeyPair.getPublic()));
     }
 
-    // DR-11: the taker accepted a signature of the maker under any key; a dispute agent checks the key of the
+    // The taker accepted a signature of the maker under any key; a dispute agent checks the key of the
     // contract party, so such a trade could not be arbitrated
     @Test
     void verifyPeerRejectsASignatureUnderAnotherKeyThanThePeers() {

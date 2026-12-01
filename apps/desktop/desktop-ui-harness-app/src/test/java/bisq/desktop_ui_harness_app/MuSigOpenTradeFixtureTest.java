@@ -204,7 +204,7 @@ class MuSigOpenTradeFixtureTest {
     }
 
     @Test
-    void thePropertiesNameTheDaemonStatusAndTheAlertsOfWp12e() {
+    void thePropertiesNameTheStageTheAlertAndTheDaemonStatus() {
         assertThat(MuSigOpenTradeFixture.fromProperties(Map.of(
                 MuSigOpenTradeFixture.STAGE_PROPERTY, "deposit_wait",
                 MuSigOpenTradeFixture.ALERT_PROPERTY, "deposit_timed_out",
@@ -385,7 +385,7 @@ class MuSigOpenTradeFixtureTest {
                 MuSigTradeState.CUSTOM_PAYOUT_SIGNED, Optional.empty());
     }
 
-    // The screen of a signed custom payout (ADR-0006) shows the payout txid in the mediation banner
+    // The screen of a signed custom payout (bisq-musig ADR-0006) shows the payout txid in the mediation banner
     @Test
     void theCustomPayoutStageHoldsTheSignedPayout() throws Exception {
         MuSigTrade trade = load(MuSigOpenTradeFixture.Stage.CUSTOM_PAYOUT_SIGNED, Optional.empty());
@@ -702,7 +702,7 @@ class MuSigOpenTradeFixtureTest {
         assertThat(trade.depositTxStatusObservable().get().isConfirmed()).isTrue();
     }
 
-    // RP-30: the INSUFFICIENT_FUNDS banner of the harness shows the amounts which musigd names
+    // The INSUFFICIENT_FUNDS banner of the harness shows the amounts which musigd names
     @Test
     void anUnfundedSetupNamesTheReserveShortfall() throws Exception {
         MuSigTrade unfunded = load(MuSigOpenTradeFixture.Stage.SETUP, Optional.of(MusigdReason.INSUFFICIENT_FUNDS));

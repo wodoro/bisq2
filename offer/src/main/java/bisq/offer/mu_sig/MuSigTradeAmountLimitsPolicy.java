@@ -23,7 +23,7 @@ import bisq.common.monetary.Fiat;
 import bisq.common.mu_sig.MuSigReleasePhase;
 
 /**
- * The one source of the MuSig trade amount limits (ADR-0008 D1). The create flow, the take flow
+ * The one source of the MuSig trade amount limits (bisq-musig ADR-0008 D1). The create flow, the take flow
  * and the maker's validation of a take request read the cap from here. Lives in the offer module
  * so that the offer-side consumers and the trade protocol validation share it without a cycle.
  */

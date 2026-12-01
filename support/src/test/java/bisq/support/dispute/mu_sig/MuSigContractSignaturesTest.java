@@ -37,7 +37,7 @@ import static bisq.support.mu_sig.MuSigRequestSizeTestFixtures.createContract;
 import static bisq.support.mu_sig.MuSigRequestSizeTestFixtures.createUserProfile;
 import static org.assertj.core.api.Assertions.assertThat;
 
-// DR-11: a dispute agent accepts a contract only with the signatures of both traders, each under the key of its
+// A dispute agent accepts a contract only with the signatures of both traders, each under the key of its
 // contract party
 class MuSigContractSignaturesTest {
     private final ContractService contractService = new ContractService(null);

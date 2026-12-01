@@ -25,7 +25,7 @@ import bisq.trade.protobuf.ReceiverAddressAndAmount;
 public class PartialSignaturesRequestUtil {
     /**
      * The Redirect receivers from the burningman snapshot the trade fixed at take time, so that both
-     * traders pay the same list however the oracle data changed since (ADR-0007 D5). The fee rate is
+     * traders pay the same list however the oracle data changed since (bisq-musig ADR-0007 D5). The fee rate is
      * the agreed prepared tx rate, which both traders hold.
      *
      * @throws IllegalStateException if the trade holds no snapshot

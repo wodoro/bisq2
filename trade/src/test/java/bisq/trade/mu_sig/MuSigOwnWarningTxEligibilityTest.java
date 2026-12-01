@@ -70,7 +70,7 @@ class MuSigOwnWarningTxEligibilityTest {
         }
     }
 
-    // ADR-0002 D4: a seller who released its key share never posts its Warning Tx
+    // bisq-musig ADR-0002 D4: a seller who released its key share never posts its Warning Tx
     @Test
     void theSellerAfterTheReceiptConfirmationAndEveryOtherStateAreRefused() {
         assertThat(MuSigOwnWarningTxEligibility.isPossibleInState(MuSigTradeState.SELLER_CONFIRMED_PAYMENT_RECEIPT,

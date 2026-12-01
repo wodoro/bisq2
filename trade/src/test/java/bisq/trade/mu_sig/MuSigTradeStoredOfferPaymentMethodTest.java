@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * The payment method rule is a rule of the offerbook message, not of the offer (rule 3 of
  * docs/specifications/offer/payment-methods.md): a stored trade whose offer breaks it, for example after a payment
- * rail dropped a currency, still loads (BT-15).
+ * rail dropped a currency, still loads.
  */
 class MuSigTradeStoredOfferPaymentMethodTest {
     @Test

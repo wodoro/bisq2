@@ -56,7 +56,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// BT-28#2 and BU-23#0: outside dev mode (BETA) the create offer wizard offers the BTC/fiat markets only and shows no
+// Outside dev mode (BETA) the create offer wizard offers the BTC/fiat markets only and shows no
 // market type table with a single row. A market of another kind falls back to the last fiat market.
 @ExtendWith(JavaFxToolkitExtension.class)
 class MuSigCreateOfferDirectionAndMarketPhaseTest {

@@ -55,9 +55,9 @@ import java.util.function.IntFunction;
 import static com.google.common.base.Preconditions.checkArgument;
 
 /**
- * The channel to the local musigd (ADR-0009 D2). It dials only {@code 127.0.0.1}, on the port of the cookie, and
- * sends the cookie's bearer token with every call. A call which musigd refuses as UNAUTHENTICATED, or which finds no
- * daemon, makes the channel read the cookie again for the next call, as a restarted daemon has a new port and token.
+ * The channel to the local musigd (bisq-musig ADR-0009 D2). It dials only {@code 127.0.0.1}, on the port of the cookie,
+ * and sends the cookie's bearer token with every call. A call which musigd refuses as UNAUTHENTICATED, or which finds
+ * no daemon, makes the channel read the cookie again for the next call, as a restarted daemon has a new port and token.
  * Stubs created once on this channel therefore follow daemon restarts.
  * <p>
  * On every connection the channel first calls GetInfo and sends nothing else on it until the daemon's instance id

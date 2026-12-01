@@ -86,7 +86,7 @@ class MuSigTradeAmountLimitsPolicyTest {
 
     @Test
     void betaRailCapIsThePhaseCapTimesTheRailFactor() {
-        // SEPA and Zelle carry the MODERATE factor 0.5: 500 USD in BETA (ADR-0008 D1).
+        // SEPA and Zelle carry the MODERATE factor 0.5: 500 USD in BETA (bisq-musig ADR-0008 D1).
         assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.SEPA, MuSigReleasePhase.BETA))
                 .isEqualTo(Fiat.fromFaceValue(500, "USD"));
         assertThat(MuSigTradeAmountLimitsPolicy.getMaxTradeLimitInUsd(FiatPaymentRail.ZELLE, MuSigReleasePhase.BETA))
@@ -129,7 +129,7 @@ class MuSigTradeAmountLimitsPolicyTest {
     }
 
     // PIX is an instant transfer that a bank can still reverse (proposals#478), so it stays in the strictest rail
-    // class: half of the phase cap, and never above a national bank transfer (BT-44)
+    // class: half of the phase cap, and never above a national bank transfer
     @Test
     void pixIsInTheStrictestRailClass() {
         assertThat(FiatPaymentRail.PIX.getChargebackRisk()).isEqualTo(FiatPaymentMethodChargebackRisk.MODERATE);

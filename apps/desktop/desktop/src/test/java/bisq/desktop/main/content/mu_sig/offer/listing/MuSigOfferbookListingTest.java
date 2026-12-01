@@ -38,7 +38,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// BU-34, BU-39: the offerbook lists an offer once the profile of its maker is known
+// The offerbook lists an offer once the profile of its maker is known
 class MuSigOfferbookListingTest {
     private final List<MuSigOfferListItem> items = new ArrayList<>();
     private final Set<String> knownMakers = new HashSet<>();

@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// BU-27: only BTC/fiat markets whose market price may be a street rate get the notice
+// Only BTC/fiat markets whose market price may be a street rate get the notice
 class StreetPriceMarketsTest {
     @Test
     void theArsMarketUsesAStreetPrice() {

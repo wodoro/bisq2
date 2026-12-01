@@ -37,7 +37,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
-// SR-24: the seller passes the buyer's key share of message G to CloseTrade, so it must be a musigd Scalar when the
+// The seller passes the buyer's key share of message G to CloseTrade, so it must be a musigd Scalar when the
 // message is read
 class CooperativeClosureMessage_GTest {
     // The secp256k1 group order n

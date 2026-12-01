@@ -50,7 +50,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * The write of a trade which reaches a final state while a write of the store runs: the old rate limited client dropped
- * it, so the file kept the queued messages and the processed types until a later change (record BT-13, A2, built with
+ * it, so the file kept the queued messages and the processed types until a later change (built with
  * the client without drop instead of a hook of its own). The persistence double serializes a copy when the test runs
  * its write, as the real write does, because the copy shares the live trades.
  */

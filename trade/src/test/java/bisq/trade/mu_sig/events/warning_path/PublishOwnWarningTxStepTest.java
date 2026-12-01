@@ -189,7 +189,7 @@ class PublishOwnWarningTxStepTest {
         verify(blockingStub).publishWarningTx(PublishWarningTxRequest.newBuilder().setTradeId(trade.getId()).build());
     }
 
-    // ADR-0002: the Warning Tx is valid only from h_D + W. Before that the step calls no daemon
+    // bisq-musig ADR-0002: the Warning Tx is valid only from h_D + W. Before that the step calls no daemon
     @Test
     void beforeTheWarningLockEndedNoDaemonIsCalled() throws UnresolvableProtobufException {
         MuSigTrade trade = eligibleTrade(true, false, MuSigTradeState.BUYER_INITIATED_PAYMENT);

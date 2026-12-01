@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-// BU-29: the mock checks and replaces a password as the daemon does, so the password card can be shown with each result
+// The mock checks and replaces a password as the daemon does, so the password card can be shown with each result
 class MockWalletServiceTest {
     @TempDir
     private Path tempDirPath;

@@ -136,7 +136,8 @@ public class MuSigOfferService implements Service {
      * Publishes a new own offer and checks newTradesAllowed again once the publish is done. MuSig may have started to
      * wind down after the caller's check, and its withdraw of the activated offers may have run before this publish.
      * In that case the offer is removed from the network again but stays activated, as the withdrawn offers do
-     * (ADR-0008 D6). If the wind-down starts after this check, its withdraw finds the offer among the activated ones.
+     * (bisq-musig ADR-0008 D6). If the wind-down starts after this check, its withdraw finds the offer among the
+     * activated ones.
      * <p>
      * The offer is in My offers while the publish is in flight. If it is deactivated or removed then, that removal from
      * the network can be sent before the publish reaches it, so the offer is removed again once the publish is done.

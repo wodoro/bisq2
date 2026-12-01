@@ -2,7 +2,7 @@
 
 Status: Proposed (needs maintainer ratification). Source: bisq2 PR #4992, adapted to the order of
 [take offer request validation](take-offer-request-validation.md) (bisq2 PR #5124) and to the trade executor rules of
-[step failures](mu-sig/step-failures.md) (BT-08).
+[step failures](mu-sig/step-failures.md).
 
 This specification defines how many setups of a MuSig trade a maker runs at the same time for one offer and one taker,
 and when a setup which has not reached the commit point ends. Rules 1 to 4 and 6 apply to the maker of a MuSig
@@ -95,7 +95,7 @@ trade, rules 5, 7 and 8 to both traders.
   after which a failed setup step ends the setup, so after it the pending setup is unlikely to complete. As the
   maker's setup expires on the same admission date (rule 5), the sweep does not end it, and so free the bound, before
   that time. A taker can so hold at most one pending setup per offer in each `SETUP_TTL` of the maker's run. Three
-  ways still free the bound sooner: the taker's own failure report (BT-56 limitation), the restart fallback (a
+  ways still free the bound sooner: the taker's own failure report (see the limitation of an unfunded taker below), the restart fallback (a
   stored setup counts from the start of the service, and expires on the earlier take offer date), and a failed step
   of the maker, whose failure policy counts from the take offer date ([step failures](mu-sig/step-failures.md) rule
   5).
@@ -153,7 +153,7 @@ trade, rules 5, 7 and 8 to both traders.
 
 ## Limitations
 
-- **A stalled setup keeps its coins reserved until it ends.** The coins which the daemon of the maker reserved for the half deposit at `GetNonceShares` stay reserved while the setup is pending. Rule 5 ends a stalled setup only at `SETUP_TTL`, and rule 8 then releases its coins. So rule 1 limits a rate, not a total: one taker can leave one stalled setup per offer in each `SETUP_TTL` (the reason of rule 4 names the ways which free the bound sooner), and each one keeps its coins reserved until its end. Several offers or several user profiles of the taker multiply it. After the end the coins can stay reserved for a while: until a later call of rule 8 succeeds (a daemon which is not ready, until the next resume; a daemon which is busy past the retries of `musigd-client.md` rule 34, until the next resume or the next setup expiry sweep, at most 10 minutes later), until musigd unlocks a coin whose unlock the wallet refused (`pendingCoins`), or, where rule 8 cannot release them (a daemon before bisq-musig `c6b980a`, a record which does not load, a failed trade which the user closed before a call succeeded), until musigd's own abort at its `SETUP_TTL`, 24 h after the setup's `InitTrade`, or a restart of musigd (bisq-musig RP-04, `musigd-client.md` rule 1).
+- **A stalled setup keeps its coins reserved until it ends.** The coins which the daemon of the maker reserved for the half deposit at `GetNonceShares` stay reserved while the setup is pending. Rule 5 ends a stalled setup only at `SETUP_TTL`, and rule 8 then releases its coins. So rule 1 limits a rate, not a total: one taker can leave one stalled setup per offer in each `SETUP_TTL` (the reason of rule 4 names the ways which free the bound sooner), and each one keeps its coins reserved until its end. Several offers or several user profiles of the taker multiply it. After the end the coins can stay reserved for a while: until a later call of rule 8 succeeds (a daemon which is not ready, until the next resume; a daemon which is busy past the retries of `musigd-client.md` rule 34, until the next resume or the next setup expiry sweep, at most 10 minutes later), until musigd unlocks a coin whose unlock the wallet refused (`pendingCoins`), or, where rule 8 cannot release them (a daemon before bisq-musig `c6b980a`, a record which does not load, a failed trade which the user closed before a call succeeded), until musigd's own abort at its `SETUP_TTL`, 24 h after the setup's `InitTrade`, or a restart of musigd (`musigd-client.md` rule 1).
   - A setup of the maker waits for the taker in `MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES` when the taker
     does not send its next setup message. A stored setup is in `INIT` when the trade service shut down, or the node
     stopped, after the maker stored the trade and before its protocol handled the request. After the restart nothing
@@ -166,7 +166,7 @@ trade, rules 5, 7 and 8 to both traders.
     is not in the list of the open trades, because the list shows a trade only together with its channel. For a
     trade in the list, the desktop offers the closing only after the trade failed or was completed.
   - The maker can publish the offer again. The new offer has another ID, so the taker can take it.
-  - What would remove it: an end of a stalled setup before `SETUP_TTL`, which needs a proof of the taker's funds before the maker's daemon reserves coins (a protocol change, BT-56 below). The release of the coins at the end is rule 8. Its tests in `MuSigTradeServiceTest` and `MuSigSetupReleaseTest` run against a gRPC test daemon, and `MusigdTradeE2eTest` stage 17 shows against two real musigd that a maker's setup which ends as the sweep ends it gets its coins back (record BT-04).
+  - What would remove it: an end of a stalled setup before `SETUP_TTL`, which needs a proof of the taker's funds before the maker's daemon reserves coins (a protocol change, see the limitation of an unfunded taker below). The release of the coins at the end is rule 8. Its tests in `MuSigTradeServiceTest` and `MuSigSetupReleaseTest` run against a gRPC test daemon, and `MusigdTradeE2eTest` stage 17 shows against two real musigd that a maker's setup which ends as the sweep ends it gets its coins back.
   - Who decides: the developers (with ADR-0005 D7 and the coin release of the daemon).
 - **A failed trade without the marker which musigd holds as committed keeps its failure.** For such a trade musigd refuses the abort with `TRADE_COMMITTED`. bisq2 logs it as an error and changes nothing: the trade stays `FAILED`, its deposit observation stays stopped, and the user sees no alert. If the trader's message with its signature of the DepositTx left the node before (message D of the maker), the peer can publish the DepositTx while the node shows a failed trade. The musigd of a taker can have published it itself.
   - When it happens: for a trade which reached `SignDepositTx` in musigd while the trade store which bisq2 loads holds no write-ahead marker of rule 8 item 2. bisq2 then holds the trade as a setup before the commit point, although musigd reports it as `live`, and rule 5 ends it at `SETUP_TTL`, as the setup expiry sweep reads only the marker of bisq2, unless a report of the peer ends it sooner. Three ways lead there; this build writes the marker before every `SignDepositTx`, so the last two need a trade store which misses a completed write:
@@ -177,7 +177,7 @@ trade, rules 5, 7 and 8 to both traders.
   - Divergence: bisq-musig ADR-0004 D7 (a proposal at `c6b980a`, to be ratified) says that bisq2 must then treat the trade as committed, resume it or wait for the deposit timeout. bisq2 does not: it keeps the failure.
   - Why it is not removed now: the end of such a trade by the setup expiry sweep predates the release, with the same stopped observation; the release only adds musigd's refusal, the one sign that the trade committed, and logs it. Following D7 would need a way back from the final state `FAILED` and a screen of its own for such a trade. A store older than the marker makes this a case of every build with the marker too, not only of a build before it, so it is an input to the decision on D7.
   - Who decides: the developers, with the ratification of ADR-0004 D7.
-- **An unfunded taker and a taker which never answers (BT-56).** The maker's daemon reserves the coins of the half
+- **An unfunded taker and a taker which never answers.** The maker's daemon reserves the coins of the half
   deposit at `GetNonceShares` on message A, before the taker has shown any funds: message A carries only the taker's
   key shares, and the taker's own `GetNonceShares` follows message B. A taker whose wallet cannot fund its deposit ends
   its setup one hour after its first refused `GetNonceShares` (`UNFUNDED_SETUP_GRACE`, rule 5 of
@@ -197,13 +197,13 @@ trade, rules 5, 7 and 8 to both traders.
     when the coins are used up, and
     `MuSigTradeServicePendingMessageHandoffTest.aSilentTakersSetupEndsAtTheSetupTtlAndAnotherTakeStill-
     NeedsFundsOfItsOwn` pins the residual.
-  - What removed the report-and-retake part: the musigd call which aborts a setup and releases its coins at once (bisq-musig RP-04, `AbortTradeSetup` at `c6b980a`), which bisq2 makes when a setup ends before the commit point (rule 8). For the silent taker the same call releases the coins when rule 5 ends the maker's setup, and musigd aborts the setup at its `SETUP_TTL` itself (ADR-0004 D5, bisq-musig RP-03 and RP-04). What would remove the rest: a proof of the taker's funds before the maker's daemon reserves coins (a protocol change).
+  - What removed the report-and-retake part: the musigd call which aborts a setup and releases its coins at once (`AbortTradeSetup` of bisq-musig `c6b980a`), which bisq2 makes when a setup ends before the commit point (rule 8). For the silent taker the same call releases the coins when rule 5 ends the maker's setup, and musigd aborts the setup at its `SETUP_TTL` itself (ADR-0004 D5). What would remove the rest: a proof of the taker's funds before the maker's daemon reserves coins (a protocol change).
   - Who decides: the developers and the maintainers.
 - **The rule limits the setups at the same time, not their number.** A taker can end its pending setup with a failure
   report, which fails the trade of the maker in any state, and then take the offer again. Each of these trades stays
   a stored, failed trade of the maker.
   - What would remove it: a limit of the take offer requests of one taker for one offer in a time span. It bounds the
-    stored trades; for the coins which each setup lets the maker's daemon reserve it is not enough (BT-56 above).
+    stored trades; for the coins which each setup lets the maker's daemon reserve it is not enough (see the limitation of an unfunded taker above).
   - Who decides: the developers.
 - **Rejected requests are not remembered.** The MuSig trade store keeps the IDs of its trades, also of closed trades
   (see [take offer request validation](take-offer-request-validation.md)), but no IDs of rejected requests. When a

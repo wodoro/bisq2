@@ -86,7 +86,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * skipped. The test starts its own musigd in {@code wallet/} of the run directory; the maker and taker daemons of the
  * script are not used. Each stage is a test of its own, in order; a stage after a failed one is skipped. The setup
  * stage asserts the owner-only modes of the wallet files, so the class needs a musigd with {@code restrict_to_owner}
- * (SR-65, in bisq-musig f423201); it was observed at 7b3022b, not at f423201.
+ * (in bisq-musig f423201); it was observed at 7b3022b, not at f423201.
  * <p>
  * The wallet passwords and the seed words are secrets of the run: no assertion message, log line or exception text
  * of this class carries them, nor the seed and the master key derived from the words. The script scans the Gradle
@@ -850,9 +850,9 @@ class MusigdWalletE2eTest {
     }
 
     // The wallet directory holds the encrypted seed and keys and the salt of their key, so whoever reads it can guess
-    // the password offline. musigd makes the directory 0700 and the database files 0600 since the SR-65 commits (in
-    // bisq-musig f423201); an older daemon (14f58e0 left 0755 and 0644) fails here. The modes are logged for the run
-    // record as well.
+    // the password offline. musigd makes the directory 0700 and the database files 0600 since bisq-musig
+    // f423201; an older daemon (14f58e0 left 0755 and 0644) fails here. The modes are logged for the run record as
+    // well.
     private void assertOwnerOnlyModes() throws IOException {
         String dirMode = PosixFilePermissions.toString(Files.getPosixFilePermissions(walletDir));
         log.info("TC02 wallet dir mode {}", dirMode);

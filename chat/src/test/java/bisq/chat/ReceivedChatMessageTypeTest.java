@@ -275,7 +275,7 @@ class ReceivedChatMessageTypeTest {
             return service.traderFindOrCreatesChannel(TRADE_ID, MY_USER_IDENTITY, PEER, Optional.empty(), Optional.empty());
         }
 
-        // Signed by the peer, as every line of a trade chat (SR-32)
+        // Signed by the peer, as every line of a trade chat
         private MuSigOpenTradeMessage message(ChatMessageType type) {
             return signedByThePeer(new MuSigOpenTradeMessage(TRADE_ID,
                     StringUtils.createUid(),

@@ -40,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// DR-12: the arbitrator sees when the mediator's payouts are ones which the mediator's own close would have refused
+// The arbitrator sees when the mediator's payouts are ones which the mediator's own close would have refused
 @ExtendWith(JavaFxToolkitExtension.class)
 class MuSigArbitrationCaseMediationResultSectionTest {
     @BeforeEach

@@ -31,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 // seller-release-cutoff.md: the stage of the seller's receipt confirmation (message F) relative to the swap cutoff
-// t_cut = h_D + W - 1 - swap_margin and the first Warning tip h_D + W - 1 (ADR-0002 D4)
+// t_cut = h_D + W - 1 - swap_margin and the first Warning tip h_D + W - 1 (bisq-musig ADR-0002 D4)
 class MuSigSellerReleaseTimingTest {
     private static final String DEPOSIT_TX_ID = "aa".repeat(32);
     private static final Optional<BitcoinNetwork> MAINNET = Optional.of(BitcoinNetwork.MAINNET);

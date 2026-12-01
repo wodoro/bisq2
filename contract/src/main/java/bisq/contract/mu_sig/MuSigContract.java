@@ -60,7 +60,7 @@ public final class MuSigContract extends TwoPartyContract<MuSigOffer> {
     private final PriceSpec priceSpec;
     private final long marketPrice;
     // The oracle block height and the hash of the burningman snapshot both traders derive the fee
-    // receiver and the Redirect receivers from (ADR-0007 D5).
+    // receiver and the Redirect receivers from (bisq-musig ADR-0007 D5).
     private final int burningmanSnapshotHeight;
     private final byte[] burningmanSnapshotHash;
     // The trade protocol version both traders sign. Offer.tradeProtocolVersion is excluded from the hash.

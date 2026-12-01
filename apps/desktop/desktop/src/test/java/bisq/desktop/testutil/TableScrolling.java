@@ -27,7 +27,7 @@ import javafx.scene.control.skin.TableColumnHeader;
 import java.util.Optional;
 
 /**
- * Horizontal scrolling of a laid out table in a test (D10b). Must be used on the JavaFX application thread.
+ * Horizontal scrolling of a laid out table in a test. Must be used on the JavaFX application thread.
  */
 public final class TableScrolling {
     private TableScrolling() {

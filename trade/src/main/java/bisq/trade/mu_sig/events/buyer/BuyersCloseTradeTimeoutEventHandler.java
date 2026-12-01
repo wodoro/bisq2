@@ -23,8 +23,8 @@ import bisq.trade.mu_sig.handler.MuSigTradeEventHandler;
 
 /**
  * The buyer did not get message F within the close timeout, and musigd reported that it closed the trade from the
- * seller's SwapTx on the chain (ADR-0005 D1). The trade service checks this before it fires the event, so the handler
- * has nothing to call: the daemon closed the trade already.
+ * seller's SwapTx on the chain (bisq-musig ADR-0005 D1). The trade service checks this before it fires the event, so
+ * the handler has nothing to call: the daemon closed the trade already.
  */
 public final class BuyersCloseTradeTimeoutEventHandler extends MuSigTradeEventHandler<MuSigTrade, BuyersCloseTradeTimeoutEvent> {
     public BuyersCloseTradeTimeoutEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {

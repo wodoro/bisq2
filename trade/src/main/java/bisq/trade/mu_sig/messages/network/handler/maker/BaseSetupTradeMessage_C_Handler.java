@@ -66,7 +66,7 @@ public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageH
 
     @Override
     protected void process(SetupTradeMessage_C message) {
-        // Before GetPartialSignatures, so that a hold sends nothing; the marker step checks again (BI-24)
+        // Before GetPartialSignatures, so that a hold sends nothing; the marker step checks again
         tradeService.verifyWalletSyncedForSetup(trade);
         tradeService.verifyDepositNotReclaimed(trade, stepGuard());
         try {
@@ -98,11 +98,11 @@ public abstract class BaseSetupTradeMessage_C_Handler extends MuSigTradeMessageH
                     .setPeersPartialSignatures(peersPartialSignaturesMessage.toProto(true))
                     .build();
 
-            // The write-ahead marker is on disk before the daemon can sign (ADR-0009 R1, INV-0009-31), with message C
-            // and the own answer (step-failures.md rule 24a). A retry of this step sends GetPartialSignatures again,
-            // which musigd answers from the stored response, or from the restored trade once the daemon restarted. A
-            // repeated SignDepositTx does not need that call; it stays as the check that the daemon which signs has the
-            // signatures of the kept answer.
+            // The write-ahead marker is on disk before the daemon can sign (bisq-musig ADR-0009 R1, INV-0009-31), with
+            // message C and the own answer (step-failures.md rule 24a). A retry of this step sends GetPartialSignatures
+            // again, which musigd answers from the stored response, or from the restored trade once the daemon
+            // restarted. A repeated SignDepositTx does not need that call; it stays as the check that the daemon which
+            // signs has the signatures of the kept answer.
             tradeService.persistDepositSigningMarker(trade, stepGuard(), this::writeAhead);
             myDepositPsbt = DepositPsbt.fromProto(blockingStub.signDepositTx(depositTxSignatureRequest));
         } catch (UnresolvableProtobufException e) {

@@ -24,7 +24,7 @@ import java.util.concurrent.Executor;
 import java.util.function.Function;
 
 /**
- * The decisions of one restore form (BU-05): one restore at a time, and where its result goes. The form may be
+ * The decisions of one restore form: one restore at a time, and where its result goes. The form may be
  * closed while a restore runs; a result after the close appears as a popup of its own, so a failure is not lost and a
  * success does not hide the form twice. {@link RestoreWalletPopup} draws the form.
  */

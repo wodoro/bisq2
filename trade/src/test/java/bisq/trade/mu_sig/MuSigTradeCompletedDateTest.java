@@ -27,7 +27,7 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// BT-39: the trade domain sets the completed date once, when the trade completes
+// The trade domain sets the completed date once, when the trade completes
 class MuSigTradeCompletedDateTest {
     private static final Set<MuSigTradeState> COMPLETED = Set.of(MuSigTradeState.BUYER_CLOSED_TRADE,
             MuSigTradeState.SELLER_CLOSED_TRADE,

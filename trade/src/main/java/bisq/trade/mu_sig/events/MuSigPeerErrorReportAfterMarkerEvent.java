@@ -24,8 +24,8 @@ import lombok.ToString;
 
 /**
  * A peer's error report which arrives after the write-ahead marker while the state is still before the commit point.
- * The trade counts as committed from the marker on, so the report must not end it (ADR-0009 R1 and R4); the protocol
- * applies the report with this event, which changes no state.
+ * The trade counts as committed from the marker on, so the report must not end it (bisq-musig ADR-0009 R1 and R4); the
+ * protocol applies the report with this event, which changes no state.
  */
 @ToString(callSuper = true)
 @Getter

@@ -43,7 +43,7 @@ import static bisq.trade.TestLogs.loggedEvents;
 import static org.assertj.core.api.Assertions.assertThat;
 
 // The provider is the one place that replaces the former "DevMode ? REGTEST : MAINNET" of TradeService, until musigd
-// reports its info (ADR-0009 D5). These tests pin its answers in both modes.
+// reports its info (bisq-musig ADR-0009 D5). These tests pin its answers in both modes.
 class MuSigDaemonInfoProviderTest {
     // A provider whose daemon never answers keeps the assumption
     private final MuSigDaemonInfoProvider provider = new MuSigDaemonInfoProvider(MuSigDaemonInfoProvider.Reply::silent);

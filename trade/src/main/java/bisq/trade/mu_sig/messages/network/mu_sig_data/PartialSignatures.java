@@ -95,7 +95,7 @@ public final class PartialSignatures implements NetworkProto {
 
     @Override
     public void verify() {
-        // The structural checks of musigd's decoders (SR-24). The Swap Tx fields are absent where the protocol omits
+        // The structural checks of musigd's decoders. The Swap Tx fields are absent where the protocol omits
         // them: the redacted signature until the payment is confirmed, and sighash and outputs hash of the buyer.
         Secp256k1Encodings.checkMaybeScalar(peersWarningTxBuyerInputPartialSignature, "peersWarningTxBuyerInputPartialSignature");
         Secp256k1Encodings.checkMaybeScalar(peersWarningTxSellerInputPartialSignature, "peersWarningTxSellerInputPartialSignature");
@@ -108,10 +108,10 @@ public final class PartialSignatures implements NetworkProto {
 
     /**
      * The buyer's check of the seller's signatures (messages C and D): the seller sends the Swap Tx sighash together
-     * with its outputs hash, which the buyer's daemon needs to compute the sighash it signs (ADR-0001 D3 (d)); musigd
-     * refuses the call without it. Checked at receipt, so such a message fails before anything is stored. It is not
-     * part of {@link #verify()}, as the buyer's own signatures carry the sighash without an outputs hash once the buyer
-     * has signed (message E).
+     * with its outputs hash, which the buyer's daemon needs to compute the sighash it signs (bisq-musig ADR-0001 D3
+     * (d)); musigd refuses the call without it. Checked at receipt, so such a message fails before anything is stored.
+     * It is not part of {@link #verify()}, as the buyer's own signatures carry the sighash without an outputs hash once
+     * the buyer has signed (message E).
      */
     public void verifySellersSwapTxHashes() {
         checkArgument(swapTxInputSighash.isPresent(), "The seller's partial signatures carry no swapTxInputSighash");

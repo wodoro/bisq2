@@ -50,7 +50,7 @@ public final class CooperativeClosureMessage_G extends MuSigTradeMessage {
         verify();
     }
 
-    // The buyer's key share for the seller's output, which the seller passes to CloseTrade: a musigd Scalar (SR-24)
+    // The buyer's key share for the seller's output, which the seller passes to CloseTrade: a musigd Scalar
     @Override
     public void verify() {
         super.verify();

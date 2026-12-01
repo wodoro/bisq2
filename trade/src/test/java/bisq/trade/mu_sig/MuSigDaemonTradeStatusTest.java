@@ -116,7 +116,7 @@ class MuSigDaemonTradeStatusTest {
         assertThat(status("live").isConflictingCustomPayout()).isFalse();
     }
 
-    // TradeStatus.warningObligationsEnded (BT-40): a daemon without the field (bisq-musig before 5eefcec) does not send
+    // TradeStatus.warningObligationsEnded: a daemon without the field (bisq-musig before 5eefcec) does not send
     // it, and the absent field reads false, the fail-closed value
     @Test
     void warningObligationsEndedIsMappedAndFalseWhenAbsent() {
@@ -176,7 +176,7 @@ class MuSigDaemonTradeStatusTest {
         assertThat(live("TradeClosed:Penalty").isForceClosed()).isFalse();
     }
 
-    // musigd 13ed411 (bisq-musig WP-06): BuyersWarning and SellersWarning go on to TradeClosed:Penalty. No bisq2 step
+    // musigd 13ed411: BuyersWarning and SellersWarning go on to TradeClosed:Penalty. No bisq2 step
     // posts a Warning Tx or answers one, so every state which follows a Warning Tx is one that the user must be told of
     @Test
     void theWarningStatesAndTheirClosuresAreOnTheWarningPath() {
@@ -251,7 +251,7 @@ class MuSigDaemonTradeStatusTest {
         return MuSigDaemonTradeStatus.fromProto(TradeStatus.newBuilder().setStatus(daemonStatus).build());
     }
 
-    // stejbac-r1-5: stateSeq is a uint64 on the wire
+    // stateSeq is a uint64 on the wire
     @Test
     void aStateSeqAboveTheLongRangeIsKeptAsTheLargestValue() {
         MuSigDaemonTradeStatus status = MuSigDaemonTradeStatus.fromProto(TradeStatus.newBuilder()
@@ -263,7 +263,7 @@ class MuSigDaemonTradeStatusTest {
                 -1, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0)).isInstanceOf(IllegalArgumentException.class);
     }
 
-    // ChrisSon15-r1-11: the names which bisq2 compares with are the ones of the pinned rpc.proto (MusigdProtoSyncTest
+    // The names which bisq2 compares with are the ones of the pinned rpc.proto (MusigdProtoSyncTest
     // pins its hash), so a rename upstream fails here at the next resync
     @Test
     void theComparedDaemonNamesAreThoseOfThePinnedRpcProto() throws Exception {

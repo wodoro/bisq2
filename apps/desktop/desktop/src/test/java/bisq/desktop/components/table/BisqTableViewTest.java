@@ -31,7 +31,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// D10b: the constrained resize policy shows no horizontal scroll bar, so a table narrower than the min widths of its
+// The constrained resize policy shows no horizontal scroll bar, so a table narrower than the min widths of its
 // columns cut the columns at the right, and they could not be reached
 @ExtendWith(JavaFxToolkitExtension.class)
 class BisqTableViewTest {

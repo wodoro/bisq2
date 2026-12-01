@@ -152,7 +152,7 @@ class MuSigAccountPayloadExchangeTest {
 
     // --- The taker without the maker's account data ---
 
-    // BT-65: the confirmed DepositTx ends the deposit timeout, so a taker which waited for the maker's message would
+    // The confirmed DepositTx ends the deposit timeout, so a taker which waited for the maker's message would
     // have no deadline and no exit of its own. With the confirmation alone it reaches the state of its own Warning Tx,
     // which becomes eligible at the end of the warning lock, as for any trade
     @ParameterizedTest(name = "buyer {0}")

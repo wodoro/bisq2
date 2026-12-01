@@ -20,9 +20,9 @@ package bisq.trade.mu_sig;
 import java.util.Optional;
 
 /**
- * Turns the chain snapshots of one trade into the changes which matter for the trade (ADR-0005). The first snapshot
- * with a confirmation of the trade's own DepositTx confirms the deposit, once per trade: a reorg that takes the
- * confirmation back changes no state and fires no second confirmation (INV-0005-22, INV-0005-28).
+ * Turns the chain snapshots of one trade into the changes which matter for the trade (bisq-musig ADR-0005). The first
+ * snapshot with a confirmation of the trade's own DepositTx confirms the deposit, once per trade: a reorg that takes
+ * the confirmation back changes no state and fires no second confirmation (INV-0005-22, INV-0005-28).
  */
 public final class MuSigDepositTxTracker {
     public enum Change {

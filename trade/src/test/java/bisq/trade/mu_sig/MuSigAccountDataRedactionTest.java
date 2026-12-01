@@ -41,7 +41,7 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// closed-trades.md rule 13g, record BT-40
+// closed-trades.md rule 13g
 class MuSigAccountDataRedactionTest {
     private static final int NUM_DAYS = 90;
     // The take offer date of MuSigTestTrades, so that the age of a trade without a completed date is set by now

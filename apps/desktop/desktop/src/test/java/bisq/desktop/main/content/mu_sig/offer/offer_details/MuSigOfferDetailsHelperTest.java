@@ -53,7 +53,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// KimStrand-r1-2: the details of an offer that a peer published never throw; a deposit the rule
+// The details of an offer that a peer published never throw; a deposit the rule
 // refuses shows no amount.
 class MuSigOfferDetailsHelperTest {
     private static final Market BTC_EUR = new Market("BTC", "EUR", "Bitcoin", "Euro");
@@ -153,7 +153,7 @@ class MuSigOfferDetailsHelperTest {
                 .isEqualTo(Res.get("data.na"));
     }
 
-    // BT-29#2: a BTC/fiat offer keeps the texts of the fiat side, as before the change
+    // A BTC/fiat offer keeps the texts of the fiat side, as before the change
     @Test
     void aBtcFiatOfferShowsItsFiatPaymentMethodsAsBefore() {
         MuSigOffer single = realOffer(BTC_USD, List.of(FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ZELLE)));
@@ -171,7 +171,7 @@ class MuSigOfferDetailsHelperTest {
                 .isEqualTo(Res.get("muSig.offer.details.quoteSidePaymentMethodDescriptions"));
     }
 
-    // BT-29#2: on XMR/BTC the taker chooses an XMR method; the Bitcoin side and the word fiat are not shown
+    // On XMR/BTC the taker chooses an XMR method; the Bitcoin side and the word fiat are not shown
     @Test
     void anXmrOfferShowsItsXmrPaymentMethodWithANeutralDescription() {
         MuSigOffer offer = realOffer(XMR_BTC, List.of(new CryptoPaymentMethod("XMR")));

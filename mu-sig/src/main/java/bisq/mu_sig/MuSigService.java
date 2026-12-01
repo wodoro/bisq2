@@ -198,9 +198,9 @@ public class MuSigService extends LifecycleService {
         });
         // While MuSig winds down, closing the last open trade stops it.
         tradeByIdPin = muSigTradeService.getTradeById().addObserver(activationGate.evaluationOnTradeRemoval());
-        // The daemon's network, protocol versions and readiness are activation criteria (ADR-0009 D5). They are asked
-        // for independent of the MuSig trade service, which starts only after the gate allows MuSig, and only where
-        // MuSig can become available, so that a release without an activation date does no daemon work.
+        // The daemon's network, protocol versions and readiness are activation criteria (bisq-musig ADR-0009 D5). They
+        // are asked for independent of the MuSig trade service, which starts only after the gate allows MuSig, and only
+        // where MuSig can become available, so that a release without an activation date does no daemon work.
         MuSigDaemonInfoProvider daemonInfoProvider = muSigTradeService.getMuSigDaemonInfoProvider();
         daemonInfoPin = daemonInfoProvider.addChangeListener(activationGate::requestEvaluation);
         if (MuSigActivation.daemonInfoNeeded()) {
@@ -590,15 +590,15 @@ public class MuSigService extends LifecycleService {
 
     /**
      * Until the wallet reports its sync, the setups do not resume, their steps call no daemon RPC, the maker rejects
-     * take offer requests (OFFER_NOT_AVAILABLE) and no take starts; the end of the sync resumes the trades (BI-24,
-     * step-failures.md rule 16).
+     * take offer requests (OFFER_NOT_AVAILABLE) and no take starts; the end of the sync resumes the trades
+     * (step-failures.md rule 16).
      */
     public void onWalletSyncedChanged(boolean synced, boolean walletOpen) {
         muSigTradeService.onWalletSyncedChanged(synced, walletOpen);
     }
 
     /**
-     * The spendable balance of the wallet, for the maker's funds check of a take offer request (BT-55).
+     * The spendable balance of the wallet, for the maker's funds check of a take offer request.
      */
     public void onSpendableBalanceChanged(Optional<Long> spendableSats) {
         muSigTradeService.onSpendableBalanceChanged(spendableSats);
@@ -610,7 +610,7 @@ public class MuSigService extends LifecycleService {
 
     /**
      * Runs on the thread of the GetInfo poll when musigd reports a new ready instance, before the trades resume. The
-     * application resets the wallet sync report with it, as musigd forgets its open wallet at a restart (BI-24).
+     * application resets the wallet sync report with it, as musigd forgets its open wallet at a restart.
      */
     public void setNewDaemonInstanceHandler(Runnable handler) {
         muSigTradeService.setNewDaemonInstanceHandler(handler);
@@ -758,7 +758,7 @@ public class MuSigService extends LifecycleService {
 
     /**
      * Whether a BANNED_ACCOUNT_DATA alert of the security manager matches the displayed account data. The alerts are
-     * read at call time, as the trade service does when it refuses the payment (record BT-35).
+     * read at call time, as the trade service does when it refuses the payment.
      */
     public boolean isAccountDataBanned(AccountPayload<?> accountPayload) {
         return AuthorizedAlertDataUtils.isAccountDataBanned(alertService.getAuthorizedAlertDataSet().stream(),

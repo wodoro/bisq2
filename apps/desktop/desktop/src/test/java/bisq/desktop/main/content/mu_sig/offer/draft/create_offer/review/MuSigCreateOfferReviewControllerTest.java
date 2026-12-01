@@ -209,7 +209,7 @@ class MuSigCreateOfferReviewControllerTest {
         verify(muSigService, times(2)).publishOffer(offer);
     }
 
-    // HenrikJannsen-r1-1: an unchecked exception (MuSig switched off after the review opened) must not leave the
+    // An unchecked exception (MuSig switched off after the review opened) must not leave the
     // in-flight guard set, which made Create offer and Enter do nothing from then on
     @Test
     void anUncheckedExceptionIsReportedAndThePublishCanBeTriedAgain() throws Exception {
@@ -395,7 +395,7 @@ class MuSigCreateOfferReviewControllerTest {
                 .toList();
     }
 
-    // BT-31: the account payload goes to the taker whole, so an offer backed by an account which carries a Monero private
+    // The account payload goes to the taker whole, so an offer backed by an account which carries a Monero private
     // view key is not published; the trade service would reject every take of it
     @Test
     void anOfferWithAnAccountWhichCannotBeSharedWithThePeerIsNotPublished() throws Exception {

@@ -211,7 +211,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * TC-02: a seller as maker and a buyer as taker run a trade with the real bisq2 protocol classes, setup handlers,
+ * A seller as maker and a buyer as taker run a trade with the real bisq2 protocol classes, setup handlers,
  * request builders and gRPC clients ({@link MusigGrpcClient}, {@link WalletGrpcClient}, {@link TradeChainStatusSubscription})
  * against two real musigd on a regtest chain. Only the services around the protocol are mocks (network, user,
  * chat, settings, and the {@link MuSigTradeService} whose stub getters return the real stubs). The network messages
@@ -447,7 +447,7 @@ class MusigdTradeE2eTest {
     void bisq2ReadsTheDaemonsErrorDetails() throws Exception {
         stage("error details", () -> {
             MusigdException unknownTrade = toMusigdException("GetTradeStatus", () -> maker.musig.getBlockingStub()
-                    .getTradeStatus(GetTradeStatusRequest.newBuilder().setTradeId("tc02-no-such-trade").build()));
+                    .getTradeStatus(GetTradeStatusRequest.newBuilder().setTradeId("e2e-no-such-trade").build()));
             log.info("TC02 unknown trade: {}", unknownTrade.toString());
             assertThat(unknownTrade.isHasDaemonDetail()).as(unknownTrade.toString()).isTrue();
             assertThat(unknownTrade.getReason()).isEqualTo(MusigdReason.TRADE_NOT_FOUND);
@@ -581,12 +581,12 @@ class MusigdTradeE2eTest {
             assertThat(releaseSignatures.getPeersClaimTxInputPartialSignature())
                     .isEqualTo(setupSignatures.getPeersClaimTxInputPartialSignature());
             assertThat(releaseSignatures.getSwapTxInputPartialSignature().size()).isEqualTo(32);
-            // BT-58: musigd sends the contractual txids only with the setup answer; the buyer keeps them when it stores
+            // musigd sends the contractual txids only with the setup answer; the buyer keeps them when it stores
             // the release answer
             var releaseAnswers = taker.answers("GetPartialSignatures", PartialSignaturesMessage.class);
             assertThat(releaseAnswers.get(releaseAnswers.size() - 1).hasContractualTxIds())
                     .as("txids in musigd's release answer").isFalse();
-            assertThat(releaseSignatures.getContractualTxIds()).as("BT-58: the buyer keeps the setup txids")
+            assertThat(releaseSignatures.getContractualTxIds()).as("the buyer keeps the setup txids")
                     .isEqualTo(setupSignatures.getContractualTxIds());
 
             byte[] swapSignature = releaseSignatures.getSwapTxInputPartialSignature().toByteArray();
@@ -629,7 +629,7 @@ class MusigdTradeE2eTest {
                 log.info("TC02 {} daemon trade status after close: {}", trader.role, status);
                 assertThat(status.isClosed()).as("%s daemon closed the trade: %s", trader.role, status).isTrue();
                 assertThat(status.isForceClosed()).isFalse();
-                // BT-40: the redaction of a finished trade reads these fields. A cooperative close puts nothing on
+                // The redaction of a finished trade reads these fields. A cooperative close puts nothing on
                 // chain, so both payouts are unspent and a Warning Tx can still confirm
                 assertThat(status.status()).isEqualTo(MuSigDaemonTradeStatus.Status.LIVE);
                 assertThat(status.state()).isEqualTo("TradeClosed:Cooperative");
@@ -818,12 +818,12 @@ class MusigdTradeE2eTest {
             assertThat(takersReplay.getPsbt()).isEqualTo(takersFirst.getPsbt());
 
             // The buyer does not finalize: its daemon closes the trade once the payout confirms, and the trade
-            // follows as the trade service does on the next snapshot (MuSigDaemonClosure, DR-06)
+            // follows as the trade service does on the next snapshot (MuSigDaemonClosure)
             env.mine(1);
             MuSigDaemonTradeStatus takersStatus = MusigdE2eEnvironment.await("buyer's daemon closes on the payout",
                     WAIT, () -> Optional.of(taker.tradeStatus()).filter(MuSigDaemonTradeStatus::isCustomClosed));
             log.info("TC02 taker daemon trade status after the payout confirmed: {}", takersStatus);
-            // BT-40: one confirmation is not final, so a Warning Tx can still replace the payout
+            // One confirmation is not final, so a Warning Tx can still replace the payout
             assertThat(takersStatus.warningObligationsEnded()).as("warning obligations ended at one confirmation")
                     .isFalse();
             assertThat(takersStatus.customPayout().map(MuSigDaemonTradeStatus.CustomPayout::txId))
@@ -866,7 +866,7 @@ class MusigdTradeE2eTest {
                 log.info("TC02 {} balance after the custom payout {} (before {})", trader.role, oneLine(balance),
                         before);
             }
-            // BT-40: the Custom Payout Tx is FINAL_DEPTH deep, so no Warning Tx can confirm any more and the
+            // The Custom Payout Tx is FINAL_DEPTH deep, so no Warning Tx can confirm any more and the
             // redaction of a finished trade may remove the account data on this report
             for (Trader trader : List.of(maker, taker)) {
                 MuSigDaemonTradeStatus status = MusigdE2eEnvironment.await(trader.role
@@ -988,7 +988,7 @@ class MusigdTradeE2eTest {
         });
     }
 
-    // BT-59, warning-path.md rules 20 to 23: the bisq2 client posts its own Warning Tx through its step
+    // warning-path.md rules 20 to 23: the bisq2 client posts its own Warning Tx through its step
     // (PublishOwnWarningTxEventHandler), not through the stub. Before the warning lock ends the step calls no daemon.
     // From the first tip it posts the Warning Tx which both traders signed, the trade moves to OWN_WARNING_TX_POSTED,
     // a resume submits it again without a change, and once it is in a block a resume calls no daemon. The seller's
@@ -1047,9 +1047,9 @@ class MusigdTradeE2eTest {
         });
     }
 
-    // BT-59 for the seller and for a second source state (warning-path.md rule 20): the maker as seller, after the
-    // buyer started the payment (SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE), posts its own Warning Tx through its step,
-    // and the buyer's trade in BUYER_INITIATED_PAYMENT follows its daemon to the seller's Warning Tx
+    // The own Warning Tx for the seller and for a second source state (warning-path.md rule 20): the maker as seller,
+    // after the buyer started the payment (SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE), posts its own Warning Tx through
+    // its step, and the buyer's trade in BUYER_INITIATED_PAYMENT follows its daemon to the seller's Warning Tx
     @Test
     @Order(15)
     void theSellerPostsItsOwnWarningTxAfterThePaymentStarted() throws Exception {
@@ -1142,7 +1142,7 @@ class MusigdTradeE2eTest {
         });
     }
 
-    // mu-sig-pending-setups.md rule 8 against two real musigd (record BT-04): a maker's setup which ends before the
+    // mu-sig-pending-setups.md rule 8 against two real musigd: a maker's setup which ends before the
     // commit point, here a taker which goes silent after message A until the setup expiry, gets its coins back through
     // AbortTradeSetup. The call is the production one (MuSigSetupRelease.release, as the trade service makes it); the
     // trade service which decides when to make it is covered by MuSigTradeServiceTest against a gRPC test daemon
@@ -1983,7 +1983,7 @@ class MusigdTradeE2eTest {
     // The trader asks for its own Warning Tx one block before the lock ends (refused without a call, and musigd refuses
     // a direct call with TX_NOT_YET_VALID), then at the first tip. It asks again only after a TX_NOT_YET_VALID refusal,
     // whose text tells the user to try after the next block. Any other outcome ends the stage: an answer which may
-    // have applied here was the musigd CBF peer loss of SR-63 (bisq-musig, RW-02 area) in an earlier run. Gives the
+    // have applied here was the musigd CBF peer loss (a new bip157 node per wallet sync) in an earlier run. Gives the
     // answers of musigd
     private List<PublishWarningTxResponse> postTheOwnWarningTxAtTheFirstTip(Trader trader,
                                                                          int depositHeight,
@@ -2026,7 +2026,7 @@ class MusigdTradeE2eTest {
                     return tipNotSeenYet ? Optional.empty() : Optional.of(result);
                 });
         assertThat(outcome).as("%s own Warning Tx outcome (an earlier MAYBE_POSTED here came from the musigd CBF "
-                + "peer loss, SR-63)", trader.role).isEqualTo(MuSigOwnWarningTxOutcome.POSTED);
+                + "peer loss)", trader.role).isEqualTo(MuSigOwnWarningTxOutcome.POSTED);
         assertThat(trader.trade.getTradeState()).isEqualTo(MuSigTradeState.OWN_WARNING_TX_POSTED);
         assertThat(trader.trade.findDaemonProblem()).isEmpty();
         List<PublishWarningTxResponse> answers = trader.answers("PublishWarningTx", PublishWarningTxResponse.class);
@@ -2295,7 +2295,7 @@ class MusigdTradeE2eTest {
         PaymentMethod<?> paymentMethod = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.NATIONAL_BANK);
         Market market = new Market("BTC", "EUR", "Bitcoin", "Euro");
         MarketPriceSpec priceSpec = new MarketPriceSpec();
-        String offerId = "tc02-offer-" + System.currentTimeMillis();
+        String offerId = "e2e-offer-" + System.currentTimeMillis();
         NationalBankAccountPayload makersAccount = bankAccount("maker-account", "DE111");
         NationalBankAccountPayload takersAccount = bankAccount("taker-account", "DE222");
         AccountOption makersAccountOption = new AccountOption(paymentMethod,
@@ -2528,7 +2528,7 @@ class MusigdTradeE2eTest {
             if (holdDepositSigningMarkerOnce) {
                 holdDepositSigningMarkerOnce = false;
                 log.info("TC02 {} holds the deposit signing marker once", role);
-                throw new MuSigWalletNotSyncedException("TC02: the wallet syncs");
+                throw new MuSigWalletNotSyncedException("e2e: the wallet syncs");
             }
             if (!guard.runIfCurrent(() -> {
                 writeAhead.run();

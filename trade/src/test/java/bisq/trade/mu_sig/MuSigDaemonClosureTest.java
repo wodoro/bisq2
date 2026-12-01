@@ -61,7 +61,7 @@ class MuSigDaemonClosureTest {
                 .containsInstanceOf(SellersCloseTradeTimeoutEvent.class);
     }
 
-    // ADR-0006 D5: the peer finalized the payout, which confirmed
+    // bisq-musig ADR-0006 D5: the peer finalized the payout, which confirmed
     @Test
     void aSignedCustomPayoutFollowsTheCustomCloseInBothRoles() {
         assertThat(closure(MuSigTradeState.CUSTOM_PAYOUT_SIGNED, true, "TradeClosed:Custom"))
@@ -70,7 +70,7 @@ class MuSigDaemonClosureTest {
                 .containsInstanceOf(CustomPayoutClosedEvent.class);
     }
 
-    // DR-06: the buyer signed the custom payout after message E, the seller confirmed the receipt and its Swap Tx
+    // The buyer signed the custom payout after message E, the seller confirmed the receipt and its Swap Tx
     // confirmed. The seller is in SELLER_CONFIRMED_PAYMENT_RECEIPT and follows the forced close as above
     @Test
     void aBuyerWithASignedCustomPayoutFollowsTheSellersSwapTx() {

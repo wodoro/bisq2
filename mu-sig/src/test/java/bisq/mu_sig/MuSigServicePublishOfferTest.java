@@ -195,7 +195,7 @@ class MuSigServicePublishOfferTest {
         verify(networkService, never()).publishAuthenticatedData(any(), any());
     }
 
-    // BT-31: the maker would send the account payload with the Monero private view key to every taker
+    // The maker would send the account payload with the Monero private view key to every taker
     @Test
     void anOfferBackedByAnAccountWhichCannotBeSharedWithThePeerIsRefusedBeforeItIsAddedAndNothingIsBroadcast() {
         MuSigOffer offer = offerBackedBy("monero-account");

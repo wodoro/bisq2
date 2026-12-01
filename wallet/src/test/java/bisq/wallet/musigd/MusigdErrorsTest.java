@@ -35,7 +35,8 @@ import java.util.Arrays;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// ADR-0009 D3: a detail decides over the code, an unknown reason by its outcome, an unknown outcome is MAYBE_APPLIED
+// bisq-musig ADR-0009 D3: a detail decides over the code, an unknown reason by its outcome, an unknown outcome is
+// MAYBE_APPLIED
 class MusigdErrorsTest {
     @Test
     void everyOutcomeOfTheDetailIsDecoded() {
@@ -97,7 +98,7 @@ class MusigdErrorsTest {
         assertThat(exception.getReason()).isEqualTo(MusigdReason.TX_NOT_YET_VALID);
     }
 
-    // RP-30: INSUFFICIENT_FUNDS of GetNonceShares names the reserve and what is missing, for the user's banner
+    // INSUFFICIENT_FUNDS of GetNonceShares names the reserve and what is missing, for the user's banner
     @Test
     void theReserveShortfallOfTheDetailIsKept() {
         ErrorDetail detail = ErrorDetail.newBuilder().setReason(Reason.REASON_INSUFFICIENT_FUNDS)

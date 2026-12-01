@@ -32,7 +32,7 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * BI-22 (step-failures.md rules 22 to 25): the protocol runs a handler under the monitor of the trade unless it is a
+ * step-failures.md rules 22 to 25: the protocol runs a handler under the monitor of the trade unless it is a
  * {@link MuSigDaemonStep}, so a handler which calls musigd without implementing that interface would hold the monitor
  * across its calls again, silently. Reflection cannot see a call, so the test reads the sources of the module.
  */

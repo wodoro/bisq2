@@ -44,7 +44,7 @@ import static org.mockito.Mockito.mock;
 
 /**
  * The protocol creates the handler of a transition by reflection, with the constructor (ServiceProvider, MuSigTrade),
- * only when the event arrives (TC-12). A handler without that constructor fails only then, in the middle of a trade.
+ * only when the event arrives. A handler without that constructor fails only then, in the middle of a trade.
  * This test creates every handler which the transitions of each role name.
  */
 class MuSigProtocolHandlersTest {

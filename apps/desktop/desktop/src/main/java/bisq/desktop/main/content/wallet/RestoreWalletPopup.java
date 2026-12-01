@@ -33,7 +33,7 @@ import javafx.scene.layout.VBox;
 import javax.annotation.Nullable;
 
 /**
- * The form which restores the wallet from its seed words (BI-13, BU-05). It stays open on an error, so the user does not
+ * The form which restores the wallet from its seed words. It stays open on an error, so the user does not
  * type the words again, and clears its fields when it closes. {@link RestoreWalletFlow} decides; this class draws.
  * <p>
  * ENTER in a password field starts the restore. ENTER never closes the form, as that would drop the typed words.

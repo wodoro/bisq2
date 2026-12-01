@@ -39,9 +39,9 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
- * The chain status stream of one trade (SubscribeTradeChainStatus, ADR-0005 D5). Every message is a complete snapshot,
- * so a new stream after a failure loses nothing. The subscription opens the stream again after it failed or ended,
- * after 1 s doubling to 60 s, and when the first message does not arrive within the first-message deadline
+ * The chain status stream of one trade (SubscribeTradeChainStatus, bisq-musig ADR-0005 D5). Every message is a complete
+ * snapshot, so a new stream after a failure loses nothing. The subscription opens the stream again after it failed or
+ * ended, after 1 s doubling to 60 s, and when the first message does not arrive within the first-message deadline
  * (INV-0009-17). A permanent refusal, for example of a daemon whose chain engine is not up yet (ILLEGAL_STATE), of a
  * daemon without the RPC (UNIMPLEMENTED) or of one which does not know the trade yet, is asked again after 5 min, or
  * at once when the owner starts the subscription again, for example for a new daemon instance.

@@ -30,11 +30,11 @@ import java.util.concurrent.TimeUnit;
 import static com.google.common.base.Preconditions.checkArgument;
 
 /**
- * Gives every call on a musigd channel a deadline, so that no caller waits without bound for the daemon (ADR-0009 D3
- * "Deadlines", INV-0009-17). A call keeps a deadline which its caller set. A long-lived stream, named by its full method
- * name, gets none: it delivers until its owner cancels it, and its owner bounds the wait for the first message.
- * A server stream which is read only for its first message, such as {@code PublishDepositTx}, gets the deadline, which
- * then bounds the wait for that message.
+ * Gives every call on a musigd channel a deadline, so that no caller waits without bound for the daemon (bisq-musig
+ * ADR-0009 D3 "Deadlines", INV-0009-17). A call keeps a deadline which its caller set. A long-lived stream, named by
+ * its full method name, gets none: it delivers until its owner cancels it, and its owner bounds the wait for the first
+ * message. A server stream which is read only for its first message, such as {@code PublishDepositTx}, gets the
+ * deadline, which then bounds the wait for that message.
  */
 public final class MusigdCallDeadlines implements ClientInterceptor {
     // As for the wallet calls (WalletGrpcClient)

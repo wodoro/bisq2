@@ -175,7 +175,7 @@ class WalletCoinManagementViewTest {
         });
     }
 
-    // BU-06: a context menu request of the platform, here one which a key triggered, opens the copy menu of the selected
+    // A context menu request of the platform, here one which a key triggered, opens the copy menu of the selected
     // row too
     @Test
     void aKeyboardContextMenuRequestOfThePlatformOpensTheCopyMenuOfTheSelectedRow() {

@@ -38,7 +38,7 @@ import java.util.stream.IntStream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-// The ADR-0007 D6 and D7 rules of computeReceivers: cap, total order, named constants, bound.
+// The bisq-musig ADR-0007 D6 and D7 rules of computeReceivers: cap, total order, named constants, bound.
 class DelayedPayoutTxReceiverRulesTest {
     private static final String P2SH = "2N2x2bA28AsLZZEHss4SjFoyToQV5YYZsJM";
     private static final int REDIRECT_BASE_WEIGHT = 444;

@@ -49,8 +49,8 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// ADR-0008 D6: a MuSig wind-down takes the own offers off the network but keeps them, so that they return when MuSig is
-// available again.
+// bisq-musig ADR-0008 D6: a MuSig wind-down takes the own offers off the network but keeps them, so that they return
+// when MuSig is available again.
 class MuSigOfferServiceTest {
     private MuSigOfferbookService offerbookService;
     private MyMuSigOffersService myOffersService;
@@ -162,7 +162,7 @@ class MuSigOfferServiceTest {
         assertThat(myOffersService.getActivatedOffers()).contains(newOffer);
     }
 
-    // BU-20: a failed publish must not leave an activated offer which every hourly republish fails for
+    // A failed publish must not leave an activated offer which every hourly republish fails for
     @Test
     void anActivationWhosePublishThrowsLeavesTheOfferDeactivated() {
         when(offerbookService.publishToNetwork(deactivatedOffer)).thenThrow(new IllegalStateException("not connected"));

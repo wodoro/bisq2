@@ -88,7 +88,7 @@ class MuSigTakeOfferReviewView extends View<StackPane, MuSigTakeOfferReviewModel
         Label headline = new Label(Res.get("muSig.offer.taker.review.headline"));
         headline.getStyleClass().add("trade-wizard-review-headline");
         GridPane.setHalignment(headline, HPos.CENTER);
-        // 29 px less than in the create review: the escrow notice row below the fees needs them (BU-33)
+        // 29 px less than in the create review: the escrow notice row below the fees needs them
         GridPane.setMargin(headline, new Insets(0, 0, 11, 0));
         gridPane.add(headline, 0, rowIndex, 4, 1);
 

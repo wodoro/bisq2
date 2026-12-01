@@ -41,9 +41,9 @@ import java.util.function.Supplier;
 
 /**
  * The one source of the musigd info for this node: the activation gate, the dev shortcuts and the trade network read
- * it here (ADR-0008 D5, ADR-0009 D5). It asks musigd GetInfo periodically, independent of the MuSig trade service,
- * which starts only after the gate allows MuSig. {@link #findDaemonInfo()} answers from the last report and never
- * calls the daemon, as the gate calls it while it holds its lock.
+ * it here (bisq-musig ADR-0008 D5, ADR-0009 D5). It asks musigd GetInfo periodically, independent of the MuSig trade
+ * service, which starts only after the gate allows MuSig. {@link #findDaemonInfo()} answers from the last report and
+ * never calls the daemon, as the gate calls it while it holds its lock.
  * <p>
  * Until a daemon answered in this run, dev mode assumes a regtest daemon of this client's version
  * ({@link MuSigDaemonInfo#untilReported}); a report always replaces the assumption. After a report, a daemon is unknown

@@ -64,7 +64,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * The redaction of trade data also removes a queued account data message of the peer, which holds the payment account
- * data which the redaction removes from the trade (queued-trade-messages.md, "Redaction of trade data"; record BT-12).
+ * data which the redaction removes from the trade (queued-trade-messages.md, "Redaction of trade data").
  * The default of 90 days applies to a trade which never completed.
  */
 class BisqEasyTradeRedactionTest {

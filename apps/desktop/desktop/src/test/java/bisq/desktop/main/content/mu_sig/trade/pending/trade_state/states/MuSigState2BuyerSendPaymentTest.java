@@ -56,7 +56,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// BU-42: the buyer confirms the payment only after a question, and only while the deposit is confirmed
+// The buyer confirms the payment only after a question, and only while the deposit is confirmed
 @ExtendWith(JavaFxToolkitExtension.class)
 @ResourceLock(value = "Transitions.settingsService", mode = ResourceAccessMode.READ_WRITE)
 class MuSigState2BuyerSendPaymentTest {
@@ -252,7 +252,7 @@ class MuSigState2BuyerSendPaymentTest {
         });
     }
 
-    // BU-91: a Warning Tx of either trader ends the trade on the chain, so the buyer must not pay. The status can come
+    // A Warning Tx of either trader ends the trade on the chain, so the buyer must not pay. The status can come
     // while the step is shown, and the handler refuses also when it is called with the disabled button
     @Test
     void aWarningTxOfEitherTraderDisablesTheConfirmation() throws Exception {
@@ -301,7 +301,7 @@ class MuSigState2BuyerSendPaymentTest {
                 MuSigDaemonTradeStatus.DepositTimeout.NONE, 0);
     }
 
-    // Record BT-35: the step reports banned account data through MuSigService, which sends the displayed account data
+    // The step reports banned account data through MuSigService, which sends the displayed account data
     // once per trade, never the stored payload. The step does not confirm the payment
     @Test
     void bannedAccountDataIsReportedThroughTheServiceAndThePaymentIsNotSent() throws Exception {

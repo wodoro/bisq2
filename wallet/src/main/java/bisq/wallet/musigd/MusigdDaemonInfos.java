@@ -26,7 +26,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Turns the GetInfo answer of musigd into the {@link MuSigDaemonInfo} of the activation gate (ADR-0009 D5).
+ * Turns the GetInfo answer of musigd into the {@link MuSigDaemonInfo} of the activation gate (bisq-musig ADR-0009 D5).
  */
 public final class MusigdDaemonInfos {
     private MusigdDaemonInfos() {

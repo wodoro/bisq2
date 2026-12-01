@@ -30,8 +30,8 @@ import java.util.Set;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 /**
- * What musigd reports about itself and what the MuSig activation gate needs from it (ADR-0008 D5, ADR-0009 D5
- * GetInfo): the Bitcoin network of its trade wallet, the trade protocol versions it supports, and whether it can run
+ * What musigd reports about itself and what the MuSig activation gate needs from it (bisq-musig ADR-0008 D5, ADR-0009
+ * D5 GetInfo): the Bitcoin network of its trade wallet, the trade protocol versions it supports, and whether it can run
  * trades at all (started with a trade wallet, on a network where it allows trades). An unknown daemon, one that is not
  * reachable or cannot report, is represented by an empty Optional.
  * <p>

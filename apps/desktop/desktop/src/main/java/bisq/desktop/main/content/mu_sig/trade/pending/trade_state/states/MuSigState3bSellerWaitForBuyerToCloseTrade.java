@@ -60,8 +60,8 @@ public class MuSigState3bSellerWaitForBuyerToCloseTrade extends MuSigBaseState {
     }
 
     /**
-     * From swapDueTip on the daemon publishes the seller's SwapTx and closes the trade by itself (ADR-0002 D4,
-     * close-timeouts.md rule 7). 0 means no such obligation, for example on a daemon without a chain engine; the
+     * From swapDueTip on the daemon publishes the seller's SwapTx and closes the trade by itself (bisq-musig ADR-0002
+     * D4, close-timeouts.md rule 7). 0 means no such obligation, for example on a daemon without a chain engine; the
      * seller's own close timeout then closes the trade. The info above already says what happens when the key is late,
      * so this line gives only when. The block numbers are given without grouping.
      */

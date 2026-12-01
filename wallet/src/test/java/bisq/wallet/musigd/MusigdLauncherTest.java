@@ -41,7 +41,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-// ADR-0009 D8: managed mode without secrets on the command line, the cookie of the started process, exit codes
+// bisq-musig ADR-0009 D8: managed mode without secrets on the command line, the cookie of the started process, exit
+// codes
 class MusigdLauncherTest {
     private static final String INSTANCE_ID = "00112233445566778899aabbccddeeff";
     private static final String TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";

@@ -20,7 +20,7 @@ package bisq.common.bitcoin;
 import java.util.Optional;
 
 /**
- * The output script types that MuSig receiver outputs may use (ADR-0007 D4 and D6).
+ * The output script types that MuSig receiver outputs may use (bisq-musig ADR-0007 D4 and D6).
  */
 public enum BitcoinScriptType {
     P2PKH,

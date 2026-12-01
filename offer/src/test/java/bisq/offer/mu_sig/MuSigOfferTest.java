@@ -47,7 +47,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * Which side of a MuSig offer carries the Bitcoin main-chain method and which carries the methods the taker selects
- * from, and the Bitcoin-side roles of maker and taker (create-offer.md, "Direction"; BT-29).
+ * from, and the Bitcoin-side roles of maker and taker (create-offer.md, "Direction").
  */
 class MuSigOfferTest {
     private static final Market BTC_USD = MarketRepository.getUSDBitcoinMarket();

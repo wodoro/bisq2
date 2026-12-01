@@ -22,9 +22,10 @@ import java.util.Optional;
 /**
  * The wallet funds which a taker needs for a take (take-offer.md, wallet affordability check): what it commits to the
  * DepositTx (its security deposit and trade fee, and the trade amount when it is the Bitcoin seller) and its Redirect
- * reserve, which the DepositTx creates in the own wallet and which stays held until the trade ends (ADR-0003 D4 (e)).
- * The mining fee of the DepositTx is not part of it: its size depends on the coins which musigd selects, and musigd
- * refuses a deposit which the wallet cannot pay. The offer module does not know the reserve; the caller passes it.
+ * reserve, which the DepositTx creates in the own wallet and which stays held until the trade ends (bisq-musig ADR-0003
+ * D4 (e)). The mining fee of the DepositTx is not part of it: its size depends on the coins which musigd selects, and
+ * musigd refuses a deposit which the wallet cannot pay. The offer module does not know the reserve; the caller passes
+ * it.
  */
 public final class MuSigTakerFunding {
     public enum Refusal {

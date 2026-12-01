@@ -36,7 +36,7 @@ Examples:
 
 For takers, the direction is mirrored from the maker offer direction. A taker who wants to buy Bitcoin from a Fiat offer is looking for maker offers with direction **SELL**.
 
-Roles: the buyer and the seller of a MuSig trade are the Bitcoin buyer and the Bitcoin seller on every market. `offerDirection` and the trade roles derive from it; `displayDirection` is a label only. In an Altcoin-Bitcoin market the user who buys the altcoin pays with Bitcoin, so this user is the Bitcoin seller: they lock the trade amount plus the seller deposit in the escrow and receive the altcoin (INV-0007-08 of ADR-0007). The mapping is `Direction.displayDirectionToOfferDirection`. The side which carries the Bitcoin main-chain payment method is derived from the market (bisq2#4398): the base side when Bitcoin is the base currency, otherwise the quote side. Altcoin-Bitcoin markets stay unreachable outside DEV, because `MuSigOfferPolicy` allows BTC/fiat markets only in BETA and GA.
+Roles: the buyer and the seller of a MuSig trade are the Bitcoin buyer and the Bitcoin seller on every market. `offerDirection` and the trade roles derive from it; `displayDirection` is a label only. In an Altcoin-Bitcoin market the user who buys the altcoin pays with Bitcoin, so this user is the Bitcoin seller: they lock the trade amount plus the seller deposit in the escrow and receive the altcoin (INV-0007-08 of bisq-musig ADR-0007). The mapping is `Direction.displayDirectionToOfferDirection`. The side which carries the Bitcoin main-chain payment method is derived from the market (bisq2#4398): the base side when Bitcoin is the base currency, otherwise the quote side. Altcoin-Bitcoin markets stay unreachable outside DEV, because `MuSigOfferPolicy` allows BTC/fiat markets only in BETA and GA.
 
 Tests: `MuSigOfferTest`, `MuSigOfferWireTest` (exchanged side lists are rejected at parsing).
 
@@ -106,7 +106,7 @@ Exit criteria before any market that is not a Bitcoin-Fiat market may open outsi
 
 ##### UX shape options for non-fiat markets
 
-This subsection lists options for showing non-fiat markets once one may open outside DEV. It sets no rule and records no choice of the maintainers. Each option has a cost on the MuSig side, because the limits of ADR-0008 (musig repository, `concept/decisions/0008-limits-deposits-activation.md`) and the guards above (the market rule and the payment method rule, maintenance action BT-28) treat each kind of market differently.
+This subsection lists options for showing non-fiat markets once one may open outside DEV. It sets no rule and records no choice of the maintainers. Each option has a cost on the MuSig side, because the limits of ADR-0008 (musig repository, `concept/decisions/0008-limits-deposits-activation.md`) and the guards above (the market rule and the payment method rule) treat each kind of market differently.
 
 * **Own markets**: altcoins and stablecoins get markets of their own, as `XMR/BTC` or `BTC/USDT` today in DEV. MuSig-side cost: each market needs a price source with staleness handling, its own cap (exit criterion 4) and the user-specific limit decision (exit criterion 7); a stablecoin market is not a Bitcoin-Fiat market, so the fiat limits do not apply.
 * **Stablecoins as fiat payment methods**: a USD stablecoin is a payment method of `BTC/USD`, with a filter in the offerbook to find those offers. MuSig-side cost: the payment method rule above refuses it today; it needs a rail factor and a deliberate chargeback risk class (exit criterion 1), and the per-rail limits then apply to it.

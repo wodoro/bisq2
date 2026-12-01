@@ -123,9 +123,10 @@ class NonceSharesRequestUtilTest {
                 .isEqualTo(makerFee + takerFee);
     }
 
-    // ADR-0009 D4, INV-0009-31: a retry rebuilds the request from the stored trade instead of sending stored bytes, so
-    // a repeated or restored build must give the same bytes. The rates are an input: the handlers pass the rates of
-    // message B, which the trade stores (MuSigFeeRateAgreementPathTest), so no live estimate enters the request
+    // bisq-musig ADR-0009 D4, INV-0009-31: a retry rebuilds the request from the stored trade instead of sending stored
+    // bytes, so a repeated or restored build must give the same bytes. The rates are an input: the handlers pass the
+    // rates of message B, which the trade stores (MuSigFeeRateAgreementPathTest), so no live estimate enters the
+    // request
     @Test
     void aRetryAndARestoredTradeBuildTheSameRequestBytes() throws UnresolvableProtobufException {
         MuSigTrade trade = MuSigTestTrades.createTrade(1_230_000, 0.25, Direction.BUY, true);

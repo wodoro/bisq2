@@ -92,9 +92,9 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// BT-23#1: the offerbook lists no offer of another user whose price is outside the bound of take-offer.md ("Price"),
+// The offerbook lists no offer of another user whose price is outside the bound of take-offer.md ("Price"),
 // as the take would refuse it. The user's own offers are always listed. Without a market price the bound is not
-// decided and does not hide an offer. The market list counts the listed offers. BT-23#2: the own offers outside the
+// decided and does not hide an offer. The market list counts the listed offers. The own offers outside the
 // bound carry a marker.
 @ExtendWith(JavaFxToolkitExtension.class)
 class MuSigOfferbookPriceBoundTest {
@@ -341,7 +341,7 @@ class MuSigOfferbookPriceBoundTest {
         assertThat(numOffersOfTheMarketList()).isEqualTo(4);
     }
 
-    // BT-23#2: the maker sees which of their offers others cannot see; the marker follows the market price
+    // The maker sees which of their offers others cannot see; the marker follows the market price
     @Test
     void theUsersOwnOfferOutsideTheBoundIsMarkedWhileTheMarketPriceIsFarFromIt() {
         addOwnOffer("own-200000", Direction.SELL, fixedUsd(200_000));

@@ -603,7 +603,7 @@ public class TakeOfferUseCaseTest {
     }
 
     // Second line of defence only: MuSigOffer.fromProto already rejects an offer whose side lists are exchanged
-    // (MuSigOfferWireTest), so no deserialized offer reaches the use case in this shape (BT-29).
+    // (MuSigOfferWireTest), so no deserialized offer reaches the use case in this shape.
     @Test
     public void xmrOfferWithExchangedSideListsIsRejectedAsASecondLineOfDefence() {
         TakeOfferUseCase useCase = createUseCase();
@@ -1390,7 +1390,7 @@ public class TakeOfferUseCaseTest {
         assertRejected(useCase, offer, Reason.AMOUNT_OUTSIDE_LIMITS);
     }
 
-    // An offer whose amounts the use case cannot read is an invalid offer, not a missing market price (BT-38)
+    // An offer whose amounts the use case cannot read is an invalid offer, not a missing market price
     @Test
     public void unreadableAmountSpecIsRejectedAsInvalidOfferWhileTheMarketPriceExists() {
         TakeOfferUseCase useCase = createUseCase();

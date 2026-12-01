@@ -199,7 +199,7 @@ public class MuSigPendingTTradesUtils {
     // musigd may hold the user's signature of the payout, which the wallet records first; the rejection waits. The
     // rejection handler checks the same again under the trade's monitor, and its refusal is shown as well, so the user
     // never takes a refused rejection for a stored one. onRejected follows only a stored rejection. A rejection which
-    // is stored while its arbitration request failed is final, so it is not reported as failed (SR-60)
+    // is stored while its arbitration request failed is final, so it is not reported as failed
     static void reject(Supplier<CompletableFuture<Boolean>> rejection, Runnable onRejected) {
         CompletableFuture<Boolean> isRejected;
         try {

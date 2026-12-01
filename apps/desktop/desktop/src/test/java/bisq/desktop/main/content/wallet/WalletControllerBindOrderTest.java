@@ -49,7 +49,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * BI-12: the service writes the state first and the flag last, from its own threads. The controller subscribes to the
+ * The service writes the state first and the flag last, from its own threads. The controller subscribes to the
  * two one after the other on the JavaFX thread, so the service can write both between the two subscriptions, or before
  * them. These tests run the service's writes exactly there and check that the model never holds the initial NOT_SET_UP
  * as a known state of a wallet which exists, so no reader of the model, the wallet page included, can take it for an

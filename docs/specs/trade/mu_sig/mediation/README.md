@@ -15,7 +15,7 @@ from `CUSTOM_PAYOUT_SIGNED` to `CUSTOM_PAYOUT_CLOSED_TRADE`. After either local 
 emits the internal finalization event when both partial PSBTs exist and their claimed transaction IDs match.
 
 Trade setup, the mediator and the arbitrator derive both security deposits from one rule,
-`MuSigSecurityDeposits.compute` (ADR-0008 D3), so the escrow that the MuSig service splits equals the mediator's payout
+`MuSigSecurityDeposits.compute` (bisq-musig ADR-0008 D3), so the escrow that the MuSig service splits equals the mediator's payout
 pool. Java therefore rejects a returned payout that is larger than its proposed gross payout.
 
 Custom signing is gated on the `DEPOSIT_TX_CONFIRMED` trade state. The trade reaches it only when the chain status of

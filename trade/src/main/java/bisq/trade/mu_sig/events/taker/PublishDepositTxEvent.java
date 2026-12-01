@@ -24,7 +24,7 @@ import lombok.ToString;
 
 /**
  * The taker's protocol fires it itself once the DepositTx is signed, so that the publish is a step of its own and can
- * be retried without signing again (ADR-0009 R1).
+ * be retried without signing again (bisq-musig ADR-0009 R1).
  */
 @ToString(callSuper = true)
 @Getter

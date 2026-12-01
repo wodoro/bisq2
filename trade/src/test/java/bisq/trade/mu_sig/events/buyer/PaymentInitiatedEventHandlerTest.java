@@ -58,7 +58,7 @@ class PaymentInitiatedEventHandlerTest {
         handler = new PaymentInitiatedEventHandler(serviceProvider, trade);
     }
 
-    // BT-58: musigd sends the contractual txids only with the setup answer, so the release answer must not drop them
+    // musigd sends the contractual txids only with the setup answer, so the release answer must not drop them
     @Test
     void givenReleaseAnswerWithoutTxIds_whenCommitted_thenTheSetupTxIdsAreKept() {
         when(blockingStub.getPartialSignatures(any(PartialSignaturesRequest.class)))

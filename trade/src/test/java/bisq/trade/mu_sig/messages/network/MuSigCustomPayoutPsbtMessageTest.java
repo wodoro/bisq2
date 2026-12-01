@@ -92,7 +92,8 @@ class MuSigCustomPayoutPsbtMessageTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
-    // ADR-0006 D2: the transaction ID which binds the message is the PSBT's own, not a value the sender chooses
+    // bisq-musig ADR-0006 D2: the transaction ID which binds the message is the PSBT's own, not a value the sender
+    // chooses
     @Test
     void rejectsATransactionIdWhichIsNotThePsbts() {
         assertThatThrownBy(() -> createMessage(new byte[20], MuSigTestPsbts.OTHER_TX_ID, MuSigTestPsbts.psbt()))

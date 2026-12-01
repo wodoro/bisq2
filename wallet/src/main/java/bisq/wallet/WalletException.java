@@ -53,8 +53,8 @@ public class WalletException extends RuntimeException {
     private final Reason reason;
     private final Optional<String> detail;
     private final Optional<String> unbroadcastTxId;
-    // The outcome musigd stated in its error detail (ADR-0009 D3), or NOT_APPLIED_RETRYABLE for a call the client never
-    // sent; empty if the outcome is not known (no detail) or no call was attempted
+    // The outcome musigd stated in its error detail (bisq-musig ADR-0009 D3), or NOT_APPLIED_RETRYABLE for a call the
+    // client never sent; empty if the outcome is not known (no detail) or no call was attempted
     private final Optional<MusigdOutcome> daemonOutcome;
     // The reason musigd stated in its error detail, finer than `reason`: for example CHAIN_BACKEND_UNAVAILABLE (the
     // Bitcoin node of the daemon still starts up) and SHUTTING_DOWN are both DAEMON_UNAVAILABLE. Empty without a detail.

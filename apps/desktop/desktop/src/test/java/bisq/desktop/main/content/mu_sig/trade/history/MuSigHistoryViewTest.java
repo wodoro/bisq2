@@ -50,7 +50,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @ExtendWith(JavaFxToolkitExtension.class)
 class MuSigHistoryViewTest {
-    // The tab showed the class name of the view, then a "not available" text; it now lists the closed trades (BU-43)
+    // The tab showed the class name of the view, then a "not available" text; it now lists the closed trades
     @Test
     void theHistoryTabShowsTheClosedTradesInATable() throws Exception {
         ObservableSet<MuSigClosedTrade> closedTrades = new ObservableSet<>();
@@ -77,7 +77,7 @@ class MuSigHistoryViewTest {
     }
 
     // At the smallest window the content area is DesktopModel.MIN_WIDTH minus the left navigation; the table cuts the
-    // columns which do not fit, so the columns of what happened in a trade must come first (HenrikJannsen-r2-5)
+    // columns which do not fit, so the columns of what happened in a trade must come first
     @Test
     void theOutcomeAndTheAmountsAreShownAtTheSmallestWindow() throws Exception {
         ObservableSet<MuSigClosedTrade> closedTrades = new ObservableSet<>();
@@ -116,7 +116,7 @@ class MuSigHistoryViewTest {
         });
     }
 
-    // D10b: the columns after the amounts were cut at the right at the smallest window and could not be reached
+    // The columns after the amounts were cut at the right at the smallest window and could not be reached
     @Test
     void theTableScrollsToTheColumnsWhichDoNotFitAtTheSmallestWindow() throws Exception {
         ObservableSet<MuSigClosedTrade> closedTrades = new ObservableSet<>();
@@ -143,7 +143,7 @@ class MuSigHistoryViewTest {
         });
     }
 
-    // ui-r2-6: in a window of 1440 px the headers "PEER PROFILE", "TRADE AMOUNT" and "MY ROLE" were cut with an
+    // In a window of 1440 px the headers "PEER PROFILE", "TRADE AMOUNT" and "MY ROLE" were cut with an
     // ellipsis and the table scrolled a few pixels sideways. With a full list the vertical scroll bar takes its width too.
     @Test
     void allHeadersAreShownInFullWithoutSideScrollingInAWindowOf1440Px() throws Exception {

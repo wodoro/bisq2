@@ -25,10 +25,10 @@ import bisq.wallet.musigd.MusigdErrors;
 import io.grpc.StatusRuntimeException;
 
 /**
- * musigd sends the seller's Swap Tx itself when it is due and closes the trade Forced (ADR-0002 D4). A CloseTrade of the
- * seller after that is refused with ILLEGAL_STATE if it carries the buyer's key share of a late message G, or if such
- * a share is stored: musigd stores the share first, and the forced and the cooperative closure do not follow each
- * other (close-timeouts.md rule 11). Only the daemon's own forced close makes such a refusal expected.
+ * musigd sends the seller's Swap Tx itself when it is due and closes the trade Forced (bisq-musig ADR-0002 D4). A
+ * CloseTrade of the seller after that is refused with ILLEGAL_STATE if it carries the buyer's key share of a late
+ * message G, or if such a share is stored: musigd stores the share first, and the forced and the cooperative closure do
+ * not follow each other (close-timeouts.md rule 11). Only the daemon's own forced close makes such a refusal expected.
  */
 public final class MuSigDaemonForcedClose {
     private MuSigDaemonForcedClose() {

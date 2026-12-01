@@ -53,9 +53,9 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
 /**
- * The trader signs the custom payout of the accepted mediation result (ADR-0006 D1 to D4, A1) in a step whose daemon
- * calls run outside of the monitor of the trade (BI-22). It previews the payout first and signs only a payout which
- * passes the checks, so that a refused result does not use up the single signature. A daemon which signed already
+ * The trader signs the custom payout of the accepted mediation result (bisq-musig ADR-0006 D1 to D4, A1) in a step
+ * whose daemon calls run outside of the monitor of the trade. It previews the payout first and signs only a payout
+ * which passes the checks, so that a refused result does not use up the single signature. A daemon which signed already
  * answers the same request with its stored PSBT, also after a restart (D4), so the step can always run again.
  */
 @Slf4j

@@ -1760,7 +1760,7 @@ class MuSigTakeOfferRequestValidatorTest {
                 Optional.of(new MuSigFeeRateNegotiation.Range(116_279, 200_000))));
     }
 
-    // BT-55: the maker's spendable balance must cover its commitment and the Redirect reserve at the lowest prepared
+    // The maker's spendable balance must cover its commitment and the Redirect reserve at the lowest prepared
     // rate of the taker's range, for the receiver bound of the trade's snapshot
     @Test
     void aMakerWhoseWalletCannotFundTheSetupRejectsTheRequestAsNotAvailable() throws UnresolvableProtobufException {

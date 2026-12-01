@@ -51,7 +51,7 @@ A trader whose trade fails sends its peer a `MuSigReportErrorMessage` with an er
 ## Residual risks
 
 - **A report past the commit point is recorded but not yet shown as a peer problem in the open trade view.** ADR-0009
-  R4 asks for that notice. What removes it: the notice in the open trade view (WP-12 readiness UX). Who decides: the
+  R4 asks for that notice. What removes it: the notice in the open trade view. Who decides: the
   bisq2 developers.
 - **The report is more detailed than ADR-0009 D3 asks.** D3 gives the peer one of two categories and no reason name
   or stack trace. A FAIL still sends the reason and the outcome in the text (rule 7) and a stack trace of class names

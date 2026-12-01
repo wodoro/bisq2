@@ -18,8 +18,8 @@
 package bisq.trade.mu_sig;
 
 /**
- * MuSig is winding down or not available: this node publishes no new offer and takes no offer (ADR-0008 D6). Open
- * trades are not affected.
+ * MuSig is winding down or not available: this node publishes no new offer and takes no offer (bisq-musig ADR-0008 D6).
+ * Open trades are not affected.
  */
 public class MuSigNewTradesNotAllowedException extends RuntimeException {
     public MuSigNewTradesNotAllowedException() {

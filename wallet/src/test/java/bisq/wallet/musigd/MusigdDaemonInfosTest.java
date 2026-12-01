@@ -31,7 +31,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// The GetInfo answer drives the activation gate (ADR-0009 D5): network, protocol versions and readiness
+// The GetInfo answer drives the activation gate (bisq-musig ADR-0009 D5): network, protocol versions and readiness
 class MusigdDaemonInfosTest {
     private static final String VERSION = "2.0.0";
 

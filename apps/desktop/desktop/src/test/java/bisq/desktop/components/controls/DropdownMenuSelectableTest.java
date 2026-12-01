@@ -26,7 +26,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// BU-23#0: a menu with one choice shows its content as a plain title: no chevron, no popup, no mouse handling
+// A menu with one choice shows its content as a plain title: no chevron, no popup, no mouse handling
 @ExtendWith(JavaFxToolkitExtension.class)
 class DropdownMenuSelectableTest {
     @Test

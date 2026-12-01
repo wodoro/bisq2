@@ -284,7 +284,7 @@ public class WalletService implements Service {
             }
         }
 
-        // The refusals of a payment by the node, as musigd reports them (RW-07): the node refused the transaction
+        // The refusals of a payment by the node, as musigd reports them: the node refused the transaction
         // and musigd took its record back, or the node is still starting up
         public enum MockSendRefusal {
             NONE,
@@ -649,7 +649,7 @@ public class WalletService implements Service {
     // leaving OPEN, a direct open, a lost event stream and a new daemon instance set it to false until the next answer.
     // musigd reports the first sync of its process only (ready never turns false again), so a wallet which falls behind
     // the chain later stays synced here.
-    // Steps which fund or sign from the wallet wait for it (BI-24): a wallet which syncs may still count a spent coin.
+    // Steps which fund or sign from the wallet wait for it: a wallet which syncs may still count a spent coin.
     public ReadOnlyObservable<Boolean> getWalletSynced() {
         return walletSynced;
     }
@@ -754,7 +754,7 @@ public class WalletService implements Service {
     }
 
     /**
-     * The application calls it when musigd answers GetInfo with a new instance ID, before the trades resume (BI-24).
+     * The application calls it when musigd answers GetInfo with a new instance ID, before the trades resume.
      * musigd forgets its open wallet at a restart, so the last report came from the old daemon process: the wallet
      * counts as not synced at once, answers to requests sent before are dropped, and the new daemon is asked. The
      * probe also corrects an OPEN state which the old daemon reported (wallet-state.md rule 9). The reset comes first
@@ -883,7 +883,7 @@ public class WalletService implements Service {
 
     /**
      * Whether the restored wallet got back the keys imported for trade payouts. musigd says false for now: the seed
-     * words do not hold them and no backup carries them yet (ADR-0004 D8, D10), so the unswept payouts of closed trades
+     * words do not hold them and no backup carries them yet (ADR-0004 D8), so the unswept payouts of closed trades
      * are missing and the user must be told.
      */
     public record RestoreResult(boolean importedKeysRestored) {

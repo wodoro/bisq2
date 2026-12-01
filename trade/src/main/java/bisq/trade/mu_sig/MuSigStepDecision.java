@@ -19,7 +19,7 @@
 package bisq.trade.mu_sig;
 
 /**
- * What a failed trade step does to the trade (ADR-0009 D3, FSM rules R1 to R3). Persisted by name in a
+ * What a failed trade step does to the trade (bisq-musig ADR-0009 D3, FSM rules R1 to R3). Persisted by name in a
  * {@link MuSigDaemonProblem}, so a constant must not be renamed.
  */
 public enum MuSigStepDecision {

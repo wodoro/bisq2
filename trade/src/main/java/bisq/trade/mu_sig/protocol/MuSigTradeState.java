@@ -59,8 +59,8 @@ public enum MuSigTradeState implements State {
     // Custom payout path
     CUSTOM_PAYOUT_SIGNED(false, true),
 
-    // Warning path (ADR-0004 D6). OWN_WARNING_TX_POSTED follows musigd's own Warning state, which musigd commits
-    // before the own Warning Tx leaves, so that tx may not be broadcast or confirmed yet (musigd state.rs).
+    // Warning path (bisq-musig ADR-0004 D6). OWN_WARNING_TX_POSTED follows musigd's own Warning state, which musigd
+    // commits before the own Warning Tx leaves, so that tx may not be broadcast or confirmed yet (musigd state.rs).
     // PEERS_WARNING_TX_SEEN follows a confirmed Warning Tx of the peer. The names are relative to the trader, so that
     // the one move between them, the peer's Warning Tx confirmed instead of the own one (ConflictingWarning), rises in
     // the order for both roles
@@ -132,7 +132,7 @@ public enum MuSigTradeState implements State {
     /**
      * For a taker's trade: whether the maker answered the take offer request. The taker leaves TAKER_INITIALIZED_TRADE
      * only with the maker's message B, so a later state which is not final shows that the request was delivered and
-     * accepted (BT-27). A failure is final.
+     * accepted. A failure is final.
      */
     public boolean isTakeOfferAnsweredByMaker() {
         return TAKE_OFFER_ANSWERED.contains(this);

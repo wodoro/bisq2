@@ -182,7 +182,7 @@ public class FsmTest {
         assertEquals(Optional.empty(), fsm.findTransition(new MockEvent1(model, "test")));
     }
 
-    // The Bisq Easy redaction removes the queued messages with account data and keeps the others (record BT-12)
+    // The Bisq Easy redaction removes the queued messages with account data and keeps the others
     @Test
     void removeQueuedEventsRemovesTheEventsOfTheTypeOnly() {
         MockModel model = new MockModel(MockState.INIT);

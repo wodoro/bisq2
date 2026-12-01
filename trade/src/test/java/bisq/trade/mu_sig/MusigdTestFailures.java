@@ -31,7 +31,7 @@ import java.io.IOException;
 
 /**
  * Errors as musigd sends them: a status with a {@code musigd.ErrorDetail} in the {@code grpc-status-details-bin}
- * trailer (ADR-0009 D3).
+ * trailer (bisq-musig ADR-0009 D3).
  */
 public final class MusigdTestFailures {
     private static final Metadata.Key<byte[]> STATUS_DETAILS =

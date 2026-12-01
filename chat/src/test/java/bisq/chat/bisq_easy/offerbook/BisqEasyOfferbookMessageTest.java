@@ -120,7 +120,7 @@ class BisqEasyOfferbookMessageTest {
     }
 
     // The payment method rule of the MuSig offerbook (rule 2 of docs/specifications/offer/payment-methods.md) is not
-    // applied to Bisq Easy on this branch: a Bisq Easy offer with SEPA in USD is still accepted (BT-15).
+    // applied to Bisq Easy on this branch: a Bisq Easy offer with SEPA in USD is still accepted.
     @Test
     void offerWithAPaymentMethodOfAnotherCurrencyIsStillAcceptedInTheBisqEasyOfferbook() {
         BisqEasyOffer sepaInUsd = new BisqEasyOffer(maker,

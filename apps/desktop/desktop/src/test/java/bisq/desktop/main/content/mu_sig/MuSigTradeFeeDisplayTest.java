@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// BT-17, BU-14: the reviews and the trade details show the fee of the protocol rule.
+// The reviews and the trade details show the fee of the protocol rule.
 class MuSigTradeFeeDisplayTest {
     // Distinct maker and taker rates, so that a swapped role shows the wrong number.
     private static final MuSigTradeFee.Schedule SCHEDULE = new MuSigTradeFee.Schedule(15, 115, 546, 200);

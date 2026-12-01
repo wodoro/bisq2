@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
- * Keeps one SubscribeWalletEvents stream open (BI-15). A stream which fails or ends is opened again after a delay
+ * Keeps one SubscribeWalletEvents stream open. A stream which fails or ends is opened again after a delay
  * which starts at {@link #MIN_RECONNECT_DELAY} and doubles up to {@link #MAX_RECONNECT_DELAY}; the first event of a
  * stream resets it. While no stream delivers events the wallet service polls as before.
  * <p>

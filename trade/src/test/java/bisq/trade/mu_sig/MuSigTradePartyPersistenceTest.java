@@ -60,7 +60,7 @@ class MuSigTradePartyPersistenceTest {
         assertThat(restored.getMyDepositPsbt()).isEmpty();
     }
 
-    // DR-11: the dispute requests carry both contract signatures, which a restart dropped
+    // The dispute requests carry both contract signatures, which a restart dropped
     @Test
     void aPersistedContractSignatureIsRestored() throws Exception {
         MuSigTradeParty party = new MuSigTradeParty(createNetworkId());

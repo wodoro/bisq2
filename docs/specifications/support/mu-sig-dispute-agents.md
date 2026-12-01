@@ -50,7 +50,7 @@ activation date of rule 1 and rules 3 to 19, with their reasons and known limita
 8. A receiver of a signed result checks its amounts with the resolver of the agent which signed it, as the agent's own
    close does (INV-0006-14): the arbitrator the mediation result (`MuSigMediationPayoutResolver.hasValidPayouts`,
    a custom payout equals the pot and keeps the minimum refund of both traders), a trader the arbitration result
-   (`MuSigArbitrationPayoutResolver.hasValidPayouts`, a custom payout pays at most the pot, ADR-0006 D10 option A).
+   (`MuSigArbitrationPayoutResolver.hasValidPayouts`, a custom payout pays at most the pot, bisq-musig ADR-0006 D10 option A).
    A trader ignores an arbitration result which fails, like a result with an invalid signature. The arbitrator does
    not refuse a request whose mediation result fails: arbitration is the appeal against that mediator. It opens the
    case with the finding on it (`MuSigArbitrationCase.isMediationPayoutsValid`, derived from the stored request and
@@ -144,7 +144,7 @@ activation date of rule 1 and rules 3 to 19, with their reasons and known limita
   UI does not tell the trader: the button of rule 4a follows the state of the trade, not its stored signatures).
   - Why it is not removed now: the signatures of such a trade are gone, so the trade cannot be repaired; it exists
     only in the store of a developer mode build. The trade store does not skip a stored trade of another protocol
-    version, so a different BETA version (criterion 7 of `activation.md`, PM-01) alone does not keep such a trade away.
+    version, so a different BETA version (criterion 7 of `activation.md`) alone does not keep such a trade away.
   - What removes it: BETA criterion 11 of `activation.md` (no open MuSig trade without both contract signatures when
     MuSig leaves developer mode), or a notice on the trade that it cannot request a dispute.
   - Who decides: the developers; recommended: accept it, MuSig was never active outside developer mode.
@@ -163,7 +163,7 @@ activation date of rule 1 and rules 3 to 19, with their reasons and known limita
     change, but only in mediation, where the agent holds both copies.
   - What removes it: a signed receipt of the receiver per line; as a first step, the mark in the agent's view.
   - Who decides: the developers; recommended: build the mark before BETA and decide on the receipt with the
-    ratification of SR-32.
+    ratification of the trade chat signature (`chat/mu-sig-trade-chat-signature.md`).
 - **The nickname next to a line is not authenticated.** The signature covers the sender's profile ID, not the other
   fields of the profile (`mu-sig-trade-chat-signature.md`, "Fields which the signature does not cover"). A party can
   change the nickname of the peer's profile in its copy. The profile ID and the profile icon, which both come from the

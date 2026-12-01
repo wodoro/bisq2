@@ -27,7 +27,7 @@ import static bisq.trade.mu_sig.protocol.MuSigTradeState.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MuSigTradeStateTest {
-    // The take offer review shows SUCCESS on the maker's answer, not on the send of the request (BT-27)
+    // The take offer review shows SUCCESS on the maker's answer, not on the send of the request
     @Test
     void onlyAStateAfterTheMakersAnswerShowsThatTheTakeOfferSucceeded() {
         assertThat(MuSigTradeState.INIT.isTakeOfferAnsweredByMaker()).isFalse();

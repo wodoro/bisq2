@@ -118,7 +118,7 @@ class MuSigOfferWireTest {
     }
 
     // The trust boundary for the side assignment is MuSigOffer.fromProto: it reads each side with the spec class of the
-    // market, so a message with the base and quote spec lists exchanged cannot be parsed (BT-29). The cause is a
+    // market, so a message with the base and quote spec lists exchanged cannot be parsed. The cause is a
     // spec type mismatch, not an IllegalArgumentException.
     @Test
     void btcUsdOfferWithExchangedSideListsIsRejectedAtTheWire() throws Exception {

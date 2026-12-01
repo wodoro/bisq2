@@ -28,7 +28,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
- * The one source of burningman receivers for MuSig trades (ADR-0007 D4): oracle-signed
+ * The one source of burningman receivers for MuSig trades (bisq-musig ADR-0007 D4): oracle-signed
  * AuthorizedBurningmanListByBlock data whose key is authorized at the time of the call. With no
  * usable list there is no snapshot and MuSig trades cannot start; there is no fallback address. On regtest only, a developer fixture stands
  * in when the oracle published nothing usable, because a local test network has no oracle.

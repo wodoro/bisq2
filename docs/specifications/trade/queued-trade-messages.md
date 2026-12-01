@@ -133,7 +133,7 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
   queued again instead of ignored (rule 6). This relies on the happens-before of the concurrent sets of the queue and
   the recorded types. A message which the protocol applies directly is not in the queue unless its owner wrote it ahead (rule 6), so this rule does not
   cover it; see "State and event queue of one write".
-  Decided on the MuSig feature branch (record BT-13) for both protocols, as step 1 of `trade-store-nonatomic-snapshots`
+  Decided on the MuSig feature branch for both protocols, as step 1 of `trade-store-nonatomic-snapshots`
   in bisq2#5126 proposes; pending upstream ratification. What it does not cover is in "State and event queue of one
   write" in the known limitations.
 - Rule 2: a later version can add an integrity rule which a persisted message breaks (rule 3 of
@@ -245,7 +245,7 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
     the chain. A stored click would run after the restart without a new confirmation, against a trade and a chain
     which moved on. A trade message is different, as the peer does not send it again. So the safe failure of a local
     event is that it is lost and comes back by its source, not that it runs again unseen. A persisted form is not
-    planned (decided on the MuSig feature branch, record BT-12, pending upstream ratification).
+    planned (decided on the MuSig feature branch, pending upstream ratification).
   - MuSig: each local event type of the four MuSig protocols has a way back after a restart, which
     `MuSigLocalEventRecoveryTest` checks against the transition tables. A new local event type fails the test until it
     is classified:
@@ -276,7 +276,7 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
       queue, in memory only, until the trade is final or the app restarts. The trade has recorded the report by then, so
       nothing is lost.
   - Bisq Easy: the local events of the four Bisq Easy protocols are not inventoried yet. Refusing a user action whose
-    state has no transition, instead of queuing it, is planned in a later work package (record BT-12, action 4). The
+    state has no transition, instead of queuing it, is planned as a later change. The
     other Bisq Easy local events (reject, cancel, Bitcoin confirmed) depend on the table changes of bisq2#5227.
   - Who decides: the developers.
 - **Redaction of trade data.** The Bisq Easy trade service redacts the payment account data of a trade some days after
@@ -285,11 +285,11 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
   because it holds the payment account data of the trade peer, and writes the store without drop. It keeps the other
   queued messages: they hold no payment account data, and a queued reject or cancel message can still end the trade.
   The pass counts only a real change, so it writes the store only when it redacted data or removed a message. Decided
-  on the MuSig feature branch (record BT-12), pending upstream ratification. The limitation is what stays on disk
+  on the MuSig feature branch, pending upstream ratification. The limitation is what stays on disk
   before that date:
   - Why it remains: until the date an open trade can still continue and need the message. A trade which continues
     after the date cannot apply the removed message.
-  - MuSig: a MuSig trade which is not final keeps its queued trade messages and its payment account data for as long as it is not final, also after the date for the redaction: its funds stay in the 2-of-2 output of the DepositTx until a close, and a queued message of the peer can be the step which closes the trade. The MuSig trade service removes the payment account data of both traders and all queued trade messages of a final trade which the user has not closed, after the date, when the trade is not disputed and not dispute evidence, and writes the store without drop only when it removed something (rule 13g of [closed trades](mu-sig/closed-trades.md)). For a cooperative, forced or custom closure, which musigd can still replace, it does so only after a closure read in the same trade task that is a positive report: `LIVE`, a `TradeClosed:Cooperative`, `Forced` or `Custom` state, no error state and `warningObligationsEnded` true, so a Swap Tx, a Custom Payout Tx or a sweep of a payout is final. A cooperative trade whose payouts are both unspent is therefore not redacted by the pass. Every other read keeps the data (fail closed). A final trade applies no queued message (`Fsm.handle`), so the removal changes no step; rule 8 already removes the queue when a trade reaches a final state, so the pass removes only what a stored trade still holds, for example one of an earlier build. Decided on the MuSig feature branch (records BT-13 and BT-40), pending upstream ratification.
+  - MuSig: a MuSig trade which is not final keeps its queued trade messages and its payment account data for as long as it is not final, also after the date for the redaction: its funds stay in the 2-of-2 output of the DepositTx until a close, and a queued message of the peer can be the step which closes the trade. The MuSig trade service removes the payment account data of both traders and all queued trade messages of a final trade which the user has not closed, after the date, when the trade is not disputed and not dispute evidence, and writes the store without drop only when it removed something (rule 13g of [closed trades](mu-sig/closed-trades.md)). For a cooperative, forced or custom closure, which musigd can still replace, it does so only after a closure read in the same trade task that is a positive report: `LIVE`, a `TradeClosed:Cooperative`, `Forced` or `Custom` state, no error state and `warningObligationsEnded` true, so a Swap Tx, a Custom Payout Tx or a sweep of a payout is final. A cooperative trade whose payouts are both unspent is therefore not redacted by the pass. Every other read keeps the data (fail closed). A final trade applies no queued message (`Fsm.handle`), so the removal changes no step; rule 8 already removes the queue when a trade reaches a final state, so the pass removes only what a stored trade still holds, for example one of an earlier build. Decided on the MuSig feature branch, pending upstream ratification.
   - What would remove it: encrypted payment account data in the store, or a rule which removes the message earlier
     together with a way to send the account data again.
   - Who decides: the developers.
@@ -340,14 +340,14 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
     the deposit signing marker and the one before the taker publishes the DepositTx.
   - What would remove it: one consistent copy for each write, together with `trade-ack-before-durable-apply` of
     bisq2#5126.
-  - Who decides: the developers. Decided on the MuSig feature branch (records BT-13 and BT-12), pending upstream
+  - Who decides: the developers. Decided on the MuSig feature branch, pending upstream
     ratification.
 - **Order of the queued events.** The event queue is a set. After a change of the state, the protocol applies the
   queued events in the iteration order of the set, not in the order of their arrival. When two queued events have a
   transition from the same state, the one which the protocol applies first decides the next state.
   - Why it remains: the protocols lay out alternative paths for messages which can arrive in either order, and a peer
     which follows the protocol sends one message for each step. The queue in arrival order of bisq2 PRs #4921 and
-    #4931 was not adopted (record BT-13).
+    #4931 was not adopted.
   - What would remove it: an event queue in the order of arrival, persisted in that order.
   - Who decides: the developers.
 - **Ban of the trade peer in a Bisq Easy trade.** A new trade message of a banned sender is ignored. The Bisq Easy

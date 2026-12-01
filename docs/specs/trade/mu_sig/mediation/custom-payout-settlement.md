@@ -196,7 +196,7 @@ screen shows the handler's refusal (`muSig.mediation.result.reject.refused`), an
 notice that no arbitrator is available follow only a stored rejection. A stored rejection is final: when its
 arbitration request fails after it, the future completes with `MuSigArbitrationRequestFailedException` and the screen
 says that the suggestion is rejected and that the request failed (`muSig.mediation.result.reject.arbitrationRequestFailed`),
-not that the rejection failed (SR-60). The payout which the replay would sign has the result's payouts and the agreed prepared fee
+not that the rejection failed. The payout which the replay would sign has the result's payouts and the agreed prepared fee
 rate of the trade (`TradeStatus.customPayout.feeRate`, the rate of the replay's request), with a fee within the bound
 of that rate. musigd refuses a replay whose request differs from the signed one (`CONFLICTING_REPLAY`), so these do
 not hold the rejection back, and rejecting (with arbitration where an arbitrator exists) is the trader's way on in
@@ -403,7 +403,7 @@ because the peer finalized first, follows the daemon instead: musigd closes its 
 payout confirms, and the trade service moves the trade from `CUSTOM_PAYOUT_SIGNED` to `CUSTOM_PAYOUT_CLOSED_TRADE` at
 the next chain snapshot or resume (`close-timeouts.md` rule 10). A buyer in `CUSTOM_PAYOUT_SIGNED` whose daemon closed
 the trade Forced, as the seller's Swap Tx confirmed instead (the seller confirmed the receipt rather than signing),
-moves to `BUYER_FORCE_CLOSED_TRADE` (DR-06). No daemon error moves a trade in `CUSTOM_PAYOUT_SIGNED` to `FAILED`.
+moves to `BUYER_FORCE_CLOSED_TRADE`. No daemon error moves a trade in `CUSTOM_PAYOUT_SIGNED` to `FAILED`.
 
 The conflict states of the daemon's status are outcomes, not faults, so they raise no alert at the resume:
 `ConflictingCustomPayout` (an own Warning Tx lost to the payout, the trade closes Custom) and `ConflictingSwap` (the

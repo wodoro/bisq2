@@ -69,7 +69,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// BT-38#2: the review asks the take use case before it creates a trade. A block names its reason in a popup, and a
+// The review asks the take use case before it creates a trade. A block names its reason in a popup, and a
 // hand-off which is gone after the check names the current block, so no trade is created with a stale price.
 @ExtendWith(JavaFxToolkitExtension.class)
 @ResourceLock(value = "Transitions.settingsService", mode = ResourceAccessMode.READ_WRITE)
@@ -167,7 +167,7 @@ class MuSigTakeOfferReviewControllerTest {
         assertNoTrade();
     }
 
-    // BT-31: the service refuses an account which carries a Monero private view key before any trade exists; the review
+    // The service refuses an account which carries a Monero private view key before any trade exists; the review
     // only explains it, and the take can be tried again with another account
     @Test
     void anAccountWhichCannotBeSharedWithThePeerIsExplained() throws Exception {

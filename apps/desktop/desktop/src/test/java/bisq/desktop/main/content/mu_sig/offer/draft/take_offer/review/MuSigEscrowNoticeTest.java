@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// BU-33: the take review names what the taker locks in the escrow. The role comes from the Bitcoin-side offer direction
+// The take review names what the taker locks in the escrow. The role comes from the Bitcoin-side offer direction
 // and the amount is the Bitcoin amount of the trade, on every market.
 class MuSigEscrowNoticeTest {
     private static final long AMOUNT = 1_000_000;

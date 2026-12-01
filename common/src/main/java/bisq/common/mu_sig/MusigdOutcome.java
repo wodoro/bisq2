@@ -18,8 +18,8 @@
 package bisq.common.mu_sig;
 
 /**
- * Whether a failed musigd call had an effect (ADR-0009 D3). The client decides a retry by the outcome, not by the
- * reason, so that a reason added by a newer daemon is handled safely.
+ * Whether a failed musigd call had an effect (bisq-musig ADR-0009 D3). The client decides a retry by the outcome, not
+ * by the reason, so that a reason added by a newer daemon is handled safely.
  */
 public enum MusigdOutcome {
     // Nothing was applied and the unchanged request fails again

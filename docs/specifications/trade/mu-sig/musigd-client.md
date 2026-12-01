@@ -186,7 +186,7 @@ it keeps them in step with musigd, and which fields it must carry between the tr
    stores the response or sends message G. The seller refuses a message G whose key share is not a musigd `Scalar`
    (32 bytes, not zero, below the group order) when it reads the message, before it calls `CloseTrade`; the same
    check applies to the key share of message F.
-25a. `CloseTrade` and `CustomCloseTrade` send their closing tx by the retry contract of RW-24 (the comments in the
+25a. `CloseTrade` and `CustomCloseTrade` send their closing tx by the daemon broadcast retry contract (the comments in the
     pinned `rpc.proto`): with a chain engine musigd queues the tx and resubmits it at every block; without one it sends
     the tx once per call, so after an error whose outcome is unknown the client must call again with the same
     request. bisq2 meets it by the step rules: MAYBE_APPLIED is reconciled with `GetTradeStatus`, and a live trade,
@@ -232,7 +232,7 @@ it keeps them in step with musigd, and which fields it must carry between the tr
    (`DepositTimeout.UNKNOWN`), as the proto asks. `warningObligationsEnded` is read as the daemon sends it; a daemon
    without the field (bisq-musig before 5eefcec, such as 14f58e0) does not send it, and the absent field, like the
    status of a daemon without `GetTradeStatus`, reads false, the fail-closed value. No decision of bisq2 reads it yet;
-   the redaction of completed trades (BT-40) will. State names that bisq2 compares with are those of the pinned
+   the redaction of completed trades will. State names that bisq2 compares with are those of the pinned
    `rpc.proto` (`MuSigDaemonTradeStatusTest`): `TradeClosed:Forced`, the closed prefix `TradeClosed`, and the states
    of the Warning path (`step-failures.md` rule 13).
 34. `AbortTradeSetup` asks musigd to end a setup which bisq2 gave up and to unlock the coins which the setup reserved (bisq-musig ADR-0004 D5 and D7). The reconciliation of a refused step at the marker also calls it, before the trade ended, to get musigd's word on the commit point: `step-failures.md` rule 11a says when, with which deadline and what its answer decides. The readings below are those of the release of an ended setup. musigd decides from its own record under the lock of the trade, and refuses a trade whose own `SignDepositTx` committed with `TRADE_COMMITTED`, which changes nothing; so a call never unlocks a coin of a committed trade, whatever bisq2 believes. bisq2 reads the answer:
@@ -247,19 +247,20 @@ it keeps them in step with musigd, and which fields it must carry between the tr
 
 ## Known limitations
 
-- A stored trade whose peer data fails the structural checks of SR-24 (`Secp256k1Encodings`) is skipped when the
+- A stored trade whose peer data fails the structural peer data checks (`Secp256k1Encodings`) is skipped when the
   trade store is read: bisq2 logs the trade id at warn level and the next write of the store drops the trade. The
   checks follow the decoders of musigd (`rpc/src/pb/convert.rs` at the pinned commit) by reading the source; no test
   compares them with values that musigd itself produced. Only data that musigd would refuse is affected, so such a
   trade could not have reached the deposit with honest data. What removes the gap: golden vectors from musigd in the
-  tests (TC-02).
-- bisq2 has no mock daemon. The former `MockMusigServer` answered with random bytes, which the checks of SR-24 now
-  refuse, and it had no cookie, token or `GetInfo`. Running the app needs a musigd built from bisq-musig. A test
-  daemon that writes a cookie and checks the token is part of TC-02.
+  tests.
+- bisq2 has no mock daemon. The former `MockMusigServer` answered with random bytes, which the structural peer data checks now
+  refuse, and it had no cookie, token or `GetInfo`. Running the app needs a musigd built from bisq-musig. The tests
+  against a real musigd (`MusigdTradeE2eTest`, `MusigdWalletE2eTest`) run daemons that write a cookie and check the
+  token.
 - A wallet that a bisq-musig build before 13c2921 (the standard BIP39 seed) created still loads and shows its
   balance, but musigd refuses each of its signings with a permanent `ILLEGAL_STATE` whose text names the cause and
   the remedy: create a new wallet and move the coins by hand (bisq-musig `concept/wallet-notes/pre-fix-seeds.md`,
-  RW-30, awaiting maintainer ratification). `IsWalletReady` reports such a wallet ready, so bisq2 learns of it only
+  awaiting maintainer ratification). `IsWalletReady` reports such a wallet ready, so bisq2 learns of it only
   from the first refused signing, often in a trade step, which then takes the decision of `step-failures.md` rule 4
   for `NOT_APPLIED_PERMANENT`. bisq2 shows no hint of its own. What removes
   the gap: a daemon field that reports the mismatch in `IsWalletReadyResponse` or `GetSeedWordsResponse`, a proto

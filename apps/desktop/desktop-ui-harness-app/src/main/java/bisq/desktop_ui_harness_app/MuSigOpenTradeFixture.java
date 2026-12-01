@@ -215,7 +215,8 @@ final class MuSigOpenTradeFixture {
         // A Penalty Tx closed the trade
         PENALTY_CLOSED(true, MuSigTradeState.PENALTY_CLOSED_TRADE, DepositTxConfirmedEvent.class),
         // The seller's Swap Tx closed the trade, and the daemon reported later that the seller's Redirect Tx answered the
-        // buyer's Warning Tx instead (ADR-0004 D6): the stored trade keeps the replacing closure beside its state
+        // buyer's Warning Tx instead (bisq-musig ADR-0004 D6): the stored trade keeps the replacing closure beside its
+        // state
         REPLACED_CLOSURE(false, MuSigTradeState.SELLER_FORCE_CLOSED_TRADE, SellersCloseTradeTimeoutEvent.class),
         // The seller as maker runs its signing step of message C again after a restart while the DepositTx is already
         // confirmed, so it keeps its confirmation queued in its setup state (deposit-confirmation.md rule 8); with the
@@ -536,7 +537,7 @@ final class MuSigOpenTradeFixture {
                 now - TimeUnit.MINUTES.toMillis(2),
                 now,
                 Optional.empty(),
-                // musigd with a chain engine names what the wallet lacks (RP-30)
+                // musigd with a chain engine names what the wallet lacks
                 reason == MusigdReason.INSUFFICIENT_FUNDS
                         ? Optional.of(new MusigdReserveShortfall(RESERVE_SATS, MISSING_SATS))
                         : Optional.empty())));

@@ -40,9 +40,9 @@ import static com.google.common.base.Preconditions.checkArgument;
  * (MuSigBurningmanSnapshotService or signed data kept with the dispute); this check does not verify
  * signatures.
  */
-// TODO ADR-0007 D8 (c), INV-0007-12, task BT-20: no production caller yet. The arbitration flow in
+// TODO ADR-0007 D8 (c), INV-0007-12: no production caller yet. The arbitration flow in
 //  support needs the confirmed Redirect from a chain view (ADR-0005 D9) and the snapshot kept for open
-//  disputes, and support cannot see this module. WP-16 activation gate item: no MuSig activation with
+//  disputes, and support cannot see this module. Activation gate item: no MuSig activation with
 //  burningman receivers before an arbitrator refuses a nonzero result for a wrong Redirect.
 public final class MuSigRedirectReceiverCheck {
     // The anchor output of the RedirectTx.

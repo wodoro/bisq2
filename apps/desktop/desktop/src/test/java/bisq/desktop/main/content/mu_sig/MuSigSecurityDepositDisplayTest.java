@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// javafx-r2-4: "25%" next to a deposit of 0.0005 BTC on a 0.0009 BTC trade understated the deposit
+// "25%" next to a deposit of 0.0005 BTC on a 0.0009 BTC trade understated the deposit
 class MuSigSecurityDepositDisplayTest {
     @BeforeAll
     static void loadTexts() {

@@ -926,7 +926,7 @@ class WalletGrpcClientTest {
         assertEquals(Optional.of(MusigdOutcome.MAYBE_APPLIED), exception.getDaemonOutcome());
     }
 
-    // RW-07: musigd c6b980a's refusal of a payment by the node, as status_from sends it: the description of
+    // musigd c6b980a's refusal of a payment by the node, as status_from sends it: the description of
     // BroadcastRejected, the txid in the detail and in the x-broadcast-failed-txid trailer. The client must read it as
     // taken back (no recorded transaction, the stated outcome), and the dev-mode mock must give the same exception.
     @ParameterizedTest

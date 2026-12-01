@@ -402,7 +402,7 @@ class MusigdChannelTest {
     }
 
     // The required minor stands for behaviours which the schema does not show, so an older daemon of the same major is
-    // refused like another major (ADR-0009 D5, INV-0009-18)
+    // refused like another major (bisq-musig ADR-0009 D5, INV-0009-18)
     @Test
     void aDaemonBelowTheRequiredApiMinorVersionGetsNoCall() throws Exception {
         answeredApiMinor = MusigdChannel.REQUIRED_API_MINOR - 1;

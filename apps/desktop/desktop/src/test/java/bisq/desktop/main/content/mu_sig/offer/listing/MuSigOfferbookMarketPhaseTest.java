@@ -64,7 +64,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// BT-28#2 and BU-23#0: outside dev mode (BETA) MuSig allows the BTC/fiat markets only (MuSigOfferPolicy), so the
+// Outside dev mode (BETA) MuSig allows the BTC/fiat markets only (MuSigOfferPolicy), so the
 // offerbook lists no other market and shows the market type as a plain title. A stored market or market type of
 // another kind falls back to the last fiat market. Dev mode (DEV) keeps both market types.
 @ExtendWith(JavaFxToolkitExtension.class)

@@ -22,7 +22,7 @@ import java.math.BigInteger;
 import static com.google.common.base.Preconditions.checkArgument;
 
 /**
- * Structural checks of the secp256k1 encodings which the peer sends in the MuSig setup messages (SR-24). They accept
+ * Structural checks of the secp256k1 encodings which the peer sends in the MuSig setup messages. They accept
  * exactly what musigd's decoders accept (bisq-musig rpc/src/pb/convert.rs: secp256k1 Point, XOnlyPublicKey,
  * musig2 PubNonce, Scalar and MaybeScalar), so that a value bisq2 accepts is never refused later by its own daemon,
  * and a value bisq2 refuses would also be refused there. They do not check signatures.

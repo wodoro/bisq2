@@ -25,7 +25,7 @@ import java.util.Optional;
 
 /**
  * A MuSig trade needs a mediator and an arbitrator, else its mediation and arbitration requests have no recipient.
- * Only the dev shortcuts (dev mode with a test network daemon, ADR-0008 D5) allow a trade without them.
+ * Only the dev shortcuts (dev mode with a test network daemon, bisq-musig ADR-0008 D5) allow a trade without them.
  */
 public final class MuSigDisputeAgentRequirement {
     private MuSigDisputeAgentRequirement() {

@@ -322,8 +322,8 @@ class MuSigProtocolTest {
         verify(blockingStub, never()).closeTrade(any(CloseTradeRequest.class));
     }
 
-    // ADR-0006 D1: a peer PSBT of another tx means that the traders signed different payouts. The own PSBT is
-    // stored, but sending it would only give the peer a second payout to choose from
+    // bisq-musig ADR-0006 D1: a peer PSBT of another tx means that the traders signed different payouts. The own PSBT
+    // is stored, but sending it would only give the peer a second payout to choose from
     @Test
     void givenMismatchingPeerPsbt_whenMediationResultAccepted_thenCommitsWithoutSendingLocalPsbt()
             throws UnresolvableProtobufException {
@@ -823,7 +823,7 @@ class MuSigProtocolTest {
         verify(tradeService).stopCloseTradeTimeout(trade);
     }
 
-    // BI-28, ADR-0006 D4: musigd reports a signature which the trade did not store, as a restart lost the response.
+    // ADR-0006 D4: musigd reports a signature which the trade did not store, as a restart lost the response.
     // Continuing the trade replays the stored PSBT without a preview and without a user action
     @Test
     void givenDaemonSignatureWhichTheTradeDidNotStore_whenTheTradeContinues_thenTheStepReplaysIt()
@@ -1176,8 +1176,8 @@ class MuSigProtocolTest {
     }
 
     // The trade service refuses a rejection while musigd may hold an unrecorded signature of the result, and the
-    // handler checks the same under the monitor, as the daemon status or a kept step can change between the two checks
-    // (WP-14 S2-3). Here the status reports the custom payout which the replay would sign
+    // handler checks the same under the monitor, as the daemon status or a kept step can change between the two checks.
+    // Here the status reports the custom payout which the replay would sign
     @Test
     void givenDaemonSignatureOfTheResult_whenLocalTraderRejects_thenTheHandlerRefusesTheRejection()
             throws UnresolvableProtobufException {
@@ -1719,7 +1719,7 @@ class MuSigProtocolTest {
     }
 
     // INV-0009-31: in a fresh setup a failed write of the marker keeps the step, and the next attempt writes the
-    // marker and signs once (expert-test-engineer-r2-1)
+    // marker and signs once
     @Test
     void givenFailingWriteOfTheMarkerOfAFreshSetup_whenMessageDArrives_thenTheStepIsKeptAndRunsAgain()
             throws UnresolvableProtobufException {
@@ -1849,7 +1849,7 @@ class MuSigProtocolTest {
                 problem.getOutcome() == MusigdOutcome.NOT_APPLIED_PERMANENT);
     }
 
-    // BI-24: message D while the wallet syncs. The marker step holds the signing back, the protocol keeps the step as
+    // Message D while the wallet syncs. The marker step holds the signing back, the protocol keeps the step as
     // one that signed nothing, and the next attempt after the sync signs once
     @Test
     void givenWalletNotSynced_whenMessageDArrives_thenTheStepIsKeptWithoutSigningAndRunsAgain()
@@ -1901,7 +1901,7 @@ class MuSigProtocolTest {
     }
 
     // ADR-0009 R3: musigd replays a retried request only if it is identical, so a kept SignDepositTx step sends the
-    // same request again (expert-test-engineer-r2-2)
+    // same request again
     @Test
     void givenRetryableSigningFailure_whenTheStepRunsAgain_thenItSendsTheSameSignatureRequest()
             throws UnresolvableProtobufException {
@@ -2033,7 +2033,7 @@ class MuSigProtocolTest {
         assertThat(trade.getErrorMessage()).contains("ABORTED");
     }
 
-    // BI-22: the daemon calls and the marker write of a step run outside of the monitor of the protocol
+    // The daemon calls and the marker write of a step run outside of the monitor of the protocol
     @Test
     void givenMessageD_whenTheTakerSignsAndPublishes_thenNoDaemonCallAndNoMarkerWriteRunsUnderTheMonitor()
             throws UnresolvableProtobufException {
@@ -2061,7 +2061,7 @@ class MuSigProtocolTest {
         assertThat(callsUnderTheMonitor).isEmpty();
     }
 
-    // BI-22: a peer's error report which arrives while the daemon signs is handled meanwhile. After the marker it
+    // A peer's error report which arrives while the daemon signs is handled meanwhile. After the marker it
     // records the report and the trade goes on (ADR-0009 D3 R4).
     @Test
     void givenPeerErrorReportDuringTheSigning_whenItArrives_thenItIsHandledMeanwhileAndTheTradeGoesOn()
@@ -2087,7 +2087,7 @@ class MuSigProtocolTest {
         }
     }
 
-    // BI-22: the state changes between the daemon call and the commit. The step is discarded: no marker, no
+    // The state changes between the daemon call and the commit. The step is discarded: no marker, no
     // signature, and nothing is sent.
     @Test
     void givenPeerErrorReportBeforeTheMarker_whenItArrivesDuringTheStep_thenTheStepIsDiscarded() throws Exception {
@@ -2120,7 +2120,7 @@ class MuSigProtocolTest {
         }
     }
 
-    // BI-22: the trade service removed the trade during the daemon call, so its result is discarded
+    // The trade service removed the trade during the daemon call, so its result is discarded
     @Test
     void givenRetiredProtocol_whenTheDaemonCallOfAStepReturns_thenTheResultIsDiscarded()
             throws UnresolvableProtobufException {
@@ -2142,7 +2142,7 @@ class MuSigProtocolTest {
                 any(), any());
     }
 
-    // BI-22: one step of a trade calls the daemon at a time. A copy of the message which arrives meanwhile does not
+    // One step of a trade calls the daemon at a time. A copy of the message which arrives meanwhile does not
     // wait for the call. It is dropped, as a step of its type is in flight; from the new state it would be dropped too.
     @Test
     void givenCopyOfMessageDDuringTheSigning_whenItArrives_thenItIsDroppedAndTheDaemonSignsOnce()
@@ -2610,9 +2610,9 @@ class MuSigProtocolTest {
         verify(tradeService).stopCloseTradeTimeout(trade);
     }
 
-    // DR-06, the stay loss: the buyer signs the custom payout after message E, the seller confirms the receipt instead.
-    // The buyer consumes message F, the seller drops the buyer's PSBT, and each waits for the other. The seller's
-    // Swap Tx closes both daemons Forced, and both trades follow to a final state
+    // The stay loss of a mediation PSBT: the buyer signs the custom payout after message E, the seller confirms the
+    // receipt instead. The buyer consumes message F, the seller drops the buyer's PSBT, and each waits for the other.
+    // The seller's Swap Tx closes both daemons Forced, and both trades follow to a final state
     @Test
     void givenTheStayLossSequence_whenTheSellersSwapTxConfirms_thenBothTradesEnd() throws UnresolvableProtobufException {
         MuSigTrade buyerTrade = copyTradeWithState(createTrade(true, false), BUYER_INITIATED_PAYMENT);

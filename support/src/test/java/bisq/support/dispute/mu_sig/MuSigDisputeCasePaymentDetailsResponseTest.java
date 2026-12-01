@@ -31,7 +31,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// DR-13: the payment details of a trader are bounded like the dispute requests. The fields of the account payloads
+// The payment details of a trader are bounded like the dispute requests. The fields of the account payloads
 // have bounds of their own; this bound holds for any payload type, also one whose fields are not bounded.
 class MuSigDisputeCasePaymentDetailsResponseTest {
     @Test

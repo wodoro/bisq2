@@ -61,14 +61,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
- * The trade waits for the first confirmation of the DepositTx. The own daemon's chain watch decides it (ADR-0005), and
- * the trade moves on by itself. The block explorer lookup only informs the user, so its failure is retried and never
- * blocks the trade. The lookup tells the explorer which transaction the user is interested in, so it starts only when
- * the user asks for it.
+ * The trade waits for the first confirmation of the DepositTx. The own daemon's chain watch decides it (bisq-musig
+ * ADR-0005), and the trade moves on by itself. The block explorer lookup only informs the user, so its failure is
+ * retried and never blocks the trade. The lookup tells the explorer which transaction the user is interested in, so it
+ * starts only when the user asks for it.
  */
 @Slf4j
 public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
-    // Not derived: the explorer lookup only informs the user, so its retries stay rare (BU-41). The mempool poll is
+    // Not derived: the explorer lookup only informs the user, so its retries stay rare. The mempool poll is
     // the one of the Bisq Easy lookup (StateMainChain3b)
     private static final long MIN_EXPLORER_RETRY_SECONDS = 10;
     private static final long MAX_EXPLORER_RETRY_SECONDS = 120;
@@ -92,7 +92,7 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
     }
 
     /**
-     * BU-41: 10 s after the first failed explorer lookup, doubling to 120 s.
+     * 10 s after the first failed explorer lookup, doubling to 120 s.
      */
     @VisibleForTesting
     static long explorerRetryDelaySeconds(int failedLookups) {

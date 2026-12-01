@@ -30,7 +30,7 @@ import java.util.stream.IntStream;
 /**
  * Computes the burningman receivers of the RedirectTx. This is the one production implementation;
  * the Rust compute_receivers_from_shares is a test oracle. Its rules and constants are frozen per
- * MuSigProtocol.VERSION (ADR-0007 D5, D6).
+ * MuSigProtocol.VERSION (bisq-musig ADR-0007 D5, D6).
  */
 public final class DelayedPayoutTxReceiverService {
     // At most floor((40,000 - 444) / 172) receivers, so that a RedirectTx of any allowed output

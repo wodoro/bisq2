@@ -101,7 +101,7 @@ public final class MuSigSetupExpiry {
      * Whether a stored trade lost the first step of its setup (mu-sig-pending-setups.md rule 7): it is in INIT without
      * a queued message and without a kept step. A maker's protocol never handled the take offer request, and nothing
      * passes the request to it again after a restart. A taker's take offer step stored no problem, as the node stopped
-     * before it ran or during its daemon call, so nothing fires it again (a kept step is fired again, BT-62). For the
+     * before it ran or during its daemon call, so nothing fires it again (a kept step is fired again). For the
      * start of the trade service only: in a running service a new trade waits in INIT for its step.
      */
     public static boolean hasLostItsFirstSetupStep(MuSigTrade trade) {
@@ -134,9 +134,9 @@ public final class MuSigSetupExpiry {
         }
     }
 
-    // ADR-0003 D1: without a fresh fee estimate the traders could not agree the fee rates in time. A wallet which could
-    // not fund the deposit, its fee and the Redirect reserve is a known user situation (step-failures.md rule 5).
-    // Every other end is an expired setup, an expected failure as well
+    // bisq-musig ADR-0003 D1: without a fresh fee estimate the traders could not agree the fee rates in time. A wallet
+    // which could not fund the deposit, its fee and the Redirect reserve is a known user situation (step-failures.md
+    // rule 5). Every other end is an expired setup, an expected failure as well
     private static TradeProtocolException toFailure(String reason, Optional<MusigdReason> keptFor) {
         MusigdReason daemonReason = keptFor.orElse(MusigdReason.UNSPECIFIED);
         if (daemonReason == MusigdReason.FEE_ESTIMATE_STALE) {

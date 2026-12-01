@@ -74,7 +74,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 // The arbitrator's processing of a request and its close, through the service with stubbed network, chat and role
-// services: a case is stored once, the flag of a mediation result over the pot is on the case (DR-12), and the close
+// services: a case is stored once, the flag of a mediation result over the pot is on the case, and the close
 // signs the result which the traders check
 class MuSigArbitratorServiceCaseTest {
     private static final String TRADE_ID = "trade-arbitrator-case";
@@ -199,7 +199,7 @@ class MuSigArbitratorServiceCaseTest {
                 .allSatisfy(message -> assertThat(message.getMuSigArbitrationResult()).contains(result));
     }
 
-    // SR-32: the arbitrator takes only the signed lines of the traders into its channel. A request carries the chat as
+    // The arbitrator takes only the signed lines of the traders into its channel. A request carries the chat as
     // the requester saw it, so a requester could otherwise add lines in the name of the peer.
     @Test
     void givenLinesInTheNameOfThePeer_whenTheCaseOpens_thenOnlyTheSignedLinesOfTheTradersAreImported()

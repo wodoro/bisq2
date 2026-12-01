@@ -109,8 +109,8 @@ class MuSigStepFailurePolicyTest {
         assertThat(decide(PAST_COMMIT_POINT, wrapped)).isEqualTo(RETRY);
     }
 
-    // ADR-0009 Open point 13: a local failure ends only a trade before the marker; from the marker on the daemon may
-    // have signed, so the trade keeps its state and raises the alert
+    // bisq-musig ADR-0009 Open point 13: a local failure ends only a trade before the marker; from the marker on the
+    // daemon may have signed, so the trade keeps its state and raises the alert
     @Test
     void aFailureWithoutDaemonErrorFailsOnlyBeforeTheMarker() {
         assertThat(decide(BEFORE_COMMIT_POINT, new IllegalStateException())).isEqualTo(FAIL);
@@ -150,7 +150,7 @@ class MuSigStepFailurePolicyTest {
         assertThat(MuSigStepFailurePolicy.decide(BEFORE_COMMIT_POINT, writeFailure, true)).isEqualTo(FAIL);
     }
 
-    // BI-24: a signing step held back for the wallet sync called nothing, so it runs again until its setup expires
+    // A signing step held back for the wallet sync called nothing, so it runs again until its setup expires
     @Test
     void aSigningStepHeldForTheWalletSyncIsRetried() {
         Exception held = new MuSigProtocolException(new MuSigWalletNotSyncedException("wallet syncs"));
@@ -242,7 +242,7 @@ class MuSigStepFailurePolicyTest {
         assertThat(MuSigStepFailurePolicy.isSetupExpired(takeOfferDate, takeOfferDate + ttl)).isTrue();
     }
 
-    // BT-56: a step refused for wallet funds ends its setup UNFUNDED_SETUP_GRACE after the first failure of that step,
+    // A step refused for wallet funds ends its setup UNFUNDED_SETUP_GRACE after the first failure of that step,
     // long before SETUP_TTL; other reasons wait for SETUP_TTL
     @Test
     void anUnfundedSetupExpiresAnHourAfterTheFirstRefusalOfItsStep() {
@@ -418,7 +418,7 @@ class MuSigStepFailurePolicyTest {
         assertThat(MuSigStepFailurePolicy.decide(BEFORE_COMMIT_POINT, noFunds, true)).isEqualTo(FAIL);
     }
 
-    // RW-24 (musigd-client.md rule 25a): without a chain engine CloseTrade and CustomCloseTrade send their tx once per
+    // musigd-client.md rule 25a: without a chain engine CloseTrade and CustomCloseTrade send their tx once per
     // call, so a close in doubt must be called again with the same request, also when the daemon already reports the
     // trade as closed
     @Test

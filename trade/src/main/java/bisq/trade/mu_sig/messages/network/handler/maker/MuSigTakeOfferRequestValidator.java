@@ -100,7 +100,8 @@ public final class MuSigTakeOfferRequestValidator {
      * take request of another version is refused before any trade or musigd call (INV-0007-09).
      */
     public static void validateProtocolVersion(SetupTradeMessage_A message) {
-        // The message version is not signed; the contract version is (ADR-0008 D5). Both must be this version.
+        // The message version is not signed; the contract version is (bisq-musig ADR-0008 D5). Both must be this
+        // version.
         String contractVersion = message.getContract().getTradeProtocolVersion();
         if (!MuSigProtocol.VERSION.equals(message.getProtocolVersion()) || !MuSigProtocol.VERSION.equals(contractVersion)) {
             log.warn("Rejecting the MuSig take offer request before trade creation: protocol version {} or contract " +
@@ -153,7 +154,7 @@ public final class MuSigTakeOfferRequestValidator {
     }
 
     /**
-     * BT-55 (take-offer-request-validation.md): the maker's spendable balance must cover what the maker commits to the
+     * take-offer-request-validation.md: the maker's spendable balance must cover what the maker commits to the
      * DepositTx and the least Redirect reserve which the setup can need: the reserve at the lowest prepared tx fee rate
      * of the taker's range, as the agreed rate lies in that range and the reserve grows with the rate, and the receiver
      * bound of the snapshot of the trade. It is a lower bound of what musigd needs (the mining fee of the DepositTx is

@@ -93,7 +93,7 @@ public final class NonceShares implements NetworkProto {
     }
 
     // The peer's half deposit PSBT is forwarded to the daemon, so it is bounded where it enters, as the full deposit
-    // PSBT is. The nonces and addresses get the structural checks of musigd's decoders (SR-24).
+    // PSBT is. The nonces and addresses get the structural checks of musigd's decoders.
     @Override
     public void verify() {
         NetworkDataValidation.validateByteArray(halfDepositPsbt, 1, DepositPsbt.MAX_LENGTH);

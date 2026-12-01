@@ -21,7 +21,7 @@ import bisq.common.fsm.Event;
 import bisq.common.fsm.EventHandler;
 
 /**
- * A handler whose daemon calls run outside of the monitor of the protocol (BI-22, step-failures.md rules 22 to 25).
+ * A handler whose daemon calls run outside of the monitor of the protocol (step-failures.md rules 22 to 25).
  * The protocol calls {@link #prepare} under the monitor, then {@link #callDaemon} without it, and then
  * {@link #handle} under the monitor again, if the step is still the current one. handle then throws the failure of
  * the earlier calls, so that the failure policy of the protocol applies, or commits and sends.

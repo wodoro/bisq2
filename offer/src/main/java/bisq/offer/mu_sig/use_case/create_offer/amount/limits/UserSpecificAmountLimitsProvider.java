@@ -106,7 +106,7 @@ public class UserSpecificAmountLimitsProvider extends LifecycleScope {
     /**
      * The BTC buyer's limit without an attested account age: the new-user tier of the most
      * restrictive given rail. Without a rail it is the tier of the most restrictive fiat rail, so a
-     * missing input never raises the limit (ADR-0008 D4).
+     * missing input never raises the limit (bisq-musig ADR-0008 D4).
      */
     public static Fiat getUserSpecificLimitInUsd(Collection<? extends PaymentRail> paymentRails) {
         Collection<? extends PaymentRail> rails = paymentRails.isEmpty()

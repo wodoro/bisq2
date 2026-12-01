@@ -222,8 +222,8 @@ class MediationResultAcceptedEventHandlerTest {
         assertInvalidSigningResponse(response(119_900, SELLER_GROSS_PAYOUT + 1));
     }
 
-    // ADR-0006 D2: the request carries only the seller amount, so a result which does not distribute the pot exactly
-    // never reaches the daemon
+    // bisq-musig ADR-0006 D2: the request carries only the seller amount, so a result which does not distribute the pot
+    // exactly never reaches the daemon
     @Test
     void givenResultWhichDoesNotDistributeThePot_whenVerifyingAcceptance_thenNoRpcIsCalled() {
         handler.verifyIntegrity(new MediationResultAcceptedEvent());
@@ -369,7 +369,7 @@ class MediationResultAcceptedEventHandlerTest {
                 .isNotInstanceOf(MuSigStepRefusedException.class);
     }
 
-    // ADR-0006 D4, BI-28: a daemon which reports its signature replays it for the same request, also after a
+    // ADR-0006 D4: a daemon which reports its signature replays it for the same request, also after a
     // restart. A preview is skipped, as it could refuse the replay after a change of the relay floor
     @Test
     void givenDaemonWhichSignedAlready_whenAccepting_thenTheStoredPsbtIsReplayedWithoutPreview()

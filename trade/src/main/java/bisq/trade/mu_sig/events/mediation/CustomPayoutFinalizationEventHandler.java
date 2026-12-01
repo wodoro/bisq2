@@ -37,8 +37,8 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
 /**
- * The trader finalizes the custom payout with the peer's PSBT (ADR-0006 D5, A3) in a step whose daemon call runs
- * outside of the monitor of the trade (BI-22). musigd verifies the peer's signatures, stores and sends the tx and then
+ * The trader finalizes the custom payout with the peer's PSBT (bisq-musig ADR-0006 D5, A3) in a step whose daemon call
+ * runs outside of the monitor of the trade. musigd verifies the peer's signatures, stores and sends the tx and then
  * closes the trade; a repeated call answers the same tx.
  */
 public final class CustomPayoutFinalizationEventHandler

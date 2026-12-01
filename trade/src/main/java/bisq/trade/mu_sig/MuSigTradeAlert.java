@@ -25,8 +25,8 @@ import java.time.Duration;
 import java.util.Optional;
 
 /**
- * What the user of an open trade must know about a problem which the trade does not show in its state (ADR-0009 R2,
- * step-failures.md rule 20). The constants are ordered by severity; a trade shows the most severe one.
+ * What the user of an open trade must know about a problem which the trade does not show in its state (bisq-musig
+ * ADR-0009 R2, step-failures.md rule 20). The constants are ordered by severity; a trade shows the most severe one.
  */
 public enum MuSigTradeAlert {
     // A step cannot complete past the commit point (daemon problem with the decision ALERT)

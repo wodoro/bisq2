@@ -102,10 +102,10 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * TC-19: the maker path from the take offer request (message A) through InitTrade and GetNonceShares to message B.
+ * The maker path from the take offer request (message A) through InitTrade and GetNonceShares to message B.
  * The keys and nonces are valid secp256k1 points, each the point of the scalar k in its comment (k*G), and distinct
  * for every field and for each party, so a mix-up of own and peer material or of two fields fails the test. They are
- * encodings only and not one signing session: bisq2 checks the encodings (SR-24), the cryptographic checks are
+ * encodings only and not one signing session: bisq2 checks the encodings, the cryptographic checks are
  * musigd's. Any secp256k1 library recomputes them; 3*G is pubkey 0 of the BIP-327 key aggregation vectors.
  */
 class MuSigMakerSetupPathTest {
@@ -240,7 +240,7 @@ class MuSigMakerSetupPathTest {
         assertThat(nonceSharesRequest.getValue().getTradeAmount()).isEqualTo(100_000);
         assertThat(nonceSharesRequest.getValue().getDepositTxFeeRate()).isEqualTo(MAKERS_DEPOSIT_TX_FEE_RATE);
         assertThat(nonceSharesRequest.getValue().getPreparedTxFeeRate()).isEqualTo(MAKERS_PREPARED_TX_FEE_RATE);
-        // ADR-0003 D4 (e): the candidate count of the trade's snapshot sizes the maker's Redirect reserve
+        // bisq-musig ADR-0003 D4 (e): the candidate count of the trade's snapshot sizes the maker's Redirect reserve
         assertThat(nonceSharesRequest.getValue().getRedirectReceiverBound())
                 .isEqualTo(Math.min(MuSigTestTrades.SNAPSHOT.getReceivers().size(),
                         DelayedPayoutTxReceiverService.MAX_REDIRECT_RECEIVERS));
@@ -335,7 +335,7 @@ class MuSigMakerSetupPathTest {
         verify(networkService, times(1)).confidentialSend(any(SetupTradeMessage_B.class), any(), any());
     }
 
-    // BI-24: a request admitted just before the wallet stopped reporting its sync. The step calls neither InitTrade
+    // A request admitted just before the wallet stopped reporting its sync. The step calls neither InitTrade
     // nor GetNonceShares, which selects the inputs of the half deposit, and runs once after the sync
     @Test
     void givenWalletNotSynced_whenTheMakerHandlesMessageA_thenNoDaemonCallRunsUntilTheSync() throws Exception {

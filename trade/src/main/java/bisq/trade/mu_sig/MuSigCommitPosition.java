@@ -19,9 +19,9 @@
 package bisq.trade.mu_sig;
 
 /**
- * How far a trade is relative to the commit point of ADR-0009 R1. The write-ahead marker is written before the first
- * SignDepositTx call, so a trade with the marker counts as committed even if its state is still before the commit
- * point.
+ * How far a trade is relative to the commit point of bisq-musig ADR-0009 R1. The write-ahead marker is written before
+ * the first SignDepositTx call, so a trade with the marker counts as committed even if its state is still before the
+ * commit point.
  */
 public enum MuSigCommitPosition {
     BEFORE_COMMIT_POINT,

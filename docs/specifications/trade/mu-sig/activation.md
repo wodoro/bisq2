@@ -4,7 +4,7 @@ Status: Proposed (needs maintainer ratification). Source: ADR-0008 D5 of bisq-mu
 (daemon info).
 
 This specification defines when MuSig trading runs on a node and which development shortcuts it allows. It also records
-the open activation decision (PM-01) for the maintainers.
+the open activation decision for the maintainers.
 
 ## Rules
 
@@ -86,14 +86,14 @@ the open activation decision (PM-01) for the maintainers.
     (`OFFER_NOT_AVAILABLE`).
 20. Compatibility. Field 11 is a new field number. The other `MuSigContract` changes since the last release are not
     additive:
-    - v2.1.13 has `priceSpec = 6` and `marketPrice = 7`. Before WP-16 this branch added `arbitrator = 6` and moved
+    - v2.1.13 has `priceSpec = 6` and `marketPrice = 7`. Before the contract pinned the trade protocol version, this branch added `arbitrator = 6` and moved
       `priceSpec` to 7 and `marketPrice` to 8. A field number of the last release therefore has another type and
       meaning. This is acceptable only because no released node ever traded MuSig: MuSig runs in dev mode only, and
       the last release ships `MuSigProtocol.VERSION` 1.0.0, which this branch refuses. The maintainers decide whether
-      this stays or the release numbers are restored (question 4 of PM-01).
+      this stays or the release numbers are restored (question 4 of the decision record below).
     - Field 11 belongs to the same version change as fields 9 and 10 (ADR-0008 Consequences), which raised
       `MuSigProtocol.VERSION` from 1.0.0 to 2.0.0. Version 2.0.0 was never released, so it is not raised again for
-      field 11 (question 6 of PM-01). Builds of this branch from before field 11 also use 2.0.0. Such a build and this one cannot trade with
+      field 11 (question 6 of the decision record below). Builds of this branch from before field 11 also use 2.0.0. Such a build and this one cannot trade with
       each other, and the failure is a parse or contract verification error, not `PROTOCOL_VERSION_MISMATCH`.
     - Dev mode trades and dispute cases stored by such a build cannot be read. The stores skip them, log the trade id at
       warn level, and the next write drops them. ADR-0008 does not migrate regtest dev trades. BETA criterion 7 makes
@@ -195,7 +195,7 @@ shortcuts:
   activation date passing and a change of consent do not evaluate the gate. A node that runs across the activation date
   starts MuSig and the dispute agent services (and shows their tabs) only after a restart or the next trigger.
   - What removes it: a trigger from the consent step (ADR-0008 D5) and a timer for the date.
-  - Who decides: the developers; whether the date is a start at restart or a live switch is question 5 of PM-01.
+  - Who decides: the developers; whether the date is a start at restart or a live switch is question 5 of the decision record below.
 
 - **Every trade in the store counts as open.** A trade that failed before its deposit was signed keeps MuSig in the
   wind-down until the user closes it.
@@ -215,7 +215,7 @@ shortcuts:
   - What removes it: the finer network of the GetInfo answer in `MuSigDaemonInfo`, compared with such a setting.
   - Who decides: the developers of bisq-musig and bisq2.
 
-## Decision record PM-01: activation criteria and date
+## Decision record: activation criteria and date
 
 Status: Proposed (needs maintainer ratification). This record does not set a date. It lists what the maintainers decide.
 
@@ -243,12 +243,12 @@ Release criteria to enter BETA (ADR-0008 D5). All must hold:
 11. No open MuSig trade lacks one of its two contract signatures when MuSig leaves developer mode. A trade which lost them
     on an earlier developer mode build can request neither mediation nor arbitration, and its trader is not told
     (`mu-sig-dispute-agents.md`, Known limitations).
-12. No taker can hold coins of the maker's wallet without an end (BT-56). Without a release of the coins of an ended
+12. No taker can hold coins of the maker's wallet without an end. Without a release of the coins of an ended
     setup, a taker which sends message A and then nothing keeps the maker's coins reserved until the daemon restarts
     or aborts the setup at its `SETUP_TTL`, and a taker which sends message A and then a failure report can take the
     offer again at once and reserve more coins in each cycle (`mu-sig-pending-setups.md`, limitations). The two cases need different parts:
     - The report-and-retake cycle: musigd has a call which aborts a setup and releases its coins at once (bisq-musig
-      RP-04), and bisq2 makes that call when a setup ends before the commit point, for example on the taker's
+      `AbortTradeSetup`), and bisq2 makes that call when a setup ends before the commit point, for example on the taker's
       report. The abort at `SETUP_TTL` alone (ADR-0004 D5) does not bound the cycle: each reported setup would keep
       its coins for 24 h, and a cycle takes seconds.
     - The silent taker: the maker's setup which waits for message C ends (the setup expiry sweep,
@@ -279,19 +279,19 @@ Release criteria to enter BETA (ADR-0008 D5). All must hold:
       setup was aborted before). The change may skip the call for such a setup only where it shows that musigd released
       its coins.
     - The change which adds the call says how a setup which an earlier build ended gets its coins back.
-    - A test against a real musigd shows that a setup which the Java sweep ended releases its coins (record BT-04).
+    - A test against a real musigd shows that a setup which the Java sweep ended releases its coins.
 
     How each condition holds at this build:
     - Every setup of either role which ends `FAILED` or `FAILED_AT_PEER`: rule 8 keys the call on these states, not on failure values. The only own failure which it leaves out is `DEPOSIT_TIMED_OUT`, the failure of a committed trade whose deposit inputs musigd reclaimed; a report of the peer records the peer's failure, not the own one, so a peer cannot name that value to skip the call.
     - A setup with the marker: rule 8 asks `GetTradeStatus` first and calls for the status `setup` or `aborted`, which covers `SETUP_ABORTED` after the marker and an abort whose write failed in musigd. It skips a setup only when musigd reports it as committed (`live`, `degraded`), does not know it (`TRADE_NOT_FOUND`), or reports a state which this client cannot decide (`unloadable`, or a status unknown to bisq2, which includes a musigd without `GetTradeStatus`); for `unloadable` and a status unknown to bisq2, musigd's own abort at its `SETUP_TTL` and its restart end an uncommitted setup. This is narrower than the condition above for a setup which musigd reported as ended: if its status then reads `unloadable` or unknown, the call is skipped although musigd has not shown that it released the coins, and they stay locked until that abort or restart.
     - A setup which an earlier build ended: rule 8 asks for each stored failed trade at each start; one which the user closed before relies on musigd's own abort (rule 8, item 6).
-    - The tests against two real musigd at `c6b980a`, in `MusigdTradeE2eTest`, show the daemon side of the call through the production client. Stage 17 ends a maker's setup after message A as the sweep does, a setup without the marker in the musigd status `setup`. The call unlocks its coins: the maker's locked balance returns to its value before the setup, musigd reports the setup as aborted, and a repeat answers `alreadyAborted` (record BT-04). Stage 18 asks for the abort of a maker's setup whose `SignDepositTx` committed: musigd refuses with `TRADE_COMMITTED` (reason 48), the maker's locked balance and the status `live` stay, and the release of a committed trade asks the status and makes no call.
+    - The tests against two real musigd at `c6b980a`, in `MusigdTradeE2eTest`, show the daemon side of the call through the production client. Stage 17 ends a maker's setup after message A as the sweep does, a setup without the marker in the musigd status `setup`. The call unlocks its coins: the maker's locked balance returns to its value before the setup, musigd reports the setup as aborted, and a repeat answers `alreadyAborted`. Stage 18 asks for the abort of a maker's setup whose `SignDepositTx` committed: musigd refuses with `TRADE_COMMITTED` (reason 48), the maker's locked balance and the status `live` stay, and the release of a committed trade asks the status and makes no call.
     - Stage 23 of the same tests ran at `aa394f4`. It holds a maker's setup at the marker, as its musigd refuses a message C with a wrong partial signature, and starts the production `MuSigTradeService` with the stored trade, as a restart of the app does: the trade ends only once musigd reports the setup as aborted (`step-failures.md` rule 11a), the peer gets one report, and the coins of both traders are unlocked. The marker of the stage is written by the harness on its mocked trade service, with the write-ahead of message C (`step-failures.md` rule 24a), and the race itself (another call of the step which waits in musigd while the status is read) is covered by tests against the gRPC test daemon only.
     - The tests against a gRPC test daemon, in `MuSigTradeServiceTest` and `MuSigSetupReleaseTest`, cover when bisq2 makes the call: the state observer, the task in the lane of the trade, the executor of the release, the readiness of the daemon, the retries and the resume, the restart, and the marker path with the status `setup` or `aborted`. The traders of `MusigdTradeE2eTest` run on a mocked `MuSigTradeService`, as the stage harness has no persistence, network, offer or user services. So this part does not run against a real musigd, except for what the restart of stage 23 runs: the resume of a stored trade, the abort at the marker, the end of the trade and its release.
 
     So the conditions listed above hold at this build, as the author of the change reads them, apart from the skip of a setup in the status `unloadable` or unknown named under the setup with the marker; the maintainers ratify whether the criterion is met.
 
-    What stays open: the end of a silent setup is a bound in time, not a bound of the locked coins. Each silent setup holds its coins for up to `SETUP_TTL` (24 h). Setups over several offers and taker profiles, which cost nothing, can together hold all half deposits of the maker's wallet for that time, and the maker funds check then refuses honest takers (`mu-sig-pending-setups.md`, limitations). The trade amount limits of BETA bound the coins of each setup, not the number of setups. The maintainers decide whether this time bound is enough for BETA. Also open are the bisq-musig RP-04 items which this criterion does not need, such as the coins of a committed trade whose DepositTx never confirms, which musigd keeps until its deposit timeout reclaims them.
+    What stays open: the end of a silent setup is a bound in time, not a bound of the locked coins. Each silent setup holds its coins for up to `SETUP_TTL` (24 h). Setups over several offers and taker profiles, which cost nothing, can together hold all half deposits of the maker's wallet for that time, and the maker funds check then refuses honest takers (`mu-sig-pending-setups.md`, limitations). The trade amount limits of BETA bound the coins of each setup, not the number of setups. The maintainers decide whether this time bound is enough for BETA. Also open are the bisq-musig items of the trade error states which this criterion does not need, such as the coins of a committed trade whose DepositTx never confirms, which musigd keeps until its deposit timeout reclaims them.
 13. A trader who posts the own Warning Tx (`warning-path.md` rules 20 to 26) is not left with a Redirect without a
     return path: either the arbitration path which returns the Redirect funds to the traders is built, or the
     maintainers decide to keep the own Warning Tx button out of BETA. In this build the popup says that the return is
@@ -300,11 +300,11 @@ Release criteria to enter BETA (ADR-0008 D5). All must hold:
     only is `MuSigActivation.ACTIVATION_DATE`, whose javadoc names the criterion. Hiding the button would remove the
     trader's only exit when the peer stops answering, so whether to accept that freeze instead of the loss path is the
     maintainers' decision.
-14. The buyer's payment step handles a ban of the seller's account data as a MuSig trade (record BT-35 action 3): its
+14. The buyer's payment step handles a ban of the seller's account data as a MuSig trade: its
     popup does not say that the trade was canceled, and a ban which arrives while the payment question is shown leads
     to that popup, not to the generic error handler. The ban match over the display string does not over-match short
     ban entries in a language dependent way, and it does not miss account data which the seller wrote in another form
-    than the ban entry, for example with other spaces, punctuation or invisible characters (BT-35 action 4). In this
+    than the ban entry, for example with other spaces, punctuation or invisible characters. In this
     build the trade service refuses the payment on a match (`deposit-confirmation.md` rule 9), the desktop step shows
     the Bisq Easy popup text, and no code checks this criterion.
 15. The seller is warned, or the release is refused, before a confirmation of the receipt after the last block at which the seller can release the key share safely (ADR-0002 D4). The hold of `trade-restrictions.md` rule 1a makes this a designed path: a halt, a minimum version or a ban of the buyer which lasts past that block, about 9 days after the DepositTx confirmed, keeps the buyer's message E until after it. A confirmation of the receipt then releases late, and the seller's Swap Tx races the buyer's Warning Tx, which can cost the seller the escrow. This build warns the seller and asks for an acknowledgement of a late release (`seller-release-cutoff.md`), which meets the criterion once the maintainers ratify that specification; no code of `MuSigActivation` checks it.

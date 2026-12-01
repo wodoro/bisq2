@@ -135,7 +135,7 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             model.setPeersAccountDataMissing(peersAccountDataMissing);
             this.peersAccountDataMissing = peersAccountDataMissing;
             updateConfirmation();
-            // A Warning Tx of either trader can come while the step is shown (BU-91)
+            // A Warning Tx of either trader can come while the step is shown
             daemonTradeStatusPin = trade.daemonTradeStatusObservable().addObserver(status ->
                     UIThread.run(this::updateConfirmation));
             releaseTimingPins = List.of(

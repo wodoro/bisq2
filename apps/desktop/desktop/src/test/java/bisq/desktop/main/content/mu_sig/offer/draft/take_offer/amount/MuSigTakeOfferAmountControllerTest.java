@@ -66,7 +66,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * BU-22: a buyer who takes a range offer in a fiat market sees the user-specific limit with a Learn more link. The
+ * A buyer who takes a range offer in a fiat market sees the user-specific limit with a Learn more link. The
  * overlay explains the account age limit and offers neither the reputation button nor the reputation wiki page. The
  * step is shown at the size of the take offer wizard content (840 x 423).
  */

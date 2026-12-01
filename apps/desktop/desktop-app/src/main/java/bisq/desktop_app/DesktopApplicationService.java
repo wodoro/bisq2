@@ -304,7 +304,7 @@ public class DesktopApplicationService extends JavaSeApplicationService {
                                         walletService.stopPolling();
                                     }
                                 });
-                                // MuSig trade steps which need the open wallet go on once it is open (BI-24)
+                                // MuSig trade steps which need the open wallet go on once it is open
                                 AtomicReference<WalletService.State> lastWalletState = new AtomicReference<>();
                                 walletStatePin = walletService.getState().addObserver(state -> {
                                     if (state == WalletService.State.OPEN
@@ -321,7 +321,7 @@ public class DesktopApplicationService extends JavaSeApplicationService {
                         })
                         .orElseGet(() -> {
                             // Without a wallet service nothing reports the sync; musigd refuses an unfunded deposit
-                            // on its own. The trade service holds the trades until it is told (BI-24)
+                            // on its own. The trade service holds the trades until it is told
                             muSigService.onWalletSyncedChanged(true, true);
                             return CompletableFuture.completedFuture(true);
                         }))
@@ -470,7 +470,7 @@ public class DesktopApplicationService extends JavaSeApplicationService {
         return false;
     }
 
-    // The trades wait until the open wallet reports its sync as complete (BI-24). The report of the old daemon process
+    // The trades wait until the open wallet reports its sync as complete. The report of the old daemon process
     // says nothing about a restarted one. The future of onDaemonInstanceChanged is dropped: it cannot fail, as the
     // wallet applies a failed ask as a failed report (wallet-state.md rule 9)
     @VisibleForTesting
@@ -482,7 +482,7 @@ public class DesktopApplicationService extends JavaSeApplicationService {
         return walletSyncedPin;
     }
 
-    // BT-55: the maker checks its funds against the spendable balance when it admits a take offer request
+    // The maker checks its funds against the spendable balance when it admits a take offer request
     @VisibleForTesting
     static Pin passSpendableBalance(WalletService walletService, MuSigService muSigService) {
         return walletService.getBalanceBreakdown().addObserver(balance ->

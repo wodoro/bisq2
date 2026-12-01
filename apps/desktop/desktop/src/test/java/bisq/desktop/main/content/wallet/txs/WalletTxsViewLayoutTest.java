@@ -56,8 +56,8 @@ class WalletTxsViewLayoutTest {
         Transitions.setSettingsService(null);
     }
 
-    // D10: in a window narrower than about 1227 px the table cut off its last column, "Broadcast again", and showed
-    // no horizontal scroll bar. D10b: the view then grew wider than the tab, so the page scrolled and the export button
+    // In a window narrower than about 1227 px the table cut off its last column, "Broadcast again", and showed
+    // no horizontal scroll bar. Then the view grew wider than the tab, so the page scrolled and the export button
     // and the right part of the table were out of view. The wallet tabs show the view in a scroll pane which fits it to
     // its width, as here. Now the view keeps the width of the tab and the table scrolls to its last column.
     @Test

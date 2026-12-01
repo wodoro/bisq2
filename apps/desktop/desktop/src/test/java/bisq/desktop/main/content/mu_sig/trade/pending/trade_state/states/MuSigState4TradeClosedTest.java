@@ -69,7 +69,7 @@ class MuSigState4TradeClosedTest {
         }
     }
 
-    // ADR-0004 D6: the daemon replaced the cooperative closure, so the screen shows the replacing closure
+    // bisq-musig ADR-0004 D6: the daemon replaced the cooperative closure, so the screen shows the replacing closure
     @Test
     void aReplacedClosureIsShown() {
         MuSigTrade trade = inState(MuSigTradeState.SELLER_CLOSED_TRADE);

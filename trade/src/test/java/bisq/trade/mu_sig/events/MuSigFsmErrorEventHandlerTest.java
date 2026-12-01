@@ -146,8 +146,8 @@ class MuSigFsmErrorEventHandlerTest {
                 .isEqualTo(TradeProtocolFailure.UNKNOWN);
     }
 
-    // ADR-0003 D1: a setup which fails on a stale fee estimate at its expiry could not agree the fee rates, an expected
-    // failure. Another daemon refusal stays unexpected
+    // bisq-musig ADR-0003 D1: a setup which fails on a stale fee estimate at its expiry could not agree the fee rates,
+    // an expected failure. Another daemon refusal stays unexpected
     @Test
     void aStaleFeeEstimateWhichEndsTheSetupIsNoAgreement() {
         ErrorDetail stale = ErrorDetail.newBuilder().setReason(Reason.REASON_FEE_ESTIMATE_STALE)

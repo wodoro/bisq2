@@ -313,7 +313,7 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
                 .filter(requester -> isMediationResultValid(request));
     }
 
-    // DR-11: a request of a contract which both traders did not sign is refused, so no trader opens a case with a
+    // A request of a contract which both traders did not sign is refused, so no trader opens a case with a
     // contract, mediator and mediation result of its own making
     static boolean isContractSignedByBothTraders(MuSigArbitrationRequest request) {
         if (MuSigContractSignatures.areValidFor(request.getContractSignatures(), request.getContract())) {
@@ -492,7 +492,7 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
                 .collect(Collectors.toSet());
     }
 
-    // DR-10, SR-30: a mediation result counts only from an authorized bonded mediator which is not a party of the
+    // A mediation result counts only from an authorized bonded mediator which is not a party of the
     // trade: not one of the traders and not the arbitrator
     static boolean hasAuthorizedMediator(MuSigContract contract, Set<String> authorizedMediatorProfileIds) {
         String tradeId = contract.getOffer().getId();

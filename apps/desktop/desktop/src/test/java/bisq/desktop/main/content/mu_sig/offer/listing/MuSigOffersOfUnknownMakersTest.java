@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// BU-34, BU-39: an offer which arrives before the profile of its maker is listed once the profile arrives
+// An offer which arrives before the profile of its maker is listed once the profile arrives
 class MuSigOffersOfUnknownMakersTest {
     private final MuSigOffersOfUnknownMakers offersOfUnknownMakers = new MuSigOffersOfUnknownMakers();
 

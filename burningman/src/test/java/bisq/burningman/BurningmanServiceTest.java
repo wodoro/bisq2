@@ -29,7 +29,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class BurningmanServiceTest {
-    // ADR-0007 oracle trust: a list kept in the set after its key lost the authorization is not used.
+    // bisq-musig ADR-0007 oracle trust: a list kept in the set after its key lost the authorization is not used.
     // The service reads the lists from AuthorizedBondedRolesService.getAuthorizedPublishedData, which
     // checks each stored publication's key at the call. The roles service is mocked here, so this test
     // shows the delegation, not the key check itself.

@@ -37,8 +37,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * A trade party either rejected the mediation result or holds custom payout data, never both (ADR-0006). The proto
- * parser refuses a stored party with both; the setters refuse to create one, so that no handler can store such a
+ * A trade party either rejected the mediation result or holds custom payout data, never both (bisq-musig ADR-0006). The
+ * proto parser refuses a stored party with both; the setters refuse to create one, so that no handler can store such a
  * party and break its own next load.
  */
 class MuSigTradePartyTest {

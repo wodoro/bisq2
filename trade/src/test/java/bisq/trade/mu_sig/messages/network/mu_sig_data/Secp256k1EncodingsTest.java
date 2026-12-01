@@ -28,7 +28,7 @@ import java.util.HexFormat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
-// SR-24: the peer's keys, nonces, signatures and key share must have the form musigd decodes, and no stricter one
+// The peer's keys, nonces, signatures and key share must have the form musigd decodes, and no stricter one
 class Secp256k1EncodingsTest {
     private static final String P_HEX = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f";
     private static final String N_HEX = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141";

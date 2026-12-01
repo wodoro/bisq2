@@ -71,7 +71,7 @@ class MuSigActivationTest {
         assertThat(availableRows).isPositive();
     }
 
-    // The rule as ADR-0008 D5 states it, written independently of the implementation's order of checks.
+    // The rule as bisq-musig ADR-0008 D5 states it, written independently of the implementation's order of checks.
     private static boolean expectedByTheDecision(Inputs in) {
         if (in.daemonInfo().isEmpty() || !in.daemonInfo().get().supports(in.protocolVersion())) {
             return false;
@@ -189,12 +189,12 @@ class MuSigActivationTest {
 
     @Test
     void theShippedActivationDateIsNotSet() {
-        // Maintainers set the date with the release that enters BETA (ADR-0008 D5 criterion 6, PM-01). Update this test
-        // together with the ratification of PM-01.
+        // Maintainers set the date with the release that enters BETA (ADR-0008 D5 criterion 6). Update this test
+        // together with the ratification of the activation decision in activation.md.
         assertThat(MuSigActivation.ACTIVATION_DATE)
                 .as("Setting the activation date opens MuSig trading and the dispute agent services outside dev mode."
-                        + " The code does not check these preconditions of PM-01 in activation.md: DepositTx"
-                        + " confirmation from the chain (ADR-0005, criterion 2), complete arbitrator checks"
+                        + " The code does not check these preconditions of the activation decision in activation.md:"
+                        + " DepositTx confirmation from the chain (ADR-0005, criterion 2), complete arbitrator checks"
                         + " (criterion 3), musigd GetInfo in place of MuSigDaemonInfo.untilReported (criteria 4 and 8),"
                         + " daemon launcher and committed marker (criterion 9).")
                 .isEmpty();

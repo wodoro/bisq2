@@ -69,7 +69,7 @@ public class PaymentInitiatedEventHandler extends MuSigTradeEventHandlerAsMessag
     @Override
     protected void commit() {
         MuSigTradeParty mySelf = trade.getMyself();
-        // The release answer replaces the setup answer, whose contractual txids it does not repeat (BT-58)
+        // The release answer replaces the setup answer, whose contractual txids it does not repeat
         Optional<ContractualTxIds> setupTxIds = mySelf.getMyPartialSignaturesMessage()
                 .flatMap(PartialSignaturesMessage::getContractualTxIds);
         mySelf.setMyPartialSignaturesMessage(myPartialSignaturesMessage.withContractualTxIdsIfAbsent(setupTxIds));

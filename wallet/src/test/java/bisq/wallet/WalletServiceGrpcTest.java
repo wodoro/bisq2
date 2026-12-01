@@ -159,7 +159,7 @@ class WalletServiceGrpcTest {
         assertEquals("Wallet-Pa55!", ((OpenOrCreateWalletRequest) requests.get(0)).getPassword());
     }
 
-    // BI-13: the restored wallet is recorded and open, and its seed backup counts as verified
+    // The restored wallet is recorded and open, and its seed backup counts as verified
     @Test
     void restoreWalletSendsTheWordsAndThePasswordAndOpensTheWallet() throws ExecutionException, InterruptedException {
         walletService.initialize().get();
@@ -290,7 +290,7 @@ class WalletServiceGrpcTest {
         }
     }
 
-    // BU-29: both passwords reach the daemon; the wallet stays open with its record and seed backup flag
+    // Both passwords reach the daemon; the wallet stays open with its record and seed backup flag
     @Test
     void aPasswordChangeSendsBothPasswordsAndKeepsTheWalletAsItIs() throws Exception {
         openWallet();
@@ -766,7 +766,7 @@ class WalletServiceGrpcTest {
         assertFalse(walletService.getWalletDatabaseRemoved().get());
     }
 
-    // BI-24: an open wallet which has not completed its first sync, for example after a restore, reports it
+    // An open wallet which has not completed its first sync, for example after a restore, reports it
     @Test
     void anOpenWalletWhichSyncsReportsIt() throws ExecutionException, InterruptedException {
         openWallet();
@@ -784,7 +784,7 @@ class WalletServiceGrpcTest {
         assertFalse(walletService.getWalletSyncing().get());
     }
 
-    // A failed IsWalletReady call says nothing about the sync, so the hint is hidden (HenrikJannsen-r2-4)
+    // A failed IsWalletReady call says nothing about the sync, so the hint is hidden
     @Test
     void aFailedReportHidesTheSyncHint() throws ExecutionException, InterruptedException {
         openWallet();
@@ -799,7 +799,7 @@ class WalletServiceGrpcTest {
         assertFalse(walletService.getWalletSyncing().get());
     }
 
-    // BI-24: the trades wait for a report that the wallet completed its sync, and an unknown value is no such report
+    // The trades wait for a report that the wallet completed its sync, and an unknown value is no such report
     @Test
     void aFailedReportKeepsTheWalletNotSynced() throws ExecutionException, InterruptedException {
         openWallet();
@@ -814,7 +814,7 @@ class WalletServiceGrpcTest {
         assertFalse(walletService.getWalletSynced().get());
     }
 
-    // BI-24: a failed call is an unknown value, also after a report of the completed sync, for example while musigd
+    // A failed call is an unknown value, also after a report of the completed sync, for example while musigd
     // restarts and may have lost its wallet (wallet-state.md rule 9)
     @Test
     void aFailedReportMakesASyncedWalletNotSynced() throws ExecutionException, InterruptedException {
@@ -830,7 +830,7 @@ class WalletServiceGrpcTest {
         assertFalse(walletService.getWalletSynced().get());
     }
 
-    // BI-24: musigd forgets its open wallet at a restart, so the report of the old daemon process says nothing about the
+    // musigd forgets its open wallet at a restart, so the report of the old daemon process says nothing about the
     // new one. The wallet counts as not synced at once and the new daemon is asked (wallet-state.md rule 9)
     @Test
     void aNewDaemonInstanceMarksTheWalletNotSyncedUntilTheNewDaemonReports() throws Exception {
@@ -976,7 +976,7 @@ class WalletServiceGrpcTest {
         awaitState(polling, WalletService.State.OPEN);
     }
 
-    // BI-24: the event stream of a daemon which stops drops at once, up to one GetInfo poll before the trade service sees
+    // The event stream of a daemon which stops drops at once, up to one GetInfo poll before the trade service sees
     // a restarted instance. The report counts as unknown until the daemon answers again (wallet-state.md rule 9)
     @Test
     void aLostEventStreamMarksTheWalletNotSyncedUntilTheDaemonAnswersAgain() throws Exception {
@@ -1411,7 +1411,7 @@ class WalletServiceGrpcTest {
         assertEquals(WalletService.State.UNAVAILABLE, restarted.getState().get());
     }
 
-    // BI-12: until the first probe NOT_SET_UP is only the initial value, so the state is not known yet
+    // Until the first probe NOT_SET_UP is only the initial value, so the state is not known yet
     @Test
     void theStateIsNotKnownBeforeTheFirstProbe() throws ExecutionException, InterruptedException {
         walletService.initialize().get();
@@ -1621,7 +1621,7 @@ class WalletServiceGrpcTest {
         awaitRequest(ListTransactionsRequest.class);
     }
 
-    // BI-15: the events of SubscribeWalletEvents replace the balance poll while they arrive
+    // The events of SubscribeWalletEvents replace the balance poll while they arrive
     @Test
     void anEventSetsTheBalanceAndFetchesOnlyTheChangedLists() throws Exception {
         WalletService streaming = openStreamingService(Duration.ofHours(1));

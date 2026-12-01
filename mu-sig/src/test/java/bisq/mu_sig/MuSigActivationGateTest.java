@@ -80,7 +80,7 @@ class MuSigActivationGateTest {
     }
 
     // A withdraw which throws, for example for a stored own offer that an offer message refuses, must not skip the
-    // stop, and the gate does not retry it (BT-15)
+    // stop, and the gate does not retry it
     @Test
     void aWithdrawWhichThrowsStillStopsAndIsNotRetried() {
         startRunning();

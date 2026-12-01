@@ -88,7 +88,7 @@ class WalletServiceTest {
         assertFalse(unverified.getSeedBackupVerified().get());
     }
 
-    // BI-12: the mock decides its state in initialize, so the wallet page never stays on the checking page
+    // The mock decides its state in initialize, so the wallet page never stays on the checking page
     @Test
     void theStateOfTheMockIsKnownAfterInitialize() throws ExecutionException, InterruptedException {
         assertFalse(walletService.getStateKnown().get());
@@ -167,7 +167,7 @@ class WalletServiceTest {
         assertEquals(Boolean.FALSE, syncing.getWalletSynced().get());
     }
 
-    // BU-06: the syncing hints read getWalletSyncing, so a syncing mock must raise it
+    // The syncing hints read getWalletSyncing, so a syncing mock must raise it
     @Test
     void aSyncingMockReportsThatItSyncsWhileOpen() throws ExecutionException, InterruptedException {
         MockWalletService syncing = new MockWalletService(new WalletService.Config(true, true, true),

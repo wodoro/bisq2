@@ -47,7 +47,7 @@ class DesktopApplicationServiceTest {
         Res.setAndApplyLanguageTag("en");
     }
 
-    // BI-24: the wiring which the trade and the wallet tests each replace with a stand-in (wallet-state.md rule 9)
+    // The wiring which the trade and the wallet tests each replace with a stand-in (wallet-state.md rule 9)
     @Test
     void theWalletSyncReportAndANewMusigdInstanceReachTheMuSigTrades() {
         WalletService walletService = mock(WalletService.class);
@@ -91,7 +91,7 @@ class DesktopApplicationServiceTest {
         walletSyncedPin.unbind();
     }
 
-    // BT-55: the spendable balance reaches the maker's funds check; no balance is no balance
+    // The spendable balance reaches the maker's funds check; no balance is no balance
     @Test
     void theSpendableBalanceReachesTheMuSigTrades() {
         WalletService walletService = mock(WalletService.class);

@@ -66,7 +66,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * BU-33: the security deposit row and the escrow notice of the take review follow the amount and the price after the
+ * The security deposit row and the escrow notice of the take review follow the amount and the price after the
  * review is shown, and the notice fits the review content without moving the last separator. The review is shown at
  * the size of the take offer wizard content (840 x 423); the amounts are illustrative.
  */
@@ -217,7 +217,7 @@ class MuSigTakeOfferReviewDetailsTest {
                         .isCloseTo(view.securityDepositDetailsLabel().getHeight(), within(1.0));
                 assertThat(labels(grid)).allMatch(ViewSnapshots::isShownInFull);
                 assertThat(ViewSnapshots.isInside(lastLine(grid), stage.getScene())).isTrue();
-                // The last separator stays where it was before the notice (BU-33)
+                // The last separator stays where it was before the notice
                 assertThat(sceneMaxY(lastLine(grid))).isCloseTo(LAST_LINE_Y_BEFORE_THE_NOTICE, within(1.0));
                 ViewSnapshots.writeIfRequested(stage.getScene(), "take-review-escrow-notice-" +
                         (makersDirection.isBuy() ? "seller" : "buyer"));
@@ -227,7 +227,7 @@ class MuSigTakeOfferReviewDetailsTest {
         }
     }
 
-    // BU-27: the ARS review says under the price that the market price may be a street rate. Other markets keep the
+    // The ARS review says under the price that the market price may be a street rate. Other markets keep the
     // layout checked above; the largest review (a selling taker in ARS) still fits the content
     @Test
     void theArsReviewShowsTheStreetPriceNoticeAndStillFits() {

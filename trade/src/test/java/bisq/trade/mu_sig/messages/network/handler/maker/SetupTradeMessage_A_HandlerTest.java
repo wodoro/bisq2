@@ -64,7 +64,7 @@ class SetupTradeMessage_A_HandlerTest {
         assertFalse(exception.getMessage().toLowerCase().contains("ignor"));
     }
 
-    // ADR-0008 D2: a contract without valid deposit amounts fails before musigd creates keys.
+    // bisq-musig ADR-0008 D2: a contract without valid deposit amounts fails before musigd creates keys.
     @Test
     void refusedDepositsFailBeforeMusigdCreatesKeys() {
         ServiceProvider serviceProvider = mock(ServiceProvider.class, RETURNS_DEEP_STUBS);

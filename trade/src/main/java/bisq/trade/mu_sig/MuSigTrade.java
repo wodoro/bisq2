@@ -84,11 +84,11 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
     private volatile Optional<Long> tradeCompletedDate = Optional.empty();
     private MuSigTradeDispute tradeDispute = new MuSigTradeDispute();
     // The snapshot named in the contract, fixed at take time and kept for the whole trade
-    // (ADR-0007 D5), so that a newer oracle list never changes the trade's receivers.
+    // (bisq-musig ADR-0007 D5), so that a newer oracle list never changes the trade's receivers.
     private volatile Optional<BurningmanSnapshot> burningmanSnapshot = Optional.empty();
     // The write-ahead marker of ADR-0009 R1, written to disk before the first SignDepositTx call
     private volatile Optional<Long> depositSigningStartedDate = Optional.empty();
-    // The start of the close timeout (BT-22)
+    // The start of the close timeout
     private volatile Optional<Long> closeTradeTimeoutStartDate = Optional.empty();
     // The fee rates agreed in messages A and B (ADR-0003 D2); empty before the agreement and for a trade stored before
     // the agreement existed
@@ -145,7 +145,7 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
         applyStateChange((MuSigTradeState) state, System.currentTimeMillis());
     }
 
-    // The completed date is the time of the transition into a completed state (BT-39). The observer also reports the
+    // The completed date is the time of the transition into a completed state. The observer also reports the
     // state which a stored trade is created with; that is no transition, and the stored date is read after it.
     void applyStateChange(MuSigTradeState muSigTradeState, long now) {
         MuSigTradeState previous = latestTradeState;
@@ -603,7 +603,7 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
     }
 
     /**
-     * Takes the txid of the DepositTx from the own daemon's ContractualTxIds (BT-19). Each trader learns it before it
+     * Takes the txid of the DepositTx from the own daemon's ContractualTxIds. Each trader learns it before it
      * signs the DepositTx, so the trader can show it and compare the chain status with it. A txid in another format
      * is not taken.
      */

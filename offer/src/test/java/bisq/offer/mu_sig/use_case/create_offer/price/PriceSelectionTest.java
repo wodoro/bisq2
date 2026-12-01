@@ -499,7 +499,7 @@ public class PriceSelectionTest {
         assertEquals(1, quoteEmissions.size());
     }
 
-    // #4442 (BU-17): on the XMR/BTC market a fixed price at 3 % above the market price was refused by the -10 % to
+    // #4442: on the XMR/BTC market a fixed price at 3 % above the market price was refused by the -10 % to
     // 50 % range. With this price selection the fixed price starts at the market price, and a fixed price of 103 % of
     // it is kept as given.
     @Test

@@ -168,7 +168,7 @@ class MuSigPendingTTradesUtilsTest {
     }
 
     // The Redirect Tx sent the funds to the Burningman receivers, so the trade is the evidence of a support case
-    // (closed-trades.md rule 13a), also when the closure replaced the trade's own closure (ADR-0004 D6)
+    // (closed-trades.md rule 13a), also when the closure replaced the trade's own closure (bisq-musig ADR-0004 D6)
     @Test
     void theCloseOfARedirectedTradeSaysThatItsDataStaysForTheArbitration() {
         MuSigTrade trade = MuSigDesktopTestTrades.takersTrade("offer-redirected");
@@ -321,7 +321,7 @@ class MuSigPendingTTradesUtilsTest {
     }
 
     // The rejection handler checks again under the trade's monitor. Its refusal is shown, and what follows a stored
-    // rejection (the popup that no arbitrator is available) does not run (WP-14 S2-3)
+    // rejection (the popup that no arbitrator is available) does not run
     @Test
     void aRejectionWhichTheHandlerRefusedShowsWhy() {
         AtomicInteger rejected = new AtomicInteger();
@@ -336,7 +336,7 @@ class MuSigPendingTTradesUtilsTest {
         assertThat(rejected).hasValue(0);
     }
 
-    // SR-60: a stored rejection whose arbitration request failed is final, so the text says that it is rejected and
+    // A stored rejection whose arbitration request failed is final, so the text says that it is rejected and
     // that the request failed, not that the rejection failed; a rejection which did not start says that it failed
     @Test
     void aStoredRejectionWhoseArbitrationRequestFailedSaysSo() {

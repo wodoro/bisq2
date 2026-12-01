@@ -4,7 +4,7 @@ A trader signs each line which it writes in a MuSig trade chat with the key of i
 the chat only as a copy of one of the traders. The signature lets the agent tell the lines of a trader from lines which
 another party added in the trader's name.
 
-Status: Proposed (needs maintainer ratification). Added by the MuSig completion work (SR-32).
+Status: Proposed (needs maintainer ratification). Added by the MuSig completion work.
 
 ## Rules
 

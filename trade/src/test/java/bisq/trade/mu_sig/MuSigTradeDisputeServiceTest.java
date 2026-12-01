@@ -178,7 +178,7 @@ class MuSigTradeDisputeServiceTest {
                 : new MuSigContractSignatures(peers, mine);
     }
 
-    // DR-11: the request carries the contract signatures of both traders, the maker's first
+    // The request carries the contract signatures of both traders, the maker's first
     @Test
     void givenBothContractSignatures_whenRequestMediation_thenTheRequestCarriesThemByRole() throws Exception {
         TradeFixture fixture = createTradeFixture(MuSigDisputeState.NO_DISPUTE, true, false);
@@ -528,15 +528,15 @@ class MuSigTradeDisputeServiceTest {
                 + (MuSigTradeDisputeService.MAX_TRADES_WITH_PENDING_DISPUTE_MESSAGES - 1))).hasSize(1);
     }
 
-    // DR-12: a trader takes an arbitration result only with amounts which the arbitrator's close would have accepted:
-    // at most the pot (ADR-0006 D10), never more
+    // A trader takes an arbitration result only with amounts which the arbitrator's close would have accepted:
+    // at most the pot (bisq-musig ADR-0006 D10), never more
     @Test
     void givenSignedArbitrationResult_whenItPaysMoreThanThePot_thenItIsInvalid() throws Exception {
         KeyPair arbitratorKeyPair = KeyGeneration.generateDefaultEcKeyPair();
         UserProfile arbitrator = createUserProfile(24_001, arbitratorKeyPair);
         MuSigContract contract = createContract(createUserProfile(24_002), createUserProfile(24_003),
                 Optional.of(createUserProfile(24_004)), Optional.of(arbitrator), "offer-arbitration-result",
-                createNationalBankPayload("taker-dr12", "DE2401"), createNationalBankPayload("maker-dr12", "DE2402"));
+                createNationalBankPayload("taker-pot", "DE2401"), createNationalBankPayload("maker-pot", "DE2402"));
         long pot = MuSigArbitrationPayoutResolver.createPayoutContext(contract).orElseThrow().totalPayoutAmount();
 
         assertThat(MuSigTradeDisputeService.isArbitrationResultMessageValid(contract,
@@ -553,7 +553,7 @@ class MuSigTradeDisputeServiceTest {
         MuSigArbitrationResult result = new MuSigArbitrationResult(ContractService.getContractHash(contract),
                 ArbitrationResultReason.OTHER, ArbitrationPayoutDistributionType.CUSTOM_PAYOUT, buyerPayout,
                 sellerPayout, Optional.empty());
-        return new MuSigArbitrationStateChangeMessage("msg-dr12", "trade-dr12", arbitrator.getNetworkId(),
+        return new MuSigArbitrationStateChangeMessage("msg-pot", "trade-pot", arbitrator.getNetworkId(),
                 ArbitrationCaseState.CLOSED, Optional.of(result),
                 Optional.of(MuSigArbitrationResultService.signArbitrationResult(result, arbitratorKeyPair)));
     }

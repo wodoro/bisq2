@@ -54,7 +54,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// The ledger decision of 2026-11-19 and rule 13 of docs/specifications/trade/mu-sig/closed-trades.md: a closed trade
+// Rule 13 of docs/specifications/trade/mu-sig/closed-trades.md: a closed trade
 // keeps no key or signature material, unless it failed with the write-ahead marker, so that its DepositTx may be
 // unspent and the full trade is dispute evidence. The checks scan the bytes which the persistence writes.
 class MuSigClosedTradeTest {
@@ -184,8 +184,8 @@ class MuSigClosedTradeTest {
 
     // closed-trades.md rule 13a, warning-path.md rule 13: the Redirect Tx moved the funds to the redirection receivers,
     // and the peer's Claim Tx took them, so the trade is the evidence of a later case, also when the closure replaced a
-    // cooperative one (ADR-0004 D6); the own Claim and a Penalty closure are reduced, with the closure as the state of
-    // the history
+    // cooperative one (bisq-musig ADR-0004 D6); the own Claim and a Penalty closure are reduced, with the closure as
+    // the state of the history
     @Test
     void aRedirectedTradeIsDisputeEvidenceAndTheHistoryShowsTheReplacedClosure() {
         for (MuSigTradeState state : new MuSigTradeState[]{MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE,

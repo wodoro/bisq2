@@ -82,7 +82,7 @@ class DesktopAutomationServerClickTest {
         assertThat(clickedCounter.get()).isEqualTo(1);
     }
 
-    // A table selects the row of a pressed cell only when the press lies inside the cell. The click of WP-15c on a
+    // A table selects the row of a pressed cell only when the press lies inside the cell. A click of a harness run on a
     // market cell pressed at its top left corner, which the cell does not contain, and selected nothing.
     @Test
     void dispatchClickOnATableCellSelectsItsRow() throws Exception {

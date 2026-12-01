@@ -28,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-// BT-31 and DC-01: the REST create path refuses a request which switches on autoconfirm or subaddresses, or which
+// The REST create path refuses a request which switches on autoconfirm or subaddresses, or which
 // carries a private view key. Other values of these features are dropped, so the payload stores none of them.
 // The cases build the payload only: building the account creates a key pair, which fails in this module's tests
 // because two BouncyCastle jars with different signers are on its test class path.

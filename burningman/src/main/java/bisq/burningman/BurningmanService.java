@@ -66,7 +66,7 @@ public class BurningmanService implements Service, AuthorizedBondedRolesService.
      * each call. The set above keeps a list until its publication is removed, also after its key lost
      * the authorization (a ban or the removal of the oracle role), and it holds one item for equal
      * lists of two oracles, which the removal of one publication drops. MuSig trades must not start
-     * from a list whose key is no longer authorized (ADR-0007, oracle trust).
+     * from a list whose key is no longer authorized (bisq-musig ADR-0007, oracle trust).
      */
     public List<AuthorizedBurningmanListByBlock> getCurrentlyAuthorizedBurningmanLists() {
         return authorizedBondedRolesService.getAuthorizedPublishedData(AuthorizedBurningmanListByBlock.class,

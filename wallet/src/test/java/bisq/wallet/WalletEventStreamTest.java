@@ -173,7 +173,7 @@ class WalletEventStreamTest {
         assertThat(received).containsExactly(event(2));
     }
 
-    // BI-24: the stream of a daemon which stops drops at once, and a restarted daemon forgets its open wallet
+    // The stream of a daemon which stops drops at once, and a restarted daemon forgets its open wallet
     // (wallet-state.md rule 9)
     @Test
     void aStreamWhichDeliveredAndThenFailsRunsTheActionForALostStreamOnce() {

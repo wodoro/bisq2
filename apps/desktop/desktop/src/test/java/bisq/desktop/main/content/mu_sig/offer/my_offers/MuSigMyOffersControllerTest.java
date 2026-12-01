@@ -132,7 +132,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * My offers lists the own offers of the store, also the deactivated ones, and switches an offer through the facade.
- * The switch shows the state of the store, never the state which a click asked for (BU-20).
+ * The switch shows the state of the store, never the state which a click asked for.
  */
 @ExtendWith(JavaFxToolkitExtension.class)
 @ResourceLock(value = "Transitions.settingsService", mode = ResourceAccessMode.READ_WRITE)
@@ -1120,7 +1120,7 @@ class MuSigMyOffersControllerTest {
         });
     }
 
-    // BT-31: the offer domain does not publish it, so My offers tells the maker
+    // The offer domain does not publish it, so My offers tells the maker
     @Test
     void anOfferWithAnAccountWhichCannotGoToThePeerIsMarked() {
         MuSigOffer offer = offer("offer-account-not-shareable");
@@ -1135,7 +1135,7 @@ class MuSigMyOffersControllerTest {
         assertThat(rowState(other).getAccountNotShareable().get()).isFalse();
     }
 
-    // BU-19: the columns after the price were cut at the right and could not be reached
+    // The columns after the price were cut at the right and could not be reached
     @Test
     void theTableScrollsToTheLastColumnAtTheSmallestAndAtTheDefaultWindow() {
         MuSigOffer offer = offer("offer-scroll");
@@ -1369,7 +1369,7 @@ class MuSigMyOffersControllerTest {
         assertThat(rowState(noReason).getMarkerTooltip().get()).isEmpty();
     }
 
-    // BT-33#0: copy and edit are not built, so a selected row offers "go to offer" and delete only; a deactivated
+    // Copy and edit are not built, so a selected row offers "go to offer" and delete only; a deactivated
     // offer and an active one whose publish the account rule refused are not in the offerbook, so they offer delete
     // only. Reached by scrolling at both windows.
     @Test

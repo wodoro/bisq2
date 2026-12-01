@@ -123,7 +123,7 @@ public final class MuSigBuyerAsTakerProtocol extends MuSigProtocol {
                 .run(DepositTxConfirmedEventHandler.class)
                 .to(DEPOSIT_TX_CONFIRMED)
 
-                // BT-65: the own confirmation suffices, so a maker which never sends its account data cannot hold
+                // The own confirmation suffices, so a maker which never sends its account data cannot hold
                 // the taker before its Warning Tx and the mediation (deposit-confirmation.md rule 8)
                 .then()
                 .from(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX)
@@ -191,13 +191,13 @@ public final class MuSigBuyerAsTakerProtocol extends MuSigProtocol {
                 .run(CustomPayoutFinalizationEventHandler.class)
                 .to(CUSTOM_PAYOUT_CLOSED_TRADE);
 
-        // musigd closed the trade on the custom payout which the peer finalized (ADR-0006 D5)
+        // musigd closed the trade on the custom payout which the peer finalized (bisq-musig ADR-0006 D5)
         from(CUSTOM_PAYOUT_SIGNED)
                 .on(CustomPayoutClosedEvent.class)
                 .run(CustomPayoutClosedEventHandler.class)
                 .to(CUSTOM_PAYOUT_CLOSED_TRADE);
 
-        // DR-06: the seller confirmed the receipt instead of signing the custom payout, and its Swap Tx confirmed;
+        // The seller confirmed the receipt instead of signing the custom payout, and its Swap Tx confirmed;
         // musigd closed the trade Forced (MuSigDaemonClosure)
         from(CUSTOM_PAYOUT_SIGNED)
                 .on(BuyersCloseTradeTimeoutEvent.class)

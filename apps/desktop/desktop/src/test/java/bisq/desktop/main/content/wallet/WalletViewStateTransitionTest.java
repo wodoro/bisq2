@@ -50,7 +50,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * BI-12: what the wallet page shows and where it navigates while the wallet state is not known and once it is.
+ * What the wallet page shows and where it navigates while the wallet state is not known and once it is.
  * Navigation to the setup wizard is counted by a host of OVERLAY, the parent of SETUP_WALLET.
  */
 @ExtendWith(JavaFxToolkitExtension.class)
@@ -125,7 +125,7 @@ class WalletViewStateTransitionTest {
         assertThat(overlay.received()).containsExactly(NavigationTarget.SETUP_WALLET);
     }
 
-    // BU-29: the change of the wallet password is offered only in OPEN (password-protection.md, Change of the wallet
+    // The change of the wallet password is offered only in OPEN (password-protection.md, Change of the wallet
     // password, rule 1). The settings tab, which holds the card, is shown only with the tabs.
     @ParameterizedTest
     @EnumSource(WalletService.State.class)

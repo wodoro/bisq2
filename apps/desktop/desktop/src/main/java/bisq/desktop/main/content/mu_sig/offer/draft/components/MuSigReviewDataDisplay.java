@@ -278,7 +278,7 @@ public class MuSigReviewDataDisplay {
 
             // A range header leaves out the price, which the review shows below it, so that the two ranges fit in the
             // row. The layout is the same for all markets: stacking the ranges of a crypto market put two boxes of the
-            // row height into one row (BU-15).
+            // row height into one row.
             isRangeAmountPin = EasyBind.subscribe(model.getIsRangeAmount(), isRangeAmount -> {
                 VBox toSendVBox = toSendMaxOrFixedAmount.getThird();
                 VBox toReceiveVBox = toReceiveMaxOrFixedAmount.getThird();

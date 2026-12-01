@@ -79,7 +79,7 @@ message MuSigMediationRequest {
   // Absent in requests of earlier versions and in the cases which they stored
   optional MuSigContractSignatures contractSignatures = 7;
 }
-// The contract signatures of both traders (DR-11)
+// The contract signatures of both traders
 message MuSigContractSignatures {
   contract.ContractSignatureData makerSignature = 1;
   contract.ContractSignatureData takerSignature = 2;

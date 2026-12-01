@@ -53,7 +53,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// The trade alert banner (WP-12), the wallet-syncing banner (BI-24) and the reorg popup of the payment step, shown as
+// The trade alert banner, the wallet-syncing banner and the reorg popup of the payment step, shown as
 // the app shows them. An open trade with these states needs a running musigd, which the UI harness has not; the PNGs
 // are written only with BISQ_VIEW_SNAPSHOT_DIR.
 @ExtendWith(JavaFxToolkitExtension.class)
@@ -93,7 +93,7 @@ class MuSigTradeAlertBannerTest {
                 "mu-sig-trade-alert-banner-deposit-reorged");
     }
 
-    // The harness capture of WP-15c (macOS) showed the warning icon of the alert banner cut to an ellipsis next to a
+    // A harness capture on macOS showed the warning icon of the alert banner cut to an ellipsis next to a
     // text of two lines: the box shrinks a child down to its minimum width, and the minimum width of a label is the
     // width of the ellipsis, which is below the width of the icon. The test stage does not shrink the icon, so the
     // invariant is checked on the minimum width of the icon of each banner.
@@ -125,7 +125,7 @@ class MuSigTradeAlertBannerTest {
         assertBannerShows(Res.get("muSig.trade.pending.walletSyncing"), "mu-sig-trade-wallet-syncing-banner");
     }
 
-    // RP-30: the daemon names what the wallet lacks and the reserve, and the banner shows both amounts
+    // The daemon names what the wallet lacks and the reserve, and the banner shows both amounts
     @Test
     void theInsufficientFundsBannerNamesTheMissingAmountAndTheReserve() {
         Optional<String> text = MuSigTradeStateController.alertBannerText(
@@ -135,7 +135,7 @@ class MuSigTradeAlertBannerTest {
         assertThat(text).hasValueSatisfying(value -> assertThat(value)
                 .contains("0.01234567 BTC")
                 .contains("0.00012000 BTC")
-                // The trade ends; the text does not promise that the peer's funds are released (BT-56)
+                // The trade ends; the text does not promise that the peer's funds are released
                 .endsWith("Then the trade ends.")
                 // MessageFormat would show a doubled quote of a text without arguments
                 .doesNotContain("''")

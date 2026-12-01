@@ -80,12 +80,12 @@ class MuSigTakerFundingTest {
                 .isEqualTo(new MuSigTakerFunding.Check(MuSigTakerFunding.Refusal.INSUFFICIENT_FUNDS, required));
         assertThat(MuSigTakerFunding.check(true, Optional.of(required - 1), true, offer, AMOUNT, RESERVE))
                 .isEqualTo(new MuSigTakerFunding.Check(MuSigTakerFunding.Refusal.WALLET_SYNCING, required));
-        // BI-24: a syncing wallet is refused also with enough funds, as it may count a coin which is spent already
+        // A syncing wallet is refused also with enough funds, as it may count a coin which is spent already
         assertThat(MuSigTakerFunding.check(true, Optional.of(required), true, offer, AMOUNT, RESERVE))
                 .isEqualTo(new MuSigTakerFunding.Check(MuSigTakerFunding.Refusal.WALLET_SYNCING, required));
     }
 
-    // BT-55: a wallet which holds the commitment but not the Redirect reserve cannot fund the take, as musigd refuses
+    // A wallet which holds the commitment but not the Redirect reserve cannot fund the take, as musigd refuses
     // the setup at GetNonceShares
     @Test
     void theCheckCountsTheRedirectReserve() {
@@ -116,7 +116,7 @@ class MuSigTakerFundingTest {
                 .isEqualTo(MuSigTakerFunding.requiredSats(selling, AMOUNT));
     }
 
-    // BU-33: what the taker locks in the escrow. The maker sells, so the taker buys and locks only the buyer deposit
+    // What the taker locks in the escrow. The maker sells, so the taker buys and locks only the buyer deposit
     @Test
     void aBuyingTakerLocksOnlyItsDepositInTheEscrow() {
         MuSigTakerFunding.Escrow escrow = MuSigTakerFunding.escrow(offer(Direction.SELL), AMOUNT);

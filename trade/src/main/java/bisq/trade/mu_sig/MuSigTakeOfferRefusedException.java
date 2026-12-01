@@ -25,14 +25,14 @@ import lombok.Getter;
 @Getter
 public class MuSigTakeOfferRefusedException extends RuntimeException {
     public enum Reason {
-        // No usable oracle burningman list (ADR-0007 D4); there is no fallback receiver.
+        // No usable oracle burningman list (bisq-musig ADR-0007 D4); there is no fallback receiver.
         NO_BURNINGMAN_SNAPSHOT,
         // The buyer fee leaves no trade amount above dust, or the prepared fee rate is too high for
         // the seller deposit (ADR-0007 D2, ADR-0008 D2).
         TRADE_AMOUNTS_NOT_SUPPORTED,
         // The offer is of another trade protocol version than this node runs (ADR-0008 D5).
         PROTOCOL_VERSION_NOT_SUPPORTED,
-        // The wallet has not reported a completed sync, so it could fund the deposit with a spent coin (BI-24).
+        // The wallet has not reported a completed sync, so it could fund the deposit with a spent coin.
         WALLET_NOT_SYNCED,
         // The account payload carries a secret which must not go to the peer, such as a Monero private view key
         // (AccountUtils.canShareWithPeer)

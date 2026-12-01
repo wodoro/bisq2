@@ -71,7 +71,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// BT-31: the whole account payload of the maker goes to the taker (MoneroPrivateViewKeyPeerExposureTest). An offer
+// The whole account payload of the maker goes to the taker (MoneroPrivateViewKeyPeerExposureTest). An offer
 // backed by an account whose payload cannot be shared (AccountUtils.canShareWithPeer: a Monero account with a stored
 // private view key) is not published, republished or activated, and nothing reaches the network.
 @Isolated("Captures the log of MuSigOfferService")

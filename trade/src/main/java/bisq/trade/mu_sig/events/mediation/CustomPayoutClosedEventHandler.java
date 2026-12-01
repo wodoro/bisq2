@@ -22,9 +22,9 @@ import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.handler.MuSigTradeEventHandler;
 
 /**
- * The trader signed a custom payout which the peer finalized, and musigd closed the trade when it confirmed (ADR-0006
- * D5). The daemon closed the trade already, so the handler has nothing to call; without it the trader who did not
- * finalize would wait in CUSTOM_PAYOUT_SIGNED for a PSBT which the peer no longer needs to send.
+ * The trader signed a custom payout which the peer finalized, and musigd closed the trade when it confirmed (bisq-musig
+ * ADR-0006 D5). The daemon closed the trade already, so the handler has nothing to call; without it the trader who did
+ * not finalize would wait in CUSTOM_PAYOUT_SIGNED for a PSBT which the peer no longer needs to send.
  */
 public final class CustomPayoutClosedEventHandler extends MuSigTradeEventHandler<MuSigTrade, CustomPayoutClosedEvent> {
     public CustomPayoutClosedEventHandler(ServiceProvider serviceProvider, MuSigTrade model) {

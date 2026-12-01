@@ -72,7 +72,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// Record BT-35: the buyer's node checks the seller's account data against the security manager's bans and reports a
+// The buyer's node checks the seller's account data against the security manager's bans and reports a
 // match to the moderators once per trade
 class MuSigServiceBannedAccountDataTest {
     private static final String PRIVATE_VIEW_KEY = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9";

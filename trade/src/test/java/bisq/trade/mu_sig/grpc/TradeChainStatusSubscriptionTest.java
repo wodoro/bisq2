@@ -249,7 +249,8 @@ class TradeChainStatusSubscriptionTest {
         assertThat(HexFormat.of().formatHex(TX_ID_BYTES)).isNotEqualTo(EXPLORER_TX_ID);
     }
 
-    // ADR-0005 D5: the alerts and a conflicted deposit reach the trade, bounded and without control characters
+    // bisq-musig ADR-0005 D5: the alerts and a conflicted deposit reach the trade, bounded and without control
+    // characters
     @Test
     void theAlertsAndAConflictedDepositAreKept() {
         TradeChainStatus.Builder builder = snapshot(0, 1).toBuilder()

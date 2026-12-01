@@ -71,7 +71,8 @@ class MuSigTradeStateControllerTest {
         Res.setAndApplyLanguageTag("en");
     }
 
-    // ADR-0006: the trader sees its signed custom payout until it closes, and how a lost conflict ended the trade
+    // bisq-musig ADR-0006: the trader sees its signed custom payout until it closes, and how a lost conflict ended the
+    // trade
     @Test
     void theCustomPayoutTextFollowsTheDaemonsStatus() {
         Optional<String> myTxId = Optional.of(TX_ID);
@@ -186,7 +187,7 @@ class MuSigTradeStateControllerTest {
         assertThat(MuSigTradeStateController.customPayoutAcceptanceText(MuSigCustomPayoutAcceptance.REFUSED,
                 Optional.empty(), false)).contains(Res.get("muSig.trade.pending.customPayout.acceptance.refused"));
         // The trade never replaces a stored mediation result (ADR-0006 D2), so the text points to the rejection with
-        // arbitration and not to a changed suggestion (WP-14 S2-5)
+        // arbitration and not to a changed suggestion
         assertThat(Res.get("muSig.trade.pending.customPayout.acceptance.refused"))
                 .doesNotContain("adjust").contains("Reject it and request arbitration");
         assertThat(MuSigTradeStateController.customPayoutAcceptanceText(
@@ -647,7 +648,7 @@ class MuSigTradeStateControllerTest {
         assertThat(text.indexOf("Redirect transaction")).isLessThan(text.indexOf("What happens"));
     }
 
-    // security-auditor-r1-5: a trader in mediation or with a signed payout of the mediator learns that the Warning Tx
+    // A trader in mediation or with a signed payout of the mediator learns that the Warning Tx
     // spends the same funds as that payout
     @Test
     void theOwnWarningTxConfirmationNamesARunningMediation() {

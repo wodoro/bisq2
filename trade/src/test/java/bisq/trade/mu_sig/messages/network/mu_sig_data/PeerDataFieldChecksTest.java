@@ -34,7 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
-// SR-24: every field of the peer data classes is wired to its own structural check. The primitives are tested in
+// Every field of the peer data classes is wired to its own structural check. The primitives are tested in
 // Secp256k1EncodingsTest; here each field of a valid message is broken alone, so a field which is checked twice while
 // another is never checked fails a case named after that field.
 class PeerDataFieldChecksTest {

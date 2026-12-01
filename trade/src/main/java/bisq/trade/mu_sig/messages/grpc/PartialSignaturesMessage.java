@@ -74,8 +74,8 @@ public final class PartialSignaturesMessage implements Proto {
     }
 
     /**
-     * This message with the given contractual txids where it has none. musigd sends them only with the setup answer
-     * (BT-58), so the buyer's later release answer keeps those of the setup.
+     * This message with the given contractual txids where it has none. musigd sends them only with the setup answer,
+     * so the buyer's later release answer keeps those of the setup.
      */
     public PartialSignaturesMessage withContractualTxIdsIfAbsent(Optional<ContractualTxIds> setupTxIds) {
         if (contractualTxIds.isPresent() || setupTxIds.isEmpty()) {

@@ -361,7 +361,7 @@ public class MuSigTakeOfferReviewController implements Controller {
                     }
             );
 
-            // SUCCESS is the maker's answer (message B), not the send of the request (BT-27)
+            // SUCCESS is the maker's answer (message B), not the send of the request
             if (tradeStatePin != null) {
                 tradeStatePin.unbind();
             }
@@ -475,7 +475,7 @@ public class MuSigTakeOfferReviewController implements Controller {
     }
 
     // The wallet affordability check of take-offer.md: the spendable balance must cover what the taker commits to the
-    // DepositTx and the least Redirect reserve of the take (BT-55). Without a wallet service (wallet disabled) musigd
+    // DepositTx and the least Redirect reserve of the take. Without a wallet service (wallet disabled) musigd
     // refuses an unfunded deposit instead.
     private boolean isAffordable(MuSigOffer muSigOffer, long btcSideAmount) {
         if (walletService.isEmpty()) {

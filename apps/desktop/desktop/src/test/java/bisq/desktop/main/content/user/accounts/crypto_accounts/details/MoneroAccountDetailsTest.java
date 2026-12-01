@@ -43,7 +43,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 
-// BT-31: autoconfirm is paused (bisq2#4178). An account stored with autoconfirm switched on by an earlier build must
+// Autoconfirm is paused (bisq2#4178). An account stored with autoconfirm switched on by an earlier build must
 // not look as if its XMR payments were checked, so the details show no autoconfirm section while it is not supported.
 @ExtendWith(JavaFxToolkitExtension.class)
 class MoneroAccountDetailsTest {
@@ -71,7 +71,7 @@ class MoneroAccountDetailsTest {
         });
     }
 
-    // BT-31: no form creates subaddress accounts, so an account without them shows no subaddress section
+    // No form creates subaddress accounts, so an account without them shows no subaddress section
     @Test
     void anAccountWithoutSubaddressesShowsNoSubaddressSection() {
         assertThat(MoneroAccountPayload.SUB_ADDRESS_CREATION_AVAILABLE).isFalse();
@@ -105,7 +105,7 @@ class MoneroAccountDetailsTest {
         });
     }
 
-    // BT-31: an earlier build accepted a private view key without subaddresses through the REST API. The MuSig screens
+    // An earlier build accepted a private view key without subaddresses through the REST API. The MuSig screens
     // refuse such an account because of the key, so its details show the key. The value column cuts a 64 character
     // key at a narrow window, so the key is also in a tooltip.
     @Test

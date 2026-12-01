@@ -99,7 +99,7 @@ public abstract class BaseSetupTradeMessage_B_Handler extends MuSigTradeMessageH
 
     @Override
     protected void process(SetupTradeMessage_B message) {
-        // GetNonceShares selects the inputs of the own half deposit (BI-24)
+        // GetNonceShares selects the inputs of the own half deposit
         tradeService.verifyWalletSyncedForSetup(trade);
         try {
             peersNonceShares = message.getNonceShares();

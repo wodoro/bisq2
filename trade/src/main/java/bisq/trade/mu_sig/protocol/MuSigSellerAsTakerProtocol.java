@@ -125,7 +125,7 @@ public final class MuSigSellerAsTakerProtocol extends MuSigProtocol {
                 .run(DepositTxConfirmedEventHandler.class)
                 .to(DEPOSIT_TX_CONFIRMED)
 
-                // BT-65: the own confirmation suffices, so a maker which never sends its account data cannot hold
+                // The own confirmation suffices, so a maker which never sends its account data cannot hold
                 // the taker before its Warning Tx and the mediation (deposit-confirmation.md rule 8)
                 .then()
                 .from(TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX)
@@ -180,8 +180,8 @@ public final class MuSigSellerAsTakerProtocol extends MuSigProtocol {
                 .run(MuSigCustomPayoutPsbtMessageHandler.class)
                 .stay();
 
-        // ADR-0006 D7: the late peer PSBT is dropped on purpose. The seller's daemon released message F in SignSwapTx
-        // and takes no new custom payout signature from then on (A2), so the PSBT could never be completed
+        // bisq-musig ADR-0006 D7: the late peer PSBT is dropped on purpose. The seller's daemon released message F in
+        // SignSwapTx and takes no new custom payout signature from then on (A2), so the PSBT could never be completed
         from(SELLER_CONFIRMED_PAYMENT_RECEIPT)
                 .on(MuSigCustomPayoutPsbtMessage.class)
                 .stay();

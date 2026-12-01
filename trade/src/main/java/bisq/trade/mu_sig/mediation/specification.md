@@ -8,7 +8,7 @@ The current custom-payout behavior and the remaining completion contract are doc
 [MuSig mediation specifications](../../../../../../../../docs/specs/trade/mu_sig/mediation/README.md).
 
 Status: the MuSig completion work added the following rules under "Accepting or rejecting the mediation result". They
-follow ADR-0006 and the fee rate agreement. They are Proposed (needs maintainer ratification), as in
+follow bisq-musig ADR-0006 and the fee rate agreement. They are Proposed (needs maintainer ratification), as in
 `custom-payout-interface.md`:
 
 * the agreed prepared tx fee rate of the trade in the `SignCustomPayoutTx` call

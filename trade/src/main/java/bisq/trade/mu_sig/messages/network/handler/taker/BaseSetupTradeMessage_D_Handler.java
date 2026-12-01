@@ -34,7 +34,7 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * The taker signs the DepositTx with the maker's partial signatures. The publish is the next step
- * (PublishDepositTxEvent), so that a failed publish is retried without signing again (ADR-0009 R1).
+ * (PublishDepositTxEvent), so that a failed publish is retried without signing again (bisq-musig ADR-0009 R1).
  */
 @Slf4j
 public abstract class BaseSetupTradeMessage_D_Handler extends MuSigTradeMessageHandler<MuSigTrade, SetupTradeMessage_D>

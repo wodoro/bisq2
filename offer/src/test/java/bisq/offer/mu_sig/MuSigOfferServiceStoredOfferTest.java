@@ -87,7 +87,7 @@ import static org.mockito.Mockito.when;
  * A stored own offer which an offer message refuses, because it breaks the payment method rule (rule 5 of
  * docs/specifications/offer/payment-methods.md) or has a fixed price which is not canonical (rule 5 of
  * docs/specifications/offer/fixed-price.md), can still be removed, deactivated and withdrawn, and does not stop the
- * withdraw of the other own offers (BT-15). The offerbook service is real; the network and the identities are fakes,
+ * withdraw of the other own offers. The offerbook service is real; the network and the identities are fakes,
  * and the maker identity is active.
  */
 @Isolated("Captures the log of MuSigOfferService")

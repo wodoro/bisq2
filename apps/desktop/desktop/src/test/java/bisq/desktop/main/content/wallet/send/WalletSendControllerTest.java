@@ -425,7 +425,7 @@ class WalletSendControllerTest {
         assertThat(findRebroadcastButton()).isEmpty();
     }
 
-    // RW-07: musigd took back the record of a payment the node refused (BROADCAST_REJECTED, outcome stated as not
+    // musigd took back the record of a payment the node refused (BROADCAST_REJECTED, outcome stated as not
     // applied). Nothing was sent and nothing is recorded, so the popup says so, the form stays for a later send and no
     // rebroadcast is offered.
     @Test

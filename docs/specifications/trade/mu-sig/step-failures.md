@@ -60,7 +60,7 @@ errors in `musigd-client.md` (rules 18 to 20).
    | failed completed write before the call | RETRY | RETRY | RETRY |
    | any other local failure | FAIL | ALERT | ALERT |
 
-5. Before the commit point, a step that would be retried or reconciled fails instead once the trade is older than `SETUP_TTL` (24 h after the take offer date, ADR-0002 D2). The policy decides it when a step fails. The trade service also checks it before it runs a kept step of a setup again (at the retry timer and at a resume), so a step which does not fail again, for example one held by rule 16, ends its setup there instead of running. The setup expiry sweep (`mu-sig-pending-setups.md` rule 5) ends a setup also without a kept step, for example one which waits for a message of the peer, at the start of the trade service and then every 10 minutes. The trade service, at the retry, the resume and the sweep, counts a maker's setup from the maker's own admission date, a stored setup of the maker, which has none after a restart, from the earlier of the take offer date and the start of the trade service, and a taker's setup from its take offer date (the expiry start). The taker chooses the take offer date, but the contract does not parse with a date more than two hours after the clock of the receiver (`Contract.verify`, `NetworkDataValidation.validateDate`). So the policy, which counts from the take offer date, ends a setup of the maker at most 26 h after the maker received the request, and sooner for a take offer date dated back. The trade service ends it 24 h after the admission, plus at most the 10 minutes of the sweep; after a restart, which loses the admission date, at most 26 h after it. A setup which ends so while its step waits for a fresh fee estimate (the reason `FEE_ESTIMATE_STALE`, at the failing call or in the kept daemon problem) fails with `FEE_RATE_NOT_AGREED`, an expected failure (`fee-rate-agreement.md` rule 9). A step which the daemon refuses for wallet funds (the reason `INSUFFICIENT_FUNDS`, at the failing call or in the kept daemon problem) ends its setup earlier: `UNFUNDED_SETUP_GRACE` (1 h) after the first failure of that step for wallet funds, for both roles (BT-56). The daemon problem keeps that date (`reasonFirstDate`, `trade.proto`), which restarts when the reason of the step changes, so a step kept for another reason first, for example a stale fee estimate, still gets the full hour. A step whose reason alternates between wallet funds and another reason restarts the hour at each change, so it ends at `SETUP_TTL` at the latest, not after one hour. A node which was offline past the hour ends the setup at its resume, without one more try, as at `SETUP_TTL`. The peer's daemon holds the coins which it reserved for the setup until the setup ends, and nothing tells the peer of the missing funds before the end, so the peer must not wait 24 h. The hour lets the user send funds and wait for one confirmation. A setup which ends so, or at `SETUP_TTL` while its step waits for wallet funds, fails with `INSUFFICIENT_FUNDS` (`trade.proto` 13), an expected failure: the user gets the failure popup and a text of its own (`muSig.trade.pending.failed.INSUFFICIENT_FUNDS`), not the error popup with the stack trace. The peer's report of it shows an attributed text ("Your peer reports ..."). A setup which the trade service ends for another reason, or without a kept step, fails with `SETUP_EXPIRED` (`trade.proto` 14), an expected failure: nothing was signed. A setup which the policy ends when its step fails takes the failure of that step's error, so another reason than the two above ends with `UNKNOWN` there.
+5. Before the commit point, a step that would be retried or reconciled fails instead once the trade is older than `SETUP_TTL` (24 h after the take offer date, ADR-0002 D2). The policy decides it when a step fails. The trade service also checks it before it runs a kept step of a setup again (at the retry timer and at a resume), so a step which does not fail again, for example one held by rule 16, ends its setup there instead of running. The setup expiry sweep (`mu-sig-pending-setups.md` rule 5) ends a setup also without a kept step, for example one which waits for a message of the peer, at the start of the trade service and then every 10 minutes. The trade service, at the retry, the resume and the sweep, counts a maker's setup from the maker's own admission date, a stored setup of the maker, which has none after a restart, from the earlier of the take offer date and the start of the trade service, and a taker's setup from its take offer date (the expiry start). The taker chooses the take offer date, but the contract does not parse with a date more than two hours after the clock of the receiver (`Contract.verify`, `NetworkDataValidation.validateDate`). So the policy, which counts from the take offer date, ends a setup of the maker at most 26 h after the maker received the request, and sooner for a take offer date dated back. The trade service ends it 24 h after the admission, plus at most the 10 minutes of the sweep; after a restart, which loses the admission date, at most 26 h after it. A setup which ends so while its step waits for a fresh fee estimate (the reason `FEE_ESTIMATE_STALE`, at the failing call or in the kept daemon problem) fails with `FEE_RATE_NOT_AGREED`, an expected failure (`fee-rate-agreement.md` rule 9). A step which the daemon refuses for wallet funds (the reason `INSUFFICIENT_FUNDS`, at the failing call or in the kept daemon problem) ends its setup earlier: `UNFUNDED_SETUP_GRACE` (1 h) after the first failure of that step for wallet funds, for both roles. The daemon problem keeps that date (`reasonFirstDate`, `trade.proto`), which restarts when the reason of the step changes, so a step kept for another reason first, for example a stale fee estimate, still gets the full hour. A step whose reason alternates between wallet funds and another reason restarts the hour at each change, so it ends at `SETUP_TTL` at the latest, not after one hour. A node which was offline past the hour ends the setup at its resume, without one more try, as at `SETUP_TTL`. The peer's daemon holds the coins which it reserved for the setup until the setup ends, and nothing tells the peer of the missing funds before the end, so the peer must not wait 24 h. The hour lets the user send funds and wait for one confirmation. A setup which ends so, or at `SETUP_TTL` while its step waits for wallet funds, fails with `INSUFFICIENT_FUNDS` (`trade.proto` 13), an expected failure: the user gets the failure popup and a text of its own (`muSig.trade.pending.failed.INSUFFICIENT_FUNDS`), not the error popup with the stack trace. The peer's report of it shows an attributed text ("Your peer reports ..."). A setup which the trade service ends for another reason, or without a kept step, fails with `SETUP_EXPIRED` (`trade.proto` 14), an expected failure: nothing was signed. A setup which the policy ends when its step fails takes the failure of that step's error, so another reason than the two above ends with `UNKNOWN` there.
 6. A step fails its checks when the verification of a peer message (`verify` and the trade ID and sender checks) or
    the preconditions of a local event (`verifyIntegrity`) throw. The handler has then changed nothing and called no
    daemon; the MuSig handler bases mark it with `MuSigStepRefusedException`. Before the commit point such a step fails
@@ -185,7 +185,7 @@ errors in `musigd-client.md` (rules 18 to 20).
     (`MuSigTrade.isOnTheWarningPath`), the trade ends on the chain and not with the payment steps, so a payment sent or
     confirmed then could not be settled by the trade. The trade service refuses both payment steps
     (`paymentInitiated`, `paymentReceiptConfirmed`) with `MuSigWarningPathException`, and the desktop disables the
-    buttons of both steps for a Warning Tx of either trader (BU-91). The status decides on the payment screen: a trade
+    buttons of both steps for a Warning Tx of either trader. The status decides on the payment screen: a trade
     which follows the daemon leaves the payment states for a state of the Warning path (`warning-path.md`), but a
     trade which a trading restriction holds in its state stays on the payment screen, and a status which a snapshot, a
     close timeout or the resume read disables the buttons then. The trade state covers a call in a Warning state
@@ -209,7 +209,7 @@ errors in `musigd-client.md` (rules 18 to 20).
     once. It never fails a committed trade. A degraded buyer that cannot close after message F is closed by musigd
     from the seller's Swap Tx (`close-timeouts.md`).
 
-## Daemon not ready (BI-24)
+## Daemon not ready
 
 14. musigd is ready for trades when its `GetInfo` report exists and its readiness says that it has a trade wallet and
     allows trades (`MuSigDaemonInfo.readyForTrades`). The trade service resumes the open trades
@@ -230,8 +230,8 @@ errors in `musigd-client.md` (rules 18 to 20).
     to it. Until the application passed it, the trade service counts the wallet as not synced, so an application
     which misses the wiring holds the trades instead of funding from an unknown wallet. An application without a
     wallet service passes "synced" itself, as musigd then refuses an unfunded deposit on its own. While the open wallet syncs, the wallet may still count a coin which a block that it has not scanned yet
-    spent, and a step which funds or signs from it could use that coin. So until the wallet reports the completed sync
-    (BI-24), also while the sync state is unknown, for example after a failed `IsWalletReady` call:
+    spent, and a step which funds or signs from it could use that coin. So until the wallet reports the completed sync,
+    also while the sync state is unknown, for example after a failed `IsWalletReady` call:
     - the resume of rule 14 runs no step of a trade before the commit point (a setup); it resumes the committed
       trades. For a new ready daemon instance the trade service counts the wallet as not synced and then runs the
       handler which the application set (`MuSigTradeService.setNewDaemonInstanceHandler`), so the resume for a
@@ -272,7 +272,7 @@ errors in `musigd-client.md` (rules 18 to 20).
     the user starts still run. The open trade view (by the hint of `wallet-state.md` rule 8) says that the steps which need the wallet wait for the sync, unless it shows an
     alert of rule 20.
 
-## Rejected tasks (BT-08)
+## Rejected tasks
 
 17. The trade service runs every step in a task of its bounded trade executor. A user action whose task the executor
     rejects gets the `RejectedExecutionException`, so the UI can tell the user.
@@ -325,7 +325,7 @@ errors in `musigd-client.md` (rules 18 to 20).
       (e)). The setup waits for funds until `SETUP_TTL` (rule 5) and then fails with `INSUFFICIENT_FUNDS`. The text
       names the setup expiry, which a committed trade does not have, so a committed step with that reason (a fee bump
       child, which no bisq2 step calls yet) shows `STEP_DELAYED` after its time. musigd names the reserve R and what
-      one new confirmed coin must hold (`ErrorDetail.reserveShortfall`, RP-30); the daemon problem stores both
+      one new confirmed coin must hold (`ErrorDetail.reserveShortfall`); the daemon problem stores both
       (`MuSigDaemonProblem.reserveShortfall`, the latest answer, as a change of the wallet's coins changes it) and the
       text names both amounts (`muSig.trade.pending.alert.INSUFFICIENT_FUNDS.amounts`). Without them, from a daemon
       without a chain engine, the text names the reserve without its amount. The take offer check
@@ -341,7 +341,7 @@ errors in `musigd-client.md` (rules 18 to 20).
     A final trade shows no alert. The view recomputes it when the daemon problem, the daemon status alert, the
     daemon trade status of the last snapshot, the deposit status, the overdue deposit confirmation, the close delay or the trade state changes.
 
-## Daemon calls (BI-22)
+## Daemon calls
 
 21. The trade service runs the tasks of one trade one after the other, in the order in which it submitted them (the
     lane of the trade, `MuSigTradeTaskLanes`). The lanes of all trades share 8 workers. A task which waits for musigd
@@ -577,4 +577,4 @@ errors in `musigd-client.md` (rules 18 to 20).
 
   What removes it: an alert of its own for a failed write. Who decides: the bisq2 developers.
 - **The alert is a banner of the open trade view only.** The trade list, a notification and the API do not show it
-  yet (rule 20). What removes it: WP-15 (UI). Who decides: the developers.
+  yet (rule 20). What removes it: UI work. Who decides: the developers.

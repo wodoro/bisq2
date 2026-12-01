@@ -104,7 +104,7 @@ class MuSigTraderMediationServiceTest {
     private UserProfile mediator;
     private UserProfile arbitrator;
     private Identity makerIdentity;
-    // The signed lines of the two traders, the first is the maker's own line. Since SR-32 the lines carry the
+    // The signed lines of the two traders, the first is the maker's own line. The lines carry the
     // signature of their sender, and the agent imports only signed lines of a trader.
     private List<MuSigOpenTradeMessage> linesOfTheTrade;
 
@@ -148,7 +148,7 @@ class MuSigTraderMediationServiceTest {
         assertEquals(Set.copyOf(linesOfTheTrade), Set.copyOf(request.getValue().getChatMessages()));
     }
 
-    // SR-32: the peer's copy of the chat for the mediator carries the same lines as a request
+    // The peer's copy of the chat for the mediator carries the same lines as a request
     @Test
     void caseDataCarriesOnlyTheSignedLinesOfTheTraders() {
         MuSigOpenTradeChannel channel = channelWithLinesOfTheTradeAndOtherMessages();

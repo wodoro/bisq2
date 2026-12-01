@@ -67,7 +67,7 @@ class MuSigOfferbookAutomationBinderTest extends DesktopAutomationBinderTestSupp
         assertId(view.otherMarketsAction(), "other");
     }
 
-    // MB02: the user's offer has its action buttons in a box which shows while the row is selected. The label selects
+    // The user's offer has its action buttons in a box which shows while the row is selected. The label selects
     // the row; the details button gets its selector only while it shows.
     @Test
     void theUsersOfferAndItsDetailsButtonAreTaggedOnlyWhileTheyShow() {
@@ -100,7 +100,7 @@ class MuSigOfferbookAutomationBinderTest extends DesktopAutomationBinderTestSupp
         assertNoId(details);
     }
 
-    // BT-23#2: a cell keeps the marker hidden while its offer is inside the bound or not the user's
+    // A cell keeps the marker hidden while its offer is inside the bound or not the user's
     @Test
     void thePriceOutsideBoundMarkerIsTaggedOnlyWhileItShows() {
         Label hiddenMarker = new Label();
@@ -150,8 +150,8 @@ class MuSigOfferbookAutomationBinderTest extends DesktopAutomationBinderTestSupp
         assertId(usd, "favourite-usd");
     }
 
-    // Live capture of WP-15c: after the search narrowed the market list to EUR, the reused cells which turned empty
-    // kept the ids of their former markets, and EUR had no selector
+    // Seen in a live capture of the harness: after the search narrowed the market list to EUR, the reused cells which
+    // turned empty kept the ids of their former markets, and EUR had no selector
     @Test
     void theMarketSelectorsFollowTheMarketsOfAFilteredTable() throws Exception {
         FilteredList<MuSigMarketItem> markets = new FilteredList<>(FXCollections.observableArrayList(

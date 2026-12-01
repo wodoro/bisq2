@@ -85,9 +85,9 @@ public final class MuSigClosedTrade implements PersistableProto {
      * trade keeps the full trade, which the confirmation of the close tells the user. A trade which failed because
      * the own daemon reclaimed the deposit inputs has no DepositTx on chain; the peer's report of it is not trusted.
      * The Redirect Tx moves the funds of the trade to the redirection receivers, so a redirected trade is the evidence
-     * of a later case about them (how they are returned is open, ADR-0006 open points 5 and 6). A trade whose funds
-     * the peer took with the Claim Tx is the evidence of a support case of the trader who lost them, for example
-     * after its daemon was offline while the peer's Warning Tx waited for its answer.
+     * of a later case about them (how they are returned is open, bisq-musig ADR-0006 open points 5 and 6). A trade
+     * whose funds the peer took with the Claim Tx is the evidence of a support case of the trader who lost them, for
+     * example after its daemon was offline while the peer's Warning Tx waited for its answer.
      */
     public static boolean isDisputeEvidence(MuSigTrade trade) {
         MuSigTradeState state = trade.getClosureState();

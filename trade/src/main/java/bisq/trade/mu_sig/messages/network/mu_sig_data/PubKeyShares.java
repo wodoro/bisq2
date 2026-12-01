@@ -47,7 +47,7 @@ public final class PubKeyShares implements NetworkProto {
         verify();
     }
 
-    // The structural checks of musigd's decoders (SR-24): two public keys and the x-only key of the multisig script
+    // The structural checks of musigd's decoders: two public keys and the x-only key of the multisig script
     @Override
     public void verify() {
         Secp256k1Encodings.checkPoint(buyerOutputPubKeyShare, "buyerOutputPubKeyShare");

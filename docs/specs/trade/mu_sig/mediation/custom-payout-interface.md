@@ -16,7 +16,7 @@ of the deposit payouts is final. Without a chain engine it sends the transaction
 `trade/src/main/proto/rpc.proto`).
 
 The checks of the sections "Before the signing request", "On a local signing response" and "On a peer PSBT" which
-follow ADR-0006 (the pot before signing, the transaction ID derived from the PSBT, the two outputs and the fee bounds)
+follow bisq-musig ADR-0006 (the pot before signing, the transaction ID derived from the PSBT, the two outputs and the fee bounds)
 are not ratified by the bisq2 maintainers yet: Proposed (needs maintainer ratification), as in the
 [settlement specification](custom-payout-settlement.md).
 

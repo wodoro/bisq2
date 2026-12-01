@@ -34,7 +34,7 @@ public final class WalletCallOutcome {
     // Only a refusal which the app can identify means that the call had no effect. A daemon error with a description is
     // not one: the daemon reports a refused send such as insufficient funds as INTERNAL with a description, and grpc-java
     // reports some broken connections the same way, after the request may have reached the daemon.
-    // An outcome which musigd stated in its error detail decides (ADR-0009 D3).
+    // An outcome which musigd stated in its error detail decides (bisq-musig ADR-0009 D3).
     public static boolean isUnknown(Throwable throwable) {
         return findWalletException(throwable)
                 .map(walletException -> walletException.getDaemonOutcome()

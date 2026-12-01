@@ -97,7 +97,7 @@ class WalletStatePagesLayoutTest {
         }
     }
 
-    // BI-12: the page shown until the first answer of the daemon
+    // The page shown until the first answer of the daemon
     @Test
     void theCheckingPageIsShownInFull() {
         for (double[] size : CONTENT_SIZES) {

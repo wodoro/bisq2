@@ -42,7 +42,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// The periodic republish of the own offers has no caller which sees its result (BT-37)
+// The periodic republish of the own offers has no caller which sees its result
 @Isolated("Captures the log of MuSigOfferService")
 class MuSigOfferServiceLoggingTest {
     private final Logger serviceLogger = (Logger) LoggerFactory.getLogger(MuSigOfferService.class);

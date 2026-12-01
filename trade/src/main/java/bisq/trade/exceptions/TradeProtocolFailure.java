@@ -36,13 +36,13 @@ public enum TradeProtocolFailure implements ProtoEnum {
     PROTOCOL_VERSION_MISMATCH(false),
     SETUP_ALREADY_PENDING(false),
     // The MuSig traders found no common fee rate, or the peer sent fee rate ranges or rates which break the rules of
-    // the agreement (ADR-0003 D2). A new take at another fee market can succeed.
+    // the agreement (bisq-musig ADR-0003 D2). A new take at another fee market can succeed.
     FEE_RATE_NOT_AGREED(false),
     // musigd reclaimed the trader's deposit inputs after the deposit deadline (ADR-0005 D7): a final spend conflicts
     // with the DepositTx, which can never confirm. No funds stay in the trade.
     DEPOSIT_TIMED_OUT(false),
     // musigd could not fund the deposit, its fee and the Redirect reserve (ADR-0003 D4 (e)) within an hour of its first
-    // try (UNFUNDED_SETUP_GRACE, BT-56), or before the MuSig setup expired (SETUP_TTL). Nothing was signed; a new take
+    // try (UNFUNDED_SETUP_GRACE), or before the MuSig setup expired (SETUP_TTL). Nothing was signed; a new take
     // with more wallet funds can succeed.
     INSUFFICIENT_FUNDS(false),
     // The MuSig setup did not reach the commit point within SETUP_TTL and was ended, the take request was already

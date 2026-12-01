@@ -62,7 +62,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The event queue stores only trade messages, so a restart loses each local event which waits in it: one which waits
  * for a state with its transition, or one which a failed step kept for its retry (queued-trade-messages.md, "Local
- * events"; record BT-12). The node does not store them, as a stored click or timer would run later against a trade
+ * events"). The node does not store them, as a stored click or timer would run later against a trade
  * which moved on. Instead each local event type of the four MuSig protocols needs a way back after a restart. The types
  * are read from the transition tables, so a new local event fails this test until it is classified here. The code and
  * test of each way are checked by name, as line numbers move. This check keeps the pointers valid: it fails when a
@@ -159,7 +159,7 @@ class MuSigLocalEventRecoveryTest {
                     MuSigProtocol.class, "toEventOfCommitPosition",
                     "MuSigLocalEventRecoveryTest#typesWhichAriseWithATransitionHaveOneFromEachStateInWhichTheyArise")),
             // The restored taker trade stays in INIT with the problem of its kept take offer step, from which
-            // continueTrade fires the step again (BT-62)
+            // continueTrade fires the step again
             entry(MuSigTakeOfferEvent.class, Way.of(Recovery.DAEMON_REDERIVED,
                     MuSigProtocol.class, "fireAutomaticStep",
                     "protocol.MuSigFeeRateAgreementPathTest#"

@@ -1,6 +1,6 @@
 # Chargeback protection of MuSig trades
 
-Status: Proposed (needs maintainer ratification). This specification records the decision of the MuSig completion work (decision record DR-17). The BETA rules under [Enforcement](#enforcement) describe the code of this branch. The factor set, the GA design and every number above the new-user tier wait for the owner of the limits concept ([discussion #4164](https://github.com/bisq-network/bisq2/discussions/4164)). The ADR named here is `concept/decisions/0008-limits-deposits-activation.md` in the bisq-musig repository (ADR-0008); it is also Proposed.
+Status: Proposed (needs maintainer ratification). This specification records the decision of the MuSig completion work. The BETA rules under [Enforcement](#enforcement) describe the code of this branch. The factor set, the GA design and every number above the new-user tier wait for the owner of the limits concept ([discussion #4164](https://github.com/bisq-network/bisq2/discussions/4164)). The ADR named here is `concept/decisions/0008-limits-deposits-activation.md` in the bisq-musig repository (ADR-0008); it is also Proposed.
 
 ## Purpose
 

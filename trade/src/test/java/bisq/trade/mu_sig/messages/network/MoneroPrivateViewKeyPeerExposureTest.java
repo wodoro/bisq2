@@ -36,7 +36,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Record BT-31 action 2: a Monero account with subaddresses stores the private view key (PVK) in its payload. The
+ * A Monero account with subaddresses stores the private view key (PVK) in its payload. The
  * MuSig handlers send the stored payload as it is (PublishDepositTxEventHandler.sendMessage passes the taker's stored
  * payload, MakersAccountPayloadSender.send passes the maker's own stored payload at the maker's confirmation of the
  * DepositTx and at the resend of a resume), so this test shows what the peer receives and what the salted account

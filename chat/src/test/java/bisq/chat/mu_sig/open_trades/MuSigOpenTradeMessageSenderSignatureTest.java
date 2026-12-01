@@ -52,10 +52,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * SR-32: the sender signature of a MuSig trade chat message (docs/specifications/chat/mu-sig-trade-chat-signature.md).
+ * The sender signature of a MuSig trade chat message (docs/specifications/chat/mu-sig-trade-chat-signature.md).
  */
 class MuSigOpenTradeMessageSenderSignatureTest {
-    private static final String TRADE_ID = "trade-sr32";
+    private static final String TRADE_ID = "trade-chat-signature";
     private static final String CHANNEL_ID = MuSigOpenTradeChannel.createId(TRADE_ID);
     private static final long DATE = System.currentTimeMillis();
     private static final String GOLDEN_PREIMAGE_WITH_TEXT_AND_CITATION =

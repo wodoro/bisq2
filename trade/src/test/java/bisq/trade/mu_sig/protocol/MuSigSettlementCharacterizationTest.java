@@ -165,7 +165,8 @@ class MuSigSettlementCharacterizationTest {
             new Ordering(Role.SELLER_AS_TAKER, SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
                     List.of(LocalStepOrMessage.step(LocalStep.PAYMENT_RECEIPT_CONFIRMED),
                             LocalStepOrMessage.step(LocalStep.MEDIATION_RESULT_ACCEPTED)),
-                    // The acceptance has no transition after the receipt (ADR-0006 D7) and waits until the close
+                    // The acceptance has no transition after the receipt (bisq-musig ADR-0006 D7) and waits until the
+                    // close
                     SELLER_CONFIRMED_PAYMENT_RECEIPT, "signSwapTx", "signCustomPayoutTx", 1));
 
     // The record of a kept acceptance of the mediation result whose signature musigd may have made

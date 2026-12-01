@@ -116,11 +116,10 @@ into the same RedirectTx receivers and trade fee receiver, and when no MuSig tra
 - The age bound (rule 7) uses `publishDate`, which comes from the storage request and is not signed by the oracle. The
   storage layer keeps `created` inside the signed sequential data and accepts it only from the data owner and at most
   2 hours in the future, so a relayer cannot refresh it; an oracle that republishes an old list can.
-- The prepared fee rate that the Redirect amounts and the presigned fees use is read locally by each peer and not
-  agreed (ADR-0003). Peers with different rates pass every early check, the maker claims the offer and musigd
-  creates keys; the setup then fails at signature aggregation, before the DepositTx is signed and so before any
-  funds are locked. A counterparty can repeat this to stall an offer. Agreeing the rate in the contract (ADR-0003)
-  removes it.
+- The prepared fee rate that the Redirect amounts and the presigned fees use is agreed at setup
+  (`fee-rate-agreement.md`, ADR-0003 D2): the maker accepts a rate inside the taker's range, sends it in message B, and
+  both traders pass exactly the agreed rate to musigd. The residual risks of the agreement are listed in
+  `fee-rate-agreement.md`.
 - The arbitrator check (rule 16, INV-0007-12) has no caller yet (see Open points). A self trade that is never
   disputed is not checked at all.
 - The new-user trade amount tier is enforced by the buyer's own client only; the seller side check is GA work

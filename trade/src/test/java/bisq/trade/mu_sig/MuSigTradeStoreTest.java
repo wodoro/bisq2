@@ -31,7 +31,7 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MuSigTradeStoreTest {
-    // BT-09: the ID of a closed trade stays known, so that a late copy of its take offer request creates no trade
+    // The ID of a closed trade stays known, so that a late copy of its take offer request creates no trade
     @Test
     void theIdOfARemovedTradeStaysKnownAcrossAWrite() throws UnresolvableProtobufException {
         MuSigTrade trade = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, true);
@@ -114,8 +114,9 @@ class MuSigTradeStoreTest {
         assertThat(store.getTradeById()).containsOnlyKeys(readable.getId());
     }
 
-    // SR-24 checks peer data also when a stored trade is read. A trade which a dev build stored with peer data that the
-    // check now refuses (for example placeholder bytes of the former mock server) is skipped on its own.
+    // The structural checks of the peer data apply also when a stored trade is read. A trade which a dev build stored
+    // with peer data that the check now refuses (for example placeholder bytes of the former mock server) is skipped on
+    // its own.
     @Test
     void tradeWithStoredPeerDataWhichTheCheckRefusesIsSkippedAndTheOthersLoad() throws UnresolvableProtobufException {
         MuSigTrade readable = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, true);
@@ -141,7 +142,7 @@ class MuSigTradeStoreTest {
         assertThat(store.getTradeById()).containsOnlyKeys(readable.getId());
     }
 
-    // BU-43: a closed trade stays in the history across a write, and its ID stays known
+    // A closed trade stays in the history across a write, and its ID stays known
     @Test
     void aClosedTradeIsKeptAcrossAWrite() throws UnresolvableProtobufException {
         MuSigTrade trade = MuSigTestTrades.createTrade(1_000_000, 0.25, Direction.SELL, true);

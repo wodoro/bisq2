@@ -105,7 +105,7 @@ class SettingsStoreCompatibilityTest {
         assertThat(store.selectedWalletMarket.get()).isEqualTo(WALLET_MARKET);
         assertThat(store.muSigLastSelectedFiatMarket.get()).isEqualTo(MU_SIG_FIAT_MARKET);
         assertThat(store.muSigLastSelectedOtherMarket.get()).isEqualTo(MU_SIG_OTHER_MARKET);
-        // The MuSig offerbook after a restart (BU-26): its favourites of both market types and the selected market
+        // The MuSig offerbook after a restart: its favourites of both market types and the selected market
         assertThat(store.selectedMuSigMarket.get()).isEqualTo(MU_SIG_OTHER_MARKET);
         assertThat(Set.copyOf(store.favouriteMarkets)).isEqualTo(Set.of(FAVOURITE_MARKET, MU_SIG_OTHER_MARKET));
     }

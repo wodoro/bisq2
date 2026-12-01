@@ -217,7 +217,8 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     private final Map<String, MuSigProtocol> tradeProtocolById = new ConcurrentHashMap<>();
 
     // Set by MuSigService from the activation gate. False also while MuSig winds down: open trades run on, but no new
-    // offer, take or take request is accepted (ADR-0008 D6). Starts false, so a node never takes before the gate allowed it.
+    // offer, take or take request is accepted (bisq-musig ADR-0008 D6). Starts false, so a node never takes before the
+    // gate allowed it.
     @Getter
     private volatile boolean newTradesAllowed;
     // Written from the alert-set observer thread, read from trade calls on other threads. One value, replaced whole,
@@ -322,7 +323,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     // and between a new instance and the next change of the report. Add no other writer.
     private final AtomicBoolean walletSynced = new AtomicBoolean(false);
     // The spendable balance which the wallet reported last (BalanceBreakdown.spendable); the application passes it.
-    // Empty before the first report and without a wallet service: then the maker does not check its funds (BT-55)
+    // Empty before the first report and without a wallet service: then the maker does not check its funds
     private final AtomicReference<Optional<Long>> spendableSats = new AtomicReference<>(Optional.empty());
     // Set once by the application which passes the wallet sync report; null in an application without a wallet
     // service, whose report a restart of musigd does not make stale
@@ -467,7 +468,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                     endStoredSetupsWhichLostTheirFirstStep();
 
                     // The listener runs at once with the current report, so a ready daemon resumes the stored trades
-                    // now; otherwise they wait until musigd reports that it is ready for trades (BI-24)
+                    // now; otherwise they wait until musigd reports that it is ready for trades
                     daemonInfoPin = muSigDaemonInfoProvider.addChangeListener(this::onDaemonInfoChanged);
                     if (readyDaemonInstanceId.get() == null) {
                         log.info("The open trades resume once musigd reports that it is ready for trades");
@@ -684,7 +685,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                         StringUtils.sanitizeForLog(tradeId));
                 return;
             }
-            // BT-08: a trade whose take offer request could not be handled now would stay in INIT. Nothing is created,
+            // A trade whose take offer request could not be handled now would stay in INIT. Nothing is created,
             // and the taker gets no report: its take times out, and it can take again.
             if (!canRunTaskNow()) {
                 log.warn("Dropping a MuSig take offer request as the trade executor is busy or not running. tradeId={}",
@@ -738,7 +739,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             MuSigTakeOfferRequestValidator.validateProtocolVersion(message);
             MuSigTakeOfferRequestValidator.validateIdentity(serviceProvider.getContractService(), message);
             MuSigTakeOfferRequestValidator.validateTakerProfileKnown(userProfileService, message);
-            // BI-24: the maker funds the DepositTx at GetNonceShares, from a wallet which may still count a spent coin
+            // The maker funds the DepositTx at GetNonceShares, from a wallet which may still count a spent coin
             // while it syncs. A sync can take long, so the taker gets an answer: its trade ends, and it can take the
             // offer again later, instead of waiting for an answer which never comes (step-failures.md rule 16). Only
             // after the sender proved that it is the taker of the signed contract, so that the answer does not tell
@@ -770,7 +771,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                     serviceProvider.getBondedRolesService().getMarketPriceService(),
                     serviceProvider.getOfferService().getMuSigOfferService().getMyMuSigOffersService(),
                     claimedOffer);
-            // BT-55: before any trade, key or daemon call, so that a maker which cannot fund the setup answers at once
+            // Before any trade, key or daemon call, so that a maker which cannot fund the setup answers at once
             // instead of after UNFUNDED_SETUP_GRACE. After validateOffer, so that the maker computes its commitment from
             // its own offer; the claim does not consume the offer
             MuSigTakeOfferRequestValidator.validateMakerFunds(claimedOffer, message, burningmanSnapshot,
@@ -917,7 +918,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     /**
      * Compares every open trade with the daemon's trade status, runs its kept step once, fires the automatic step of
      * a restored state (ADR-0009 R3) and opens the chain observation of a committed trade again. It runs at startup,
-     * when musigd becomes ready (BI-24) or restarted with a new instance ID, when the wallet opens, because a step
+     * when musigd becomes ready or restarted with a new instance ID, when the wallet opens, because a step
      * which needs the open wallet waits for it, and when a trade restriction is lifted. Without a ready daemon it
      * does nothing. While trading is restricted it only opens the chain observation, which reads chain facts.
      * <p>
@@ -1000,7 +1001,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
 
     /**
      * The application passes the spendable balance of the wallet (BalanceBreakdown.spendable, which excludes the coins
-     * which musigd reserved), so that the maker can refuse a take which its wallet cannot fund (BT-55).
+     * which musigd reserved), so that the maker can refuse a take which its wallet cannot fund.
      */
     public void onSpendableBalanceChanged(Optional<Long> spendableSats) {
         this.spendableSats.set(spendableSats);
@@ -1009,7 +1010,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     /**
      * The least Redirect reserve of a take of now: the reserve at its minimum rate for the receiver bound of the newest
      * usable burningman snapshot, the one which a take fixes. The taker does not know the prepared tx fee rate before
-     * the fee rate agreement, so the take offer review counts this lower bound (BT-55, take-offer.md). Without a
+     * the fee rate agreement, so the take offer review counts this lower bound (take-offer.md). Without a
      * usable snapshot the take fails anyway; the bound is then 1.
      */
     public long getMinimumRedirectReserveOfANewTake() {
@@ -1040,7 +1041,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     }
 
     /**
-     * musigd forgets its open wallet at a restart (BI-24). For a new ready daemon instance the trade service counts the
+     * musigd forgets its open wallet at a restart. For a new ready daemon instance the trade service counts the
      * wallet as not synced, runs the handler and then resumes the committed trades. The handler makes the wallet ask
      * the new daemon and reset its own report, so that the next synced report reaches {@link #onWalletSyncedChanged}
      * as a change and resumes the setups (step-failures.md rule 16). The hold does not depend on when the handler
@@ -1254,7 +1255,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         }
     }
 
-    // Record BT-35: the alerts are read at call time, so a ban which arrives while the step is shown refuses the
+    // The alerts are read at call time, so a ban which arrives while the step is shown refuses the
     // payment. Only the buyer's payment is gated: a seller whose payment arrived can still confirm the receipt
     private void checkPeersAccountDataNotBanned(MuSigTrade trade) {
         String peersAccountData = trade.getPeer().getAccountPayload().orElseThrow().getAccountDataDisplayString();
@@ -1623,7 +1624,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
 
     /**
      * For a task which nobody waits for: a peer message, a chain fact, a timer or a retry. A rejected task is
-     * submitted again later, after 1 s doubling to 60 s, also while the service is not initialized yet (BT-08). The
+     * submitted again later, after 1 s doubling to 60 s, also while the service is not initialized yet. The
      * network layer does not see an exception of a message listener, so a rejected message would otherwise be lost.
      * At most MAX_RESUBMISSIONS tasks wait, so that a peer cannot fill the memory with messages; a task above the
      * bound is dropped and logged. A user action uses submitTradeTask and gets the rejection.
@@ -1786,7 +1787,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         restriction.verifyMakerMeetsMinVersion(muSigOffer,
                 userProfileService.findUserProfile(muSigOffer.getMakersUserProfileId()));
         verifyNewTradesAllowed();
-        // BI-24: the fund-safety rule lives here; the take offer review checks it first only to explain it
+        // The fund-safety rule lives here; the take offer review checks it first only to explain it
         if (!walletSynced.get()) {
             throw new MuSigTakeOfferRefusedException(MuSigTakeOfferRefusedException.Reason.WALLET_NOT_SYNCED,
                     "The wallet has not completed its sync");
@@ -1795,7 +1796,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             throw new MuSigTakeOfferRefusedException(MuSigTakeOfferRefusedException.Reason.PROTOCOL_VERSION_NOT_SUPPORTED,
                     "The offer uses another MuSig trade protocol version");
         }
-        // The payload goes to the maker whole and into the contract hash (BT-31)
+        // The payload goes to the maker whole and into the contract hash
         if (!AccountUtils.canShareWithPeer(takersAccountPayload)) {
             throw new MuSigTakeOfferRefusedException(MuSigTakeOfferRefusedException.Reason.ACCOUNT_SECRET_NOT_SHAREABLE,
                     "The account carries a secret which must not go to the peer");
@@ -2302,7 +2303,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     }
 
     /* --------------------------------------------------------------------- */
-    // Close trade timeouts (BT-22)
+    // Close trade timeouts
     /* --------------------------------------------------------------------- */
 
     /**
@@ -2539,7 +2540,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     /* --------------------------------------------------------------------- */
 
     /**
-     * BI-24: a setup step calls it before its first daemon call. musigd selects the inputs of the own half deposit at
+     * A setup step calls it before its first daemon call. musigd selects the inputs of the own half deposit at
      * GetNonceShares, and SignDepositTx later signs exactly these, so the inputs must come from a wallet which has
      * completed its sync. A step which a peer message starts passes no other gate (step-failures.md rule 16).
      *
@@ -2609,7 +2610,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         AtomicBoolean newMarker = new AtomicBoolean();
         AtomicBoolean heldForSync = new AtomicBoolean();
         if (!guard.runIfCurrent(() -> {
-            // BI-24: the first signature of the DepositTx is the last point before the commit at which an input which
+            // The first signature of the DepositTx is the last point before the commit at which an input which
             // an unscanned block spent can be kept out. A step which a peer message starts passes no other gate, and
             // a committed trade signs what it committed to (step-failures.md rule 16)
             if (!trade.isCommitted() && !walletSynced.get()) {
@@ -2975,13 +2976,13 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         if (endTakeOfAMakerBelowMinVersion(protocol, restriction)) {
             return;
         }
-        // A daemon which is unknown or not ready would fail the step again; the trade resumes when it is ready (BI-24)
+        // A daemon which is unknown or not ready would fail the step again; the trade resumes when it is ready
         if (!isDaemonReady()) {
             log.info("We do not run the kept step of trade {} as musigd is not ready for trades", tradeId);
             return;
         }
         // ADR-0002 D2: retries before the commit point end at SETUP_TTL, and those of a step refused for wallet funds
-        // at UNFUNDED_SETUP_GRACE (BT-56). The failure policy checks it when a step fails; a step held for the sync
+        // at UNFUNDED_SETUP_GRACE. The failure policy checks it when a step fails; a step held for the sync
         // does not fail again, so the retry checks it too and does not let the step sign for a peer which ended its
         // side
         if (endExpiredSetup(protocol)) {
@@ -3598,7 +3599,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                 throw new TradeProtocolException("The maker can no longer take this offer.",
                         TradeProtocolFailure.OFFER_NOT_AVAILABLE);
             }
-            // The payload goes to the taker whole (BT-31). The taker gets the generic answer, as for a removed account;
+            // The payload goes to the taker whole. The taker gets the generic answer, as for a removed account;
             // the log names the cause but not the payload, which holds account data the log does not need.
             if (!AccountUtils.canShareWithPeer(myAccount.get().getAccountPayload())) {
                 log.warn("Rejecting a take offer request: the maker account carries a secret which must not go to the peer, such as a Monero private view key. tradeId={}",

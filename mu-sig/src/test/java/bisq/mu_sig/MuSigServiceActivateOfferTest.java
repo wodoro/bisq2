@@ -110,7 +110,7 @@ import static org.mockito.Mockito.when;
 /**
  * MuSigService.activateOffer applies the gates of a publish before the store flag flips, so that a refused activation
  * changes nothing and publishes nothing. MuSigService.deactivateOffer reduces exposure and needs only an activated
- * MuSig (BU-20). The offer services and the offer are real; the trade service is a fake.
+ * MuSig. The offer services and the offer are real; the trade service is a fake.
  */
 class MuSigServiceActivateOfferTest {
     private static final Market BTC_USD = new Market("BTC", "USD", "Bitcoin", "US Dollar");
@@ -189,7 +189,7 @@ class MuSigServiceActivateOfferTest {
         verify(networkService, never()).removeAuthenticatedData(any(), any());
     }
 
-    // The first gate of both calls (BU-20#1): nothing is checked, flipped or sent while MuSig is not activated
+    // The first gate of both calls: nothing is checked, flipped or sent while MuSig is not activated
     @Test
     void anActivationAndADeactivationAreRefusedWhileMuSigIsNotActivated() {
         doReturn(false).when(service).isActivated();
@@ -204,7 +204,7 @@ class MuSigServiceActivateOfferTest {
         verify(networkService, never()).removeAuthenticatedData(any(), any());
     }
 
-    // Gate order of BU-20#1: the profile is checked before the publish rules, so a banned maker gets the ban and not a
+    // Gate order: the profile is checked before the publish rules, so a banned maker gets the ban and not a
     // refusal of a later gate
     @Test
     void aBannedProfileIsReportedBeforeClosedNewTrades() {
@@ -323,7 +323,8 @@ class MuSigServiceActivateOfferTest {
         assertThat(myOffersService.getActivatedOffers()).containsExactly(offer);
     }
 
-    // MuSig started to wind down after the check: the offer leaves the network again and stays activated (ADR-0008 D6)
+    // MuSig started to wind down after the check: the offer leaves the network again and stays activated (bisq-musig
+    // ADR-0008 D6)
     @Test
     void aWindDownBetweenTheCheckAndThePublishRemovesTheOfferAndKeepsItActivated() throws Exception {
         when(muSigTradeService.isNewTradesAllowed()).thenReturn(false);
@@ -451,7 +452,7 @@ class MuSigServiceActivateOfferTest {
         assertRefusedAndUnchanged(MuSigTriggerPriceMetException.class);
     }
 
-    // BT-31: the maker would send the account payload with the Monero private view key to every taker. The rule reads
+    // The maker would send the account payload with the Monero private view key to every taker. The rule reads
     // only the payload of the account which the option resolves to.
     @Test
     void anActivationIsRefusedForAnOfferBackedByAnAccountWhichCannotBeSharedWithThePeer() {

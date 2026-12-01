@@ -50,8 +50,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-// DR-10, SR-30: the arbitrator takes a mediation result only from an authorized bonded mediator which is not a party
-// of the trade. DR-12: and only with amounts which the mediator's close would have accepted.
+// The arbitrator takes a mediation result only from an authorized bonded mediator which is not a party
+// of the trade, and only with amounts which the mediator's close would have accepted.
 class MuSigArbitratorRequestChecksTest {
     private final KeyPair mediatorKeyPair = KeyGeneration.generateDefaultEcKeyPair();
     private final KeyPair makerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
@@ -137,8 +137,8 @@ class MuSigArbitratorRequestChecksTest {
         assertThat(MuSigArbitratorService.isMediationResultValid(signedByAnother)).isFalse();
     }
 
-    // The whole acceptance chain which the service runs on a request before a case exists: each check of DR-10,
-    // DR-11 and of the mediator's signature refuses on its own
+    // The whole acceptance chain which the service runs on a request before a case exists: each check of the
+    // mediator's authorization, of the contract signatures and of the mediator's signature refuses on its own
     @Test
     void aRequestPassesOnlyWithSignaturesAnAuthorizedMediatorAndASignedResult() throws Exception {
         BannedUserService notBanned = mock(BannedUserService.class);

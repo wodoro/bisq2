@@ -27,7 +27,7 @@ import bisq.offer.options.OfferOptionUtil;
 import java.util.Optional;
 
 /**
- * Which MuSig offers this client creates and takes in a release phase (ADR-0008 D1 and D2). This
+ * Which MuSig offers this client creates and takes in a release phase (bisq-musig ADR-0008 D1 and D2). This
  * is acceptance policy, not a protocol rule: parsing accepts every fraction in [0, 1], so a release
  * that widens a range keeps trading with older clients on the offers both accept.
  */

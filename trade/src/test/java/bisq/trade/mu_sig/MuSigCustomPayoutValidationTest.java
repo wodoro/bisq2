@@ -33,7 +33,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-// ADR-0006 D2: the pot before SignCustomPayoutTx, split and fee bound after it
+// bisq-musig ADR-0006 D2: the pot before SignCustomPayoutTx, split and fee bound after it
 class MuSigCustomPayoutValidationTest {
     // 10 sat/vB: the largest custom payout pays 2955 sat
     private static final long FEE_RATE = 2_500;

@@ -38,7 +38,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// BU-26 (#4408): the settings drop a write within one second of the previous one, and before the trailing write they
+// #4408: the settings drop a write within one second of the previous one, and before the trailing write they
 // wrote the dropped state only with the next change or at shutdown, which a kill or a crash skips. A market selection
 // changes two settings in one event, so the second one was lost after such an end. These tests use the production
 // rate limit; each waits for the trailing write, about one rate period.

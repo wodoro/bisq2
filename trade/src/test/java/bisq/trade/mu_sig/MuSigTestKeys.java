@@ -32,7 +32,7 @@ import java.security.spec.ECPoint;
 import java.util.Arrays;
 import java.util.HexFormat;
 
-// Values which pass the structural checks of the MuSig data classes (SR-24), as a real daemon would send them
+// Values which pass the structural checks of the MuSig data classes, as a real daemon would send them
 public final class MuSigTestKeys {
     // The secp256k1 generator point, compressed
     public static final String GENERATOR_HEX = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";

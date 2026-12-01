@@ -31,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 // The open trade fixture opens one trade chat for the first profile; a kept observer would open another channel at
-// every later identity switch (review WP-15c r2: architecture r2-3, test-engineer r2-2, HenrikJannsen r2-7)
+// every later identity switch
 class ObserveOnceTest {
     @Test
     void aValueWhichExistsAtRegistrationRunsTheTaskOnceAndRemovesTheObserver() {

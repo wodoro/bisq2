@@ -34,7 +34,7 @@ public class NonceSharesRequestUtil {
      * The one builder of the NonceSharesRequest for both setup handlers, so that maker and taker
      * pass musigd the same amounts. The amounts come only from {@link MuSigDepositParams}, and the
      * SwapTx coverage rule is checked before any nonce is requested. The rates are the ones agreed
-     * in messages A and B, so that both traders pass musigd the same rates (ADR-0003 D2). The
+     * in messages A and B, so that both traders pass musigd the same rates (bisq-musig ADR-0003 D2). The
      * redirect receiver bound comes from the snapshot which the trade fixed at take time, the one
      * that later gives the Redirect receivers, so a retry or a restored trade sends the same bound
      * and the list is never longer (ADR-0003 D4 (e)).

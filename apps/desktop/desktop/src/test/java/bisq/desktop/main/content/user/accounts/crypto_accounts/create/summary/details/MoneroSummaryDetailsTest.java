@@ -29,7 +29,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// BT-31: no form creates subaddress accounts, so the summary of a new account names no subaddress switch. A stored
+// No form creates subaddress accounts, so the summary of a new account names no subaddress switch. A stored
 // private view key is always shown.
 @ExtendWith(JavaFxToolkitExtension.class)
 class MoneroSummaryDetailsTest {

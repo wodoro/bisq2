@@ -25,8 +25,8 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * The reasons of musigd's {@code ErrorDetail} (daemon.proto, ADR-0009 D3), with their proto numbers. A new reason is a
- * minor API change of the daemon, so an unknown number is no error: it maps to {@link #UNKNOWN}.
+ * The reasons of musigd's {@code ErrorDetail} (daemon.proto, bisq-musig ADR-0009 D3), with their proto numbers. A new
+ * reason is a minor API change of the daemon, so an unknown number is no error: it maps to {@link #UNKNOWN}.
  */
 @Getter
 public enum MusigdReason {

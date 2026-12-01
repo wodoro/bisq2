@@ -156,7 +156,7 @@ class MuSigTradeStateControllerLateAccountDataTest {
         MuSigTrade trade = tradeIn(MuSigDesktopTestTrades.takersTrade("late-data-deposit-wait"),
                 MuSigTradeState.TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX);
         VBox built = select(trade);
-        // BT-65: the taker's published DepositTx shows the deposit wait (screen 1b), not the setup (screen 1a)
+        // The taker's published DepositTx shows the deposit wait (screen 1b), not the setup (screen 1a)
         assertThat(findButton(built, "muSig.trade.state.phase1b.explorer.optIn.button")).isPresent();
 
         trade.getPeer().setAccountPayload(accountPayload());

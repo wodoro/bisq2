@@ -365,7 +365,7 @@ class MuSigTradeServiceTest {
         return networkId;
     }
 
-    // BI-22: the signing and the finalization of a custom payout are steps, so their musigd calls run without the
+    // The signing and the finalization of a custom payout are steps, so their musigd calls run without the
     // monitor of the trade; another task can take it while a call waits
     @Test
     void theMonitorOfTheTradeIsFreeWhileTheCustomPayoutIsSignedAndFinalized() throws Exception {
@@ -1723,7 +1723,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // musigd reports the signature of this result which the trade lost (BI-28). A rejection would leave it unused
+    // musigd reports the signature of this result which the trade lost. A rejection would leave it unused
     // and the cooperative close impossible, so it is refused and the replay records the signature
     @Test
     void aRejectionWaitsForTheReplayOfAnUnrecordedSignatureOfTheResult() throws Exception {
@@ -1756,7 +1756,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BU-91: a Warning Tx of either trader ends the trade on the chain, so neither payment step may run. The domain
+    // A Warning Tx of either trader ends the trade on the chain, so neither payment step may run. The domain
     // refuses them, also when the trade has not followed the daemon yet (a trading restriction holds the follow back)
     @Test
     void thePaymentStepsAreRefusedOnTheWarningPath() throws Exception {
@@ -1807,7 +1807,7 @@ class MuSigTradeServiceTest {
     }
 
     // The rejection handler checks again under the monitor, so the caller learns from the outcome whether the
-    // rejection is stored, and the screen shows a refusal instead of taking the click for a rejection (WP-14 S2-3).
+    // rejection is stored, and the screen shows a refusal instead of taking the click for a rejection.
     // Here the trader's own PSBT is stored, so the handler refuses
     @Test
     void theRejectionReportsWhetherTheHandlerStoredIt() throws Exception {
@@ -1824,7 +1824,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // SR-60: the rejection is final once stored, so a failed arbitration request after it does not report the rejection
+    // The rejection is final once stored, so a failed arbitration request after it does not report the rejection
     // as failed; the caller gets the stored rejection and the failure of the request apart
     @Test
     void aRejectionStaysStoredWhenTheArbitrationRequestFails() throws Exception {
@@ -1843,7 +1843,7 @@ class MuSigTradeServiceTest {
 
     // A daemon signature of the result's split at another rate than the agreed prepared rate (for example from a build
     // which signed at a process-wide rate, or a restored data directory) cannot be replayed: the replay sends the
-    // agreed rate and musigd refuses it (CONFLICTING_REPLAY). So it does not hold the rejection back (WP-14 S2-1)
+    // agreed rate and musigd refuses it (CONFLICTING_REPLAY). So it does not hold the rejection back
     @Test
     void aRejectionIsAppliedWhenTheDaemonSignedTheResultAtAnotherRate() throws Exception {
         try (MediationFixture fixture = new MediationFixture(true)) {
@@ -1857,7 +1857,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // The match is exact (WP-14 S2-1): a rate one sat/kwu above or below the agreed prepared rate is another request,
+    // The match is exact: a rate one sat/kwu above or below the agreed prepared rate is another request,
     // which musigd refuses as a conflicting replay, so it does not hold the rejection back
     @Test
     void aRejectionIsAppliedWhenTheDaemonsRateIsOneSatPerKwuOff() throws Exception {
@@ -1904,7 +1904,7 @@ class MuSigTradeServiceTest {
     }
 
     // With damaged stored fee rates every replay fails before its call (MuSigTrade.getFeeRates), so a matching daemon
-    // payout can never be recorded and does not hold the rejection back (WP-14 S2-1)
+    // payout can never be recorded and does not hold the rejection back
     @Test
     void aRejectionIsAppliedWhenTheStoredFeeRatesAreDamaged() throws Exception {
         MuSigTrade mediated = createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
@@ -1925,7 +1925,7 @@ class MuSigTradeServiceTest {
     }
 
     // musigd refused the replay of its signature for good (CONFLICTING_REPLAY): the replay can never record it, so the
-    // kept acceptance with the alert does not hold the rejection back (WP-14 S2-1)
+    // kept acceptance with the alert does not hold the rejection back
     @Test
     void aRejectionIsAppliedWhenTheReplayWasRefusedAsAConflictingReplay() throws Exception {
         try (MediationFixture fixture = new MediationFixture(true)) {
@@ -1946,7 +1946,7 @@ class MuSigTradeServiceTest {
     }
 
     // A kept acceptance with the alert for another reason (here TRADE_DEGRADED) runs again at the next start, and its
-    // replay may record the signature then; a rejection now would end that replay, so it still waits (SEC r2-1)
+    // replay may record the signature then; a rejection now would end that replay, so it still waits
     @Test
     void aRejectionWaitsWhenTheReplayHasTheAlertForAnotherReason() throws Exception {
         try (MediationFixture fixture = new MediationFixture(true)) {
@@ -2309,7 +2309,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BI-22: before, all trades shared one worker and the step held the monitor of its trade across the daemon call.
+    // Before, all trades shared one worker and the step held the monitor of its trade across the daemon call.
     // Now the call of one trade runs outside of the monitor, and the tasks of another trade run meanwhile.
     @Test
     void daemonCallOfOneTradeHoldsNeitherItsMonitorNorTheTasksOfAnotherTrade() throws Exception {
@@ -2477,7 +2477,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BI-22: a settlement message of another sender is dropped before the wait for a step in flight. The peer's message
+    // A settlement message of another sender is dropped before the wait for a step in flight. The peer's message
     // after it then waits for the step on the monitor, and none waits in the lane behind the third party's message
     @Test
     void settlementMessageOfAThirdPartyDoesNotWaitForTheStepInFlight() throws Exception {
@@ -2771,7 +2771,7 @@ class MuSigTradeServiceTest {
         return TradeStatus.newBuilder().setStatus("live").setState("Deposit").build();
     }
 
-    // BI-24: while the open wallet syncs, the resume runs no step of a setup; the end of the sync resumes it
+    // While the open wallet syncs, the resume runs no step of a setup; the end of the sync resumes it
     @Test
     void aSyncingWalletHoldsTheResumeOfASetupUntilTheEndOfTheSync() throws Exception {
         MuSigTrade storedTrade = withQueuedErrorReportOfPeer(
@@ -2795,7 +2795,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BI-24: musigd forgets its open wallet at a restart, so the sync report of the old daemon process must not resume a
+    // musigd forgets its open wallet at a restart, so the sync report of the old daemon process must not resume a
     // setup on the new one. The first report of the new daemon resumes the setup (wallet-state.md rule 9,
     // step-failures.md rule 16). The handler behaves like the wallet and resets the report; the trade service reset its
     // own flag before already, so this test pins the contract with a well-behaved handler. The hold without the reset
@@ -3035,7 +3035,7 @@ class MuSigTradeServiceTest {
                 reported.isReadyForTrades(), instanceId);
     }
 
-    // BI-24: the steps of a committed trade select no wallet coin, so its resume does not wait for the sync
+    // The steps of a committed trade select no wallet coin, so its resume does not wait for the sync
     // (step-failures.md rule 16)
     @Test
     void aSyncingWalletDoesNotHoldTheResumeOfACommittedTrade() throws Exception {
@@ -3053,7 +3053,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BI-24: a probe applies the report of a synced wallet before the open, which then resumes
+    // A probe applies the report of a synced wallet before the open, which then resumes
     @Test
     void theEndOfTheSyncOfAWalletWhichIsNotOpenDoesNotResumeTheSetup() throws Exception {
         MuSigTrade storedTrade = withQueuedErrorReportOfPeer(
@@ -3071,7 +3071,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BI-24: the retry timer of a kept step does not pass through resumeTrades, so the kept step checks the sync itself
+    // The retry timer of a kept step does not pass through resumeTrades, so the kept step checks the sync itself
     @Test
     void aKeptStepWaitsWhileTheWalletSyncsAndRunsAtTheEndOfTheSync() throws Exception {
         try (MediationFixture fixture = new MediationFixture(true,
@@ -3151,7 +3151,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BT-56 (step-failures.md rule 5): the retry of a step kept for wallet funds ends the setup one hour after the first
+    // step-failures.md rule 5: the retry of a step kept for wallet funds ends the setup one hour after the first
     // refusal, long before SETUP_TTL, and tells the peer, whose daemon holds coins for the setup. Another kept reason
     // of the same age waits for SETUP_TTL
     @Test
@@ -3446,7 +3446,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // queued-trade-messages.md, "Local events" (BT-62): the event queue does not store a kept take offer step, so the
+    // queued-trade-messages.md, "Local events": the event queue does not store a kept take offer step, so the
     // resume fires it again from the stored problem of the step, through the gates of a kept step
     @Test
     void theResumeOfAStoredTakerTradeWithAKeptTakeOfferStepRunsTheStepAgain() throws Exception {
@@ -6711,7 +6711,7 @@ class MuSigTradeServiceTest {
         return System.currentTimeMillis() - MuSigStepFailurePolicy.SETUP_TTL.toMillis() - 1000;
     }
 
-    // BI-24: the kept step of a committed trade runs at its retry also while the wallet syncs (step-failures.md rule 16)
+    // The kept step of a committed trade runs at its retry also while the wallet syncs (step-failures.md rule 16)
     @Test
     void aKeptStepOfACommittedTradeRunsWhileTheWalletSyncs() throws Exception {
         try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED)) {
@@ -7602,7 +7602,7 @@ class MuSigTradeServiceTest {
 
     // The open trade fixture of the desktop UI harness stores such a trade to show the fee alerts: a RETRY problem of
     // a fee reason, the step of a real event and no queued event. The resume runs the kept step, which changes nothing
-    // with an empty event queue, so the problem and its alert stay (review WP-15c r2, test-engineer r2-3). The path
+    // with an empty event queue, so the problem and its alert stay. The path
     // up to MuSigProtocol.continueTrade does not depend on the role; the trades of this test are makers.
     @ParameterizedTest
     @CsvSource({
@@ -7645,7 +7645,6 @@ class MuSigTradeServiceTest {
     }
 
     // A signing step kept after the marker changes no state, so the written marker itself opens the chain watch
-    // (expert-bisq2-java-architecture-r2-5)
     @Test
     void aWrittenMarkerOpensTheChainWatch() throws Exception {
         try (MediationFixture fixture = new MediationFixture(true,
@@ -7746,7 +7745,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BI-24: a deposit signing step which a peer message started passes no other gate, so the marker step holds it
+    // A deposit signing step which a peer message started passes no other gate, so the marker step holds it
     // back while the wallet syncs; a committed trade signs what it committed to
     @Test
     void theDepositSigningOfASetupWaitsWhileTheWalletSyncs() throws Exception {
@@ -7858,7 +7857,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BI-24: a service which the application has not told about the wallet holds the setups, so a missing wiring fails
+    // A service which the application has not told about the wallet holds the setups, so a missing wiring fails
     // closed
     @Test
     void aServiceWhichTheApplicationDidNotTellAboutTheWalletHoldsTheSetups() throws Exception {
@@ -7947,7 +7946,6 @@ class MuSigTradeServiceTest {
     }
 
     // A write which only timed out may still reach the disk, so its marker stays and the trade counts as committed
-    // (stejbac-r2-7)
     @Test
     void aMarkerWhoseWriteTimedOutStays() throws Exception {
         try (MediationFixture fixture = new MediationFixture(true,
@@ -7969,7 +7967,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BT-01, ADR-0005: the daemon's chain watch confirms the DepositTx; a reorg back changes no state
+    // ADR-0005: the daemon's chain watch confirms the DepositTx; a reorg back changes no state
     @Test
     void theDaemonsChainStatusConfirmsTheDepositOnce() throws Exception {
         MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
@@ -8539,7 +8537,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // A confirmation together with a conflicted deposit input does not move the trade (expert-security-auditor-r2-2)
+    // A confirmation together with a conflicted deposit input does not move the trade
     @Test
     void aConfirmedButConflictedDepositDoesNotConfirmTheTrade() throws Exception {
         MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX);
@@ -10287,7 +10285,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BT-65, deposit-confirmation.md rules 8 and 9: the taker's own confirmation moves it on without the maker's
+    // deposit-confirmation.md rules 8 and 9: the taker's own confirmation moves it on without the maker's
     // account data, through the snapshot of the chain watch. The payment of the buyer and the receipt of the seller
     // stay refused until the data arrives. The stored trade is the one which a build that waited for the maker's data
     // left behind: the state and no queued confirmation, as a local event is not stored (Trade.toProto)
@@ -10319,7 +10317,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BT-65: the exit of a taker whose maker never sends its account data is its own Warning Tx. It goes through the
+    // The exit of a taker whose maker never sends its account data is its own Warning Tx. It goes through the
     // trade service from the state which the confirmation alone reached, with the maker's data still missing
     @Test
     void aTakerWithoutTheMakersAccountDataPostsItsOwnWarningTxAfterTheLock() throws Exception {
@@ -10505,7 +10503,6 @@ class MuSigTradeServiceTest {
     }
 
     // A restart can lose the state after the signature message left: from the marker on the trade watches the chain
-    // (expert-bisq2-java-architecture-r2-5, ChrisSon15-r2-4)
     @Test
     void aRestoredTradeWithTheMarkerWatchesTheChain() throws Exception {
         MuSigTrade stored = createMediatedTrade(true, MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
@@ -10530,7 +10527,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BI-24: a stored trade waits while musigd is unknown and resumes when it reports
+    // A stored trade waits while musigd is unknown and resumes when it reports
     @Test
     void storedTradeWaitsForAnUnknownDaemonAndResumesWhenItReports() throws Exception {
         boolean wasDevMode = DevMode.isDevMode();
@@ -10557,7 +10554,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BI-24: a daemon which reports but does not allow trades yet is not ready; the trade resumes when it is
+    // A daemon which reports but does not allow trades yet is not ready; the trade resumes when it is
     @Test
     void storedTradeWaitsUntilMusigdIsReadyForTrades() throws Exception {
         boolean wasDevMode = DevMode.isDevMode();
@@ -10588,7 +10585,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // BT-22: the buyer's close timeout moves to the forced closure only once musigd closed the trade from the
+    // The buyer's close timeout moves to the forced closure only once musigd closed the trade from the
     // seller's SwapTx; the handler calls nothing and stores no empty close response
     @Test
     void buyersCloseTimeoutEndsTheTradeWhichMusigdClosedFromTheSwapTx() throws Exception {
@@ -10616,7 +10613,7 @@ class MuSigTradeServiceTest {
             assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.BUYER_INITIATED_PAYMENT);
             assertThat(fixture.service.hasCloseTradeTimeout(fixture.trade.getId())).isTrue();
             assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(1);
-            // The buyer is told (HenrikJannsen-r1-8)
+            // The buyer is told
             assertThat(MuSigTradeAlert.find(fixture.trade)).contains(MuSigTradeAlert.CLOSE_DELAYED);
         }
     }
@@ -10863,7 +10860,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // DR-06, ADR-0006 D5: a trader in CUSTOM_PAYOUT_SIGNED whose peer finalized the payout ends when musigd closes the
+    // ADR-0006 D5: a trader in CUSTOM_PAYOUT_SIGNED whose peer finalized the payout ends when musigd closes the
     // trade Custom; a buyer whose seller's Swap Tx confirmed instead ends with the forced closure
     @Test
     void aSnapshotMovesASignedCustomPayoutToTheClosureOfTheDaemon() throws Exception {
@@ -10963,7 +10960,6 @@ class MuSigTradeServiceTest {
     }
 
     // The payment gate fails closed: without a snapshot of this run, for example right after a restart, it waits
-    // (stejbac-r2-3, expert-security-auditor-r2-3)
     @Test
     void thePaymentWaitsWithoutASnapshotOfThisRun() throws Exception {
         try (MediationFixture fixture = new MediationFixture(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED)) {
@@ -11024,7 +11020,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // Record BT-35: the security manager banned the seller's account data, so the buyer must not pay to it. The domain
+    // The security manager banned the seller's account data, so the buyer must not pay to it. The domain
     // refuses the payment also when a caller passes the desktop step, and the ban is read from the live alerts
     @Test
     void thePaymentToBannedAccountDataIsRefusedAndPassesAgainOnceTheBanIsRemoved() throws Exception {
@@ -11492,7 +11488,6 @@ class MuSigTradeServiceTest {
 
             // The buyer's close timeout handles only the seller's SwapTx: another closure keeps the state, shows
             // CLOSE_DELAYED and is checked hourly until the trade is closed or the mediator is asked
-            // (expert-test-engineer-r2-6)
             assertThat(fixture.trade.getTradeState()).isEqualTo(MuSigTradeState.BUYER_INITIATED_PAYMENT);
             assertThat(fixture.service.hasCloseTradeTimeout(fixture.trade.getId())).isTrue();
             assertThat(fixture.rpc.tradeStatusCalls.get()).isEqualTo(2);
@@ -11540,7 +11535,7 @@ class MuSigTradeServiceTest {
     }
 
     // A user action gets the rejection. A peer message is not lost: the network layer does not see the exception of a
-    // listener, so the service submits the task again later (BT-08).
+    // listener, so the service submits the task again later.
     @Test
     void rejectedExecutorSubmissionIsReportedToTheCallerOrSubmittedAgain() throws Exception {
         try (MediationFixture fixture = new MediationFixture(true)) {
@@ -11565,7 +11560,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // stejbac-r1-6: only the executor's own queue decides whether a take offer request can run now
+    // Only the executor's own queue decides whether a take offer request can run now
     @Test
     void aTakeOfferRequestCanRunWhileTheQueueHasRoom() throws Exception {
         ThreadPoolExecutor pool = new ThreadPoolExecutor(1, 1, 0, SECONDS, new ArrayBlockingQueue<>(1));
@@ -11828,7 +11823,7 @@ class MuSigTradeServiceTest {
     }
 
     /* --------------------------------------------------------------------- */
-    // Redaction of the account data of finished trades (closed-trades.md rule 13g, record BT-40)
+    // Redaction of the account data of finished trades (closed-trades.md rule 13g)
     /* --------------------------------------------------------------------- */
 
     private static final long DAY = TimeUnit.DAYS.toMillis(1);

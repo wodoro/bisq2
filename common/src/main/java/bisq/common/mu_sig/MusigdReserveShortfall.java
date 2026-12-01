@@ -20,8 +20,8 @@ package bisq.common.mu_sig;
 import static com.google.common.base.Preconditions.checkArgument;
 
 /**
- * What musigd lacked to fund a trade's deposit (ErrorDetail.reserveShortfall of INSUFFICIENT_FUNDS, ADR-0003 D4 (e)),
- * in sats.
+ * What musigd lacked to fund a trade's deposit (ErrorDetail.reserveShortfall of INSUFFICIENT_FUNDS, bisq-musig ADR-0003
+ * D4 (e)), in sats.
  *
  * @param reserve The Redirect reserve which the deposit would carry and the wallet holds until the trade ends
  * @param missing What one new confirmed coin must hold for the same request to succeed

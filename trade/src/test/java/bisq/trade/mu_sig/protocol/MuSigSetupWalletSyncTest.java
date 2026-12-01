@@ -124,9 +124,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * BI-24 for the setup steps which a peer message starts (step-failures.md rule 16): while the wallet has not reported
- * its sync, message B of the taker and message C of the maker call no daemon RPC, and the step is kept. The marker
- * step checks again for a wallet which stopped reporting the sync after the start of the step.
+ * The wallet sync gate for the setup steps which a peer message starts (step-failures.md rule 16): while the wallet has
+ * not reported its sync, message B of the taker and message C of the maker call no daemon RPC, and the step is kept.
+ * The marker step checks again for a wallet which stopped reporting the sync after the start of the step.
  */
 class MuSigSetupWalletSyncTest {
     private ServiceProvider serviceProvider;
@@ -456,7 +456,7 @@ class MuSigSetupWalletSyncTest {
 
     // The wallet stopped reporting the sync after the step started: the marker step holds the signing back. The retry
     // sends GetPartialSignatures again with the same request, which musigd answers from its store only if it is
-    // identical (ADR-0009 R3), and signs once
+    // identical (bisq-musig ADR-0009 R3), and signs once
     @Test
     void givenTheMarkerStepHoldsMessageC_whenTheStepRunsAgain_thenItSendsTheSameRequestAndSignsOnce()
             throws Exception {
@@ -485,7 +485,7 @@ class MuSigSetupWalletSyncTest {
         verify(blockingStub, times(1)).signDepositTx(any(DepositTxSignatureRequest.class));
     }
 
-    // BI-22 for the maker's deposit signing: GetPartialSignatures, the marker write and SignDepositTx run outside of
+    // The maker's deposit signing: GetPartialSignatures, the marker write and SignDepositTx run outside of
     // the monitor of the trade, as for message D
     @Test
     void givenMessageC_whenTheMakerSigns_thenNoDaemonCallAndNoMarkerWriteRunsUnderTheMonitor() throws Exception {

@@ -66,7 +66,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// SR-32: the mediator takes only the signed lines of the two traders into its channel, from the requester's request and
+// The mediator takes only the signed lines of the two traders into its channel, from the requester's request and
 // from the peer's case data. Each copy of the chat comes from an interested party, through the service with stubbed
 // network, chat and role services.
 class MuSigMediatorServiceCaseTest {

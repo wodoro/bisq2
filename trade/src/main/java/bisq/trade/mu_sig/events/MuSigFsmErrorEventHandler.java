@@ -57,8 +57,8 @@ public final class MuSigFsmErrorEventHandler extends MuSigTradeEventHandlerAsMes
     }
 
     // A refused step wraps the TradeProtocolException of its check (MuSigStepRefusedException). A stale fee estimate
-    // and missing wallet funds are retryable, so they fail a setup only at its expiry (ADR-0002 D2): the traders could
-    // not agree the fee rates in time (ADR-0003 D1), or the wallet could not fund the trade in time
+    // and missing wallet funds are retryable, so they fail a setup only at its expiry (bisq-musig ADR-0002 D2): the
+    // traders could not agree the fee rates in time (ADR-0003 D1), or the wallet could not fund the trade in time
     static TradeProtocolFailure toTradeProtocolFailure(Throwable throwable) {
         return Throwables.getCausalChain(throwable).stream()
                 .filter(TradeProtocolException.class::isInstance)

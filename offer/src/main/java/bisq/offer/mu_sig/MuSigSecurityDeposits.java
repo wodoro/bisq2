@@ -29,7 +29,7 @@ import java.math.BigDecimal;
 import static com.google.common.base.Preconditions.checkArgument;
 
 /**
- * The one derivation of the MuSig security deposits (ADR-0008 D3). Setup, mediation,
+ * The one derivation of the MuSig security deposits (bisq-musig ADR-0008 D3). Setup, mediation,
  * arbitration and the UI use it, so all of them see the same sats the DepositTx locks.
  * The floor and the formula belong to the trade protocol: changing either changes the
  * DepositTx and needs a new MuSigProtocol.VERSION. The accepted fraction range does not.
@@ -40,7 +40,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 public final class MuSigSecurityDeposits {
     // Needs maintainer ratification (ADR-0008 Open point 2). Mediation and arbitration recompute the
     // deposits of a disputed trade from this value, so changing it once trades exist needs the rule set
-    // to be chosen by the trade's protocol version first (contract field tradeProtocolVersion, WP-16).
+    // to be chosen by the trade's protocol version first (contract field tradeProtocolVersion).
     public static final long MIN_DEPOSIT_SATS = 50_000;
     static final int BASIS_POINTS_PER_UNIT = 10_000;
 

@@ -37,7 +37,7 @@ public final class PaymentReceivedMessage_F_OnTheWarningPathHandler
 
     @Override
     protected void verify(PaymentReceivedMessage_F message) {
-        // The key share in the message was checked when the SwapTxSignature was built (SR-24)
+        // The key share in the message was checked when the SwapTxSignature was built
     }
 
     @Override

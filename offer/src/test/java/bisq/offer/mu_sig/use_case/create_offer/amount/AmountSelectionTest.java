@@ -581,7 +581,7 @@ public class AmountSelectionTest {
         assertNotNull(amountSelection.createAndGetAmountSpec(market));
     }
 
-    // #4441 (BU-16): the amounts of a range moved with the price slider. The user enters the range in the input currency,
+    // #4441: the amounts of a range moved with the price slider. The user enters the range in the input currency,
     // so a price move keeps those amounts and only the other side is converted at the new price.
     @Test
     public void aPriceMoveKeepsTheRangeWhichTheUserEnteredInTheInputCurrency() {

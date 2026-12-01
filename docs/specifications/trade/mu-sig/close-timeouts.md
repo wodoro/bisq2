@@ -62,7 +62,7 @@ trade alone after the close timeout. This specification defines that timeout. It
      (`step-failures.md` rule 20) and checks again after 1 h (`CLOSE_TRADE_RECHECK`).
    - musigd closed the trade in another way, for example cooperatively after a lost message F: the trade service
      logs a warning, the trade keeps its state and the check runs again after 1 h. Moving the trade to that closure
-     is dispute work (WP-14).
+     is dispute work.
    - musigd reports a state on the Warning path (a Warning state, or `TradeClosed:Penalty`, a Redirect or a Claim
      closure): the trade follows the daemon (`warning-path.md`), which ends the timeout and `CLOSE_DELAYED`, as the
      seller's payment confirmation is no longer what the trade waits for. If it cannot follow, the trade service
@@ -81,7 +81,7 @@ trade alone after the close timeout. This specification defines that timeout. It
     without a chain engine, which sends no snapshot. A trade in `CUSTOM_PAYOUT_SIGNED` follows the daemon too
     (ADR-0006 D5, D7, `MuSigDaemonClosure`): `TradeClosed:Custom` moves it to `CUSTOM_PAYOUT_CLOSED_TRADE` (the peer
     finalized the payout, which confirmed), and the buyer's `TradeClosed:Forced` moves it to
-    `BUYER_FORCE_CLOSED_TRADE` (DR-06: the buyer signed the custom payout after message E, the seller confirmed the
+    `BUYER_FORCE_CLOSED_TRADE` (the buyer signed the custom payout after message E, the seller confirmed the
     receipt instead, and the seller's SwapTx confirmed). The seller of that sequence waits in
     `SELLER_CONFIRMED_PAYMENT_RECEIPT` and ends by this rule. Every open trade past the commit point follows the
     Warning path the same way (`warning-path.md`). The resume of a trade (`step-failures.md` rule 13) follows the same
@@ -107,7 +107,7 @@ trade alone after the close timeout. This specification defines that timeout. It
 
 - **The buyer waits for the seller's SwapTx.** If the seller never publishes it, the buyer's trade stays open and the
   check repeats every hour. The buyer then needs mediation or the buyer's own exit paths of ADR-0001 (WarningTx and
-  RedirectTx), which the dispute work (WP-14) adds. What removes it: that work. Who decides: the bisq2 developers.
+  RedirectTx), which the dispute work adds. What removes it: that work. Who decides: the bisq2 developers.
 
 - **A forced closure is provisional in the daemon.** musigd (`protocol/src/state.rs`, ADR-0004 D6) lets
   `TradeClosed:Forced` change to a response closure when the SwapTx did not confirm before the peer's WarningTx.

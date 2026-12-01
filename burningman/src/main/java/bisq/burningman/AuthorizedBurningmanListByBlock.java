@@ -39,7 +39,7 @@ import java.util.stream.Collectors;
 import static bisq.network.p2p.services.data.storage.MetaData.TTL_100_DAYS;
 import static com.google.common.base.Preconditions.checkArgument;
 
-// Content equality lets an observed removal find the stored list (ADR-0007 D4); publishDate is
+// Content equality lets an observed removal find the stored list (bisq-musig ADR-0007 D4); publishDate is
 // local metadata and excluded.
 @Slf4j
 @Getter

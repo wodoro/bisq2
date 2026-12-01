@@ -24,7 +24,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-// BT-55: the Java copy of bisq-musig protocol/src/fees.rs reserve_amount, with its vectors and the rounding
+// The Java copy of bisq-musig protocol/src/fees.rs reserve_amount, with its vectors and the rounding
 class MuSigRedirectReserveTest {
     // bisq-musig fees.rs: 24,725 sat for n = 5 and 56,975 sat for n = 20 at a prepared rate of 2,500 sat/kwu
     @Test

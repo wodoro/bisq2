@@ -29,7 +29,8 @@ import java.util.Arrays;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-// ADR-0008 D5, INV-0008-14 (contract part): the contract field 11 pins the trade protocol version as signed data.
+// bisq-musig ADR-0008 D5, INV-0008-14 (contract part): the contract field 11 pins the trade protocol version as signed
+// data.
 class MuSigContractProtocolVersionTest {
     // The number of the ADR-0009 D5 field registry. An older reader skips an unknown field, so the field is additive.
     @Test
