@@ -21,6 +21,7 @@ import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.crypto.CryptoPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
+import bisq.account.protocol_type.TradeProtocolType;
 import bisq.common.market.Market;
 import bisq.common.market.MarketRepository;
 import bisq.common.network.ClearnetAddress;
@@ -112,6 +113,40 @@ class MuSigOfferWireTest {
         builder.addOfferOptions(builder.getOfferOptions(index));
 
         bisq.offer.protobuf.Offer parsed = serializeAndParse(builder.build());
+        assertThatThrownBy(() -> Offer.fromProto(parsed))
+                .isInstanceOf(UnresolvableProtobufException.class)
+                .hasCauseInstanceOf(IllegalArgumentException.class);
+    }
+
+    // An offer of another protocol cannot be read as a MuSig offer: take-offer.md requires MU_SIG among the protocol
+    // types, and every reader (offerbook, stored own offers, contracts, mediation cases) goes through fromProto.
+    @Test
+    void offerWithoutTheMuSigProtocolTypeIsRejectedAtTheWire() throws Exception {
+        assertRejectedWithProtocolTypes(List.of());
+        assertRejectedWithProtocolTypes(List.of(TradeProtocolType.BISQ_EASY.toProtoEnum()));
+    }
+
+    @Test
+    void offerWithTheMuSigProtocolTypeAmongOthersIsAccepted() throws Exception {
+        MuSigOffer offer = createOffer(new CollateralOption(0.25, 0.25));
+        bisq.offer.protobuf.Offer proto = offer.toProto(false).toBuilder()
+                .addProtocolTypes(TradeProtocolType.BISQ_EASY.toProtoEnum())
+                .build();
+
+        Offer<?, ?> parsed = Offer.fromProto(serializeAndParse(proto));
+
+        assertThat(parsed.getProtocolTypes()).contains(TradeProtocolType.MU_SIG);
+    }
+
+    private void assertRejectedWithProtocolTypes(List<bisq.account.protobuf.TradeProtocolType> protocolTypes)
+            throws Exception {
+        MuSigOffer offer = createOffer(new CollateralOption(0.25, 0.25));
+        bisq.offer.protobuf.Offer proto = offer.toProto(false).toBuilder()
+                .clearProtocolTypes()
+                .addAllProtocolTypes(protocolTypes)
+                .build();
+
+        bisq.offer.protobuf.Offer parsed = serializeAndParse(proto);
         assertThatThrownBy(() -> Offer.fromProto(parsed))
                 .isInstanceOf(UnresolvableProtobufException.class)
                 .hasCauseInstanceOf(IllegalArgumentException.class);

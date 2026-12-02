@@ -61,6 +61,7 @@ import bisq.user.banned.BannedUserService;
 import bisq.user.identity.UserIdentity;
 import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfile;
+import com.google.common.annotations.VisibleForTesting;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
@@ -403,16 +404,26 @@ public class MuSigArbitratorService extends RateLimitedPersistenceClient<MuSigAr
 
         // Send to requester
         networkService.confidentialSend(openMessage, requester.getNetworkId(), networkIdWithKeyPair);
-        muSigOpenTradeChannelService.addArbitrationOpenedMessage(channel, Res.encode("authorizedRole.arbitrator.message.toRequester"));
 
         // Send to peer
         networkService.confidentialSend(openMessage, peer.getNetworkId(), networkIdWithKeyPair);
-        muSigOpenTradeChannelService.addArbitrationOpenedMessage(channel, Res.encode("authorizedRole.arbitrator.message.toNonRequester"));
+        addCaseOpenedMessages(muSigOpenTradeChannelService, channel, requester);
 
         log.info("Processed MuSigArbitrationRequest for trade {} from requester {} to arbitrator {}.",
                 StringUtils.sanitizeForLog(tradeId),
                 requester.getId(),
                 myUserIdentity.getId());
+    }
+
+    // The line of the opened case in the arbitrator's own trade chat. The lines for the traders ("You requested",
+    // "Your trade peer requested") are written in the view of a trader, so the arbitrator gets one which names the
+    // requester. The user name adds the nym to a nickname which another profile has too
+    @VisibleForTesting
+    static void addCaseOpenedMessages(MuSigOpenTradeChannelService channelService,
+                                      MuSigOpenTradeChannel channel,
+                                      UserProfile requester) {
+        channelService.addArbitrationOpenedMessage(channel,
+                Res.encode("authorizedRole.arbitrator.message.caseOpened", requester.getUserName()));
     }
 
     static Optional<MuSigArbitrationCase> verifyDisputeCasePaymentDetailsResponse(

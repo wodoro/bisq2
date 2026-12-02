@@ -85,7 +85,9 @@ initialization:
   not by the whole network ID: the addresses of an identity's network ID change when the
   user adds a transport, while the offer keeps the network ID of its creation
 * the offer must list the MuSig protocol among its supported protocol types, otherwise
-  it is rejected
+  it is rejected. `MuSigOffer.verify` enforces this whenever a MuSig offer is read
+  (offerbook message, stored own offer, contract, mediation case), so such an offer never
+  reaches the take flow (Proposed, needs maintainer ratification)
 * if the user has already taken this offer before, taking is still allowed but requires
   an extra confirmation (mirrors Bisq Easy's already-taken dialog; each take creates a
   distinct trade since the trade id includes the take date). "Already taken" means any

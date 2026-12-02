@@ -295,6 +295,7 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
 
         tradeDetailsButton.setOnAction(e -> controller.onShowTradeDetails());
         closeTradeButton.setOnAction(e -> controller.onCloseTrade());
+        closeTradeButton.disableProperty().bind(model.getClosureReadPending());
         exportButton.setOnAction(e -> controller.onExportTrade());
         reportToMediatorButton.setOnAction(e -> controller.onRequestMediation());
         tryAgainMenuItem.setOnAction(e -> controller.onResendMediationRequest());
@@ -344,6 +345,7 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
 
         tradeDetailsButton.setOnAction(null);
         closeTradeButton.setOnAction(null);
+        closeTradeButton.disableProperty().unbind();
         exportButton.setOnAction(null);
         reportToMediatorButton.setOnAction(null);
         tryAgainMenuItem.setOnAction(null);

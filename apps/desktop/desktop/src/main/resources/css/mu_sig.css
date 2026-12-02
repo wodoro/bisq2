@@ -149,6 +149,17 @@
     -fx-translate-y: -9;
 }
 
+/* The limit notice above the price slider takes one line: the step has no height to spare. A longer text gets an
+   ellipsis and its tooltip instead of a second line. The view keeps the slider below the notice by the 9 px which the
+   thumb reaches above its track (-fx-translate-y above). */
+.trade-wizard-amount-limit-info.mu-sig-price-limit-notice {
+    -fx-wrap-text: false;
+    -fx-min-height: 17;
+    -fx-pref-height: 17;
+    -fx-max-height: 17;
+    -fx-max-width: 340;
+}
+
 
 /*******************************************************************************
  *                                                                             *

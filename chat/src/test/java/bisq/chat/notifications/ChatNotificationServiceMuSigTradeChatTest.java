@@ -313,10 +313,12 @@ class ChatNotificationServiceMuSigTradeChatTest {
                 Arguments.of("muSig.arbitration.requester.tradeLogMessage", new String[]{"Peer"}),
                 Arguments.of("authorizedRole.mediator.message.toRequester", new String[0]),
                 Arguments.of("authorizedRole.mediator.message.toNonRequester", new String[0]),
+                Arguments.of("authorizedRole.mediator.message.caseOpened", new String[]{"Peer"}),
                 Arguments.of("authorizedRole.mediator.message.mediationCaseClosed", new String[0]),
                 Arguments.of("authorizedRole.mediator.message.mediationCaseReOpened", new String[0]),
                 Arguments.of("authorizedRole.arbitrator.message.toRequester", new String[0]),
                 Arguments.of("authorizedRole.arbitrator.message.toNonRequester", new String[0]),
+                Arguments.of("authorizedRole.arbitrator.message.caseOpened", new String[]{"Peer"}),
                 Arguments.of("authorizedRole.arbitrator.message.arbitrationCaseClosed", new String[0]));
     }
 

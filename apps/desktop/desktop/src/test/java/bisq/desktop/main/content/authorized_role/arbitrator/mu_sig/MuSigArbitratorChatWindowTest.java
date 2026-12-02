@@ -20,6 +20,7 @@ package bisq.desktop.main.content.authorized_role.arbitrator.mu_sig;
 import bisq.common.observable.Observable;
 import bisq.common.observable.collection.ObservableSet;
 import bisq.desktop.ServiceProvider;
+import bisq.desktop.main.content.authorized_role.DetachedChatPlaceholder;
 import bisq.desktop.main.content.authorized_role.DisputeCaseMenu;
 import bisq.desktop.main.content.authorized_role.DisputeCaseTestData;
 import bisq.desktop.main.content.chat.message_container.ChatMessageContainerController;
@@ -258,6 +259,9 @@ class MuSigArbitratorChatWindowTest {
             assertThat(isShown(menu)).isFalse();
             assertThat(isShown(pageButton(Res.get("authorizedRole.disputeActor.chat.detached.show")))).isTrue();
             assertThat(isShown(pageButton(Res.get("authorizedRole.disputeActor.chat.attach")))).isTrue();
+            // A visible node without layout space shows nothing; only the placeholder itself is checked, as an
+            // ancestor can be unmanaged by design
+            assertThat(placeholder().isManaged()).isTrue();
         });
 
         onFx(() -> pageButton(Res.get("authorizedRole.disputeActor.chat.attach")).fire());
@@ -296,6 +300,13 @@ class MuSigArbitratorChatWindowTest {
         onFx(() -> controller.getView().getRoot().getContent().lookupAll(".label").forEach(node ->
                 texts.add(((Labeled) node).getText())));
         return texts;
+    }
+
+    private DetachedChatPlaceholder placeholder() {
+        return (DetachedChatPlaceholder) controller.getView().getRoot().getContent().lookupAll("*").stream()
+                .filter(DetachedChatPlaceholder.class::isInstance)
+                .findFirst()
+                .orElseThrow();
     }
 
     private static boolean isShown(Node node) {

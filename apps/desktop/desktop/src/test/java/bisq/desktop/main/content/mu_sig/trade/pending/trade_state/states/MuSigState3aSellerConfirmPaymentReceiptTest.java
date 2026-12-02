@@ -291,6 +291,10 @@ class MuSigState3aSellerConfirmPaymentReceiptTest {
                 MuSigState3aSellerConfirmPaymentReceipt.Controller controller = shownController(trade);
                 assertThat(controller.getView().confirmPaymentReceiptButton().isDisabled()).isFalse();
                 assertThat(controller.getView().warningPathHint().isVisible()).isFalse();
+                assertThat(controller.getView().headline().textProperty().get())
+                        .isEqualTo(Res.get("muSig.trade.state.phase3a.headline",
+                                controller.model.getFormattedNonBtcAmount()));
+                assertThat(controller.getView().confirmPaymentReceiptButton().getAccessibleHelp()).isNull();
 
                 trade.setDaemonTradeStatus(MuSigState2BuyerSendPaymentTest.liveStatus(warningState));
 
@@ -298,6 +302,12 @@ class MuSigState3aSellerConfirmPaymentReceiptTest {
                 // A disabled button shows no tooltip, so the reason is shown next to it
                 assertThat(controller.getView().warningPathHint().isVisible()).as(warningState).isTrue();
                 assertThat(controller.getView().warningPathHint().getText()).contains("Warning transaction");
+                // The headline no longer asks to confirm the receipt
+                assertThat(controller.getView().headline().textProperty().get()).as(warningState)
+                        .isEqualTo(Res.get("muSig.trade.state.paymentStep.warningPath.headline"));
+                // A screen reader reads the reason with the disabled button
+                assertThat(controller.getView().confirmPaymentReceiptButton().getAccessibleHelp()).as(warningState)
+                        .isEqualTo(controller.getView().warningPathHint().getText());
                 // The shown step is a window of its own; the handler opens no question
                 int windows = support.numPopups();
                 controller.onPaymentReceiptConfirmed();
@@ -454,6 +464,9 @@ class MuSigState3aSellerConfirmPaymentReceiptTest {
                 assertThat(ViewSnapshots.isShownInFull(hint)).isTrue();
                 assertThat(ViewSnapshots.isInside(hint, scene)).isTrue();
                 assertThat(controller.get().getView().confirmPaymentReceiptButton().isDisabled()).isEqualTo(kept);
+                // A disabled button shows no tooltip; a screen reader reads the line with the button
+                assertThat(controller.get().getView().confirmPaymentReceiptButton().getAccessibleHelp())
+                        .isEqualTo(hint.getText());
                 ViewSnapshots.writeIfRequested(scene, "trade-receipt-step-restricted-confirmation-" + (kept ? "kept" : "refused"));
             });
         }

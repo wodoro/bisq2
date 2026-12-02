@@ -33,6 +33,8 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableSet;
 import javafx.scene.layout.VBox;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -44,6 +46,11 @@ public class MuSigTradeStateModel implements Model {
     private final ObjectProperty<MuSigTrade> trade = new SimpleObjectProperty<>();
     private final ObjectProperty<VBox> stateInfoVBox = new SimpleObjectProperty<>();
     private final BooleanProperty error = new SimpleBooleanProperty();
+    // The IDs of the trades whose closure is read before the archive confirmation. It outlives the selection of a trade
+    // and the screen of a closed trade, so that the archive button of a trade stays disabled during its read
+    private final ObservableSet<String> tradeIdsOfClosureReads = FXCollections.observableSet();
+    // Whether the read runs for the selected trade
+    private final BooleanProperty closureReadPending = new SimpleBooleanProperty();
     private final BooleanProperty phaseAndInfoVisible = new SimpleBooleanProperty();
     private final BooleanProperty isInMediation = new SimpleBooleanProperty();
     private final BooleanProperty isInArbitration = new SimpleBooleanProperty();

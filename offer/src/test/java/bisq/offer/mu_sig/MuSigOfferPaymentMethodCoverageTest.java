@@ -139,7 +139,7 @@ class MuSigOfferPaymentMethodCoverageTest {
         IdentityService identityService = mock(IdentityService.class);
         Identity makerIdentity = mock(Identity.class, RETURNS_DEEP_STUBS);
         when(makerIdentity.getNetworkIdWithKeyPair().getKeyPair()).thenReturn(makerKeyPair);
-        when(identityService.findActiveIdentity(makerNetworkId)).thenReturn(Optional.of(makerIdentity));
+        when(identityService.findActiveIdentityById(makerNetworkId.getId())).thenReturn(Optional.of(makerIdentity));
         myOffersService = createMyOffersService();
         service = new MuSigOfferService(new MuSigOfferbookService(networkService, identityService), myOffersService,
                 mock(MarketPriceService.class), mock(AccountService.class));

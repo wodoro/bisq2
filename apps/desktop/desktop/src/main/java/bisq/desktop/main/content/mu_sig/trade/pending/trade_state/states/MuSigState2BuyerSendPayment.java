@@ -42,6 +42,7 @@ import bisq.trade.mu_sig.MuSigWarningPathException;
 import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
 import com.google.common.annotations.VisibleForTesting;
 import de.jensd.fx.fontawesome.AwesomeIcon;
+import javafx.beans.binding.Bindings;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.geometry.Insets;
@@ -52,7 +53,10 @@ import javafx.scene.layout.VBox;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import org.fxmisc.easybind.EasyBind;
+import org.fxmisc.easybind.Subscription;
 
+import javax.annotation.Nullable;
 import java.util.Optional;
 import java.util.Set;
 
@@ -291,6 +295,8 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
         private final WrappingText headline, accountDataWaitInfo;
         private final HBox paymentReasonHbox;
         private final Label warningPathHint, refusedByRestrictionHint;
+        @Nullable
+        private Subscription copyIconsSubscription;
 
         private View(Model model, Controller controller) {
             super(model, controller);
@@ -340,7 +346,9 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
         protected void onViewAttached() {
             super.onViewAttached();
 
-            headline.setText(model.getHeadline());
+            headline.textProperty().bind(Bindings.when(model.getWarningPathHintVisible())
+                    .then(Res.get("muSig.trade.state.paymentStep.warningPath.headline"))
+                    .otherwise(model.getHeadline()));
             quoteAmount.setText(model.getFormattedNonBtcAmount());
             quoteAmount.getIconButton().setOnAction(e -> ClipboardUtil.copyToClipboard(model.getNonBtcAmount()));
             model.getMyAccountName().ifPresent(myAccountName::setText);
@@ -349,16 +357,9 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             sellersAccountData.setDescription(model.getPeersAccountDataDescription());
             sellersAccountData.setText(model.getSellersAccountData());
             sellersAccountData.validate();
-            // Without the seller's data there is nothing to copy, and a copy of the amount would invite the transfer
-            // which the step says not to start yet
             boolean accountDataMissing = model.isPeersAccountDataMissing();
-            if (accountDataMissing) {
-                sellersAccountData.hideIcon();
-                quoteAmount.hideIcon();
-            } else {
-                sellersAccountData.showIcon();
-                quoteAmount.showIcon();
-            }
+            copyIconsSubscription = EasyBind.subscribe(model.getWarningPathHintVisible(),
+                    warningPath -> updateCopyIcons(accountDataMissing || warningPath));
             accountDataWaitInfo.setVisible(accountDataMissing);
             accountDataWaitInfo.setManaged(accountDataMissing);
             paymentReasonHbox.setVisible(model.isPaymentReasonVisible());
@@ -368,9 +369,26 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
             confirmFiatSentButton.disableProperty().bind(model.getConfirmFiatSentButtonDisabled());
             warningPathHint.visibleProperty().bind(model.getWarningPathHintVisible());
             warningPathHint.managedProperty().bind(model.getWarningPathHintVisible());
+            // A disabled button shows no tooltip; a screen reader reads the reason with the button: the Warning path or the
+            // line of a restriction
+            confirmFiatSentButton.accessibleHelpProperty().bind(Bindings.when(model.getWarningPathHintVisible())
+                    .then(warningPathHint.getText())
+                    .otherwise(model.getRestrictedConfirmationHint()));
             refusedByRestrictionHint.textProperty().bind(model.getRestrictedConfirmationHint());
             refusedByRestrictionHint.visibleProperty().bind(model.getRestrictedConfirmationHint().isNotNull());
             refusedByRestrictionHint.managedProperty().bind(model.getRestrictedConfirmationHint().isNotNull());
+        }
+
+        // Without the seller's data there is nothing to copy. On the Warning path, and while the data is missing, a
+        // copy of the amount or the data would invite the transfer which the step says not to make
+        private void updateCopyIcons(boolean hidden) {
+            if (hidden) {
+                sellersAccountData.hideIcon();
+                quoteAmount.hideIcon();
+            } else {
+                sellersAccountData.showIcon();
+                quoteAmount.showIcon();
+            }
         }
 
         @VisibleForTesting
@@ -417,7 +435,13 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
         protected void onViewDetached() {
             super.onViewDetached();
 
+            headline.textProperty().unbind();
             confirmFiatSentButton.disableProperty().unbind();
+            confirmFiatSentButton.accessibleHelpProperty().unbind();
+            if (copyIconsSubscription != null) {
+                copyIconsSubscription.unsubscribe();
+                copyIconsSubscription = null;
+            }
             warningPathHint.visibleProperty().unbind();
             warningPathHint.managedProperty().unbind();
             refusedByRestrictionHint.textProperty().unbind();

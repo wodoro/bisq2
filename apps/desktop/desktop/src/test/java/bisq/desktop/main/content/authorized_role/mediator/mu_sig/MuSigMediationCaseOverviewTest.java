@@ -23,6 +23,7 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.main.content.authorized_role.DisputeCaseColors;
 import bisq.desktop.main.content.authorized_role.DisputeCaseRows;
 import bisq.desktop.main.content.authorized_role.DisputeCaseTestData;
+import bisq.desktop.main.content.authorized_role.DisputeCaseTexts;
 import bisq.desktop.main.content.authorized_role.mediator.mu_sig.components.MuSigMediationCaseOverviewSection;
 import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.desktop.testutil.ViewSnapshots;
@@ -102,6 +103,14 @@ class MuSigMediationCaseOverviewTest {
         } finally {
             DisputeCaseTestData.resetServices();
         }
+    }
+
+    // The number after a user name counts the cases of the user, in the plural form of the number
+    @Test
+    void theCaseCountOfAUserNameHasItsPluralForm() {
+        assertThat(DisputeCaseTexts.userNameWithCaseCount("HarnessBuyer", 1)).isEqualTo("HarnessBuyer (1 case)");
+        assertThat(DisputeCaseTexts.userNameWithCaseCount("HarnessBuyer", 2)).isEqualTo("HarnessBuyer (2 cases)");
+        assertThat(DisputeCaseTexts.userNameWithCaseCount("HarnessBuyer", 0)).isEqualTo("HarnessBuyer (0 cases)");
     }
 
     // The agent has no source for the deposit transaction ID

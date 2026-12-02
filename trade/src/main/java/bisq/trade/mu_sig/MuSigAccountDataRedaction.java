@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
  * Which finished trades lose the payment account data of both traders and their queued trade messages, some days after
  * the trade as the user's setting defines (closed-trades.md rule 13g). The gate reads persisted fields only; the
  * daemon's status can only exclude a trade. A closure which musigd can still replace with a closure of the Warning path
- * needs, in addition, a positive report of a read in the same run ({@link #isPositiveClosureReport}).
+ * needs, in addition, a positive report of a read in the same run ({@link MuSigDaemonClosure#isFinalClosureReport}).
  */
 final class MuSigAccountDataRedaction {
     // A trade which never completed has no completed date, so its take offer date counts, with the setting held in
@@ -53,11 +53,6 @@ final class MuSigAccountDataRedaction {
             MuSigDisputeState.NO_DISPUTE,
             MuSigDisputeState.MEDIATION_CLOSED,
             MuSigDisputeState.ARBITRATION_CLOSED);
-    // The closures of musigd (state.rs) which no Warning Tx caused
-    private static final Set<String> CLOSURES_WITHOUT_WARNING_TX = Set.of(
-            MuSigDaemonTradeStatus.COOPERATIVE_CLOSE_STATE,
-            MuSigDaemonTradeStatus.FORCED_CLOSE_STATE,
-            MuSigDaemonTradeStatus.CUSTOM_CLOSE_STATE);
 
     private MuSigAccountDataRedaction() {
     }
@@ -84,18 +79,6 @@ final class MuSigAccountDataRedaction {
      */
     static boolean needsClosureRead(MuSigTrade trade) {
         return MuSigDaemonClosure.mayChangeClosure(trade.getClosureState());
-    }
-
-    /**
-     * Whether the status proves that the closure can no longer change: a live trade without an error state, closed
-     * without a Warning Tx, and no Warning Tx can confirm any more ({@code warningObligationsEnded}). Every other
-     * status proves nothing, also an unknown or an older one.
-     */
-    static boolean isPositiveClosureReport(MuSigDaemonTradeStatus status) {
-        return status.status() == MuSigDaemonTradeStatus.Status.LIVE
-                && status.errorState().isEmpty()
-                && CLOSURES_WITHOUT_WARNING_TX.contains(status.state())
-                && status.warningObligationsEnded();
     }
 
     // A requested, open or reopened case can, and so can the arbitration of a closed mediation whose result a trader

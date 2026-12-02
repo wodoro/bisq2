@@ -228,7 +228,7 @@ class MuSigAccountDataRedactionTest {
     @ParameterizedTest
     @MethodSource("closureReports")
     void onlyAPositiveReportLetsAChangeableClosureLoseItsData(MuSigDaemonTradeStatus status, boolean positive) {
-        assertThat(MuSigAccountDataRedaction.isPositiveClosureReport(status)).isEqualTo(positive);
+        assertThat(MuSigDaemonClosure.isFinalClosureReport(status)).isEqualTo(positive);
     }
 
     private static Stream<Arguments> closureReports() {

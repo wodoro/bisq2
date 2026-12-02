@@ -28,6 +28,7 @@ import bisq.chat.mu_sig.open_trades.MuSigOpenTradeMessage;
 import bisq.chat.priv.LeavePrivateChatManager;
 import bisq.contract.ContractService;
 import bisq.contract.mu_sig.MuSigContract;
+import bisq.i18n.Res;
 import bisq.network.NetworkService;
 import bisq.network.identity.NetworkIdWithKeyPair;
 import bisq.persistence.DbSubDirectory;
@@ -62,6 +63,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -75,7 +77,8 @@ class MuSigMediatorServiceCaseTest {
     private final KeyPair makerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
     private final KeyPair takerKeyPair = KeyGeneration.generateDefaultEcKeyPair();
     private final KeyPair mediatorKeyPair = KeyGeneration.generateDefaultEcKeyPair();
-    private final UserProfile maker = createUserProfile("maker", makerKeyPair);
+    private static final String MAKERS_USER_NAME = "maker [nym of the maker]";
+    private final UserProfile maker = withUserName(createUserProfile("maker", makerKeyPair), MAKERS_USER_NAME);
     private final UserProfile taker = createUserProfile("taker", takerKeyPair);
     private final UserProfile mediator = createUserProfile("mediator", mediatorKeyPair);
     private final MuSigContract contract = createContract(maker, taker, Optional.of(mediator), Optional.empty(),
@@ -123,6 +126,20 @@ class MuSigMediatorServiceCaseTest {
 
         service = new MuSigMediatorService(persistenceService, mock(NetworkService.class), chatService, userService,
                 bondedRolesService);
+    }
+
+    // The mediator's own chat gets one line which names the requester by the user name, as the other lines of a case
+    // do: a nickname is not unique, the user name adds the nym to a shared one. The lines for the traders ("You
+    // requested...", "Your trade peer requested...") are written in the view of a trader and do not fit the mediator
+    @Test
+    void aRequestAddsOneLineToTheAgentsChatWhichNamesTheRequesterByTheUserName() throws Exception {
+        Res.setAndApplyLanguageTag("en");
+
+        service.onMessage(request(List.of()));
+
+        ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+        verify(channelService).addMediationOpenedMessage(any(), text.capture());
+        assertThat(Res.decode(text.getValue())).isEqualTo(Res.get("authorizedRole.mediator.message.caseOpened", MAKERS_USER_NAME));
     }
 
     @Test
@@ -174,5 +191,12 @@ class MuSigMediatorServiceCaseTest {
         return new MuSigMediationRequest(TRADE_ID, contract, maker, taker, chatMessages, mediator.getNetworkId(),
                 Optional.of(new MuSigContractSignatures(contractService.signContract(contract, makerKeyPair),
                         contractService.signContract(contract, takerKeyPair))));
+    }
+
+    // The user name of a real profile comes from the profile service, which these tests do not start
+    private static UserProfile withUserName(UserProfile profile, String userName) {
+        UserProfile withUserName = spy(profile);
+        doReturn(userName).when(withUserName).getUserName();
+        return withUserName;
     }
 }

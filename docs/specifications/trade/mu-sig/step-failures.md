@@ -69,7 +69,19 @@ errors in `musigd-client.md` (rules 18 to 20).
    state, records no daemon problem and reports nothing to the peer. The peer can still send a valid message. Any
    other local failure, for example an unreadable daemon response after `SignDepositTx`, may follow a daemon call
    whose effect is unknown: from the marker on it raises the ALERT, with the reason `UNKNOWN` and the outcome
-   `MAYBE_APPLIED` in the daemon problem. A peer message whose type no state of the role takes does not reach a step:
+   `MAYBE_APPLIED` in the daemon problem. An `Error` thrown by the daemon calls of a step (for example an
+   `OutOfMemoryError` or a linkage error) counts as such a local failure (Proposed, needs maintainer ratification), so
+   it leaves a record and an alert instead of ending the step without one. This includes every `VirtualMachineError`
+   on purpose: the state machine hands only an `Exception` to the failure policy, and an `Error` which leaves the step
+   reaches only the log of the task lane, with no record, no alert and no failure of the trade. The record and the
+   write of the store after an `OutOfMemoryError` may fail too; that failure is logged as any failed write. Before the
+   marker the same Error fails the trade (FAIL), for example an Error of `GetNonceShares` or `GetPartialSignatures` of
+   the setup, which is safe for the same reason as any other local failure there: the daemon was not asked to sign the
+   DepositTx yet (rule 1). `SignDepositTx` runs only after the write of the marker, so its Error raises the ALERT. The
+   failure keeps the Error as its cause, so the log of the step names it. Tests:
+   `MuSigFeeRateAgreementPathTest#anErrorOfGetNonceSharesBeforeTheMarkerFailsTheSetup`,
+   `MuSigProtocolTest#anErrorOfSignDepositTxPastTheMarkerAlertsTheUser`,
+   `MuSigProtocolTest#anErrorOfADaemonStepIsRecordedAsAnAlert`. A peer message whose type no state of the role takes does not reach a step:
    from the marker on the protocol drops it before the state machine, with no daemon problem and no report
    (`queued-trade-messages.md` rule 9). Before the marker it fails the trade.
 6b. The signing step of a custom payout previews the payout (`PreviewCustomPayoutTx`, which signs and stores nothing)
@@ -181,6 +193,36 @@ errors in `musigd-client.md` (rules 18 to 20).
       do (`close-timeouts.md` rule 10, `warning-path.md` rule 6). A closed trade which the user has not moved to the
       history yet reads its closure again (`warning-path.md` rule 11).
     - If `GetTradeStatus` fails, the trade goes on without it.
+    - Proposed (needs maintainer ratification): a trade with a kept payment step (`PaymentInitiatedEvent` or
+      `PaymentReceiptConfirmedEvent`) also asks for its trade status, before the step runs
+      (`MuSigTradeService.followTheWarningPathBeforeTheKeptStep`). A resume during the run (a restart of musigd, the
+      lift of a restriction, the end of the wallet sync) and the retry timer of the step run a kept step with its
+      queued event, so a kept payment step would call musigd for a payment of a trade which ends on the chain. The
+      retry timer asks as the resume does (`retryKeptStep`); a step which waits for the follow takes the timer again.
+      musigd does not release in a Warning state: it refuses the seller's key share in every state but
+      `SellerReadyToRelease` and the cooperative closure (bisq-musig c3410b2,
+      `my_private_key_share_for_peer_output`, pinned over all states by
+      `trade_tests.rs#key_shares_are_released_only_in_the_release_states`), and its answer to the buyer carries no
+      Swap Tx signature (`my_partial_signatures_on_peer_txs`, a reading which no bisq-musig test of a Warning state
+      pins; the test of that guard covers `Deposit` and `BuyerReadyToRelease` only). The step then fails instead of
+      ending. After a restart of the app a kept
+      payment step keeps only its record, as a user action has no persisted form, and the record would stay until the
+      first chain snapshot follows. A status on the Warning path is followed first, which ends the kept step and its
+      record (`warning-path.md` rule 7). If the trade cannot follow, the step does not run, and the alert of
+      `warning-path.md` rule 9 shows. This also holds while a trade restriction holds the follow back, so that a
+      restriction which ends between the follow and the step cannot let the step run on the Warning path: the retry of
+      the step stays armed, and the end of the restriction resumes the trade, which follows then.
+      A failed read or a status off the Warning path lets the step run.
+      The other kept steps make no status call here: in a Warning state musigd refuses them or they belong to the Warning
+      path, and a step kept for RECONCILE reads the status in its reconciliation. The end of a kept payment step
+      (`MuSigTradeService.cancelKeptStep`) also removes its local payment event from the event queue, as no state of
+      the Warning path takes it, so the payment screen no longer reports a confirmation which waits in the app. The
+      queued message of a kept step of the peer stays, as the Warning path can still use its data. Test:
+      `MuSigTradeServiceTest#aResumeDuringTheRunWithAKeptPaymentStepOnTheWarningPathEndsTheStep`,
+      `#aRestartedTradeWithAKeptPaymentStepOnTheWarningPathEndsTheStep`,
+      `#aRetryOfAKeptPaymentStepOnTheWarningPathFollowsTheDaemonInsteadOfThePayment`,
+      `#aKeptPaymentStepRunsOnlyOnceTheTradeCouldFollowTheWarningPath` and
+      `#aResumeWithAKeptPaymentStepRunsTheStepOffTheWarningPath`.
 13b. While the daemon's last trade status is on the Warning path, or the trade is in a Warning state
     (`MuSigTrade.isOnTheWarningPath`), the trade ends on the chain and not with the payment steps, so a payment sent or
     confirmed then could not be settled by the trade. The trade service refuses both payment steps
@@ -191,7 +233,12 @@ errors in `musigd-client.md` (rules 18 to 20).
     close timeout or the resume read disables the buttons then. The trade state covers a call in a Warning state
     before the first status read of a run (an API call, for example), which would otherwise wait unseen in the event
     queue, as a Warning state has no payment transition. A refusal while the question was shown says why
-    (`muSig.trade.state.paymentStep.warningPath`). Limits: a missing status counts as not on the Warning path, and
+    (`muSig.trade.state.paymentStep.warningPath`). Proposed: while the buttons are disabled for the Warning path, both
+    steps show the headline `muSig.trade.state.paymentStep.warningPath.headline` instead of the request to pay or to
+    confirm, the payment step hides the copy icons of the amount and of the seller's account data, and the disabled
+    button carries the hint as its accessible help, as a disabled button shows no tooltip. Tests:
+    `MuSigState2BuyerSendPaymentTest#aWarningTxOfEitherTraderDisablesTheConfirmation`,
+    `MuSigState3aSellerConfirmPaymentReceiptTest#aWarningTxOfEitherTraderDisablesTheConfirmation`. Limits: a missing status counts as not on the Warning path, and
     musigd moves to the peer's Warning state only when the peer's Warning Tx confirms (`TradeChainStatus.spends` lists
     confirmed spends only). Before the first status read of a run, and while the peer's Warning Tx is in the mempool,
     neither the buttons nor the trade service refuse the step; musigd's state check refuses it once its state is on
@@ -574,7 +621,8 @@ errors in `musigd-client.md` (rules 18 to 20).
     confirmation, no payment message and no own Warning Tx. The confirmation waits in the event queue. So does the
     buyer's payment message, which can come if the earlier run sent the maker its message (a run in doubt sends none).
     When the disk works, the publish runs again and the queue follows. Until then only the Warning path of the daemon
-    moves the trade. A DepositTx which is in no block at the deadline ends as in the first case.
+    moves the trade. A DepositTx which is in no block at the deadline ends as in the first case, unless it confirms
+    before the reclaim does (`deposit-confirmation.md` rule 13).
 
   What removes it: an alert of its own for a failed write. Who decides: the bisq2 developers.
 - **The alert is a banner of the open trade view only.** The trade list, a notification and the API do not show it

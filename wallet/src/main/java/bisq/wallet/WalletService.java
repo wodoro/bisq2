@@ -68,11 +68,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.LongFunction;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+
+import static com.google.common.base.Preconditions.checkState;
 
 @Slf4j
 public class WalletService implements Service {
@@ -137,6 +140,9 @@ public class WalletService implements Service {
     private final List<UnknownOutcomeSend> replacedSettledSends = new ArrayList<>();
     // Guarded by this
     private boolean sendInFlight;
+    // The last id of a settled send when the user was asked to confirm the send in flight, or when it started if it
+    // needed no confirmation. A named settled send with a later id changed after the user confirmed it. Guarded by this
+    private long lastSendIdOfQuestion;
     // Another wallet may be open after a restore. Guarded by this
     private int restoreGeneration;
     // The generation at the start of the send in flight. Guarded by this
@@ -1150,16 +1156,39 @@ public class WalletService implements Service {
         return sendToAddress(passphrase, address, amount, OptionalLong.empty());
     }
 
+    // The last id given to a settled send. A question reads it with the sends it names (findSendQuestion)
+    @VisibleForTesting
+    long getLastSendId() {
+        return unknownOutcomeSendIds.get();
+    }
+
+    /**
+     * The question to ask before a send of this payment, if a settled send needs a confirmation. The last id and the
+     * named sends are read under one lock, so a caller cannot read them in an order which misses a change.
+     */
+    public synchronized Optional<SendQuestion> findSendQuestion(String address, long amount) {
+        long lastSendId = unknownOutcomeSendIds.get();
+        return findSendToConfirm(address, amount).map(toConfirm ->
+                new SendQuestion(toConfirm, findOtherSettledSendsTo(address, toConfirm), lastSendId));
+    }
+
     /**
      * Sends after the user confirmed that the settled send of the given id (findSendToConfirm) may have paid as well.
-     * Fails with SEND_UNRESOLVED if that send is no longer the one to confirm, as the user then confirmed something else.
-     * That can also be because the list before the send shows a transaction of it.
+     * Fails with SEND_UNRESOLVED if that send is no longer the one to confirm, as the user then confirmed something else,
+     * or if a settled send which the question named changed after lastSendIdOfQuestion (SendQuestion.lastSendId):
+     * another send can change it between the question and its confirmation, and so can the list before this send.
      */
     public CompletableFuture<String> sendToAddressAfterConfirmation(Optional<String> passphrase,
                                                                     String address,
                                                                     long amount,
-                                                                    long confirmedSendId) {
-        return sendToAddress(passphrase, address, amount, OptionalLong.empty(), OptionalLong.of(confirmedSendId));
+                                                                    long confirmedSendId,
+                                                                    long lastSendIdOfQuestion) {
+        return sendToAddress(passphrase, address, amount, OptionalLong.empty(),
+                Optional.of(new SendConfirmation(confirmedSendId, lastSendIdOfQuestion)));
+    }
+
+    // What the user confirmed: the settled send to confirm, and the last id of a settled send when they were asked
+    private record SendConfirmation(long sendId, long lastSendIdOfQuestion) {
     }
 
     /**
@@ -1175,14 +1204,14 @@ public class WalletService implements Service {
                                                    String address,
                                                    long amount,
                                                    OptionalLong feeRatePerKwu) {
-        return sendToAddress(passphrase, address, amount, feeRatePerKwu, OptionalLong.empty());
+        return sendToAddress(passphrase, address, amount, feeRatePerKwu, Optional.empty());
     }
 
     private CompletableFuture<String> sendToAddress(Optional<String> passphrase,
                                                     String address,
                                                     long amount,
                                                     OptionalLong feeRatePerKwu,
-                                                    OptionalLong confirmedSendId) {
+                                                    Optional<SendConfirmation> confirmation) {
         // The daemon requires the passphrase; an absent one is sent empty and refused as a wrong password.
         var request = SendToAddressRequest.newBuilder()
                 .setPassphrase(passphrase.orElse(""))
@@ -1191,7 +1220,7 @@ public class WalletService implements Service {
         feeRatePerKwu.ifPresent(request::setFeeRatePerKwu);
         SendToAddressRequest sendRequest = request.build();
 
-        Optional<WalletException> blocked = startSend(address, amount, confirmedSendId);
+        Optional<WalletException> blocked = startSend(address, amount, confirmation);
         if (blocked.isPresent()) {
             return CompletableFuture.failedFuture(blocked.get());
         }
@@ -1202,7 +1231,7 @@ public class WalletService implements Service {
                 result.completeExceptionally(toSendNotStarted(listFailure));
                 return;
             }
-            Optional<WalletException> notConfirmed = endSendIfNotConfirmed(address, amount, confirmedSendId);
+            Optional<WalletException> notConfirmed = endSendIfNotConfirmed(address, amount, confirmation);
             if (notConfirmed.isPresent()) {
                 result.completeExceptionally(notConfirmed.get());
                 return;
@@ -1213,16 +1242,15 @@ public class WalletService implements Service {
                     endAcceptedSend(address, amount);
                     result.complete(txId);
                 } else if (isUnknownWithoutRecord(failure)) {
-                    UnknownOutcomeSend held = holdUnknownOutcomeSend(UnknownOutcomeSend.startCheck(
-                            unknownOutcomeSendIds.incrementAndGet(), address, amount, startNanos, txIdsBefore));
+                    UnknownOutcomeSend held = holdUnknownOutcomeSend(id -> UnknownOutcomeSend.startCheck(id, address,
+                            amount, startNanos, txIdsBefore));
                     result.completeExceptionally(failure);
                     if (held.phase() == UnknownOutcomeSend.Phase.CHECKING) {
                         runCheck(held);
                     }
                 } else {
-                    findRecord(failure).ifPresentOrElse(recordedTxId -> endRecordedSend(UnknownOutcomeSend.recorded(
-                                    unknownOutcomeSendIds.incrementAndGet(), address, amount, startNanos, txIdsBefore,
-                                    recordedTxId), recordedTxId),
+                    findRecord(failure).ifPresentOrElse(recordedTxId -> endRecordedSend(id -> UnknownOutcomeSend.recorded(
+                                    id, address, amount, startNanos, txIdsBefore, recordedTxId), recordedTxId),
                             this::endSend);
                     result.completeExceptionally(failure);
                 }
@@ -1354,7 +1382,11 @@ public class WalletService implements Service {
                 .or(() -> replacedSettledSends.stream().filter(condition).reduce((earlier, later) -> later));
     }
 
-    private Optional<WalletException> findSendBlock(String address, long amount, OptionalLong confirmedSendId) {
+    private Optional<WalletException> findSendBlock(String address,
+                                                    long amount,
+                                                    Optional<SendConfirmation> confirmation) {
+        OptionalLong confirmedSendId = confirmation.map(confirmed -> OptionalLong.of(confirmed.sendId()))
+                .orElse(OptionalLong.empty());
         UnknownOutcomeSend held = unknownOutcomeSend.get();
         OptionalLong sendIdToConfirm = findSendToConfirm(address, amount)
                 .map(send -> OptionalLong.of(send.id()))
@@ -1372,24 +1404,47 @@ public class WalletService implements Service {
         return Optional.of(new WalletException(WalletException.Reason.SEND_UNRESOLVED, message, Optional.empty(), null));
     }
 
-    // One send at a time: of two in flight, both can end without a known outcome, and only one is held and checked
-    private synchronized Optional<WalletException> startSend(String address, long amount, OptionalLong confirmedSendId) {
-        Optional<WalletException> blocked = findSendBlock(address, amount, confirmedSendId);
+    // One send at a time: of two in flight, both can end without a known outcome, and only one is held and checked.
+    // A send which needs no confirmation names no settled send, so its start is the moment of its question.
+    private synchronized Optional<WalletException> startSend(String address,
+                                                             long amount,
+                                                             Optional<SendConfirmation> confirmation) {
+        // An id from after this moment would cover changes which no question named
+        long lastSendId = Math.min(confirmation.map(SendConfirmation::lastSendIdOfQuestion)
+                .orElse(Long.MAX_VALUE), unknownOutcomeSendIds.get());
+        Optional<WalletException> blocked = findSendBlock(address, amount, confirmation)
+                .or(() -> findNamedSendChangedSince(address, amount, lastSendId));
         if (blocked.isEmpty()) {
             sendInFlight = true;
+            lastSendIdOfQuestion = lastSendId;
             restoreGenerationOfSend = restoreGeneration;
         }
         return blocked;
     }
 
-    // The list before the send can show the earlier payment, which the user who confirmed did not know
+    // The list before the send can show a transaction of a settled payment which the question named: the one to
+    // confirm or another one to the same receiver. The user who confirmed did not know it, and the payment then has
+    // a later id than every id at the time of the question.
     private synchronized Optional<WalletException> endSendIfNotConfirmed(String address,
                                                                          long amount,
-                                                                         OptionalLong confirmedSendId) {
+                                                                         Optional<SendConfirmation> confirmation) {
         sendInFlight = false;
-        Optional<WalletException> blocked = findSendBlock(address, amount, confirmedSendId);
+        Optional<WalletException> blocked = findSendBlock(address, amount, confirmation)
+                .or(() -> findNamedSendChangedSince(address, amount, lastSendIdOfQuestion));
         sendInFlight = blocked.isEmpty();
         return blocked;
+    }
+
+    private Optional<WalletException> findNamedSendChangedSince(String address, long amount, long lastSendId) {
+        boolean isChanged = findSendToConfirm(address, amount).stream()
+                .flatMap(toConfirm -> Stream.concat(Stream.of(toConfirm),
+                        findOtherSettledSendsTo(address, toConfirm).stream()))
+                .anyMatch(send -> send.id() > lastSendId);
+        if (!isChanged) {
+            return Optional.empty();
+        }
+        return Optional.of(new WalletException(WalletException.Reason.SEND_UNRESOLVED,
+                "A settled send to the same address changed after the confirmation", Optional.empty(), null));
     }
 
     // A refused send has no effect, so the next one needs the confirmation of the settled one again
@@ -1407,16 +1462,18 @@ public class WalletService implements Service {
 
     // The wallet holds the payment whose broadcast failed, and it may still confirm, so a repeated one is asked for. As
     // a retry it does not end the earlier send of the same payment: a third one could pay a third time.
-    private synchronized void endRecordedSend(UnknownOutcomeSend recorded, String txId) {
+    private synchronized void endRecordedSend(LongFunction<UnknownOutcomeSend> recordedOfId, String txId) {
         sendInFlight = false;
+        UnknownOutcomeSend recorded = recordedOfId.apply(nextSendId());
         unknownOutcomeSend.set(replaceHeldSend(recorded.address(), recorded.amount())
                 .map(earlier -> earlier.withRecordedRetry(recorded.id(), txId))
                 .orElse(recorded));
     }
 
     // The hold starts under the lock which ends the send, so no other send starts in between
-    private synchronized UnknownOutcomeSend holdUnknownOutcomeSend(UnknownOutcomeSend send) {
+    private synchronized UnknownOutcomeSend holdUnknownOutcomeSend(LongFunction<UnknownOutcomeSend> sendOfId) {
         sendInFlight = false;
+        UnknownOutcomeSend send = sendOfId.apply(nextSendId());
         UnknownOutcomeSend linked = replaceHeldSend(send.address(), send.amount()).map(send::after).orElse(send);
         UnknownOutcomeSend held = restoreGenerationOfSend == restoreGeneration ? linked : linked.outcomeUnknown();
         unknownOutcomeSend.set(held);
@@ -1441,7 +1498,14 @@ public class WalletService implements Service {
                 .map(Transaction::getTxId)
                 .filter(txId -> !known.contains(txId))
                 .toList();
-        return added.isEmpty() ? settled : settled.withListed(unknownOutcomeSendIds.incrementAndGet(), added);
+        return added.isEmpty() ? settled : settled.withListed(nextSendId(), added);
+    }
+
+    // Under the lock which publishes the send of the id, so that a question which reads the last id (getLastSendId)
+    // also finds every send up to it
+    private long nextSendId() {
+        checkState(Thread.holdsLock(this), "A send id is given under the lock of the wallet service");
+        return unknownOutcomeSendIds.incrementAndGet();
     }
 
     // Returns the settled send of the same payment, which the new one ends

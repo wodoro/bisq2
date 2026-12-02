@@ -44,8 +44,13 @@ import bisq.user.profile.UserProfile;
 import bisq.user.reputation.ReputationScore;
 import bisq.user.reputation.ReputationService;
 import com.google.common.annotations.VisibleForTesting;
+import javafx.beans.binding.Bindings;
+import javafx.beans.binding.BooleanBinding;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
+import javafx.collections.ObservableSet;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
@@ -65,8 +70,12 @@ import java.util.Optional;
 public class MuSigState4TradeClosed extends MuSigBaseState {
     protected final Controller controller;
 
-    public MuSigState4TradeClosed(ServiceProvider serviceProvider, MuSigTrade trade, MuSigOpenTradeChannel channel) {
-        controller = new Controller(serviceProvider, trade, channel);
+    // tradeIdsOfClosureReads belongs to the trade screen, which outlives this step (MuSigTradeStateModel)
+    public MuSigState4TradeClosed(ServiceProvider serviceProvider,
+                                  MuSigTrade trade,
+                                  MuSigOpenTradeChannel channel,
+                                  ObservableSet<String> tradeIdsOfClosureReads) {
+        controller = new Controller(serviceProvider, trade, channel, tradeIdsOfClosureReads);
     }
 
     public VBox getRoot() {
@@ -83,11 +92,16 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
         protected final ExplorerService explorerService;
         @Nullable
         private Pin warningPathClosurePin;
+        private BooleanBinding closureReadPending;
+
+        private final ObservableSet<String> tradeIdsOfClosureReads;
 
         protected Controller(ServiceProvider serviceProvider,
                              MuSigTrade trade,
-                             MuSigOpenTradeChannel channel) {
+                             MuSigOpenTradeChannel channel,
+                             ObservableSet<String> tradeIdsOfClosureReads) {
             super(serviceProvider, trade, channel);
+            this.tradeIdsOfClosureReads = tradeIdsOfClosureReads;
 
             explorerService = serviceProvider.getBondedRolesService().getExplorerService();
             reputationService = serviceProvider.getUserService().getReputationService();
@@ -106,6 +120,10 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
         @Override
         public void onActivate() {
             super.onActivate();
+            String tradeId = model.getTrade().getId();
+            closureReadPending = Bindings.createBooleanBinding(() -> tradeIdsOfClosureReads.contains(tradeId),
+                    tradeIdsOfClosureReads);
+            model.getClosureReadPending().bind(closureReadPending);
 
             // The trade domain sets the completed date when the trade completes
             MuSigTrade trade = model.getTrade();
@@ -140,20 +158,27 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
             // The resume and the read below can replace the closure while the screen shows the trade (warning-path.md
             // rule 11)
             warningPathClosurePin = trade.warningPathClosureObservable().addObserver(closure ->
-                    UIThread.run(() -> model.getWarningPathOutcome().set(warningPathOutcome(trade).orElse(null))));
+                    UIThread.run(() -> {
+                        model.getWarningPathHeadline().set(warningPathHeadline(trade).orElse(null));
+                        model.getWarningPathOutcome().set(warningPathOutcome(trade).orElse(null));
+                    }));
             muSigTradeService.rereadClosureOfClosedTrade(trade);
         }
 
         @Override
         public void onDeactivate() {
             super.onDeactivate();
+            model.getClosureReadPending().unbind();
+            // The set of closure reads outlives this screen, so its listener goes with the screen, not with a GC
+            Optional.ofNullable(closureReadPending).ifPresent(BooleanBinding::dispose);
+            closureReadPending = null;
             Optional.ofNullable(warningPathClosurePin).ifPresent(Pin::unbind);
             warningPathClosurePin = null;
         }
 
         protected void onCloseCompletedTrade() {
             MuSigPendingTTradesUtils.readClosureAndConfirmClose(model.getTrade(), muSigTradeService,
-                    this::doCloseCompletedTrade);
+                    tradeIdsOfClosureReads, this::doCloseCompletedTrade);
         }
 
         private void doCloseCompletedTrade() {
@@ -207,10 +232,20 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
                 : Optional.empty();
     }
 
+    @VisibleForTesting
+    static Optional<String> warningPathHeadline(MuSigTrade trade) {
+        MuSigTradeState closure = trade.getClosureState();
+        return closure.isWarningPathClosure()
+                ? Optional.of(Res.get("muSig.trade.state.phase4.warningPath.headline." + closure.name()))
+                : Optional.empty();
+    }
+
     @Setter
     @Getter
     protected static class Model extends MuSigBaseState.Model {
+        private final StringProperty warningPathHeadline = new SimpleStringProperty();
         private final StringProperty warningPathOutcome = new SimpleStringProperty();
+        private final BooleanProperty closureReadPending = new SimpleBooleanProperty();
         protected String paymentProof;
         protected String paymentProofDescription;
         protected boolean blockExplorerLinkVisible;
@@ -237,12 +272,13 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
         private final UserProfileDisplay peerProfileDisplay;
         protected final Button closeTradeButton, exportButton, detailsButton;
         protected final MuSigTradeCompletedTable muSigTradeCompletedTable;
-        private final WrappingText warningPathOutcome;
+        private final WrappingText warningPathHeadline, warningPathOutcome;
         private Subscription warningPathOutcomePin;
 
         protected View(Model model, Controller controller) {
             super(model, controller);
 
+            warningPathHeadline = MuSigFormUtils.getHeadline();
             warningPathOutcome = MuSigFormUtils.getInfo();
             muSigTradeCompletedTable = new MuSigTradeCompletedTable();
             peerProfileDisplay = new UserProfileDisplay();
@@ -255,7 +291,7 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
             buttons.setAlignment(Pos.BOTTOM_RIGHT);
             VBox.setMargin(buttons, new Insets(0, 0, 20, 0));
 
-            VBox content = new VBox(10, warningPathOutcome, muSigTradeCompletedTable, buttons);
+            VBox content = new VBox(10, warningPathHeadline, warningPathOutcome, muSigTradeCompletedTable, buttons);
             content.setMaxWidth(1160);
             root.getChildren().addAll(content);
             root.setAlignment(Pos.CENTER);
@@ -292,11 +328,19 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
             detailsButton.setOnAction(e -> controller.onShowDetails());
             exportButton.setOnAction(e -> controller.onExportTrade());
             closeTradeButton.setOnAction(e -> controller.onCloseCompletedTrade());
+            closeTradeButton.disableProperty().bind(model.getClosureReadPending());
+            warningPathHeadline.textProperty().bind(model.getWarningPathHeadline());
+            warningPathHeadline.visibleProperty().bind(model.getWarningPathHeadline().isNotNull());
+            warningPathHeadline.managedProperty().bind(warningPathHeadline.visibleProperty());
             warningPathOutcome.textProperty().bind(model.getWarningPathOutcome());
             warningPathOutcome.visibleProperty().bind(model.getWarningPathOutcome().isNotNull());
             warningPathOutcome.managedProperty().bind(warningPathOutcome.visibleProperty());
             warningPathOutcomePin = EasyBind.subscribe(model.getWarningPathOutcome(), outcome ->
                     muSigTradeCompletedTable.setCompletedAsAgreed(outcome == null));
+        }
+
+        WrappingText warningPathHeadline() {
+            return warningPathHeadline;
         }
 
         WrappingText warningPathOutcome() {
@@ -317,6 +361,10 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
             detailsButton.setOnAction(null);
             exportButton.setOnAction(null);
             closeTradeButton.setOnAction(null);
+            closeTradeButton.disableProperty().unbind();
+            warningPathHeadline.textProperty().unbind();
+            warningPathHeadline.visibleProperty().unbind();
+            warningPathHeadline.managedProperty().unbind();
             warningPathOutcome.textProperty().unbind();
             warningPathOutcome.visibleProperty().unbind();
             warningPathOutcome.managedProperty().unbind();

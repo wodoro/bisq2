@@ -26,6 +26,7 @@ import bisq.i18n.Res;
 import bisq.offer.mu_sig.use_case.create_offer.CreateOfferUseCase;
 import bisq.offer.mu_sig.use_case.create_offer.price.PriceSelection;
 import bisq.offer.mu_sig.use_case.DraftOfferUseCase;
+import bisq.presentation.formatters.PriceFormatter;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyStringProperty;
 import javafx.beans.property.SimpleBooleanProperty;
@@ -89,6 +90,7 @@ public class MuSigPriceInput {
         // previous activation must not survive, and the quote observer does not re-fire when the
         // stored quote is unchanged.
         controller.renderAuthoritativeQuote();
+        controller.model.limitNotice.set(null);
         controller.view.textInput.setEditable(true);
         if (shouldRequestFocus) {
             controller.view.textInput.requestFocusWithCursor();
@@ -99,11 +101,17 @@ public class MuSigPriceInput {
         controller.view.textInput.deselect();
         controller.view.textInput.setEditable(false);
         controller.resetValidation();
+        controller.model.limitNotice.set(null);
     }
 
     // Null for a price which is used
     public ReadOnlyStringProperty errorMessageProperty() {
         return controller.model.errorMessage;
+    }
+
+    // Information only: the price limits changed the typed price. Null otherwise
+    public ReadOnlyStringProperty limitNoticeProperty() {
+        return controller.model.limitNotice;
     }
 
     private static class Controller implements bisq.desktop.common.view.Controller {
@@ -198,6 +206,7 @@ public class MuSigPriceInput {
             if (applyingDomainValue || model.isFocused || price == null) {
                 return;
             }
+            model.limitNotice.set(null);
 
             // A cleared field is an aborted edit, as of the percentage, and must not keep the error of an earlier text
             if (price.isEmpty()) {
@@ -211,9 +220,11 @@ public class MuSigPriceInput {
                 return;
             }
 
+            Optional<PriceQuote> limit;
             try {
-                parse(price).ifPresent(priceQuote ->
-                        priceUseCase.ifPresent(priceSelection -> priceSelection.onSetFixedPriceQuote(priceQuote)));
+                Optional<PriceQuote> typedQuote = parse(price);
+                limit = typedQuote.flatMap(priceQuote ->
+                        priceUseCase.flatMap(priceSelection -> priceSelection.onSetFixedPriceQuote(priceQuote)));
             } catch (RuntimeException e) {
                 log.warn("The price is not used", e);
                 model.errorMessage.set(Res.get("muSig.offer.create.price.warn.invalidPrice.numberFormatException"));
@@ -222,6 +233,10 @@ public class MuSigPriceInput {
             // Re-render the authoritative domain value: a clamped or ignored input can leave the
             // stored quote unchanged, in which case no observable event repaints the field.
             renderAuthoritativeQuote();
+            // The field next to the notice shows the market codes, so the limit goes without them
+            model.limitNotice.set(limit
+                    .map(applied -> Res.get("muSig.offer.create.price.limited", PriceFormatter.format(applied)))
+                    .orElse(null));
         }
 
         // Why the text is not used, at the field
@@ -280,6 +295,7 @@ public class MuSigPriceInput {
         private final StringProperty textInputCurrencyCodes = new SimpleStringProperty();
         private final StringProperty percentagePriceString = new SimpleStringProperty();
         private final StringProperty errorMessage = new SimpleStringProperty();
+        private final StringProperty limitNotice = new SimpleStringProperty();
         private final BooleanProperty doResetValidation = new SimpleBooleanProperty();
 
         private Model() {

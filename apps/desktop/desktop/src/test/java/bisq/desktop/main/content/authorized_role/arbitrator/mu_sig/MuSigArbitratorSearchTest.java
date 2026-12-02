@@ -192,6 +192,44 @@ class MuSigArbitratorSearchTest {
         assertThat(selectedTradeId()).isEqualTo("trade-id-0");
     }
 
+    // Rule 19: the agent selected another case while the close confirmation of a case was shown. The close of that case
+    // keeps the selection, and only the selected case which left the list gives way to the next one
+    @Test
+    void closingACaseKeepsTheSelectionOfAnotherCase() {
+        // With three cases, the first listed case after the close is not the selected one
+        onFx(() -> arbitrationCases.add(arbitrationCase(2)));
+        select("trade-id-2");
+
+        onFx(() -> {
+            stateOf("trade-id-0").set(ArbitrationCaseState.CLOSED);
+            controller.closeCaseHandler();
+        });
+
+        assertThat(selectedTradeId()).isEqualTo("trade-id-2");
+        assertThat(tradeIdsInTheTable()).containsExactlyInAnyOrder("trade-id-1", "trade-id-2");
+    }
+
+    @Test
+    void closingTheSelectedCaseSelectsTheNextOne() {
+        select("trade-id-0");
+
+        onFx(() -> {
+            stateOf("trade-id-0").set(ArbitrationCaseState.CLOSED);
+            controller.closeCaseHandler();
+        });
+
+        assertThat(selectedTradeId()).isEqualTo("trade-id-1");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Observable<ArbitrationCaseState> stateOf(String tradeId) {
+        return (Observable<ArbitrationCaseState>) arbitrationCases.stream()
+                .filter(item -> item.getMuSigArbitrationRequest().getTradeId().equals(tradeId))
+                .findFirst()
+                .orElseThrow()
+                .arbitrationCaseStateObservable();
+    }
+
     @Test
     void theActionsOfTheHeaderAreDisabledWithoutACase() {
         search("no such case");

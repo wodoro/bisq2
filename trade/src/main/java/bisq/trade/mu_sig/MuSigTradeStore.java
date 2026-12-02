@@ -198,6 +198,18 @@ final class MuSigTradeStore implements PersistableStore<MuSigTradeStore> {
         closedTrades.add(closedTrade);
     }
 
+    // The close of a trade in one step under the lock of the store, so that of two closes which both found the trade
+    // open only one moves it. Returns whether the trade was open and is moved now.
+    synchronized boolean moveToClosedTrades(MuSigClosedTrade closedTrade) {
+        String tradeId = closedTrade.getTradeId();
+        if (!tradeById.containsKey(tradeId)) {
+            return false;
+        }
+        addClosedTrade(closedTrade);
+        removeTrade(tradeId);
+        return true;
+    }
+
     // Only the close of a trade adds a closed trade, and a trade ID is never used again, so an open trade with the ID
     // of a closed trade is such a copy
     MuSigTradeStore withoutOpenCopiesOfClosedTrades() {

@@ -25,11 +25,13 @@ import java.text.NumberFormat;
 import java.util.Locale;
 
 /**
- * The text of a percentage in a field whose filter is REGEX. A text which the filter refuses would leave an older one in
- * the field, which the field then takes as the input of the user.
+ * The text of a percentage. The field keeps every typed character up to its length (FIELD_REGEX), so that the user sees
+ * what was typed: a filter which drops a character would leave the rest, for example 3 of a minus sign which the field
+ * does not know, and the field would take it as the input of the user. Only a text of REGEX is a percentage.
  */
 public class MuSigPercentageText {
     public static final String REGEX = MuSigViewUtils.NUMERIC_WITH_DECIMAL_REGEX;
+    public static final String FIELD_REGEX = "(?s).*";
 
     // A locale can have other digits or another minus sign than the field takes
     public static String format(double percentage) {
@@ -39,8 +41,21 @@ public class MuSigPercentageText {
                 : PercentageFormatter.formatToPercent(percentage, NumberFormat.getNumberInstance(Locale.US));
     }
 
-    // PercentageParser writes the number with the digits and the minus sign of the system before it reads it
+    public static boolean isPercentage(String text) {
+        try {
+            parse(text);
+            return true;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    // PercentageParser writes the number with the digits and the minus sign of the system before it reads it. Java
+    // reads more forms of a double than REGEX (an exponent, a type suffix, spaces), which are refused here
     public static double parse(String text) throws NumberFormatException {
+        if (text == null || !text.matches(REGEX)) {
+            throw new NumberFormatException("The text is no plain number");
+        }
         return MathUtils.parseToDouble(text) / 100;
     }
 }

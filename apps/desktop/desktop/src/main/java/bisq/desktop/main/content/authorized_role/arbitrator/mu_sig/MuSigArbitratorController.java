@@ -35,6 +35,7 @@ import bisq.support.arbitration.mu_sig.MuSigArbitrationRequest;
 import bisq.support.arbitration.mu_sig.MuSigArbitratorService;
 import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfileService;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.InvalidationListener;
 import javafx.collections.transformation.SortedList;
 import javafx.stage.Stage;
@@ -173,8 +174,17 @@ public class MuSigArbitratorController implements Controller {
         model.getChatWindow().set(null);
     }
 
-    private void closeCaseHandler() {
-        applyShowClosedCasesChange();
+    @VisibleForTesting
+    void closeCaseHandler() {
+        onCaseStateChanged();
+    }
+
+    // A case was closed, so the list tests each case again. A selected case which is still listed stays selected (rule
+    // 19 of mu-sig-dispute-agents.md): the agent may have selected it while the confirmation of the other case was
+    // shown. Only a selection which left the list gives way to the first listed case (updateSelection and
+    // selectedItemChanged)
+    private void onCaseStateChanged() {
+        updatePredicate();
     }
 
     private void selectedItemChanged(MuSigArbitrationCaseListItem item) {

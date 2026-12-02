@@ -30,6 +30,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 
 // The constrained resize policy shows no horizontal scroll bar, so a table narrower than the min widths of its
 // columns cut the columns at the right, and they could not be reached
@@ -79,6 +80,28 @@ class BisqTableViewTest {
 
             assertThat(table.getWidth()).isGreaterThan(3 * COLUMN_MIN_WIDTH + 100);
             assertThat(table.getColumnResizePolicy()).isEqualTo(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+            stage[0].hide();
+        });
+    }
+
+    // The constrained policy stretched the columns of the wide table. When the table turns to scrolling, the columns
+    // take their min width again, so that the table does not scroll farther than its columns need
+    @Test
+    void theColumnsTakeTheirMinWidthAgainWhenTheTableTurnsToScrolling() {
+        BisqTableView<String> table = table();
+        Stage[] stage = new Stage[1];
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            stage[0] = ViewSnapshots.show(table, "bisq-content-bg", 1200, 300);
+            assertThat(table.getColumns()).allSatisfy(column ->
+                    assertThat(column.getWidth()).isGreaterThan(COLUMN_MIN_WIDTH));
+            stage[0].setWidth(600);
+        });
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            ViewSnapshots.layout(stage[0].getScene());
+
+            assertThat(table.getColumnResizePolicy()).isEqualTo(TableView.UNCONSTRAINED_RESIZE_POLICY);
+            assertThat(table.getColumns()).allSatisfy(column ->
+                    assertThat(column.getWidth()).isCloseTo(COLUMN_MIN_WIDTH, within(0.5)));
             stage[0].hide();
         });
     }

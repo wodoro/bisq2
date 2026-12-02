@@ -30,6 +30,7 @@ import bisq.support.mediation.MediationCaseState;
 import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.MediationResultReason;
 import bisq.support.mediation.mu_sig.MuSigMediationCase;
+import bisq.support.mediation.mu_sig.MuSigMediationPayoutResolver;
 import bisq.support.mediation.mu_sig.MuSigMediationRequest;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediatorService;
@@ -41,6 +42,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -137,6 +139,29 @@ class MuSigMediationResultSectionTest {
         assertThat(createDecision()).isEmpty();
     }
 
+    // The service closes an open case with its stored result and ignores the form, so the decision names the stored
+    // result, also while the form is empty or names another payout
+    @Test
+    void aStoredResultOfAnOpenCaseIsTheOneNamed() {
+        assertThat(createDecision()).get().extracting(DisputeCaseDecision::text).asString()
+                .contains(Res.get("authorizedRole.mediator.mediationResult.payoutDistributionType.CUSTOM_PAYOUT"),
+                        Res.get("authorizedRole.disputeActor.disputeResult.reason.BANK"), "0.01000000 BTC",
+                        "0.00500000 BTC");
+    }
+
+    @Test
+    void aStoredResultOfAnOpenCaseIsTheOneNamedWhileTheFormNamesAnotherPayout() {
+        fillTheFormWithAnotherPayout();
+        assertThat(theFormIsComplete()).as("the form alone would make a result").isTrue();
+
+        assertThat(createDecision()).get().extracting(DisputeCaseDecision::text).asString()
+                .contains(Res.get("authorizedRole.mediator.mediationResult.payoutDistributionType.CUSTOM_PAYOUT"),
+                        Res.get("authorizedRole.disputeActor.disputeResult.reason.BANK"), "0.01000000 BTC",
+                        "0.00500000 BTC")
+                .doesNotContain(Res.get("authorizedRole.mediator.mediationResult.payoutDistributionType.NO_PAYOUT"),
+                        Res.get("authorizedRole.disputeActor.disputeResult.reason.OTHER"));
+    }
+
     @Test
     void anOpenCaseWithoutAResultHasNoDecision() {
         result = Optional.empty();
@@ -167,6 +192,21 @@ class MuSigMediationResultSectionTest {
 
     private boolean closeCase() {
         return createDecision().orElseThrow().send().getAsBoolean();
+    }
+
+    // A complete form which names no payout for another reason. The section reads the payout context of the contract
+    // when it is shown, which this test does not do, so the test sets one.
+    private void fillTheFormWithAnotherPayout() {
+        JavaFxToolkitExtension.runOnFxThread(() -> section.fillForm(MediationPayoutDistributionType.NO_PAYOUT,
+                MediationResultReason.OTHER,
+                new MuSigMediationPayoutResolver.PayoutContext(1_000_000, 150_000, 150_000, 5_000, 1_300_000)));
+    }
+
+    // The check of the section which enables the close button
+    private boolean theFormIsComplete() {
+        AtomicBoolean complete = new AtomicBoolean();
+        JavaFxToolkitExtension.runOnFxThread(() -> complete.set(section.isFormComplete()));
+        return complete.get();
     }
 
     private Optional<DisputeCaseDecision> createDecision() {

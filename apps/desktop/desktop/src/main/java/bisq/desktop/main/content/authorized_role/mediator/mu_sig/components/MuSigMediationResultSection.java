@@ -42,6 +42,7 @@ import bisq.support.mediation.mu_sig.MuSigMediationCase;
 import bisq.support.mediation.mu_sig.MuSigMediationPayoutResolver;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediatorService;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.ReadOnlyBooleanProperty;
@@ -92,6 +93,22 @@ public class MuSigMediationResultSection {
 
     public ReadOnlyBooleanProperty hasRequiredSelectionsProperty() {
         return controller.getHasRequiredSelections();
+    }
+
+    // The form as the mediator fills it. The payout context comes from the contract when the section is shown
+    @VisibleForTesting
+    void fillForm(MediationPayoutDistributionType payoutType,
+                  MediationResultReason reason,
+                  MuSigMediationPayoutResolver.PayoutContext payoutContext) {
+        controller.model.getSelectedPayoutDistributionType().set(payoutType);
+        controller.model.getSelectedReason().set(reason);
+        controller.payoutContext = Optional.of(payoutContext);
+    }
+
+    // The check which enables the close button
+    @VisibleForTesting
+    boolean isFormComplete() {
+        return controller.hasRequiredSelections();
     }
 
     @Slf4j
@@ -423,7 +440,7 @@ public class MuSigMediationResultSection {
             MuSigMediationCase muSigMediationCase = model.getMuSigMediationCaseListItem().getMuSigMediationCase();
             MediationCaseState state = muSigMediationCase.getMediationCaseState();
             Optional<MuSigMediationResult> existingResult = muSigMediationCase.getMuSigMediationResult();
-            Optional<MuSigMediationResult> result = state == MediationCaseState.OPEN
+            Optional<MuSigMediationResult> result = state == MediationCaseState.OPEN && existingResult.isEmpty()
                     ? createResult(muSigMediationCase)
                     : existingResult;
             return result.map(muSigMediationResult -> new DisputeCaseDecision(getDecisionText(muSigMediationResult),

@@ -37,6 +37,7 @@ import bisq.support.arbitration.mu_sig.MuSigArbitrationCase;
 import bisq.support.arbitration.mu_sig.MuSigArbitrationPayoutResolver;
 import bisq.support.arbitration.mu_sig.MuSigArbitrationResult;
 import bisq.support.arbitration.mu_sig.MuSigArbitratorService;
+import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.ReadOnlyBooleanProperty;
@@ -87,6 +88,26 @@ public class MuSigArbitrationResultSection {
 
     public ReadOnlyBooleanProperty hasRequiredSelectionsProperty() {
         return controller.getHasRequiredSelections();
+    }
+
+    // The form as the arbitrator fills it. The payout context comes from the contract when the section is shown
+    @VisibleForTesting
+    void fillForm(ArbitrationPayoutDistributionType payoutType,
+                  ArbitrationResultReason reason,
+                  Coin buyerPayout,
+                  Coin sellerPayout,
+                  MuSigArbitrationPayoutResolver.PayoutContext payoutContext) {
+        controller.model.getSelectedPayoutDistributionType().set(payoutType);
+        controller.model.getSelectedReason().set(reason);
+        controller.model.getBuyerPayoutAmountAsCoin().set(buyerPayout);
+        controller.model.getSellerPayoutAmountAsCoin().set(sellerPayout);
+        controller.payoutContext = Optional.of(payoutContext);
+    }
+
+    // The check which enables the close button
+    @VisibleForTesting
+    boolean isFormComplete() {
+        return controller.hasRequiredSelections();
     }
 
     @Slf4j
@@ -337,7 +358,7 @@ public class MuSigArbitrationResultSection {
             MuSigArbitrationCase muSigArbitrationCase = model.getMuSigArbitrationCaseListItem().getMuSigArbitrationCase();
             ArbitrationCaseState state = muSigArbitrationCase.getArbitrationCaseState();
             Optional<MuSigArbitrationResult> existingResult = muSigArbitrationCase.getMuSigArbitrationResult();
-            Optional<MuSigArbitrationResult> result = state == ArbitrationCaseState.OPEN
+            Optional<MuSigArbitrationResult> result = state == ArbitrationCaseState.OPEN && existingResult.isEmpty()
                     ? createResult(muSigArbitrationCase)
                     : existingResult;
             return result.map(muSigArbitrationResult -> new DisputeCaseDecision(getDecisionText(muSigArbitrationResult),

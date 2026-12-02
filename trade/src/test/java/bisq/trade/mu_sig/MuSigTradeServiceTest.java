@@ -49,6 +49,7 @@ import bisq.common.network.ClearnetAddress;
 import bisq.common.network.TransportType;
 import bisq.common.observable.Observable;
 import bisq.common.observable.Pin;
+import bisq.common.observable.collection.CollectionObserver;
 import bisq.common.observable.collection.ObservableSet;
 import bisq.common.timer.Scheduler;
 import bisq.contract.ContractService;
@@ -98,6 +99,7 @@ import bisq.trade.TradeRestrictedException;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigSellerReleaseTiming.Stage;
+import bisq.trade.mu_sig.events.MuSigTradeEvent;
 import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.events.buyer.BuyersCloseTradeTimeoutEvent;
 import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
@@ -161,6 +163,7 @@ import bisq.user.banned.BannedUserService;
 import bisq.user.identity.UserIdentity;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.ThrowableProxyUtil;
@@ -7393,6 +7396,27 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // The resume follows every state of the Warning path which the daemon can report, its closures included, as the
+    // snapshot does, without the alert and without a close
+    @ParameterizedTest
+    @MethodSource("confirmedTradesOnTheWarningPath")
+    void aResumedTradeFollowsEveryStateOfTheWarningPath(boolean isBuyer, MuSigTradeState state, String daemonState)
+            throws Exception {
+        MuSigTrade trade = createMediatedTrade(isBuyer, state);
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState(daemonState).build());
+            MuSigTradeState target = MuSigDaemonClosure.findWarningPathState(isBuyer,
+                    MuSigDaemonTradeStatus.fromProto((TradeStatus) fixture.rpc.tradeStatus.get())).orElseThrow();
+
+            fixture.initialize();
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(trade.getTradeState()).isEqualTo(target);
+            assertThat(trade.daemonStatusAlertObservable().get()).isFalse();
+            assertThat(fixture.rpc.closeTradeCalls).hasValue(0);
+        }
+    }
+
     // A degraded trade on the Warning path follows too, and keeps the alert of the resume rule
     @Test
     void aResumedDegradedTradeOnTheWarningPathFollowsAndKeepsTheAlert() throws Exception {
@@ -7406,6 +7430,207 @@ class MuSigTradeServiceTest {
             assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.OWN_WARNING_TX_POSTED);
             assertThat(trade.daemonStatusAlertObservable().get()).isTrue();
         }
+    }
+
+    // A payment step kept by a failed call, and a daemon which reached the Warning path while the step waited, as after
+    // a restart of musigd during the run. A resume runs a kept step with its queued event, so it would call musigd for
+    // a payment of a trade which ends on the chain. The resume follows the Warning path first, which ends the kept
+    // step (warning-path.md rule 7), and calls neither payment step again (step-failures.md rule 13)
+    @ParameterizedTest
+    @MethodSource("confirmedTradesOnTheWarningPath")
+    void aResumeDuringTheRunWithAKeptPaymentStepOnTheWarningPathEndsTheStep(boolean isBuyer,
+                                                                            MuSigTradeState state,
+                                                                            String daemonState) throws Exception {
+        MuSigTrade trade = createMediatedTrade(isBuyer, state);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            keepThePaymentStep(fixture, isBuyer);
+            assertThat(trade.getEventQueue()).singleElement()
+                    .isInstanceOf(isBuyer ? PaymentInitiatedEvent.class : PaymentReceiptConfirmedEvent.class);
+            int paymentCalls = fixture.rpc.partialSignaturesCalls.get();
+            int releaseCalls = fixture.rpc.swapSigningCalls.get();
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState(daemonState).build());
+            MuSigTradeState target = MuSigDaemonClosure.findWarningPathState(isBuyer,
+                    MuSigDaemonTradeStatus.fromProto((TradeStatus) fixture.rpc.tradeStatus.get())).orElseThrow();
+
+            fixture.service.resumeTrades("musigd restarted");
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.partialSignaturesCalls).as("the buyer's payment call").hasValue(paymentCalls);
+            assertThat(fixture.rpc.swapSigningCalls).as("the seller's release call").hasValue(releaseCalls);
+            assertThat(trade.getTradeState()).isEqualTo(target);
+            assertThat(trade.findDaemonProblem()).isEmpty();
+            assertThat(trade.daemonStatusAlertObservable().get()).isFalse();
+            assertThat(fixture.service.hasStepRetry(trade.getId())).as("the retry of the ended step").isFalse();
+            assertThat(trade.getEventQueue()).as("the event of the ended step").isEmpty();
+            assertThat(fixture.service.isStepKept(trade, keptStepEvent(isBuyer))).isFalse();
+        }
+    }
+
+    // After a restart of the app a kept payment step keeps only its record, as a user action has no persisted form, so
+    // its run calls nothing. The resume follows the Warning path at once, which ends the record, instead of leaving
+    // the trade in its payment state until the first chain snapshot
+    @ParameterizedTest
+    @MethodSource("confirmedTradesOnTheWarningPath")
+    void aRestartedTradeWithAKeptPaymentStepOnTheWarningPathEndsTheStep(boolean isBuyer,
+                                                                        MuSigTradeState state,
+                                                                        String daemonState) throws Exception {
+        MuSigTrade trade = createMediatedTrade(isBuyer, state);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            keepThePaymentStep(fixture, isBuyer);
+        }
+        MuSigTrade restartedTrade = MuSigTrade.fromProto(trade.toProto(false));
+        String keptStep = isBuyer ? "PaymentInitiatedEvent" : "PaymentReceiptConfirmedEvent";
+        assertThat(restartedTrade.findDaemonProblem().map(MuSigDaemonProblem::getStep)).contains(keptStep);
+        assertThat(restartedTrade.getTradeState()).isEqualTo(state);
+        assertThat(restartedTrade.getEventQueue()).isEmpty();
+        try (MediationFixture fixture = new MediationFixture(restartedTrade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState(daemonState).build());
+            MuSigTradeState target = MuSigDaemonClosure.findWarningPathState(isBuyer,
+                    MuSigDaemonTradeStatus.fromProto((TradeStatus) fixture.rpc.tradeStatus.get())).orElseThrow();
+
+            fixture.initialize();
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.partialSignaturesCalls).as("the buyer's payment call").hasValue(0);
+            assertThat(fixture.rpc.swapSigningCalls).as("the seller's release call").hasValue(0);
+            assertThat(restartedTrade.getTradeState()).isEqualTo(target);
+            assertThat(restartedTrade.findDaemonProblem()).isEmpty();
+            assertThat(restartedTrade.daemonStatusAlertObservable().get()).isFalse();
+            assertThat(fixture.service.hasStepRetry(restartedTrade.getId())).as("the retry of the ended step").isFalse();
+            assertThat(restartedTrade.getEventQueue()).as("the event of the ended step").isEmpty();
+            assertThat(fixture.service.isStepKept(restartedTrade, keptStepEvent(isBuyer))).isFalse();
+        }
+    }
+
+    // The retry timer of a kept step runs it without a resume. A kept payment step follows the Warning path first there
+    // too, so that it calls musigd for no payment of a trade which ends on the chain (step-failures.md rule 13)
+    @ParameterizedTest
+    @MethodSource("confirmedTradesOnTheWarningPath")
+    void aRetryOfAKeptPaymentStepOnTheWarningPathFollowsTheDaemonInsteadOfThePayment(boolean isBuyer,
+                                                                                    MuSigTradeState state,
+                                                                                    String daemonState)
+            throws Exception {
+        MuSigTrade trade = createMediatedTrade(isBuyer, state);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            keepThePaymentStep(fixture, isBuyer);
+            assertThat(fixture.service.hasStepRetry(trade.getId())).isTrue();
+            int paymentCalls = fixture.rpc.partialSignaturesCalls.get();
+            int releaseCalls = fixture.rpc.swapSigningCalls.get();
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState(daemonState).build());
+            MuSigTradeState target = MuSigDaemonClosure.findWarningPathState(isBuyer,
+                    MuSigDaemonTradeStatus.fromProto((TradeStatus) fixture.rpc.tradeStatus.get())).orElseThrow();
+
+            // The first retry of a failed step is due after 1 s
+            awaitCondition(() -> trade.getTradeState() == target, Duration.ofSeconds(10));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.partialSignaturesCalls).as("the buyer's payment call").hasValue(paymentCalls);
+            assertThat(fixture.rpc.swapSigningCalls).as("the seller's release call").hasValue(releaseCalls);
+            assertThat(trade.findDaemonProblem()).isEmpty();
+            assertThat(fixture.service.hasStepRetry(trade.getId())).as("the retry of the ended step").isFalse();
+            assertThat(trade.getEventQueue()).as("the event of the ended step").isEmpty();
+            assertThat(fixture.service.isStepKept(trade, keptStepEvent(isBuyer))).isFalse();
+        }
+    }
+
+    // A kept payment step runs only once the trade could follow musigd on the Warning path. While a halt of trading
+    // holds the follow back, the step does not run either; the end of the halt resumes the trade, which then follows
+    // and ends the step. Without a restriction the trade follows at once
+    @ParameterizedTest(name = "restricted={0}")
+    @ValueSource(booleans = {true, false})
+    void aKeptPaymentStepRunsOnlyOnceTheTradeCouldFollowTheWarningPath(boolean restricted) throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            keepThePaymentStep(fixture, true);
+            int paymentCalls = fixture.rpc.partialSignaturesCalls.get();
+            AuthorizedAlertData halt = haltOfTrading();
+            if (restricted) {
+                fixture.service.getAlertService().getAuthorizedAlertDataSet().add(halt);
+            }
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("SellersWarning").build());
+            MuSigProtocol protocol = fixture.service.findProtocol(trade.getId()).orElseThrow();
+
+            boolean runsTheStep = fixture.service.followTheWarningPathBeforeTheKeptStep(protocol);
+
+            assertThat(runsTheStep).isEqualTo(!restricted);
+            if (restricted) {
+                assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
+                assertThat(trade.findDaemonProblem()).isPresent();
+                assertThat(trade.daemonStatusAlertObservable().get()).isTrue();
+
+                fixture.service.getAlertService().getAuthorizedAlertDataSet().remove(halt);
+            }
+            awaitCondition(() -> trade.getTradeState() == MuSigTradeState.PEERS_WARNING_TX_SEEN);
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.partialSignaturesCalls).as("the buyer's payment call").hasValue(paymentCalls);
+            assertThat(trade.findDaemonProblem()).isEmpty();
+            assertThat(trade.getEventQueue()).isEmpty();
+            assertThat(trade.daemonStatusAlertObservable().get()).isFalse();
+        }
+    }
+
+    private static Class<? extends MuSigTradeEvent> keptStepEvent(boolean isBuyer) {
+        return isBuyer ? PaymentInitiatedEvent.class : PaymentReceiptConfirmedEvent.class;
+    }
+
+    // The status read before a kept payment step only follows the Warning path: a status off it, and a failed read, let
+    // the step run once, with one read
+    @ParameterizedTest
+    @MethodSource("statusesWhichLetAKeptPaymentStepRun")
+    void aResumeWithAKeptPaymentStepRunsTheStepOffTheWarningPath(boolean isBuyer, Optional<String> daemonState)
+            throws Exception {
+        MuSigTrade trade = createMediatedTrade(isBuyer, isBuyer
+                ? MuSigTradeState.DEPOSIT_TX_CONFIRMED
+                : MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            keepThePaymentStep(fixture, isBuyer);
+            int paymentCalls = fixture.rpc.partialSignaturesCalls.get();
+            int releaseCalls = fixture.rpc.swapSigningCalls.get();
+            int statusCalls = fixture.rpc.tradeStatusCalls.get();
+            // No answer is a failed read (UNAVAILABLE)
+            fixture.rpc.tradeStatus.set(daemonState
+                    .map(daemon -> TradeStatus.newBuilder().setStatus("live").setState(daemon).build())
+                    .orElse(null));
+
+            fixture.service.resumeTrades("musigd restarted");
+
+            if (isBuyer) {
+                awaitCondition(() -> fixture.rpc.partialSignaturesCalls.get() == paymentCalls + 1);
+            } else {
+                awaitCondition(() -> fixture.rpc.swapSigningCalls.get() == releaseCalls + 1);
+                fixture.rpc.swapSigningResponses.get(fixture.rpc.swapSigningResponses.size() - 1)
+                        .onError(MusigdTestFailures.retryable());
+            }
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            assertThat(fixture.rpc.partialSignaturesCalls).hasValue(paymentCalls + (isBuyer ? 1 : 0));
+            assertThat(fixture.rpc.swapSigningCalls).hasValue(releaseCalls + (isBuyer ? 0 : 1));
+            assertThat(fixture.rpc.tradeStatusCalls).hasValue(statusCalls + 1);
+        }
+    }
+
+    private static Stream<Arguments> statusesWhichLetAKeptPaymentStepRun() {
+        return Stream.of(
+                Arguments.of(true, Named.of("Deposit", Optional.of("Deposit"))),
+                Arguments.of(false, Named.of("BuyerReadyToRelease", Optional.of("BuyerReadyToRelease"))),
+                Arguments.of(true, Named.of("a failed read", Optional.empty())),
+                Arguments.of(false, Named.of("a failed read", Optional.empty())));
+    }
+
+    // A payment step which a retryable failure of its daemon call keeps, with its event in the queue
+    private static void keepThePaymentStep(MediationFixture fixture, boolean isBuyer) throws Exception {
+        fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+        showTheDepositOnRegtest(fixture.trade, 102);
+        if (isBuyer) {
+            fixture.rpc.partialSignaturesGate.set(new CountDownLatch(0));
+            fixture.rpc.partialSignaturesFailures.add(Optional.of(MusigdTestFailures.retryable()));
+            fixture.service.paymentInitiated(fixture.trade);
+        } else {
+            fixture.service.paymentReceiptConfirmed(fixture.trade, NO_LATE_ACKNOWLEDGEMENT);
+            fixture.rpc.swapSigning.get(5, SECONDS).onError(MusigdTestFailures.retryable());
+        }
+        awaitCondition(() -> fixture.trade.findDaemonProblem().isPresent());
+        fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
     }
 
     // ADR-0004 D6: a closed trade which the user has not moved to the history yet reads the daemon's closure again at
@@ -7493,6 +7718,156 @@ class MuSigTradeServiceTest {
             assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.SELLER_FORCE_CLOSED_TRADE);
             assertThat(trade.getClosureState()).isEqualTo(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE);
             assertThat(fixture.rpc.closeTradeCalls).hasValue(0);
+        }
+    }
+
+    // A read which started before the close writes nothing after it: the closed trade holds the closure which the
+    // user saw when they closed it
+    @Test
+    void aReadOfTheClosureWhichEndsAfterTheCloseWritesNothing() throws Exception {
+        MuSigTrade trade = createMediatedTrade(false, MuSigTradeState.SELLER_FORCE_CLOSED_TRADE);
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("TradeClosed:Forced")
+                    .build());
+            fixture.initialize();
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live")
+                    .setState("TradeClosed:SellersRedirect").build());
+            fixture.rpc.beforeTradeStatusAnswer.set(() -> fixture.service.closeTrade(trade,
+                    createUserProfile(trade.getMyself().getNetworkId(), "me"),
+                    createUserProfile(trade.getPeer().getNetworkId(), "peer")));
+            Logger serviceLogger = (Logger) LoggerFactory.getLogger(MuSigTradeService.class);
+            ListAppender<ILoggingEvent> appender = new ListAppender<>();
+            appender.start();
+            serviceLogger.addAppender(appender);
+            try {
+                fixture.service.rereadClosureOfClosedTrade(trade).get(5, SECONDS);
+            } finally {
+                serviceLogger.detachAppender(appender);
+            }
+
+            assertThat(trade.findWarningPathClosure()).isEmpty();
+            assertThat(fixture.service.getClosedTrades()).singleElement().satisfies(closedTrade ->
+                    assertThat(closedTrade.getTradeState()).isEqualTo(MuSigTradeState.SELLER_FORCE_CLOSED_TRADE));
+            // The log is the only trace on this node of the closure which the chain replaced
+            assertThat(loggedEvents(appender)).anySatisfy(event -> {
+                assertThat(event.getLevel()).isEqualTo(Level.WARN);
+                assertThat(event.getFormattedMessage())
+                        .contains(trade.getId(), MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE.name());
+            });
+        }
+    }
+
+    // A read which holds the monitor of the protocol while it writes a replaced closure ends before the close builds
+    // the closed trade, so the closed trade takes that closure
+    @Test
+    void aCloseTradeWaitsForAClosureWriteUnderTheMonitor() throws Exception {
+        MuSigTrade trade = createMediatedTrade(false, MuSigTradeState.SELLER_FORCE_CLOSED_TRADE);
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("TradeClosed:Forced")
+                    .build());
+            fixture.initialize();
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+            MuSigProtocol protocol = fixture.service.findProtocol(trade.getId()).orElseThrow();
+            Thread closer = new Thread(() -> fixture.service.closeTrade(trade,
+                    createUserProfile(trade.getMyself().getNetworkId(), "me"),
+                    createUserProfile(trade.getPeer().getNetworkId(), "peer")), "closer");
+
+            synchronized (protocol) {
+                closer.start();
+                LockWaits.awaitWaitingForLockOf(closer, Thread.currentThread());
+                trade.setWarningPathClosure(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE);
+            }
+            closer.join(SECONDS.toMillis(10));
+
+            assertThat(closer.isAlive()).isFalse();
+            assertThat(fixture.service.getClosedTrades()).singleElement().satisfies(closedTrade ->
+                    assertThat(closedTrade.getTradeState()).isEqualTo(MuSigTradeState.OWN_REDIRECT_CLOSED_TRADE));
+        }
+    }
+
+    // Two closes which both found the trade open before one of them took the monitor: only the first closes it
+    @Test
+    void ofTwoClosesWhichWaitedForTheMonitorOnlyOneClosesTheTrade() throws Exception {
+        MuSigTrade trade = createMediatedTrade(false, MuSigTradeState.SELLER_FORCE_CLOSED_TRADE);
+        try (MediationFixture fixture = new MediationFixture(trade, false)) {
+            fixture.rpc.tradeStatus.set(TradeStatus.newBuilder().setStatus("live").setState("TradeClosed:Forced")
+                    .build());
+            fixture.initialize();
+            awaitCondition(() -> fixture.rpc.tradeStatusCalls.get() == 1);
+            MuSigProtocol protocol = fixture.service.findProtocol(trade.getId()).orElseThrow();
+            ConcurrentLinkedQueue<Boolean> results = new ConcurrentLinkedQueue<>();
+            Runnable close = () -> results.add(fixture.service.closeTrade(trade,
+                    createUserProfile(trade.getMyself().getNetworkId(), "me"),
+                    createUserProfile(trade.getPeer().getNetworkId(), "peer")));
+            Thread first = new Thread(close, "first-close");
+            Thread second = new Thread(close, "second-close");
+
+            synchronized (protocol) {
+                first.start();
+                second.start();
+                LockWaits.awaitWaitingForLockOf(first, Thread.currentThread());
+                LockWaits.awaitWaitingForLockOf(second, Thread.currentThread());
+            }
+            first.join(SECONDS.toMillis(10));
+            second.join(SECONDS.toMillis(10));
+
+            assertThat(results).containsExactlyInAnyOrder(true, false);
+            assertThat(fixture.service.getClosedTrades()).hasSize(1);
+            assertThat(fixture.service.findOpenTrade(trade.getId())).isEmpty();
+        }
+    }
+
+    // A trade without a protocol has no monitor which orders two closes. The second close starts while the first one
+    // adds the closed trade, after both found the trade open: the store takes the trade from the open trades in one
+    // step, so only the first close closes it
+    @Test
+    void ofTwoClosesOfATradeWithoutAProtocolOnlyOneClosesTheTrade() throws Exception {
+        try (MediationFixture fixture = new MediationFixture(false, MuSigTradeState.DEPOSIT_TX_CONFIRMED)) {
+            // Added after the start, so the service created no protocol for it
+            MuSigTrade trade = createMediatedTrade(false, MuSigTradeState.SELLER_FORCE_CLOSED_TRADE);
+            fixture.service.getPersistableStore().addTrade(trade);
+            assertThat(fixture.service.findProtocol(trade.getId())).isEmpty();
+            ConcurrentLinkedQueue<Boolean> results = new ConcurrentLinkedQueue<>();
+            Runnable close = () -> results.add(fixture.service.closeTrade(trade,
+                    createUserProfile(trade.getMyself().getNetworkId(), "me"),
+                    createUserProfile(trade.getPeer().getNetworkId(), "peer")));
+            Thread first = new Thread(close, "first-close");
+            Thread second = new Thread(close, "second-close");
+            AtomicBoolean secondStarted = new AtomicBoolean();
+            fixture.service.getClosedTrades().addObserver(new CollectionObserver<>() {
+                @Override
+                public void onAdded(MuSigClosedTrade closedTrade) {
+                    if (!secondStarted.compareAndSet(false, true)) {
+                        return;
+                    }
+                    second.start();
+                    // The second close ends, or waits for the store which the first close holds
+                    try {
+                        awaitCondition(() -> second.getState() == Thread.State.BLOCKED
+                                || second.getState() == Thread.State.TERMINATED);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+
+                @Override
+                public void onRemoved(Object element) {
+                }
+
+                @Override
+                public void onCleared() {
+                }
+            });
+
+            first.start();
+            first.join(SECONDS.toMillis(10));
+            second.join(SECONDS.toMillis(10));
+
+            assertThat(secondStarted).isTrue();
+            assertThat(results).containsExactlyInAnyOrder(true, false);
+            assertThat(fixture.service.getClosedTrades()).hasSize(1);
+            assertThat(fixture.service.findOpenTrade(trade.getId())).isEmpty();
         }
     }
 

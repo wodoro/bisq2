@@ -49,7 +49,10 @@ service keeps them. Queued trade messages belong to a trade which has a protocol
    resume of its open trades, which also runs at the end of a restriction (rule 14 of
    [Step failures](mu-sig/step-failures.md)). Both trade services check the restrictions again under the lock of the
    protocol, right before the protocol applies them, so a restriction which began in the meantime keeps them in the
-   event queue until it ends.
+   event queue until it ends. Status of the next sentence: Proposed (needs maintainer ratification). Bisq Easy: when a
+   restriction ends, the trade service first removes the queued trade messages of each trade whose peer is banned,
+   under the lock of the protocol, as it drops a new message of a banned sender on arrival; the MuSig rule for a
+   banned sender is rule 4b. The queue runs at startup and after a user event do not check the ban yet.
 
    Rule 4a. Status: Proposed (needs maintainer ratification). MuSig: a restricted node also adds a new trade message
    of a committed trade to the event queue, as a held message, and leaves the message there until the restriction

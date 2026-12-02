@@ -41,6 +41,7 @@ import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigWarningPathException;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
 import com.google.common.annotations.VisibleForTesting;
+import javafx.beans.binding.Bindings;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleStringProperty;
@@ -483,7 +484,9 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             buyersAccountData.setVisible(fiatAccount);
             buyersAccountData.setManaged(fiatAccount);
 
-            headline.setText(Res.get("muSig.trade.state.phase3a.headline", model.getFormattedNonBtcAmount()));
+            headline.textProperty().bind(Bindings.when(model.getWarningPathHintVisible())
+                    .then(Res.get("muSig.trade.state.paymentStep.warningPath.headline"))
+                    .otherwise(Res.get("muSig.trade.state.phase3a.headline", model.getFormattedNonBtcAmount())));
             verifyReceiptInfo.setText(model.getVerifyReceiptInfo());
             buyersAccountData.setText(model.getBuyersAccountData());
             buyersAccountData.setDescription(model.getPeersAccountDataDescription());
@@ -504,6 +507,11 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
             confirmPaymentReceiptButton.disableProperty().bind(model.getConfirmPaymentReceiptButtonDisabled());
             warningPathHint.visibleProperty().bind(model.getWarningPathHintVisible());
             warningPathHint.managedProperty().bind(model.getWarningPathHintVisible());
+            // A disabled button shows no tooltip; a screen reader reads the reason with the button: the Warning path or the
+            // line of a restriction
+            confirmPaymentReceiptButton.accessibleHelpProperty().bind(Bindings.when(model.getWarningPathHintVisible())
+                    .then(warningPathHint.getText())
+                    .otherwise(model.getRestrictedConfirmationHint()));
             refusedByRestrictionHint.textProperty().bind(model.getRestrictedConfirmationHint());
             refusedByRestrictionHint.visibleProperty().bind(model.getRestrictedConfirmationHint().isNotNull());
             refusedByRestrictionHint.managedProperty().bind(model.getRestrictedConfirmationHint().isNotNull());
@@ -523,6 +531,11 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         @VisibleForTesting
         Label releaseTimingLine() {
             return releaseTimingLine;
+        }
+
+        @VisibleForTesting
+        WrappingText headline() {
+            return headline;
         }
 
         @VisibleForTesting
@@ -564,7 +577,9 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         protected void onViewDetached() {
             super.onViewDetached();
 
+            headline.textProperty().unbind();
             confirmPaymentReceiptButton.disableProperty().unbind();
+            confirmPaymentReceiptButton.accessibleHelpProperty().unbind();
             warningPathHint.visibleProperty().unbind();
             warningPathHint.managedProperty().unbind();
             refusedByRestrictionHint.textProperty().unbind();

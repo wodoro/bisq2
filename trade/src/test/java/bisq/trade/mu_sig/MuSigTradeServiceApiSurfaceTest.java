@@ -80,7 +80,7 @@ class MuSigTradeServiceApiSurfaceTest {
             "void armKeptStepRetryIfNone(MuSigTrade)",
             "MuSigSellerReleaseTiming$Assessment assessSellerRelease(MuSigTrade)",
             "void cancelKeptStep(MuSigTrade)",
-            "void closeTrade(MuSigTrade, UserProfile, UserProfile)",
+            "boolean closeTrade(MuSigTrade, UserProfile, UserProfile)",
             "boolean devShortcutsAllowed()",
             "Optional<BitcoinNetwork> findDaemonNetwork()",
             "Optional<MuSigHeldPeerMessages> findHeldPeerMessages(MuSigTrade)",

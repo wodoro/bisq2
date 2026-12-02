@@ -143,6 +143,10 @@ public final class MuSigOffer extends Offer<PaymentMethodSpec<?>, PaymentMethodS
     @Override
     public void verify() {
         super.verify();
+        // Every reader of a MuSig offer (offerbook, stored own offers, contracts, mediation cases) passes here, so an
+        // offer of another protocol cannot be read as a MuSig offer (take-offer.md, Offer as root input)
+        checkArgument(getProtocolTypes().contains(TradeProtocolType.MU_SIG),
+                "A MuSig offer must list the MuSig protocol type");
         // Rule 2 of docs/specifications/offer/offer-options.md
         checkArgument(getOfferOptions().stream()
                         .allMatch(option -> option instanceof AccountOption || option instanceof CollateralOption),

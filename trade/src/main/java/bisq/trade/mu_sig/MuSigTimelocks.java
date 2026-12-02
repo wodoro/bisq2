@@ -30,7 +30,8 @@ import bisq.common.bitcoin.BitcoinNetwork;
  * @param warning        W, the lock of the Warning Tx on the DepositTx
  * @param redirect       R, the lock of the Redirect Tx on the Warning Tx
  * @param claim          C, the lock of the Claim Tx on the Warning Tx
- * @param responseMargin The blocks before the first Claim tip at which musigd sends the Redirect Tx at the latest
+ * @param responseMargin The blocks before the first Claim tip by which musigd aims to send the Redirect Tx (a local
+ *                       policy of musigd, not a guarantee)
  * @param lateReleaseMargin The blocks before the first Warning tip from which the seller's receipt confirmation
  *                          (message F) is late: musigd's swap_margin (MAINNET_TIMING, REGTEST_TIMING), the blocks which
  *                          a Swap Tx sent at the swap cutoff has before the buyer's Warning Tx can confirm. Like the

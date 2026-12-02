@@ -242,7 +242,8 @@ final class MuSigAgentRoleFixture {
                 .isPresent(), "The cases were not closed");
     }
 
-    private static Optional<MuSigMediationCase> findMediationCase(MuSigMediatorService mediatorService, String tradeId) {
+    private static Optional<MuSigMediationCase> findMediationCase(MuSigMediatorService mediatorService,
+                                                                  String tradeId) {
         return mediatorService.getMediationCases().stream()
                 .filter(mediationCase -> mediationCase.getMuSigMediationRequest().getTradeId().equals(tradeId))
                 .findAny();

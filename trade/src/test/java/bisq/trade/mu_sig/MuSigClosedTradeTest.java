@@ -53,6 +53,8 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
 // Rule 13 of docs/specifications/trade/mu-sig/closed-trades.md: a closed trade
 // keeps no key or signature material, unless it failed with the write-ahead marker, so that its DepositTx may be
@@ -180,6 +182,22 @@ class MuSigClosedTradeTest {
         otherFailure.trade().setErrorData(TradeProtocolFailure.UNKNOWN, "", "failed");
         assertThat(MuSigClosedTrade.isDisputeEvidence(inState(otherFailure.trade(), MuSigTradeState.FAILED)))
                 .isTrue();
+    }
+
+    // A read of the closure can replace it while the closed trade is built. The closed trade reads it once, so its
+    // state and whether it keeps the trade as evidence come from the same closure
+    @Test
+    void aClosedTradeTakesOneClosureForItsStateAndItsEvidence() {
+        MuSigTrade trade = spy(inState(tradeWithSecrets().trade(), MuSigTradeState.SELLER_FORCE_CLOSED_TRADE));
+        when(trade.getClosureState()).thenReturn(MuSigTradeState.SELLER_FORCE_CLOSED_TRADE,
+                MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE);
+
+        MuSigClosedTrade closedTrade = MuSigClosedTrade.of(trade,
+                userProfile(trade.getMyself().getNetworkId(), "me"),
+                userProfile(trade.getPeer().getNetworkId(), "peer"));
+
+        assertThat(closedTrade.getTradeState()).isEqualTo(MuSigTradeState.SELLER_FORCE_CLOSED_TRADE);
+        assertThat(closedTrade.findDisputeEvidence()).isEmpty();
     }
 
     // closed-trades.md rule 13a, warning-path.md rule 13: the Redirect Tx moved the funds to the redirection receivers,

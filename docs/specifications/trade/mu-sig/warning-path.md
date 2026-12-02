@@ -55,7 +55,8 @@ with a direct call of `PublishWarningTx` (stages 12 and 13), and the own Warning
    (ConflictingCustomPayout: the signed custom payout confirmed instead of the own Warning Tx).
 6. `MuSigDaemonClosure` decides the event from the state, the role and the status only. The trade service fires it
    where it follows the other closures of the daemon (`close-timeouts.md` rules 8 and 10, `step-failures.md` rule 13):
-   with every chain snapshot, at the resume, and in the close timeout of both roles. It asks the daemon outside of the
+   with every chain snapshot, at the resume (also before a kept payment step runs, `step-failures.md` rule 13), and
+   in the close timeout of both roles. It asks the daemon outside of the
    monitor of the trade, checks the trade restrictions, and checks the event again under the monitor after
    `awaitNoStepInFlight`, as for the other closures. The trade restrictions hold the follow back; the next snapshot,
    resume or close timeout asks again. This differs from the new read of a closed trade (rule 11) on purpose: the
@@ -100,13 +101,27 @@ with a direct call of `PublishWarningTx` (stages 12 and 13), and the own Warning
     (`MuSigTradeService.rereadClosureOfClosedTrade`): when the closed trade screen shows the trade, and before the
     archive confirmation, which waits for the read up to 5 s (`MuSigPendingTTradesUtils.readClosureAndConfirmClose`),
     so that the confirmation and the reduced record of the history take a replacing closure. A slower read does not
-    hold the confirmation; the record takes the closure at the archive click. The call runs in a task of the trade,
+    hold the confirmation; the record takes the closure at the archive click. Proposed: during the wait the screen
+    disables its archive button, and a second click does nothing. The wait belongs to the trade: a screen which shows
+    that trade, also one built again when the user selects the trade again, keeps the button disabled, and the button of
+    another trade stays enabled (`MuSigTradeStateModel.tradeIdsOfClosureReads`). The confirmation names the short trade
+    ID, and the archive closes the trade which was shown at the click, also when the user selected another trade during
+    the wait (`MuSigState4TradeClosedTest#theArchiveButtonIsDisabledWhileTheClosureReadRuns`,
+    `MuSigTradeStateControllerArchiveTest#theArchiveClosesTheTradeOfTheClick`). The call runs in a task of the trade,
     outside of the monitor, also while trading is restricted, as it reads a chain fact. Under the monitor the trade
-    service stores a Warning path closure of the daemon and writes the store. A failed call is logged and leaves the
+    service stores a Warning path closure of the daemon and writes the store. The archive builds the closed trade and
+    retires the trade under the same monitor, and reads the closure once for the record's state and for whether it keeps
+    the trade as dispute evidence; a read which ends after the archive stores nothing, and logs at warn level a
+    closure which the chain replaced, as that log line and musigd's own record of the trade are then the only trace of
+    it (Proposed, needs maintainer ratification). A failed call is logged and leaves the
     closure; the next start or view of the trade asks again, and the archive confirmation shows the stored closure.
-    musigd reports no depth at which a closure is final (`TradeStatus` has no such field), so the archive
-    confirmation of a closure which can change says that it can still change and that the history does not follow a
-    later change (`muSig.trade.closeTrade.info.mayChange`). The archive is not held back: musigd keeps its own trade
+    The archive confirmation of a closure which can change says that it can still change and that the history does
+    not follow a later change (`muSig.trade.closeTrade.info.mayChange`). Proposed: a closure counts as unable to
+    change once the daemon's last trade status of this run reports that no Warning Tx of the trade can confirm any
+    more (`TradeStatus.warningObligationsEnded` of a live trade closed without a Warning Tx and without an alert,
+    `MuSigTrade.mayClosureStillChange`); the confirmation then has the plain text
+    (`MuSigPendingTTradesUtilsTest#theCloseOfATradeWhoseWarningObligationsEndedHasThePlainText`). A daemon without the
+    field reports false, so its closures keep the text which says that they can change. The archive is not held back: musigd keeps its own trade
     record and answers a later Warning Tx also after the archive (`closed-trades.md` rule 13e).
 12. A stored closure which is no closure of the Warning path, or which belongs to a state whose closure cannot change,
     is not used when the trade loads. `MuSigTrade.setWarningPathClosure` refuses both.
@@ -142,15 +157,21 @@ with a direct call of `PublishWarningTx` (stages 12 and 13), and the own Warning
     (`MuSigTradePhaseBox.showsTradePeriod`, `isTradePeriodRunning`): the deadlines of the Warning path are blocks,
     and the period would run out while they still hold. The step says what happened, what the daemon does next without a user action, and from rule 16
     the block of the next step with the blocks left and an approximate time: for the own Warning Tx the first block of
-    the Claim Tx, for the peer's the response deadline and the first block of the peer's Claim Tx. Without the height
+    the Claim Tx, for the peer's the response deadline and the first tip at which the peer's Claim Tx is accepted
+    (`MuSigTimelocks.firstClaimTip`; the Claim Tx can be in the block after it).
+    Proposed: from that tip on, the step says that the peer can publish its Claim Tx now and that the peer
+    gets the funds if its Claim Tx confirms before the answer (`MuSigStateWarningPathTest#thePeersClaimWindowIsShownAsOpen`). Without the height
     of the Warning Tx or the network of the daemon the step names no block. The step asks for nothing, as bisq2 neither
     answers nor claims itself. musigd commits its own Warning state before the own Warning Tx leaves, so the own step
     says that the Warning Tx is confirmed only while the chain snapshot holds its height
     (`MuSigDepositTxStatus.findWarningTxHeight`), and otherwise that it is not confirmed yet and that the wait for the
     Claim Tx starts at its first confirmation; the headline follows the snapshot. Once the tip reaches the response
     deadline of the peer's Warning Tx, the step does not know whether the answer left (a Redirect or Penalty Tx is not
-    in the status before it confirms), so it names the deadline and the first block of the peer's Claim Tx, asks to
-    check that Bisq is running and connected, and points to mediation if the step stays.
+    in the status before it confirms), so it names the deadline and the first tip at which the peer's Claim Tx is
+    accepted, asks to check that Bisq is running and connected, and points to mediation if the step stays. Mediation
+    cannot stop a Claim Tx on chain. The pointer stays because a step which stays means that the node does not see its
+    answer confirm, which the user may not resolve alone, and a Claim of the peer is then a case for support (Proposed,
+    needs maintainer ratification).
 18. A trade which closed on the Warning path, also by a replaced closure (rule 10), shows its outcome above the trade
     summary, from `MuSigTrade.getClosureState()`, and no congratulation, as the trade did not complete as agreed. The
     summary names the agreed amounts, not what the user bought, sold, paid or received. The
@@ -159,7 +180,10 @@ with a direct call of `PublishWarningTx` (stages 12 and 13), and the own Warning
     of the history cell give the full sentence. The sentence says where the funds went and
     what to do next: a Claim or Penalty closure of the trader pays its wallet and asks to check the balance and the
     tx; the peer's Claim and a Redirect closure point to Bisq support with the exported trade data, as no arbitration
-    path returns these funds in this build (ADR-0006 open points 5 and 6).
+    path returns these funds in this build (ADR-0006 open points 5 and 6). Proposed: above the sentence the closed
+    trade screen shows a headline which names where the funds went
+    (`muSig.trade.state.phase4.warningPath.headline.<closure>`,
+    `MuSigState4TradeClosedTest#aWarningPathClosureHasAHeadlineWhichNamesTheOutcome`).
 19. The `DAEMON_STATUS` alert of the Warning path (`step-failures.md` rule 20) has its own text only while the trade
     has not followed the daemon (rule 9): the trade follows once it can, and the user must not send or confirm a
     payment meanwhile. A trade which followed raises the alert only for a degraded daemon, with the general text.

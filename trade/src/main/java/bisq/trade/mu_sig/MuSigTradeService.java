@@ -299,6 +299,9 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     static final int MAX_RESUBMISSIONS = 1000;
     // An abort at the marker can wait for musigd's wallet lock, and its one thread also runs the releases
     private static final Duration MARKER_ABORT_DEADLINE = Duration.ofSeconds(10);
+    // The local actions of the user which a kept payment step runs again; no state of the Warning path takes them
+    private static final List<Class<? extends MuSigTradeEvent>> KEPT_PAYMENT_STEP_EVENTS =
+            List.of(PaymentInitiatedEvent.class, PaymentReceiptConfirmedEvent.class);
     // A daemon call holds its worker for up to its deadline, so the workers bound the trades which wait for musigd at
     // the same time; the trades above wait in the executor queue (step-failures.md rule 21). One trade holds at most two
     // workers while its call waits: the call, and one task of the trade which waits for the step (awaitNoStepInFlight).
@@ -1275,22 +1278,48 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
      * Only a trade in a final state is closed (rule 1 of docs/specifications/trade/mu-sig/closed-trades.md). Its
      * protocol takes no event anymore (Fsm.handle), so no event is queued after the clear, and nothing of a running
      * trade (deposit observation, close timeout) is dropped. A trade which is not open, as it was closed already, is
-     * left as it is, so that a repeated close adds no second closed trade.
+     * left as it is, so that a repeated close adds no second closed trade. The store moves the trade in one step
+     * (MuSigTradeStore.moveToClosedTrades), as a second close can find the trade open while the first one moves it;
+     * a trade without a protocol has no monitor which orders the two.
      *
+     * @return whether this call closed the trade
      * @throws IllegalArgumentException if the trade is not in a final state
      */
-    public void closeTrade(MuSigTrade trade, UserProfile myUserProfile, UserProfile peerUserProfile) {
+    public boolean closeTrade(MuSigTrade trade, UserProfile myUserProfile, UserProfile peerUserProfile) {
         if (persistableStore.findOpenTrade(trade.getId()).isEmpty()) {
             log.info("Trade {} is not open, so it is not closed again", trade.getShortId());
-            return;
+            return false;
         }
         MuSigTradeState state = trade.getTradeState();
         checkArgument(state != null && state.isFinalState(),
                 "Only a trade in a final state can be closed. tradeId=%s, state=%s", trade.getId(), state);
-        findProtocol(trade.getId()).ifPresent(MuSigProtocol::clearEventQueue);
-        persistableStore.addClosedTrade(MuSigClosedTrade.of(trade, myUserProfile, peerUserProfile));
-        retireTrade(trade);
+        // A read of the closure writes a replaced closure under the monitor of the protocol (readClosureOfClosedTrade),
+        // so the closed trade is built and the trade retired under the same monitor. No step of a final state runs a
+        // daemon call under it, so the wait is short.
+        Optional<MuSigProtocol> protocol = findProtocol(trade.getId());
+        boolean closed;
+        if (protocol.isPresent()) {
+            synchronized (protocol.get()) {
+                protocol.get().clearEventQueue();
+                closed = moveToClosedTrades(trade, myUserProfile, peerUserProfile);
+            }
+        } else {
+            closed = moveToClosedTrades(trade, myUserProfile, peerUserProfile);
+        }
+        if (!closed) {
+            log.info("Trade {} was closed meanwhile, so it is not closed again", trade.getShortId());
+            return false;
+        }
         persistWithoutRateLimit();
+        return true;
+    }
+
+    private boolean moveToClosedTrades(MuSigTrade trade, UserProfile myUserProfile, UserProfile peerUserProfile) {
+        if (!persistableStore.moveToClosedTrades(MuSigClosedTrade.of(trade, myUserProfile, peerUserProfile))) {
+            return false;
+        }
+        retireTrade(trade);
+        return true;
     }
 
     public ReadOnlyObservableSet<MuSigClosedTrade> getClosedTrades() {
@@ -1318,6 +1347,8 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     // A store of an earlier build holds full closed trades, which the load reduced, and a store written between the two
     // steps of closeTrade holds an open copy of a closed trade, which the load removed. The file is written at once, so
     // that it does not keep their key and signature material until the next change (closed-trades.md rule 13).
+    // TODO Open for the persistence owners (closed-trades.md rule 13c): a load of a store which holds the history only
+    //  deletes no backup, so backups with key material stay when a shutdown cut off the deletion after the last close
     @Override
     public void onPersistedApplied(MuSigTradeStore persisted) {
         if (persistAfterLoad) {
@@ -2290,7 +2321,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     // Replaces the armed timer; the step runs in a task of the trade as the timer would run it
     private void runKeptStepNow(String tradeId) {
         cancelStepRetry(tradeId);
-        findProtocol(tradeId).ifPresent(protocol -> submitTradeTaskOrResubmit(tradeId, () -> runKeptStep(protocol)));
+        findProtocol(tradeId).ifPresent(protocol -> submitTradeTaskOrResubmit(tradeId, () -> retryKeptStep(protocol)));
     }
 
     private static boolean isConfirmedWithoutConflict(@Nullable MuSigDepositTxStatus status) {
@@ -2491,7 +2522,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
 
     // Runs in a task of the trade, outside of the monitor. A closed trade takes no event (Fsm.handle), so the replaced
     // closure is kept beside its state (MuSigTrade.getClosureState). Returns the status which it read, empty when the
-    // read failed or musigd does not know the trade
+    // read failed, musigd does not know the trade or the user closed the trade during the read
     private Optional<MuSigDaemonTradeStatus> readClosureOfClosedTrade(MuSigProtocol protocol) {
         MuSigTrade trade = protocol.getTrade();
         Optional<MuSigDaemonTradeStatus> status;
@@ -2508,6 +2539,16 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         }
         MuSigDaemonTradeStatus known = status.get();
         synchronized (protocol) {
+            if (tradeProtocolById.get(trade.getId()) != protocol) {
+                // The user closed the trade during the read; the closed trade keeps the closure which the user saw.
+                // The log is then the only trace on this node of a closure which the chain replaced.
+                MuSigDaemonClosure.findChangedClosure(trade.getTradeState(), trade.isBuyer(), known)
+                        .filter(closure -> !Optional.of(closure).equals(trade.findWarningPathClosure()))
+                        .ifPresent(closure -> log.warn("musigd replaced the closure {} of the closed trade {} with {} "
+                                        + "from the chain after the close; the closed trade keeps its closure",
+                                trade.getTradeState(), trade.getId(), closure));
+                return Optional.empty();
+            }
             trade.setDaemonTradeStatus(known);
             Optional<MuSigTradeState> closure = MuSigDaemonClosure.findChangedClosure(trade.getTradeState(),
                     trade.isBuyer(), known);
@@ -2770,7 +2811,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
                     stepRetryByTradeId.remove(tradeId, self.get());
                     if (executor != null) {
                         findProtocol(tradeId).ifPresent(protocol -> submitTradeTaskOrResubmit(tradeId,
-                                () -> runKeptStep(protocol)));
+                                () -> retryKeptStep(protocol)));
                     }
                 })
                 .host(this)
@@ -2802,9 +2843,16 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
     /**
      * Ends the kept step of the trade, which the user withdrew (an acceptance of a mediation result which the user
      * rejected then) or which can no longer complete (the trade followed the Warning path, or no state of the role
-     * takes the message). Under the monitor of the trade.
+     * takes the message). Under the monitor of the trade. A kept payment step also leaves the event queue, as no later
+     * state takes its event; the queued message of a kept peer step stays, as its data can still be used.
      */
     public void cancelKeptStep(MuSigTrade trade) {
+        trade.findDaemonProblem()
+                .flatMap(problem -> KEPT_PAYMENT_STEP_EVENTS.stream()
+                        .filter(event -> event.getSimpleName().equals(problem.getStep()))
+                        .findFirst())
+                .ifPresent(event -> findProtocol(trade.getId())
+                        .ifPresent(protocol -> protocol.removeQueuedEvents(event)));
         trade.clearDaemonProblem();
         cancelStepRetry(trade.getId());
         absentReadByTradeId.remove(trade.getId());
@@ -2820,8 +2868,11 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         if (protocol.getTrade().getTradeState().isFinalState()) {
             return;
         }
-        if (protocol.getTrade().findDaemonProblem().isEmpty() && isDaemonReady()
-                && !checkDaemonTradeStatus(protocol)) {
+        if (protocol.getTrade().findDaemonProblem().isEmpty()) {
+            if (isDaemonReady() && !checkDaemonTradeStatus(protocol)) {
+                return;
+            }
+        } else if (!followTheWarningPathBeforeTheKeptStep(protocol)) {
             return;
         }
         // The maker's account data of the confirmation can have been lost before the network took it, which only a
@@ -2829,6 +2880,54 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
         // (deposit-confirmation.md rule 8a)
         resendMakersAccountPayloadOnce(protocol, false);
         runKeptStep(protocol);
+    }
+
+    // The retry timer reaches the kept step without the resume, so a kept payment step follows the Warning path first
+    // here too. A step which waits for the follow takes the timer again, as the timer removed itself
+    private void retryKeptStep(MuSigProtocol protocol) {
+        if (followTheWarningPathBeforeTheKeptStep(protocol)) {
+            runKeptStep(protocol);
+        } else {
+            String tradeId = protocol.getTrade().getId();
+            protocol.getTrade().findDaemonProblem().ifPresent(problem -> armStepRetryUnlessSooner(tradeId,
+                    MuSigStepFailurePolicy.retryDelay(Integer.MAX_VALUE)));
+        }
+    }
+
+    // A kept step cannot complete on the Warning path (warning-path.md rule 7). A resume during the run, after a
+    // restart of musigd or at the lift of a restriction, and the retry timer run a kept step with its queued event, so a
+    // kept payment step would call musigd for a payment of a trade which ends on the chain, and fail. After a restart of the app the step
+    // has only its record, which stays until a snapshot follows. A daemon on the Warning path is followed first, which
+    // ends the step and its record (step-failures.md rule 13). The other kept steps make no status call of their own
+    // here: in a Warning state musigd refuses them or they belong to the Warning path, and a step kept for RECONCILE
+    // reads the status in its reconciliation. Returns false if the trade cannot follow: the step then waits, and the
+    // alert of the Warning path tells the user. A restriction which holds the follow back holds the step back too, as
+    // a restriction can end before the step runs; the retry stays armed and the end of the restriction resumes the trade
+    @VisibleForTesting
+    boolean followTheWarningPathBeforeTheKeptStep(MuSigProtocol protocol) {
+        MuSigTrade trade = protocol.getTrade();
+        boolean keptPaymentStep = trade.findDaemonProblem()
+                .map(MuSigDaemonProblem::getStep)
+                .filter(step -> KEPT_PAYMENT_STEP_EVENTS.stream()
+                        .anyMatch(event -> event.getSimpleName().equals(step)))
+                .isPresent();
+        if (!keptPaymentStep || !isDaemonReady()) {
+            return true;
+        }
+        Optional<MuSigDaemonTradeStatus> status;
+        try {
+            status = requestDaemonTradeStatus(trade.getId());
+        } catch (RuntimeException e) {
+            log.warn("GetTradeStatus for trade {} before its kept payment step failed. We go on without it: {}",
+                    trade.getId(), e.getClass().getSimpleName());
+            return true;
+        }
+        Optional<MuSigDaemonTradeStatus> onTheWarningPath = status.filter(MuSigDaemonTradeStatus::isOnTheWarningPath);
+        if (onTheWarningPath.isEmpty()) {
+            return true;
+        }
+        trade.setDaemonTradeStatus(onTheWarningPath.get());
+        return followTheWarningPath(protocol, onTheWarningPath.get());
     }
 
     /**
@@ -3987,7 +4086,7 @@ public final class MuSigTradeService extends WriteWithoutDropPersistenceClient<M
             if (persistableStore.findOpenTrade(tradeId).isEmpty()
                     || !MuSigAccountDataRedaction.isDue(trade, numDaysNow, now)
                     || (MuSigAccountDataRedaction.needsClosureRead(trade)
-                    && status.filter(MuSigAccountDataRedaction::isPositiveClosureReport).isEmpty())
+                    && status.filter(MuSigDaemonClosure::isFinalClosureReport).isEmpty())
                     || isDisputeOfTradeWaiting(tradeId)) {
                 return false;
             }

@@ -45,17 +45,46 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 // The trade history keeps the profiles of the closed trade, the peer's because it can leave the network after the trade
 class MuSigServiceCloseTradeTest {
+    private final MuSigTradeService muSigTradeService = mock(MuSigTradeService.class, RETURNS_DEEP_STUBS);
+    private final LeavePrivateChatManager leavePrivateChatManager = mock(LeavePrivateChatManager.class);
+    private final UserProfile myProfile = mock(UserProfile.class);
+    private final UserProfile peerProfile = mock(UserProfile.class);
+    private final MuSigOpenTradeChannel channel = mock(MuSigOpenTradeChannel.class);
+    private final MuSigTrade trade = mock(MuSigTrade.class);
+    private final MuSigService service = createService();
+
     @Test
     void theCloseStoresTheProfilesOfBothSidesAndThenLeavesTheChannel() {
+        when(muSigTradeService.closeTrade(trade, myProfile, peerProfile)).thenReturn(true);
+
+        service.closeTrade(trade, channel);
+
+        InOrder order = inOrder(muSigTradeService, leavePrivateChatManager);
+        order.verify(muSigTradeService).closeTrade(trade, myProfile, peerProfile);
+        order.verify(leavePrivateChatManager).leaveChannel(channel);
+    }
+
+    // A second close of a trade which an earlier close moved to the history does not leave its channel again
+    @Test
+    void aCloseOfATradeWhichIsNotOpenDoesNotLeaveTheChannelAgain() {
+        when(muSigTradeService.closeTrade(trade, myProfile, peerProfile)).thenReturn(false);
+
+        service.closeTrade(trade, channel);
+
+        verify(muSigTradeService).closeTrade(trade, myProfile, peerProfile);
+        verifyNoInteractions(leavePrivateChatManager);
+    }
+
+    private MuSigService createService() {
         TradeService tradeService = mock(TradeService.class, RETURNS_DEEP_STUBS);
-        MuSigTradeService muSigTradeService = mock(MuSigTradeService.class, RETURNS_DEEP_STUBS);
         when(tradeService.getMuSigTradeService()).thenReturn(muSigTradeService);
         ChatService chatService = mock(ChatService.class, RETURNS_DEEP_STUBS);
-        LeavePrivateChatManager leavePrivateChatManager = mock(LeavePrivateChatManager.class);
         when(chatService.getLeavePrivateChatManager()).thenReturn(leavePrivateChatManager);
         MuSigService service = spy(new MuSigService(mock(PersistenceService.class),
                 mock(SecurityService.class),
@@ -72,20 +101,10 @@ class MuSigServiceCloseTradeTest {
                 mock(NotificationService.class),
                 tradeService));
         doReturn(true).when(service).isActivated();
-
-        UserProfile myProfile = mock(UserProfile.class);
-        UserProfile peerProfile = mock(UserProfile.class);
         UserIdentity myUserIdentity = mock(UserIdentity.class);
         when(myUserIdentity.getUserProfile()).thenReturn(myProfile);
-        MuSigOpenTradeChannel channel = mock(MuSigOpenTradeChannel.class);
         when(channel.getMyUserIdentity()).thenReturn(myUserIdentity);
         when(channel.getPeer()).thenReturn(peerProfile);
-        MuSigTrade trade = mock(MuSigTrade.class);
-
-        service.closeTrade(trade, channel);
-
-        InOrder order = inOrder(muSigTradeService, leavePrivateChatManager);
-        order.verify(muSigTradeService).closeTrade(trade, myProfile, peerProfile);
-        order.verify(leavePrivateChatManager).leaveChannel(channel);
+        return service;
     }
 }

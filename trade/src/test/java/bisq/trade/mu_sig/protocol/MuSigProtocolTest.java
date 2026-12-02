@@ -61,6 +61,7 @@ import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.trade.MuSigDisputeState;
 import bisq.trade.ServiceProvider;
+import bisq.trade.TestLogs;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.MuSigCustomPayoutPartyData;
 import bisq.trade.mu_sig.MuSigDaemonClosure;
@@ -120,6 +121,8 @@ import bisq.trade.protobuf.TxConfirmationStatus;
 import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
 import bisq.user.profile.UserProfile;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import com.google.protobuf.ByteString;
 import io.grpc.Status;
 import org.junit.jupiter.api.BeforeEach;
@@ -801,6 +804,58 @@ class MuSigProtocolTest {
         assertThat(trade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision).contains(MuSigStepDecision.ALERT);
         verify(tradeService, never()).stopCloseTradeTimeout(trade);
     }
+
+    // An Error of a daemon call (a linkage error, an OutOfMemoryError) is a failure of the step as any other local
+    // failure: past the commit point the trade keeps its state and the user is alerted, instead of a step which leaves
+    // no record and only reaches the log of the task lane
+    @Test
+    void anErrorOfADaemonStepIsRecordedAsAnAlert() throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(true, false), CUSTOM_PAYOUT_SIGNED);
+        setCustomPayoutMediationResult(trade);
+        trade.getMyself().setMyCustomPayoutPsbt(new CustomPayoutPsbt(MuSigTestPsbts.psbtOfOtherSigner(),
+                MuSigTestPsbts.TX_ID, 119_900, 79_900));
+        trade.getPeer().setPeersCustomPayoutPsbt(new PeerCustomPayoutPsbt(MuSigTestPsbts.TX_ID,
+                MuSigTestPsbts.psbt()));
+        when(blockingStub.customCloseTrade(any(CustomCloseTradeRequest.class))).thenThrow(new LinkageError("probe"));
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+
+        TestLogs.Logged logged = TestLogs.logged(() -> protocol.handle(new CustomPayoutFinalizationEvent()));
+
+        assertThat(trade.getTradeState()).isEqualTo(CUSTOM_PAYOUT_SIGNED);
+        assertThat(trade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision).contains(MuSigStepDecision.ALERT);
+        assertThat(logged.thrown()).as("the caller of the step").isEmpty();
+        assertThatTheLogKeepsTheError(logged.events());
+    }
+
+    // SignDepositTx runs after the write of the marker, so its Error may follow a signature which the daemon made:
+    // the trade keeps its state, records the alert and reports nothing to the peer
+    @Test
+    void anErrorOfSignDepositTxPastTheMarkerAlertsTheUser() throws UnresolvableProtobufException {
+        MuSigTrade trade = createTakerTradeWaitingForMessageD();
+        MuSigTradeState stateBefore = trade.getTradeState();
+        MuSigProtocol protocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
+        writeMarkerOnPersist(trade);
+        when(blockingStub.signDepositTx(any(DepositTxSignatureRequest.class))).thenThrow(new LinkageError("probe"));
+
+        SetupTradeMessage_D messageD = createSetupTradeMessageD(trade);
+
+        TestLogs.Logged logged = TestLogs.logged(() -> protocol.handle(messageD));
+
+        assertThat(trade.isCommitted()).isTrue();
+        assertThat(trade.getTradeState()).isEqualTo(stateBefore);
+        assertThat(trade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision).contains(MuSigStepDecision.ALERT);
+        verify(networkService, never()).confidentialSend(any(MuSigReportErrorMessage.class), any(), any());
+        assertThat(logged.thrown()).as("the caller of the step").isEmpty();
+        assertThatTheLogKeepsTheError(logged.events());
+    }
+
+    // The step failure wraps the Error, so the log of the failure names it as its cause
+    private static void assertThatTheLogKeepsTheError(List<ILoggingEvent> logged) {
+        assertThat(logged).anySatisfy(event -> assertThat(event.getThrowableProxy()).isNotNull()
+                .satisfies(proxy -> assertThat(ThrowableProxyUtil.asString(proxy))
+                        .contains("java.lang.LinkageError: probe")));
+    }
+
 
     // ADR-0006 D5: with the peer's PSBT of the same tx stored, the commit of the own signature fires the finalization,
     // a step of its own
@@ -2886,6 +2941,57 @@ class MuSigProtocolTest {
 
         assertThat(trade.getTradeState()).isEqualTo(PEERS_WARNING_TX_SEEN);
         assertThat(trade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision).contains(MuSigStepDecision.ALERT);
+    }
+
+    // A late key share in a Warning state whose CloseTrade musigd did not apply and may take later (UNAVAILABLE with
+    // the store locked) is kept for a retry: the share is not stored yet, and the trade keeps its state. An UNAVAILABLE
+    // without the daemon's detail may have been applied, so it is reconciled instead (step-failures.md)
+    @Test
+    void anUnavailableDaemonAtALateKeyShareInAWarningStateRetriesTheStep() throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(true, false), PEERS_WARNING_TX_SEEN);
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+        when(blockingStub.closeTrade(any(CloseTradeRequest.class))).thenThrow(MusigdTestFailures.failure(
+                Status.Code.UNAVAILABLE, Reason.REASON_STORE_LOCKED, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE));
+
+        protocol.handle(createPaymentReceivedMessage(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(PEERS_WARNING_TX_SEEN);
+        assertThat(trade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision).contains(MuSigStepDecision.RETRY);
+        assertThat(trade.getEventQueue()).hasSize(1);
+    }
+
+    // The status read which tells the refusal on the Warning path from another ILLEGAL_STATE fails: the step runs again
+    @Test
+    void aFailedStatusReadAfterARefusedLateKeyShareInAWarningStateRetriesTheStep()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(true, false), PEERS_WARNING_TX_SEEN);
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+        when(blockingStub.closeTrade(any(CloseTradeRequest.class))).thenThrow(MusigdTestFailures.failure(
+                Status.Code.FAILED_PRECONDITION, Reason.REASON_ILLEGAL_STATE, Outcome.OUTCOME_NOT_APPLIED_PERMANENT));
+        when(blockingStub.getTradeStatus(any(GetTradeStatusRequest.class)))
+                .thenThrow(Status.UNAVAILABLE.asRuntimeException());
+
+        protocol.handle(createPaymentReceivedMessage(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(PEERS_WARNING_TX_SEEN);
+        assertThat(trade.findDaemonProblem()).map(MuSigDaemonProblem::getDecision).contains(MuSigStepDecision.RETRY);
+        assertThat(trade.getEventQueue()).hasSize(1);
+    }
+
+    // musigd accepted the CloseTrade with the share, against its Warning state: the trade keeps its state and does not
+    // send its own key share (message G), as no cooperative close follows a Warning Tx
+    @Test
+    void anAcceptedLateKeyShareInAWarningStateKeepsTheStateAndSendsNoOwnKeyShare()
+            throws UnresolvableProtobufException {
+        MuSigTrade trade = copyTradeWithState(createTrade(true, false), PEERS_WARNING_TX_SEEN);
+        MuSigProtocol protocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
+        stubNormalTradeClosure();
+
+        protocol.handle(createPaymentReceivedMessage(trade));
+
+        assertThat(trade.getTradeState()).isEqualTo(PEERS_WARNING_TX_SEEN);
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        verify(networkService, never()).confidentialSend(any(), any(), any());
     }
 
     private MuSigProtocol createProtocol(MuSigTrade trade, boolean isBuyer, boolean isTaker) {

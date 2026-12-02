@@ -69,14 +69,16 @@ public final class MuSigClosedTrade implements PersistableProto {
      * trade ended, also when a closure of the Warning path replaced the trade's own closure (MuSigTrade.getClosureState).
      */
     public static MuSigClosedTrade of(MuSigTrade trade, UserProfile myUserProfile, UserProfile peerUserProfile) {
+        // A read of the closure can replace it meanwhile, so it is read once for the state and the evidence
+        MuSigTradeState closure = trade.getClosureState();
         return new MuSigClosedTrade(trade.getId(),
                 trade.getTradeRole(),
                 trade.getContract(),
-                trade.getClosureState(),
+                closure,
                 trade.getTradeCompletedDate(),
                 myUserProfile,
                 peerUserProfile,
-                isDisputeEvidence(trade) ? Optional.of(trade) : Optional.empty());
+                isDisputeEvidence(trade, closure) ? Optional.of(trade) : Optional.empty());
     }
 
     /**
@@ -90,7 +92,10 @@ public final class MuSigClosedTrade implements PersistableProto {
      * example after its daemon was offline while the peer's Warning Tx waited for its answer.
      */
     public static boolean isDisputeEvidence(MuSigTrade trade) {
-        MuSigTradeState state = trade.getClosureState();
+        return isDisputeEvidence(trade, trade.getClosureState());
+    }
+
+    private static boolean isDisputeEvidence(MuSigTrade trade, MuSigTradeState state) {
         boolean failed = state == MuSigTradeState.FAILED || state == MuSigTradeState.FAILED_AT_PEER;
         boolean depositReclaimed = state == MuSigTradeState.FAILED
                 && trade.getTradeProtocolFailure() == TradeProtocolFailure.DEPOSIT_TIMED_OUT;

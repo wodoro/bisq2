@@ -70,17 +70,17 @@ public class MuSigStateWarningPath extends MuSigBaseState {
      */
     @VisibleForTesting
     static Optional<String> timingText(MuSigTradeState state,
-                                       @Nullable MuSigDepositTxStatus snapshot,
+                                       Optional<MuSigDepositTxStatus> snapshot,
                                        Optional<BitcoinNetwork> network) {
-        if (snapshot == null || network.isEmpty()) {
+        if (snapshot.isEmpty() || network.isEmpty()) {
             return Optional.empty();
         }
-        Optional<Integer> warningTxHeight = snapshot.findWarningTxHeight();
+        Optional<Integer> warningTxHeight = snapshot.get().findWarningTxHeight();
         if (warningTxHeight.isEmpty()) {
             return Optional.empty();
         }
         MuSigTimelocks timelocks = MuSigTimelocks.of(network.get());
-        int tip = snapshot.tipHeight();
+        int tip = snapshot.get().tipHeight();
         int claimTip = timelocks.firstClaimTip(warningTxHeight.get());
         if (state == MuSigTradeState.OWN_WARNING_TX_POSTED) {
             long blocksLeft = (long) claimTip - tip;
@@ -90,6 +90,10 @@ public class MuSigStateWarningPath extends MuSigBaseState {
                     : Res.get("muSig.trade.state.warningPath.own.timing.reached"));
         }
         if (state == MuSigTradeState.PEERS_WARNING_TX_SEEN) {
+            if (tip >= claimTip) {
+                return Optional.of(Res.get("muSig.trade.state.warningPath.peers.timing.claimable",
+                        String.valueOf(claimTip)));
+            }
             int deadline = timelocks.responseDeadline(warningTxHeight.get());
             long blocksLeft = (long) deadline - tip;
             return Optional.of(blocksLeft > 0
@@ -105,7 +109,7 @@ public class MuSigStateWarningPath extends MuSigBaseState {
     // musigd commits its own Warning state before the own Warning Tx leaves (warning-path.md rule 17), so the own step
     // says that the tx is confirmed only once the chain snapshot holds its height
     @VisibleForTesting
-    static String headline(MuSigTradeState state, @Nullable MuSigDepositTxStatus snapshot) {
+    static String headline(MuSigTradeState state, Optional<MuSigDepositTxStatus> snapshot) {
         if (state != MuSigTradeState.OWN_WARNING_TX_POSTED) {
             return Res.get("muSig.trade.state.warningPath.peers.headline");
         }
@@ -115,7 +119,7 @@ public class MuSigStateWarningPath extends MuSigBaseState {
     }
 
     @VisibleForTesting
-    static String info(MuSigTradeState state, @Nullable MuSigDepositTxStatus snapshot) {
+    static String info(MuSigTradeState state, Optional<MuSigDepositTxStatus> snapshot) {
         if (state != MuSigTradeState.OWN_WARNING_TX_POSTED) {
             return Res.get("muSig.trade.state.warningPath.peers.info");
         }
@@ -124,8 +128,8 @@ public class MuSigStateWarningPath extends MuSigBaseState {
                 : Res.get("muSig.trade.state.warningPath.own.info.unconfirmed");
     }
 
-    private static boolean isWarningTxConfirmed(@Nullable MuSigDepositTxStatus snapshot) {
-        return snapshot != null && snapshot.findWarningTxHeight().isPresent();
+    private static boolean isWarningTxConfirmed(Optional<MuSigDepositTxStatus> snapshot) {
+        return snapshot.flatMap(MuSigDepositTxStatus::findWarningTxHeight).isPresent();
     }
 
     private static class Controller extends MuSigBaseState.Controller<Model, View> {
@@ -164,7 +168,7 @@ public class MuSigStateWarningPath extends MuSigBaseState {
         private void update() {
             MuSigTrade trade = model.getTrade();
             MuSigTradeState state = trade.getTradeState();
-            MuSigDepositTxStatus snapshot = trade.depositTxStatusObservable().get();
+            Optional<MuSigDepositTxStatus> snapshot = Optional.ofNullable(trade.depositTxStatusObservable().get());
             Optional<BitcoinNetwork> network = muSigTradeService.getMuSigDaemonInfoProvider().findDaemonInfo()
                     .map(MuSigDaemonInfo::getNetwork);
             model.getHeadline().set(headline(state, snapshot));

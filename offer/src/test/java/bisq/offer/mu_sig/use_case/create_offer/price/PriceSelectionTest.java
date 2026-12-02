@@ -178,6 +178,39 @@ public class PriceSelectionTest {
         assertEquals(-0.1, priceSelection.getPricePercentage());
     }
 
+    // The draft is the one place which knows the range it used, so it reports the limit which it applied. The view only
+    // formats it
+    @Test
+    void aTypedPercentageReportsTheLimitOnlyWhenTheDraftAppliedIt() {
+        initializeAt(usdMarket, 100_000);
+
+        assertEquals(Optional.of(0.5), priceSelection.onSetPricePercentage(9.99));
+        assertEquals(Optional.of(-0.1), priceSelection.onSetPricePercentage(-0.5));
+        assertEquals(Optional.empty(), priceSelection.onSetPricePercentage(0.19999999999999998));
+        assertEquals(Optional.empty(), priceSelection.onSetPricePercentage(0.5));
+
+        priceSelection.onSetUseFixPrice(true);
+        assertEquals(Optional.empty(), priceSelection.onSetPricePercentage(9.99));
+    }
+
+    @Test
+    void aTypedFixedPriceReportsTheLimitOnlyWhenTheDraftAppliedIt() {
+        initializeAt(usdMarket, 100_000);
+        priceSelection.onSetUseFixPrice(true);
+
+        Optional<PriceQuote> lowLimit = priceSelection.onSetFixedPriceQuote(PriceQuote.fromFiatPrice(66, "USD"));
+        assertEquals(Optional.of(priceSelection.getPriceQuote()), lowLimit);
+        assertEquals(PriceLimits.clamp(PriceQuote.fromFiatPrice(66, "USD"), PriceLimits.rangeFor(marketQuote(usdMarket))),
+                lowLimit.orElseThrow());
+
+        assertEquals(Optional.empty(), priceSelection.onSetFixedPriceQuote(PriceQuote.fromFiatPrice(100_500, "USD")));
+        // A re-commit of the stored quote is no edit and reports nothing
+        assertEquals(Optional.empty(), priceSelection.onSetFixedPriceQuote(PriceQuote.fromFiatPrice(100_500, "USD")));
+
+        priceSelection.onSetUseFixPrice(false);
+        assertEquals(Optional.empty(), priceSelection.onSetFixedPriceQuote(PriceQuote.fromFiatPrice(66, "USD")));
+    }
+
     @Test
     void typedPercentageAboveMaximumClampsAndSticks() {
         initializeAt(usdMarket, 100_000);

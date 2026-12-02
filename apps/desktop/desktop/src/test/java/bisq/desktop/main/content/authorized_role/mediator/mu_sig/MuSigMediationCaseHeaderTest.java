@@ -43,6 +43,7 @@ import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.MenuItem;
+import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.Border;
@@ -474,6 +475,32 @@ class MuSigMediationCaseHeaderTest {
         });
     }
 
+    // A separator keeps the red items, which end the access of the agent, apart from the others. It shows only with
+    // them, and the menu still opens and sizes its items
+    @Test
+    void aSeparatorStandsBeforeTheRedItems() {
+        show(DisputeCaseWidths.CARD_AT_1440);
+        onFx(() -> assertThat(shownSeparators()).isEmpty());
+
+        onFx(() -> state.set(MediationCaseState.CLOSED));
+
+        onFx(() -> {
+            List<MenuItem> shown = menu().getMenuItems().stream().filter(MenuItem::isVisible).toList();
+            int leaveIndex = shown.indexOf(menu().getLeaveItem());
+            assertThat(leaveIndex).isPositive();
+            assertThat(shown.get(leaveIndex - 1)).isInstanceOf(SeparatorMenuItem.class);
+            assertThat(shownSeparators()).hasSize(1);
+        });
+        assertEachMenuItemIsShownInFull();
+    }
+
+    private List<MenuItem> shownSeparators() {
+        return menu().getMenuItems().stream()
+                .filter(MenuItem::isVisible)
+                .filter(SeparatorMenuItem.class::isInstance)
+                .toList();
+    }
+
     private List<String> shownMenuItems() {
         return shownButtons().stream().map(BisqMenuItem::getText).toList();
     }
@@ -481,6 +508,7 @@ class MuSigMediationCaseHeaderTest {
     private List<BisqMenuItem> shownButtons() {
         return menu().getMenuItems().stream()
                 .filter(MenuItem::isVisible)
+                .filter(DropdownBisqMenuItem.class::isInstance)
                 .map(item -> ((DropdownBisqMenuItem) item).getBisqMenuItem())
                 .toList();
     }

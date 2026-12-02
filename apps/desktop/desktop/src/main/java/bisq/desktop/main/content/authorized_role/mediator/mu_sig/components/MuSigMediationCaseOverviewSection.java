@@ -25,6 +25,7 @@ import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.ClipboardUtil;
 import bisq.desktop.components.controls.BisqMenuItem;
+import bisq.desktop.main.content.authorized_role.DisputeCaseTexts;
 import bisq.desktop.main.content.authorized_role.mediator.mu_sig.MuSigMediationCaseListItem;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigAmountAndPriceDisplay;
 import bisq.i18n.Res;
@@ -394,8 +395,8 @@ public class MuSigMediationCaseOverviewSection {
         @Override
         protected void onViewAttached() {
             if (!model.isCompactView()) {
-                buyerUserNameLabel.setText(String.format("%s (%d)", model.getBuyerUserName(), model.getBuyerCaseCountTotal()));
-                sellerUserNameLabel.setText(String.format("%s (%d)", model.getSellerUserName(), model.getSellerCaseCountTotal()));
+                buyerUserNameLabel.setText(DisputeCaseTexts.userNameWithCaseCount(model.getBuyerUserName(), model.getBuyerCaseCountTotal()));
+                sellerUserNameLabel.setText(DisputeCaseTexts.userNameWithCaseCount(model.getSellerUserName(), model.getSellerCaseCountTotal()));
                 buyerUserNameLabel.setTooltip(new Tooltip(Res.get(
                         "authorizedRole.disputeActor.caseCounts.tooltip",
                         model.getBuyerBotId(),

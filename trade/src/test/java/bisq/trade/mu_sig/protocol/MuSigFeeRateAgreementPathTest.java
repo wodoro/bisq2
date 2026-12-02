@@ -50,6 +50,7 @@ import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
 import bisq.security.keys.TorKeyGeneration;
 import bisq.trade.ServiceProvider;
+import bisq.trade.TestLogs;
 import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.DelayedPayoutTxReceiverService;
 import bisq.trade.mu_sig.MuSigDaemonProblem;
@@ -83,6 +84,7 @@ import bisq.user.identity.UserIdentity;
 import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
+import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import com.google.protobuf.ByteString;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -658,6 +660,31 @@ class MuSigFeeRateAgreementPathTest {
         verify(blockingStub, never()).getPartialSignatures(any());
         assertThat(trade.getAgreedFeeRates()).isEmpty();
     }
+
+    // step-failures.md rule 6: an Error of a daemon call before the marker, here GetNonceShares on message B, fails the
+    // setup as any other local failure there, as the daemon was not asked to sign the DepositTx yet
+    @Test
+    void anErrorOfGetNonceSharesBeforeTheMarkerFailsTheSetup() throws Exception {
+        MuSigTrade trade = createTakersTrade(MuSigTradeState.TAKER_INITIALIZED_TRADE);
+        MuSigProtocol protocol = new MuSigBuyerAsTakerProtocol(serviceProvider, trade);
+        when(blockingStub.getNonceShares(any(NonceSharesRequest.class))).thenThrow(new LinkageError("probe"));
+
+        SetupTradeMessage_B message = messageB(trade, Optional.of(1_200L), Optional.of(1_000L));
+
+        TestLogs.Logged logged = TestLogs.logged(() -> protocol.handle(message));
+
+        assertThat(trade.isCommitted()).isFalse();
+        assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.FAILED);
+        assertThat(trade.findDaemonProblem()).isEmpty();
+        sentMessage(MuSigReportErrorMessage.class);
+        verify(blockingStub, never()).getPartialSignatures(any());
+        assertThat(logged.thrown()).as("the caller of the step").isEmpty();
+        // The step failure wraps the Error, so the log of the failure names it as its cause
+        assertThat(logged.events()).anySatisfy(event -> assertThat(event.getThrowableProxy()).isNotNull()
+                .satisfies(proxy -> assertThat(ThrowableProxyUtil.asString(proxy))
+                        .contains("java.lang.LinkageError: probe")));
+    }
+
 
     // The taker's GetNonceShares on message B is refused for wallet funds. The setup waits for funds, without
     // a report, and ends one hour after the first refusal with INSUFFICIENT_FUNDS, which it reports to the maker, whose

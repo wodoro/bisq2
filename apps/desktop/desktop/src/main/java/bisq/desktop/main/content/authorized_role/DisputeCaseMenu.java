@@ -23,6 +23,7 @@ import bisq.desktop.components.controls.DropdownMenu;
 import bisq.i18n.Res;
 import javafx.scene.AccessibleAttribute;
 import javafx.scene.control.MenuItem;
+import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.layout.Region;
 import javafx.stage.WindowEvent;
 import lombok.Getter;
@@ -40,6 +41,8 @@ public class DisputeCaseMenu extends DropdownMenu {
     private final DropdownBisqMenuItem toggleChatWindowItem = new DropdownBisqMenuItem("");
     private final DropdownBisqMenuItem leaveItem = new DropdownBisqMenuItem(Res.get("authorizedRole.disputeActor.leave"));
     private final DropdownBisqMenuItem removeItem = new DropdownBisqMenuItem(Res.get("authorizedRole.disputeActor.remove"));
+    // Keeps the red items, which end the access of the agent, apart from the others
+    private final SeparatorMenuItem redItemsSeparator = new SeparatorMenuItem();
 
     public DisputeCaseMenu() {
         super("ellipsis-v-grey", "ellipsis-v-white", true);
@@ -51,7 +54,8 @@ public class DisputeCaseMenu extends DropdownMenu {
         detailsItem.setVisible(false);
         leaveItem.getStyleClass().add("red-menu-item");
         removeItem.getStyleClass().add("red-menu-item");
-        addMenuItems(detailsItem, toggleChatWindowItem, leaveItem, removeItem);
+        redItemsSeparator.visibleProperty().bind(leaveItem.visibleProperty().or(removeItem.visibleProperty()));
+        addMenuItems(detailsItem, toggleChatWindowItem, redItemsSeparator, leaveItem, removeItem);
 
         getIsMenuShowing().addListener((observable, oldValue, newValue) ->
                 notifyAccessibleAttributeChanged(AccessibleAttribute.EXPANDED));
@@ -83,12 +87,15 @@ public class DisputeCaseMenu extends DropdownMenu {
     private double getWidestItem() {
         return getMenuItems().stream()
                 .filter(MenuItem::isVisible)
+                .filter(DropdownBisqMenuItem.class::isInstance)
                 .mapToDouble(item -> ((DropdownBisqMenuItem) item).getBisqMenuItem().prefWidth(-1))
                 .max()
                 .orElse(Region.USE_COMPUTED_SIZE);
     }
 
     private void setItemWidth(double width) {
-        getMenuItems().forEach(item -> ((DropdownBisqMenuItem) item).updateWidth(width));
+        getMenuItems().stream()
+                .filter(DropdownBisqMenuItem.class::isInstance)
+                .forEach(item -> ((DropdownBisqMenuItem) item).updateWidth(width));
     }
 }

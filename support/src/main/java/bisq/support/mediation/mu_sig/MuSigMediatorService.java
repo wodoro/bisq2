@@ -59,6 +59,7 @@ import bisq.user.banned.BannedUserService;
 import bisq.user.identity.UserIdentity;
 import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfile;
+import com.google.common.annotations.VisibleForTesting;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
@@ -425,14 +426,23 @@ public class MuSigMediatorService extends RateLimitedPersistenceClient<MuSigMedi
         networkService.confidentialSend(openMessage,
                 requester.getNetworkId(),
                 networkIdWithKeyPair);
-        muSigOpenTradeChannelService.addMediationOpenedMessage(channel, Res.encode("authorizedRole.mediator.message.toRequester"));
 
         // Send to peer
         networkService.confidentialSend(openMessage,
                 peer.getNetworkId(),
                 networkIdWithKeyPair);
-        // TODO: check whether we could remove the following line due to the fact that the peer will also send the chat history
-        muSigOpenTradeChannelService.addMediationOpenedMessage(channel, Res.encode("authorizedRole.mediator.message.toNonRequester"));
+        addCaseOpenedMessages(muSigOpenTradeChannelService, channel, requester);
+    }
+
+    // The line of the opened case in the mediator's own trade chat. The lines for the traders ("You requested",
+    // "Your trade peer requested") are written in the view of a trader, so the mediator gets one which names the
+    // requester. The user name adds the nym to a nickname which another profile has too
+    @VisibleForTesting
+    static void addCaseOpenedMessages(MuSigOpenTradeChannelService channelService,
+                                      MuSigOpenTradeChannel channel,
+                                      UserProfile requester) {
+        channelService.addMediationOpenedMessage(channel,
+                Res.encode("authorizedRole.mediator.message.caseOpened", requester.getUserName()));
     }
 
     static Optional<MuSigMediationCase> verifyDisputeCasePaymentDetailsResponse(

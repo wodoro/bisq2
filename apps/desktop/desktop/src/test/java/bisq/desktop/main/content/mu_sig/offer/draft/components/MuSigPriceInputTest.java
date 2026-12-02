@@ -40,6 +40,7 @@ import org.testfx.util.WaitForAsyncUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -75,7 +76,7 @@ class MuSigPriceInputTest {
             PriceQuote quote = invocation.getArgument(0);
             committedQuotes.add(quote);
             priceQuote.set(quote);
-            return null;
+            return Optional.empty();
         }).when(priceSelection).onSetFixedPriceQuote(any());
         CreateOfferUseCase createOfferUseCase = mock(CreateOfferUseCase.class);
         when(createOfferUseCase.getPriceSelection()).thenReturn(priceSelection);

@@ -130,7 +130,7 @@ class MuSigOfferServiceStoredOfferTest {
         Identity makerIdentity = mock(Identity.class, RETURNS_DEEP_STUBS);
         KeyPair keyPair = KeyGeneration.generateDefaultEcKeyPair();
         when(makerIdentity.getNetworkIdWithKeyPair().getKeyPair()).thenReturn(keyPair);
-        when(identityService.findActiveIdentity(makerNetworkId)).thenReturn(Optional.of(makerIdentity));
+        when(identityService.findActiveIdentityById(makerNetworkId.getId())).thenReturn(Optional.of(makerIdentity));
         offerbookService = new MuSigOfferbookService(networkService, identityService);
         myOffersService = createMyOffersService();
         service = new MuSigOfferService(offerbookService, myOffersService, mock(MarketPriceService.class),
@@ -284,6 +284,24 @@ class MuSigOfferServiceStoredOfferTest {
         assertThat(refreshed.getValue().getOffer().getId()).isEqualTo("good-offer");
     }
 
+    // The NetworkId of an own offer keeps the addresses of the time it was made, and the identity can have other
+    // addresses now. The key of the identity signs, so the identity is found by the id of the key.
+    @Test
+    void ownOfferWithAnOlderNetworkIdIsPublishedRefreshedAndRemoved() {
+        NetworkId olderNetworkId = new NetworkId(new AddressByTransportTypeMap(Map.of(TransportType.CLEAR,
+                Address.from("127.0.0.1", 8888))), makerNetworkId.getPubKey());
+        MuSigOffer offer = offer("older-offer", olderNetworkId);
+
+        assertThat(offerbookService.publishToNetwork(offer)).isCompleted().isNotCompletedExceptionally();
+        offerbookService.onAuthenticatedDataAdded(new DefaultAuthenticatedData(new MuSigOfferMessage(offer)));
+        assertThat(offerbookService.refreshMyOffers()).isCompleted().isNotCompletedExceptionally();
+        assertThat(offerbookService.removeFromNetwork(offer)).isCompleted().isNotCompletedExceptionally();
+
+        verify(networkService, times(1)).publishAuthenticatedData(any(), any());
+        verify(networkService, times(1)).refreshAuthenticatedData(any(), any());
+        verify(networkService, times(1)).removeAuthenticatedData(any(), any());
+    }
+
     private <T> T assertDoesNotThrowAndGet(Supplier<T> call) {
         Object[] result = new Object[1];
         assertThatCode(() -> result[0] = call.get()).doesNotThrowAnyException();
@@ -320,9 +338,17 @@ class MuSigOfferServiceStoredOfferTest {
     }
 
     private MuSigOffer offer(String offerId, FiatPaymentRail paymentRail, PriceSpec priceSpec) {
+        return offer(offerId, paymentRail, priceSpec, makerNetworkId);
+    }
+
+    private MuSigOffer offer(String offerId, NetworkId networkId) {
+        return offer(offerId, FiatPaymentRail.ZELLE, new MarketPriceSpec(), networkId);
+    }
+
+    private MuSigOffer offer(String offerId, FiatPaymentRail paymentRail, PriceSpec priceSpec, NetworkId networkId) {
         PaymentMethod<?> paymentMethod = FiatPaymentMethod.fromPaymentRail(paymentRail);
         return new MuSigOffer(offerId,
-                makerNetworkId,
+                networkId,
                 Direction.SELL,
                 BTC_USD,
                 new BaseSideFixedAmountSpec(1_000_000),

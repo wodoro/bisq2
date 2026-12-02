@@ -35,6 +35,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
 import org.fxmisc.easybind.Subscription;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -124,6 +125,12 @@ public class BisqTableView<T> extends TableView<T> {
                 : TableView.UNCONSTRAINED_RESIZE_POLICY;
         if (getColumnResizePolicy() != policy) {
             setColumnResizePolicy(policy);
+            if (policy == TableView.UNCONSTRAINED_RESIZE_POLICY) {
+                // The constrained policy stretched the columns; the unconstrained one keeps their widths, so the
+                // table would scroll farther than its columns need
+                List.copyOf(getVisibleLeafColumns())
+                        .forEach(column -> resizeColumn(column, column.getMinWidth() - column.getWidth()));
+            }
         }
     }
 

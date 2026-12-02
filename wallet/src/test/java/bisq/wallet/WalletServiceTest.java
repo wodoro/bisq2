@@ -328,7 +328,7 @@ class WalletServiceTest {
         UnknownOutcomeSend held = mock.getUnknownOutcomeSend().get();
 
         ExecutionException refused = assertThrows(ExecutionException.class, () -> mock.sendToAddressAfterConfirmation(
-                Optional.of("Mock-Pa55word!"), "bcrt1qaddress", 10_000L, held.id()).get());
+                Optional.of("Mock-Pa55word!"), "bcrt1qaddress", 10_000L, held.id(), mock.getLastSendId()).get());
 
         assertEquals(WalletException.Reason.SEND_UNRESOLVED,
                 assertInstanceOf(WalletException.class, refused.getCause()).getReason());
@@ -351,7 +351,8 @@ class WalletServiceTest {
                 "bcrt1qaddress", 10_000L, OptionalLong.empty()).get());
 
         assertEquals(MockWalletService.MOCK_SENT_TX_ID, mock.sendToAddressAfterConfirmation(
-                Optional.of("Mock-Pa55word!"), "bcrt1qaddress", 10_000L, mock.getUnknownOutcomeSend().get().id()).get());
+                Optional.of("Mock-Pa55word!"), "bcrt1qaddress", 10_000L, mock.getUnknownOutcomeSend().get().id(),
+                mock.getLastSendId()).get());
     }
 
     @Test

@@ -27,9 +27,12 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
+import java.util.Arrays;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -44,6 +47,52 @@ class MuSigMediationResultServiceTest {
                 mediationResultSignature,
                 createContract("contract-a"),
                 mediatorKeyPair.getPublic())).isTrue();
+    }
+
+    // The result is signed by the mediator of the contract: a signature of another key does not verify
+    @Test
+    void verifyReturnsFalseForTheSignatureOfAnotherKey() throws GeneralSecurityException {
+        MuSigMediationResult mediationResult = createMediationResult();
+        byte[] signatureOfAnotherKey = MuSigMediationResultService.signMediationResult(mediationResult,
+                KeyGeneration.generateDefaultEcKeyPair());
+
+        assertThat(MuSigMediationResultService.verifyMediationResult(mediationResult,
+                signatureOfAnotherKey,
+                createContract("contract-a"),
+                KeyGeneration.generateDefaultEcKeyPair().getPublic())).isFalse();
+    }
+
+    // The signature comes from the peer's message: one of an impossible size is refused before the check
+    @Test
+    void verifyRefusesAnEmptyOrShortSignature() {
+        KeyPair mediatorKeyPair = KeyGeneration.generateDefaultEcKeyPair();
+        MuSigMediationResult mediationResult = createMediationResult();
+
+        for (byte[] signature : new byte[][]{new byte[0], new byte[67]}) {
+            assertThatThrownBy(() -> MuSigMediationResultService.verifyMediationResult(mediationResult,
+                    signature,
+                    createContract("contract-a"),
+                    mediatorKeyPair.getPublic())).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    // Bytes of a valid size which are no signature never verify: the check throws or returns false
+    @Test
+    void verifyNeverAcceptsGarbageOfAValidSize() {
+        KeyPair mediatorKeyPair = KeyGeneration.generateDefaultEcKeyPair();
+        MuSigMediationResult mediationResult = createMediationResult();
+        byte[] garbage = new byte[70];
+        Arrays.fill(garbage, (byte) 0x5a);
+
+        Throwable thrown = catchThrowable(() -> assertThat(MuSigMediationResultService.verifyMediationResult(
+                mediationResult,
+                garbage,
+                createContract("contract-a"),
+                mediatorKeyPair.getPublic())).isFalse());
+
+        if (thrown != null) {
+            assertThat(thrown).isInstanceOf(GeneralSecurityException.class);
+        }
     }
 
     @Test

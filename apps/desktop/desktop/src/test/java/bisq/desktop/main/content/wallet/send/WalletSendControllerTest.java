@@ -34,6 +34,7 @@ import bisq.desktop.testutil.JavaFxToolkitExtension;
 import bisq.i18n.Res;
 import bisq.mu_sig.MuSigService;
 import bisq.settings.SettingsService;
+import bisq.wallet.SendQuestion;
 import bisq.wallet.UnknownOutcomeSend;
 import bisq.wallet.WalletException;
 import bisq.wallet.WalletService;
@@ -89,6 +90,7 @@ class WalletSendControllerTest {
     private static final String ADDRESS = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
     private static final String TX_ID = "69111c8de670d7a12b8c4db85c67485889b30335cdd3fd7f18924104e88e9fc3";
     private static final String TEST_NETWORK_ADDRESS = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+    private static final long LAST_SEND_ID_OF_QUESTION = 6;
 
     private boolean wasDevMode;
     private WalletService walletService;
@@ -112,11 +114,12 @@ class WalletSendControllerTest {
         when(walletService.isWalletEncrypted()).thenReturn(CompletableFuture.completedFuture(true));
         sendResult = new CompletableFuture<>();
         when(walletService.sendToAddress(any(), any(), anyLong())).thenReturn(sendResult);
-        when(walletService.sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong())).thenReturn(sendResult);
+        when(walletService.sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong(), anyLong())).thenReturn(sendResult);
         when(walletService.getUnknownOutcomeSend()).thenReturn(unknownOutcomeSend);
         when(walletService.getWalletSyncing()).thenReturn(walletSyncing);
-        when(walletService.findSendToConfirm(any(), anyLong())).thenAnswer(invocation ->
-                Optional.ofNullable(unknownOutcomeSend.get()).filter(UnknownOutcomeSend::needsConfirmation));
+        when(walletService.findSendQuestion(any(), anyLong())).thenAnswer(invocation ->
+                Optional.ofNullable(unknownOutcomeSend.get()).filter(UnknownOutcomeSend::needsConfirmation)
+                        .map(WalletSendControllerTest::question));
         doAnswer(invocation -> {
             unknownOutcomeSend.set(null);
             return null;
@@ -833,7 +836,8 @@ class WalletSendControllerTest {
         assertThat(confirmation).contains(ADDRESS);
         Button send = findButton(Res.get("wallet.send.confirmAgain.button")).orElseThrow();
         onFx(send::fire);
-        verify(walletService).sendToAddressAfterConfirmation(Optional.of("Wallet-Pa55!"), ADDRESS, 50_000_000L, 7L);
+        verify(walletService).sendToAddressAfterConfirmation(Optional.of("Wallet-Pa55!"), ADDRESS, 50_000_000L, 7L,
+                LAST_SEND_ID_OF_QUESTION);
         verify(walletService, times(1)).sendToAddress(any(), any(), anyLong());
     }
 
@@ -842,7 +846,7 @@ class WalletSendControllerTest {
     void aRefusedSendAfterTheConfirmationAsksForItAgain() throws Exception {
         sendWithUnknownOutcome();
         answer(UnknownOutcomeSend.Phase.NO_LONGER_TRACKED, List.of(TX_ID));
-        when(walletService.sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong())).thenReturn(
+        when(walletService.sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong(), anyLong())).thenReturn(
                 CompletableFuture.failedFuture(new WalletException(WalletException.Reason.WRONG_PASSWORD, "denied",
                         Optional.empty(), null)));
         fillForm(ADDRESS, "0.5", "Wallet-Pa55!");
@@ -855,7 +859,7 @@ class WalletSendControllerTest {
         onFx(() -> controller.onSend());
 
         assertThat(findButton(Res.get("wallet.send.confirmAgain.button"))).as("asked again").isPresent();
-        verify(walletService, times(1)).sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong());
+        verify(walletService, times(1)).sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong(), anyLong());
     }
 
     // "The payment was not sent" is about the retry only
@@ -864,7 +868,7 @@ class WalletSendControllerTest {
         sendWithUnknownOutcome();
         answer(UnknownOutcomeSend.Phase.NO_LONGER_TRACKED, List.of(TX_ID));
         CompletableFuture<String> retry = new CompletableFuture<>();
-        when(walletService.sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong())).thenReturn(retry);
+        when(walletService.sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong(), anyLong())).thenReturn(retry);
         fillForm(ADDRESS, "0.5", "Wallet-Pa55!");
         onFx(() -> controller.onSend());
         Button confirm = findButton(Res.get("wallet.send.confirmAgain.button")).orElseThrow();
@@ -883,7 +887,7 @@ class WalletSendControllerTest {
     void thePopupOfARecordedRetryNamesTheEarlierPayment() throws Exception {
         sendWithUnknownOutcome();
         answer(UnknownOutcomeSend.Phase.OUTCOME_UNKNOWN, List.of());
-        when(walletService.sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong()))
+        when(walletService.sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong(), anyLong()))
                 .thenReturn(CompletableFuture.failedFuture(RECORDED));
         fillForm(ADDRESS, "0.5", "Wallet-Pa55!");
         onFx(() -> controller.onSend());
@@ -903,7 +907,7 @@ class WalletSendControllerTest {
     void aFailedRebroadcastOfARecordedRetryNamesTheEarlierPaymentAsWell() throws Exception {
         sendWithUnknownOutcome();
         answer(UnknownOutcomeSend.Phase.OUTCOME_UNKNOWN, List.of());
-        when(walletService.sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong()))
+        when(walletService.sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong(), anyLong()))
                 .thenReturn(CompletableFuture.failedFuture(RECORDED));
         when(walletService.rebroadcastTransaction(any())).thenReturn(CompletableFuture.failedFuture(RECORDED));
         fillForm(ADDRESS, "0.5", "Wallet-Pa55!");
@@ -927,7 +931,7 @@ class WalletSendControllerTest {
         sendWithUnknownOutcome();
         answer(UnknownOutcomeSend.Phase.OUTCOME_UNKNOWN, List.of());
         when(muSigService.devShortcutsAllowed()).thenReturn(true);
-        when(walletService.sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong()))
+        when(walletService.sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong(), anyLong()))
                 .thenReturn(CompletableFuture.failedFuture(RECORDED));
         fillForm(TEST_NETWORK_ADDRESS, "0.5", "Wallet-Pa55!");
         onFx(() -> controller.onSend());
@@ -958,7 +962,7 @@ class WalletSendControllerTest {
         onFx(() -> container.getChildren().clear());
         onFx(() -> confirm.getOnAction().handle(null));
 
-        verify(walletService, never()).sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong());
+        verify(walletService, never()).sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong(), anyLong());
     }
 
     // ILLEGAL_STATE: the confirmation says that the earlier payment may still confirm and a new one pays twice
@@ -986,12 +990,12 @@ class WalletSendControllerTest {
         assertThat(findButton(Res.get("action.cancel")).orElseThrow().isDefaultButton()).isTrue();
         press(payAgain, KeyCode.ENTER);
         assertThat(popupMessages()).as("ENTER closes").isEmpty();
-        verify(walletService, never()).sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong());
+        verify(walletService, never()).sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong(), anyLong());
 
         showTheQuestion();
         press(findButton(Res.get("wallet.send.confirmAgain.button")).orElseThrow(), KeyCode.SPACE);
         assertThat(popupMessages()).as("SPACE closes, as Cancel has the focus").isEmpty();
-        verify(walletService, never()).sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong());
+        verify(walletService, never()).sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong(), anyLong());
     }
 
     // The platform decides whether ENTER runs the focused button; it must never run it more than once
@@ -1005,7 +1009,7 @@ class WalletSendControllerTest {
         press(payAgain, code);
 
         int sends = code == KeyCode.ENTER && OS.isMacOs() ? 0 : 1;
-        verify(walletService, times(sends)).sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong());
+        verify(walletService, times(sends)).sendToAddressAfterConfirmation(any(), any(), anyLong(), anyLong(), anyLong());
         assertThat(popupMessages()).isEmpty();
     }
 
@@ -1035,7 +1039,7 @@ class WalletSendControllerTest {
     @Test
     void aRetryOfAPaymentWhichIsNoLongerShownIsConfirmedWithItsTransaction() throws Exception {
         UnknownOutcomeSend earlier = held(UnknownOutcomeSend.Phase.NO_LONGER_TRACKED, List.of(TX_ID), Optional.empty());
-        when(walletService.findSendToConfirm(ADDRESS, 50_000_000L)).thenReturn(Optional.of(earlier));
+        when(walletService.findSendQuestion(ADDRESS, 50_000_000L)).thenReturn(Optional.of(question(earlier)));
         fillForm(ADDRESS, "0.5", "Wallet-Pa55!");
 
         onFx(() -> controller.onSend());
@@ -1044,7 +1048,8 @@ class WalletSendControllerTest {
         assertThat(popupMessages()).singleElement().asString().contains(TX_ID);
         Button confirm = findButton(Res.get("wallet.send.confirmAgain.button")).orElseThrow();
         onFx(confirm::fire);
-        verify(walletService).sendToAddressAfterConfirmation(Optional.of("Wallet-Pa55!"), ADDRESS, 50_000_000L, 7L);
+        verify(walletService).sendToAddressAfterConfirmation(Optional.of("Wallet-Pa55!"), ADDRESS, 50_000_000L, 7L,
+                LAST_SEND_ID_OF_QUESTION);
         verify(walletService, never()).sendToAddress(any(), any(), anyLong());
     }
 
@@ -1056,8 +1061,8 @@ class WalletSendControllerTest {
                 UnknownOutcomeSend.Phase.RECORDED_UNBLOCKED, List.of(OTHER_TX_ID), Set.of(OTHER_TX_ID), Optional.empty());
         UnknownOutcomeSend notSent = new UnknownOutcomeSend(6, ADDRESS, 20_000_000L, 0, Set.of(), Optional.empty(),
                 UnknownOutcomeSend.Phase.NOT_SENT, List.of(), Set.of(), Optional.empty());
-        when(walletService.findSendToConfirm(ADDRESS, 10_000_000L)).thenReturn(Optional.of(earlier));
-        when(walletService.findOtherSettledSendsTo(ADDRESS, earlier)).thenReturn(List.of(other, notSent));
+        when(walletService.findSendQuestion(ADDRESS, 10_000_000L)).thenReturn(Optional.of(
+                new SendQuestion(earlier, List.of(other, notSent), LAST_SEND_ID_OF_QUESTION)));
         fillForm(ADDRESS, "0.1", "Wallet-Pa55!");
 
         onFx(() -> controller.onSend());
@@ -1564,6 +1569,11 @@ class WalletSendControllerTest {
 
     private static String message(UnknownOutcomeSend.Phase phase, List<String> candidates) {
         return WalletSendCheckTexts.message(held(phase, candidates, Optional.empty()));
+    }
+
+    // The question of a send which names no other settled send; the confirmation carries its last id
+    private static SendQuestion question(UnknownOutcomeSend toConfirm) {
+        return new SendQuestion(toConfirm, List.of(), LAST_SEND_ID_OF_QUESTION);
     }
 
     private static UnknownOutcomeSend held(UnknownOutcomeSend.Phase phase) {

@@ -821,7 +821,7 @@ class WalletServiceUnknownOutcomeSendTest {
         UnknownOutcomeSend notSent = throwing.getUnknownOutcomeSend().get();
         assertEquals(UnknownOutcomeSend.Phase.NOT_SENT, notSent.phase());
         assertEquals("sent_tx_id", throwing.sendToAddressAfterConfirmation(Optional.of(PASSWORD), ADDRESS, AMOUNT,
-                notSent.id()).get(5, TimeUnit.SECONDS));
+                notSent.id(), throwing.getLastSendId()).get(5, TimeUnit.SECONDS));
     }
 
     // The text of such a failure sends the user to the log
@@ -1157,7 +1157,7 @@ class WalletServiceUnknownOutcomeSendTest {
 
         assertRefusedAsUnresolved(send());
         assertRefusedAsUnresolved(walletService.sendToAddressAfterConfirmation(Optional.of(PASSWORD), ADDRESS, AMOUNT,
-                settled.id() + 1));
+                settled.id() + 1, walletService.getLastSendId()));
 
         assertEquals(1, count(SendToAddressRequest.class), "only the first send reached the daemon");
         assertEquals(settled, walletService.getUnknownOutcomeSend().get());
@@ -1165,7 +1165,8 @@ class WalletServiceUnknownOutcomeSendTest {
 
     @Test
     void aConfirmationOfASendWhichIsNoLongerHeldSendsNothing() {
-        assertRefusedAsUnresolved(walletService.sendToAddressAfterConfirmation(Optional.of(PASSWORD), ADDRESS, AMOUNT, 1));
+        assertRefusedAsUnresolved(walletService.sendToAddressAfterConfirmation(Optional.of(PASSWORD), ADDRESS, AMOUNT, 1,
+                walletService.getLastSendId()));
 
         assertEquals(0, count(SendToAddressRequest.class));
     }
@@ -1771,6 +1772,120 @@ class WalletServiceUnknownOutcomeSendTest {
         assertEquals(sent, walletService.getUnknownOutcomeSend().get());
     }
 
+    // The question of a send names the payment to confirm and the other settled payments to the same receiver. The list
+    // before the send can be the first one which shows a transaction of the other one, so the user confirmed less than
+    // the wallet then knows (wallet-state.md, Broadcast failure of a send rule 8).
+    @Test
+    void aListWhichShowsATransactionOfTheOtherNamedPaymentRefusesTheSend() throws Exception {
+        stopTwoPaymentsToOneReceiver();
+        daemon.candidates = List.of(payment(OTHER, ADDRESS, AMOUNT + 5));
+        long sends = count(SendToAddressRequest.class);
+
+        assertRefusedAsUnresolved(sendAfterTheConfirmationOfItsQuestion(AMOUNT));
+
+        assertEquals(sends, count(SendToAddressRequest.class));
+    }
+
+    // The question reads the send to confirm, the other settled sends to the receiver and the last id together
+    @Test
+    void theQuestionNamesTheSendToConfirmTheOtherSendsAndTheLastId() throws Exception {
+        stopTwoPaymentsToOneReceiver();
+        UnknownOutcomeSend toConfirm = walletService.findSendToConfirm(ADDRESS, AMOUNT).orElseThrow();
+
+        SendQuestion question = walletService.findSendQuestion(ADDRESS, AMOUNT).orElseThrow();
+
+        assertEquals(toConfirm, question.toConfirm());
+        assertEquals(walletService.findOtherSettledSendsTo(ADDRESS, toConfirm), question.others());
+        assertFalse(question.others().isEmpty());
+        assertEquals(walletService.getLastSendId(), question.lastSendId());
+        assertTrue(Stream.concat(Stream.of(question.toConfirm()), question.others().stream())
+                .allMatch(send -> send.id() <= question.lastSendId()));
+    }
+
+    // The question names the same payments, but a send to another receiver between the question and its confirmation
+    // listed a transaction of the other named payment. The confirmation is bound to the question, not to the start of
+    // the send, so it does not cover that transaction
+    @Test
+    void aChangeOfANamedPaymentBetweenTheQuestionAndItsConfirmationRefusesTheSend() throws Exception {
+        stopTwoPaymentsToOneReceiver();
+        SendQuestion question = walletService.findSendQuestion(ADDRESS, AMOUNT).orElseThrow();
+        long lastSendIdOfQuestion = question.lastSendId();
+        UnknownOutcomeSend toConfirm = question.toConfirm();
+        List<UnknownOutcomeSend> others = question.others();
+        daemon.candidates = List.of(payment(OTHER, ADDRESS, AMOUNT + 5));
+        long heldId = walletService.findSendToConfirm(OTHER_ADDRESS, AMOUNT).orElseThrow().id();
+        assertThrows(ExecutionException.class, () -> sendAfterConfirmation(OTHER_ADDRESS, heldId)
+                .get(5, TimeUnit.SECONDS));
+        daemon.candidates = List.of();
+        assertNotEquals(others, walletService.findOtherSettledSendsTo(ADDRESS, toConfirm),
+                "the send to the other receiver changed the other named payment");
+        long sends = count(SendToAddressRequest.class);
+
+        assertRefusedAsUnresolved(walletService.sendToAddressAfterConfirmation(Optional.of(PASSWORD), ADDRESS, AMOUNT,
+                toConfirm.id(), lastSendIdOfQuestion));
+
+        assertEquals(sends, count(SendToAddressRequest.class));
+    }
+
+    @Test
+    void aListWhichShowsATransactionOfTheEarlierNamedPaymentRefusesTheSend() throws Exception {
+        stopTwoPaymentsToOneReceiver();
+        daemon.candidates = List.of(payment(CANDIDATE, ADDRESS, AMOUNT));
+        long sends = count(SendToAddressRequest.class);
+
+        assertRefusedAsUnresolved(sendAfterTheConfirmationOfItsQuestion(AMOUNT + 5));
+
+        assertEquals(sends, count(SendToAddressRequest.class));
+    }
+
+    // The start caps the id of the question at the last id given, so a confirmation which passes a later id still
+    // sees the transaction of a named payment which the list before the send shows
+    @Test
+    void aQuestionIdAboveTheLastIdIsCappedAtTheStart() throws Exception {
+        stopTwoPaymentsToOneReceiver();
+        daemon.candidates = List.of(payment(CANDIDATE, ADDRESS, AMOUNT));
+        SendQuestion question = walletService.findSendQuestion(ADDRESS, AMOUNT + 5).orElseThrow();
+        long sends = count(SendToAddressRequest.class);
+
+        assertRefusedAsUnresolved(walletService.sendToAddressAfterConfirmation(Optional.of(PASSWORD), ADDRESS,
+                AMOUNT + 5, question.toConfirm().id(), question.lastSendId() + 100));
+
+        assertEquals(sends, count(SendToAddressRequest.class));
+    }
+
+    @Test
+    void aListWhichShowsATransactionOfANamedPaymentRefusesASendOfAThirdAmount() throws Exception {
+        stopTwoPaymentsToOneReceiver();
+        daemon.candidates = List.of(payment(CANDIDATE, ADDRESS, AMOUNT));
+        long sends = count(SendToAddressRequest.class);
+
+        assertRefusedAsUnresolved(sendAfterTheConfirmationOfItsQuestion(AMOUNT + 9));
+
+        assertEquals(sends, count(SendToAddressRequest.class));
+    }
+
+    // The payment of AMOUNT, stopped without a transaction, and the payment of AMOUNT + 5 which took its place, stopped
+    // in the same way: both are settled and need a confirmation
+    private void stopTwoPaymentsToOneReceiver() throws Exception {
+        UnknownOutcomeSend first = stopAfterAFailedCheck();
+        daemon.listFailureAfterSend = null;
+        daemon.sendFailure = storeFailure();
+        daemon.candidates = List.of();
+        daemon.ready = false;
+        assertThrows(ExecutionException.class,
+                () -> sendAfterConfirmation(AMOUNT + 5, first.id()).get(5, TimeUnit.SECONDS));
+        clockNanos.addAndGet(WalletService.SEND_WAIT_LIMIT.toNanos());
+        assertTrue(walletService.stopWaitingForUnknownOutcomeSend(walletService.getUnknownOutcomeSend().get()));
+        daemon.recover();
+        assertEquals(2, walletService.findOtherSettledSendsTo(ADDRESS,
+                walletService.findSendToConfirm(ADDRESS, AMOUNT).orElseThrow()).size() + 1);
+    }
+
+    private CompletableFuture<String> sendAfterTheConfirmationOfItsQuestion(long amount) {
+        long toConfirm = walletService.findSendToConfirm(ADDRESS, amount).orElseThrow().id();
+        return sendAfterConfirmation(amount, toConfirm);
+    }
+
     private UnknownOutcomeSend stopAfterAFailedCheck() throws Exception {
         UnknownOutcomeSend failed = block(UnknownOutcomeSend.Phase.CHECK_FAILED);
         clockNanos.addAndGet(WalletService.SEND_WAIT_LIMIT.toNanos());
@@ -2162,13 +2277,16 @@ class WalletServiceUnknownOutcomeSendTest {
         return sendAfterConfirmation(AMOUNT);
     }
 
+    // The question is asked right before its confirmation, so the last id of a settled send is read here
     private CompletableFuture<String> sendAfterConfirmation(long amount, long confirmed) {
-        return walletService.sendToAddressAfterConfirmation(Optional.of(PASSWORD), ADDRESS, amount, confirmed);
+        return walletService.sendToAddressAfterConfirmation(Optional.of(PASSWORD), ADDRESS, amount, confirmed,
+                walletService.getLastSendId());
     }
 
     // Another payment, which the user confirmed after they saw the given one
     private CompletableFuture<String> sendAfterConfirmation(String address, long confirmed) {
-        return walletService.sendToAddressAfterConfirmation(Optional.of(PASSWORD), address, AMOUNT, confirmed);
+        return walletService.sendToAddressAfterConfirmation(Optional.of(PASSWORD), address, AMOUNT, confirmed,
+                walletService.getLastSendId());
     }
 
     private CompletableFuture<String> sendAfterConfirmation(long amount) {

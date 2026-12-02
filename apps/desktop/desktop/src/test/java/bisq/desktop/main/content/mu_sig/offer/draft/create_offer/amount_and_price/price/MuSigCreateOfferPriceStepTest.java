@@ -24,6 +24,7 @@ import bisq.common.market.MarketRepository;
 import bisq.common.monetary.PriceQuote;
 import bisq.common.observable.Observable;
 import bisq.common.observable.map.ObservableHashMap;
+import bisq.desktop.CssConfig;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.Transitions;
 import bisq.desktop.components.overlay.Overlay;
@@ -38,14 +39,18 @@ import bisq.offer.mu_sig.use_case.create_offer.price.TriggerPriceSelection;
 import bisq.offer.mu_sig.use_case.dependencies.CreateOfferDraftCookieStore;
 import bisq.presentation.formatters.DefaultNumberFormatter;
 import bisq.presentation.formatters.PercentageFormatter;
+import bisq.presentation.formatters.PriceFormatter;
 import bisq.settings.SettingsService;
 import javafx.css.PseudoClass;
 import javafx.event.Event;
+import javafx.geometry.Bounds;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.Slider;
 import javafx.scene.control.TextInputControl;
 import javafx.scene.input.KeyCode;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
@@ -335,19 +340,47 @@ class MuSigCreateOfferPriceStepTest {
         robot.interact(() -> assertThat(controller.validate(true)).isTrue());
     }
 
-    // The percentage has its own input rule
+    // The percentage has its own input rule. The field keeps a typed letter, so that the user sees it, and the text is
+    // no percentage: the draft keeps its percentage. A text longer than the field is not taken
     @Test
     void thePercentageTakesNoLetter(FxRobot robot) {
         TextInputControl percentageInput = controller.getView().percentageInput();
+        double percentage = priceSelection.getPricePercentage();
         robot.interact(() -> {
             percentageInput.requestFocus();
             percentageInput.selectAll();
         });
         robot.write("5k");
         WaitForAsyncUtils.waitForFxEvents();
-        assertThat(percentageInput.getText()).isEqualTo("5");
+        assertThat(percentageInput.getText()).isEqualTo("5k");
         robot.interact(() -> percentageInput.setText("1".repeat(15)));
-        assertThat(percentageInput.getText()).isEqualTo("5");
+        assertThat(percentageInput.getText()).isEqualTo("5k");
+        robot.interact(() -> otherFocusTarget.requestFocus());
+        WaitForAsyncUtils.waitForFxEvents();
+
+        assertThat(priceSelection.getPricePercentage()).isEqualTo(percentage);
+        robot.interact(() -> assertThat(controller.validate(false)).isFalse());
+    }
+
+    // A minus sign which the field does not take (U+2212 of a keyboard layout) would leave the positive number, which
+    // then became the percentage. The text stays as typed, and the draft keeps its percentage
+    @Test
+    void aMinusSignWhichIsNoPartOfAPercentageIsShownAndRefused(FxRobot robot) {
+        TextInputControl percentageInput = controller.getView().percentageInput();
+        double percentage = priceSelection.getPricePercentage();
+        robot.interact(() -> {
+            percentageInput.requestFocus();
+            percentageInput.selectAll();
+        });
+        robot.write("\u22123", 0);
+        WaitForAsyncUtils.waitForFxEvents();
+        assertThat(percentageInput.getText()).isEqualTo("\u22123");
+        robot.interact(() -> otherFocusTarget.requestFocus());
+        WaitForAsyncUtils.waitForFxEvents();
+
+        assertThat(percentageInput.getText()).isEqualTo("\u22123");
+        assertThat(priceSelection.getPricePercentage()).isEqualTo(percentage);
+        robot.interact(() -> assertThat(controller.validate(false)).isFalse());
     }
 
     // A refused text would be replaced by the one before it, which becomes the percentage when the focus leaves the field
@@ -477,6 +510,95 @@ class MuSigCreateOfferPriceStepTest {
         assertThat(controller.getView().percentageInput().getText()).isEqualTo("-1.00");
     }
 
+    // The focus leaves the percentage field for the slider. The slider then shows the typed percentage, and an arrow
+    // key moves on from it
+    @Test
+    void theSliderShowsATypedPercentageWhenItGetsTheFocus(FxRobot robot) {
+        TextInputControl percentageInput = controller.getView().percentageInput();
+        robot.interact(() -> {
+            percentageInput.requestFocus();
+            percentageInput.selectAll();
+        });
+        robot.write("5");
+        robot.interact(() -> controller.getView().priceSlider().requestFocus());
+        WaitForAsyncUtils.waitForFxEvents();
+        assertThat(priceSelection.getPricePercentage()).isCloseTo(0.05, within(0.000001));
+        Slider slider = controller.getView().priceSlider();
+        // The slider spans -10 % to 50 %
+        double sliderValueForFivePercent = slider.getMin() + 0.25 * (slider.getMax() - slider.getMin());
+        assertThat(slider.getValue()).isCloseTo(sliderValueForFivePercent, within(0.000001));
+
+        robot.push(KeyCode.RIGHT);
+        WaitForAsyncUtils.waitForFxEvents();
+        assertThat(priceSelection.getPricePercentage()).isCloseTo(0.06, within(0.000001));
+    }
+
+    // The price limits change a price outside of them to the nearest limit. A notice names the limit, and the step
+    // can still be left
+    @Test
+    void aPriceOutsideTheLimitsIsSetToTheLimitWithANotice(FxRobot robot) {
+        useFixedPrice(robot);
+        edit(robot, "66");
+        leave(robot);
+
+        PriceQuote lowerLimit = PriceQuote.fromFiatPrice(58_500, "USD");
+        assertThat(priceSelection.getPriceQuote()).isEqualTo(lowerLimit);
+        assertThat(controller.getView().limitNotice().isVisible()).isTrue();
+        assertThat(controller.getView().limitNotice().getText())
+                .isEqualTo(Res.get("muSig.offer.create.price.limited", PriceFormatter.format(lowerLimit)));
+        assertThat(textField.getText()).isEqualTo("58500.00");
+        robot.interact(() -> assertThat(controller.validate(true)).isTrue());
+
+        edit(robot, "66000");
+        leave(robot);
+        assertThat(controller.getView().limitNotice().isVisible()).isFalse();
+    }
+
+    // A refused text replaces the notice of the earlier text. The step has no height to spare, so the notice does not
+    // change its height
+    @Test
+    void aPercentageOutsideTheLimitsIsSetToTheLimitWithANotice(FxRobot robot) {
+        useTheStylesheetsOfTheApp(robot);
+        double stepHeight = stepHeight(robot);
+        typePercentage(robot, "60");
+
+        Label notice = controller.getView().limitNotice();
+        assertThat(priceSelection.getPricePercentage()).isEqualTo(0.5);
+        assertThat(notice.isVisible()).isTrue();
+        assertThat(notice.getText())
+                .isEqualTo(Res.get("muSig.offer.create.price.limited", "+50.00%"));
+        assertThat(controller.getView().percentageInput().getText()).isEqualTo("50.00");
+        assertThat(stepHeight(robot)).isEqualTo(stepHeight);
+        robot.interact(() -> assertThat(controller.validate(true)).isTrue());
+
+        typePercentage(robot, "5k");
+        assertThat(notice.isVisible()).isFalse();
+
+        typePercentage(robot, "60");
+        typePercentage(robot, "5");
+        assertThat(notice.isVisible()).isFalse();
+    }
+
+    // The notice takes one line of the stylesheet's height above the slider, and the thumb, which the stylesheet moves
+    // above its track, does not cover it
+    @Test
+    void theNoticeTakesOneLineWhichTheThumbOfTheSliderDoesNotCover(FxRobot robot) {
+        useTheStylesheetsOfTheApp(robot);
+        typePercentage(robot, "60");
+        robot.interact(() -> controller.getView().getRoot().getScene().getRoot().layout());
+
+        Label notice = controller.getView().limitNotice();
+        assertThat(notice.isVisible()).isTrue();
+        assertThat(notice.isWrapText()).isFalse();
+        assertThat(notice.getHeight()).isEqualTo(17);
+        // The thumb paints its shape inside the background insets of the stylesheet
+        Region thumb = (Region) controller.getView().priceSlider().lookup(".thumb");
+        double paintedTop = thumb.localToScene(0, thumb.getBackground().getFills().getFirst().getInsets().getTop())
+                .getY();
+        Bounds noticeBounds = notice.localToScene(notice.getBoundsInLocal());
+        assertThat(paintedTop).isGreaterThanOrEqualTo(noticeBounds.getMaxY());
+    }
+
     // The wizard moves the focus off the input before Next
     @Test
     void theFocusIsBackInTheRefusedTriggerPriceAfterThePopup(FxRobot robot) {
@@ -596,7 +718,23 @@ class MuSigCreateOfferPriceStepTest {
         }
     }
 
+    private void useTheStylesheetsOfTheApp(FxRobot robot) {
+        robot.interact(() -> {
+            Scene scene = controller.getView().getRoot().getScene();
+            CssConfig.addAllCss(scene);
+            scene.getRoot().applyCss();
+            scene.getRoot().layout();
+        });
+        WaitForAsyncUtils.waitForFxEvents();
+    }
+
     // The field is made editable by a timer of the view
+    private double stepHeight(FxRobot robot) {
+        double[] height = new double[1];
+        robot.interact(() -> height[0] = controller.getView().getRoot().prefHeight(-1));
+        return height[0];
+    }
+
     private void useFixedPrice(FxRobot robot) {
         robot.interact(() -> controller.useFixedPrice());
         robot.sleep(300);

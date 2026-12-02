@@ -159,12 +159,13 @@ public class MuSigCreateOfferPriceController implements Controller {
                     // The newly inactive field's validation state must not keep blocking
                     // navigation while the field is hidden.
                     model.getErrorMessage().set(null);
+                    model.getLimitNotice().set(null);
                     // The draft has a trigger price with the relative price only
                     triggerPriceInput.renderDraft();
                     applyPriceSpecFromDomain();
                 })));
         pins.add(priceSelection.pricePercentageObservable().addObserver(ignored ->
-                UIThread.run(() -> renderPercentage(priceSelection.getPricePercentage()))));
+                UIThread.run(() -> renderPercentage(priceSelection.getPricePercentage(), false))));
         pins.add(priceSelection.priceQuoteObservable().addObserver(ignored ->
                 UIThread.run(() -> {
                     PriceQuote quote = priceSelection.getPriceQuote();
@@ -173,6 +174,7 @@ public class MuSigCreateOfferPriceController implements Controller {
                 })));
 
         subscriptions.add(EasyBind.subscribe(priceInput.errorMessageProperty(), model.getErrorMessage()::set));
+        subscriptions.add(EasyBind.subscribe(priceInput.limitNoticeProperty(), model.getLimitNotice()::set));
         subscriptions.add(EasyBind.subscribe(model.getPriceSpec(), this::updateFeedback));
         // EasyBind fires each subscription once at registration with the retained model value.
         // That fire is a projection, not user input, and must not be committed to the domain.
@@ -192,7 +194,7 @@ public class MuSigCreateOfferPriceController implements Controller {
                 return;
             }
             double value = priceSliderValue.doubleValue() * (model.getMaxPercentage() - model.getMinPercentage()) + model.getMinPercentage();
-            commitPercentage(value);
+            commitPercentage(value, false);
         })));
 
         priceInput.setDescription(Res.get("muSig.offer.create.price.tradePrice.inputBoxText", marketCodes));
@@ -242,15 +244,17 @@ public class MuSigCreateOfferPriceController implements Controller {
         if (model.isFocused()) {
             return;
         }
+        // A new text replaces the notice of the earlier one, also when the new text is refused
+        model.getLimitNotice().set(null);
         if (StringUtils.isEmpty(percentageAsString)) {
             // A cleared field is an aborted edit; the display returns to the authoritative value
             // and an error from a previous malformed entry must not keep blocking navigation.
             model.getErrorMessage().set(null);
-            renderPercentage(priceSelection.getPricePercentage());
+            renderPercentage(priceSelection.getPricePercentage(), true);
             return;
         }
         try {
-            commitPercentage(MuSigPercentageText.parse(percentageAsString));
+            commitPercentage(MuSigPercentageText.parse(percentageAsString), true);
         } catch (NumberFormatException e) {
             model.getErrorMessage().set(Res.get("muSig.offer.create.price.warn.invalidPrice.numberFormatException"));
         } catch (Exception e) {
@@ -258,18 +262,21 @@ public class MuSigCreateOfferPriceController implements Controller {
         }
     }
 
-    private void commitPercentage(double percentage) {
+    private void commitPercentage(double percentage, boolean fromTextField) {
         if (!Double.isFinite(percentage)) {
             model.getErrorMessage().set(Res.get("muSig.offer.create.price.warn.invalidPrice.numberFormatException"));
             return;
         }
         model.getErrorMessage().set(null);
         // The domain clamps to the allowed range; finite out-of-range input is a successful
-        // clamped edit, not an error.
-        priceSelection.onSetPricePercentage(percentage);
+        // clamped edit, not an error. The notice tells the user which limit the offer uses.
+        model.getLimitNotice().set(priceSelection.onSetPricePercentage(percentage)
+                .map(limit -> Res.get("muSig.offer.create.price.limited",
+                        PercentageFormatter.formatToPercentWithSignAndSymbol(limit)))
+                .orElse(null));
         // Re-render the authoritative value: clamping onto an already-stored bound emits no
         // observable event.
-        renderPercentage(priceSelection.getPricePercentage());
+        renderPercentage(priceSelection.getPricePercentage(), fromTextField);
         applyPriceSpecFromDomain();
     }
 
@@ -283,12 +290,17 @@ public class MuSigCreateOfferPriceController implements Controller {
         };
     }
 
-    private void renderPercentage(double pricePercentage) {
+    // A commit from the text field moves the slider also when the slider has the focus: the
+    // focus can move to the slider before the field commits. Other updates leave a focused
+    // slider alone, so that it does not jump while the user drags it.
+    private void renderPercentage(double pricePercentage, boolean fromTextField) {
         applyingDomainValue = true;
         try {
             model.getPercentageInput().set(MuSigPercentageText.format(pricePercentage));
             priceInput.setPercentage(PercentageFormatter.formatToPercent(pricePercentage));
-            applyPriceSliderValue(pricePercentage);
+            if (fromTextField || !model.getSliderFocus().get()) {
+                applyPriceSliderValue(pricePercentage);
+            }
         } finally {
             applyingDomainValue = false;
         }
@@ -340,11 +352,8 @@ public class MuSigCreateOfferPriceController implements Controller {
 
 
     private void applyPriceSliderValue(double percentage) {
-        // Only apply value from component to slider if we have no focus on slider (not used)
-        if (!model.getSliderFocus().get()) {
-            double sliderValue = (percentage - model.getMinPercentage()) / (model.getMaxPercentage() - model.getMinPercentage());
-            model.getPriceSliderValue().set(sliderValue);
-        }
+        double sliderValue = (percentage - model.getMinPercentage()) / (model.getMaxPercentage() - model.getMinPercentage());
+        model.getPriceSliderValue().set(sliderValue);
     }
 
 

@@ -26,6 +26,7 @@ import bisq.persistence.Persistence;
 import bisq.persistence.PersistenceService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -39,10 +40,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.description;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -83,6 +86,32 @@ class MuSigOfferServiceTest {
         verify(offerbookService, never()).removeFromNetwork(deactivatedOffer);
         assertThat(myOffersService.getActivatedOffers()).containsExactly(activeOffer);
         assertThat(myOffersService.getOffers()).containsExactlyInAnyOrder(activeOffer, deactivatedOffer);
+    }
+
+    // The republish works on a snapshot of the activated offers. An offer which the maker removes while the republish
+    // runs must stay removed: an add would bring it back to My offers, without the trigger price, which the removal
+    // deleted. Each publish removes the other offer, so whichever comes second was removed before its publish.
+    @Test
+    void aRepublishDoesNotAddAnOfferRemovedMeanwhile() {
+        MuSigOffer otherOffer = offer("other-offer");
+        myOffersService.addOffer(otherOffer);
+        doAnswer(invocation -> {
+            service.removeOffer(otherOffer);
+            return CompletableFuture.completedFuture(mock(BroadcastResult.class));
+        }).when(offerbookService).publishToNetwork(activeOffer);
+        doAnswer(invocation -> {
+            service.removeOffer(activeOffer);
+            return CompletableFuture.completedFuture(mock(BroadcastResult.class));
+        }).when(offerbookService).publishToNetwork(otherOffer);
+
+        service.republishMyOffers();
+
+        assertThat(myOffersService.getOffers()).containsExactly(deactivatedOffer);
+        for (MuSigOffer offer : List.of(activeOffer, otherOffer)) {
+            InOrder inOrder = inOrder(offerbookService);
+            inOrder.verify(offerbookService).publishToNetwork(offer);
+            inOrder.verify(offerbookService, atLeastOnce()).removeFromNetwork(offer);
+        }
     }
 
     @Test

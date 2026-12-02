@@ -281,7 +281,7 @@ public class MuSigOfferService implements Service {
         // cause, for example a failed broadcast, does not withdraw the offer. The offer stays activated in My offers,
         // where the maker sees why.
         myMuSigOffersService.getActivatedOffers().forEach(offer -> CompletableFuture.completedFuture(offer)
-                .thenCompose(this::publishAndAddOffer)
+                .thenCompose(this::republishOffer)
                 .whenComplete((result, throwable) -> {
                     String offerId = offer.getId();
                     if (throwable == null) {
@@ -339,13 +339,21 @@ public class MuSigOfferService implements Service {
 
     // Once the offer is in My offers, a failure of the broadcast is reported only through the future, so that a caller
     // can tell "nothing added" (an exception) from "added, not published" (a failed future).
-    // Every publish of an own offer except the activation passes here, also the republish of the scheduler and of the
-    // start, so the account rule is checked here first: such an offer is neither added nor broadcast. The activation
-    // checks the rule itself.
+    // The publish of a new own offer passes here, so the account rule is checked here first: such an offer is neither
+    // added nor broadcast. The republish of the scheduler and of the start (republishOffer) and the activation check
+    // the rule themselves.
     private CompletableFuture<BroadcastResult> addAndPublish(MuSigOffer offer, Runnable addOffer) {
         verifyAccountsCanBeSharedWithPeer(offer);
         addOffer.run();
         return publishToNetwork(offer);
+    }
+
+    // The republish works on a snapshot of the activated offers, which are in My offers already. An add would bring
+    // back an offer which the maker removed meanwhile, without its trigger price, which the removal deleted. An offer
+    // removed or deactivated while the publish is in flight is removed from the network again once it is done.
+    private CompletableFuture<BroadcastResult> republishOffer(MuSigOffer offer) {
+        verifyAccountsCanBeSharedWithPeer(offer);
+        return removeAgainIfNotOffered(offer, publishToNetwork(offer), () -> true);
     }
 
     private void verifyAccountsCanBeSharedWithPeer(MuSigOffer offer) {

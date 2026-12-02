@@ -20,6 +20,7 @@ import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop_ui_harness_app.DesktopAutomationBinderTestSupport;
 import bisq.trade.mu_sig.MuSigTrade;
+import javafx.collections.FXCollections;
 import org.junit.jupiter.api.Test;
 
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -103,7 +104,8 @@ class MuSigTradeStepAutomationBindersTest extends DesktopAutomationBinderTestSup
     @Test
     void bindsTheWarningPathOutcomeOfAClosedTrade() {
         MuSigState4TradeClosed.View view = new MuSigState4TradeClosed(
-                mock(ServiceProvider.class, RETURNS_DEEP_STUBS), trade(), mock(MuSigOpenTradeChannel.class))
+                mock(ServiceProvider.class, RETURNS_DEEP_STUBS), trade(), mock(MuSigOpenTradeChannel.class),
+                FXCollections.observableSet())
                 .getView();
 
         assertNoId(view.warningPathOutcome());

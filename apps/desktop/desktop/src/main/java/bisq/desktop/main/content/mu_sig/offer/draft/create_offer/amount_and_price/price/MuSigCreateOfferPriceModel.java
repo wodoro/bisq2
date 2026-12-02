@@ -45,6 +45,8 @@ public class MuSigCreateOfferPriceModel implements Model {
     private final BooleanProperty useFixPrice = new SimpleBooleanProperty();
     private final ObjectProperty<PriceSpec> priceSpec = new SimpleObjectProperty<>(new MarketPriceSpec());
     private final StringProperty errorMessage = new SimpleStringProperty();
+    // Information only: the price limits changed the typed price
+    private final StringProperty limitNotice = new SimpleStringProperty();
     private final StringProperty marketCodes = new SimpleStringProperty();
     private final StringProperty feedbackSentence = new SimpleStringProperty();
     private final BooleanProperty isOverlayVisible = new SimpleBooleanProperty();
@@ -62,6 +64,7 @@ public class MuSigCreateOfferPriceModel implements Model {
         useFixPrice.set(false);
         priceSpec.set(null);
         errorMessage.set(null);
+        limitNotice.set(null);
         feedbackSentence.set(null);
         isOverlayVisible.set(false);
         shouldShowFeedback.set(false);

@@ -36,8 +36,11 @@ sender.
   private chat by the message ID, the trade state machines by the processed events, the moderator by the stored
   reports, the message delivery status by the acknowledged IDs. A mediator which receives a mediation request again
   sends its response again and adds its system messages to the channel again; a trader which receives a mediator's
-  response again adds its system message again. The MuSig trade, mediation and arbitration services and the
-  timestamp service of the oracle node were not checked.
+  response again adds its system message again. The MuSig services ignore a repeat: the MuSig trade by the
+  processed events, which its trade stores; the MuSig mediator and arbitrator by the case of the trade, which they
+  already hold; the oracle node keeps the first timestamp of a profile and answers a repeated request with it. No
+  repeated side effect was found there. Residual: a repeated timestamp request makes the oracle node publish the same
+  authorized timestamp data again, with the same date, so no peer sees another timestamp.
 - Anybody can cause such a repeat: a mailbox message is stored in the network, so a peer can fetch it, send enough
   messages to drop it from the kept messages, and send it again. Before the bound, the same was possible after each
   restart of the node.

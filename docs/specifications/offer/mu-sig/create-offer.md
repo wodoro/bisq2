@@ -171,6 +171,8 @@ Input can be done via:
 
 Both inputs are synchronized.
 
+Proposed (needs maintainer ratification): a percentage which the text input commits always moves the slider to it, also when the slider already has the focus. The focus can reach the slider (for example with Tab) before the text input commits, and an arrow key then moves on from the typed percentage. Other updates leave a focused slider in place, so that it does not jump while the user drags it. Test: `MuSigCreateOfferPriceStepTest#theSliderShowsATypedPercentageWhenItGetsTheFocus`.
+
 Allowed floating-price percentage range: **-10% to +50%**.
 
 Changing the price affects:
@@ -204,8 +206,10 @@ Price limits are a sub-aspect of the price use case.
 * The floating-price percentage is clamped to **-10% to +50%**.
 * The allowed price-quote range is derived from the selected market and its current market price.
 * Percentage input and quote input are synchronized and both are clamped through the same price-limit rules.
+* Proposed: when the price limits change a typed fixed price or a typed percentage, the step shows a notice under the input which names the limit that the offer uses (`muSig.offer.create.price.limited`). The draft reports the limit which it applied (`PriceSelection.onSetPricePercentage` and `onSetFixedPriceQuote`), so the notice and the draft cannot name different limits; a fixed price shows without the market codes, as the price field above it names the market. The notice is information only: it does not block the step, and the next text of the input removes it, also a refused one. It takes one line in the space above the slider and does not change the height of the step; a longer text is cut and shown in full in its tooltip. Without it the user would not see that the offer uses another price than the typed one, which is the same reason why ambiguous text is refused. Tests: `MuSigCreateOfferPriceStepTest#aPriceOutsideTheLimitsIsSetToTheLimitWithANotice`, `MuSigCreateOfferPriceStepTest#aPercentageOutsideTheLimitsIsSetToTheLimitWithANotice`, `MuSigCreateOfferPriceStepTest#theNoticeTakesOneLineWhichTheThumbOfTheSliderDoesNotCover`, `PriceSelectionTest#aTypedPercentageReportsTheLimitOnlyWhenTheDraftAppliedIt`, `PriceSelectionTest#aTypedFixedPriceReportsTheLimitOnlyWhenTheDraftAppliedIt`.
 * A fixed price must be a plain number: ASCII digits with at most one decimal point or comma, and spaces around them. Every typed or pasted character stays in the field, and a text which is no plain number (such as `66k`, `6e4`, `$66000` or digits of another script), or whose separator can be a thousands separator in a market with Bitcoin as the base currency (such as `66,000`), or which is too long for a price, or whose price is not above 0, is refused with its reason and is not handed to the draft. A dropped character would leave the rest as another price, and a thousands separator taken as a decimal separator would mean 66; the price limits would change both without a message to a price they allow. The price step keeps the text and cannot be left until it is corrected or cleared, which shows the price of the draft again, or the market-based price is chosen. The rule is the one of the trigger price (rule 19 of [trigger-price.md](trigger-price.md)), so `66k` is not read as 66000 in either field (`MuSigPriceText`).
 * A locale whose digits or decimal separator the field does not take shows the fixed price in the US format. The same holds for the percentage, also for a locale whose minus sign is not the hyphen. The percentage field reads its text independent of the language of the system.
+* Proposed: a percentage must be a plain number too: an optional hyphen minus, ASCII digits and at most one decimal point or comma, without spaces (`MuSigPercentageText.REGEX`). Every typed or pasted character up to the length of the field stays in it, and a text which is no plain number (such as `5k`, `1e5`, `5d` or a minus sign other than the hyphen, U+2212) shows an error, is not handed to the draft and keeps the step from being left. A dropped character would leave the rest as another percentage: a minus sign which the field drops turns -3 into +3. Unlike the fixed price, spaces around the number are refused. Tests: `MuSigPercentageTextTest`, `MuSigCreateOfferPriceStepTest#aMinusSignWhichIsNoPartOfAPercentageIsShownAndRefused`, `MuSigCreateOfferPriceStepTest#thePercentageTakesNoLetter`.
 
 ##### Dependencies / update triggers
 
@@ -421,9 +425,13 @@ private view key of the wallet would show every incoming payment of the wallet t
 
 * `MuSigOfferService` refuses to publish, to republish and to activate an own offer when an account which one of its
   account options resolves to cannot go to the peer (`MuSigOfferAccountNotShareableException`). The check runs before
-  anything is added to My offers or broadcast. Every publish of an own offer except the activation passes
-  `MuSigOfferService.publishAndAddOffer`: the publish of a new offer, also of one with a trigger price, the republish of
-  the facade, the hourly republish and the restore at start. The activation checks the rule itself.
+  anything is added to My offers or broadcast. The publish of a new offer, also of one with a trigger price, passes
+  `MuSigOfferService.publishAndAddOffer`. The republish of the facade, the hourly republish and the restore at start
+  pass `MuSigOfferService.republishMyOffers`, which checks the rule and publishes but does not add: the activated offers
+  are in My offers already, and an add would bring back an offer which the maker removed while the republish ran,
+  without its trigger price. An offer removed or deactivated while its republish is in flight is removed from the
+  network again once that publish is done (Proposed, needs maintainer ratification). The activation checks the rule
+  itself.
 * An account option which resolves to no account has nothing to send. It is not refused by this rule; the account checks
   of the activation and of the take cover it, and My offers marks an offer none of whose options resolves to an
   account (see the marker above).

@@ -894,8 +894,10 @@ class MusigdTradeE2eTest {
             int warningHeight = env.blockCount();
             assertThat(warningHeight).isEqualTo(depositHeight + 5);
 
-            // Each trader follows its daemon to its Warning state, as the trade service does with the next snapshot,
-            // and reads the height of the Warning Tx from its chain status stream (warning-path.md rule 14)
+            // Each trader's protocol takes the event which the trade service derives from the daemon's status with
+            // the next snapshot, and reads the height of the Warning Tx from its chain status stream (warning-path.md
+            // rule 14). The trade service itself does not run here; its Warning path wiring is covered by
+            // MuSigTradeServiceTest against a gRPC test daemon
             followTheDaemon(taker, "BuyersWarning", MuSigTradeState.OWN_WARNING_TX_POSTED);
             followTheDaemon(maker, "BuyersWarning", MuSigTradeState.PEERS_WARNING_TX_SEEN);
             for (Trader trader : List.of(maker, taker)) {
@@ -1157,12 +1159,12 @@ class MusigdTradeE2eTest {
                 trader.received.clear();
                 trader.inbox.clear();
             }
-            Set<String> lockedBefore = lockedCoins(maker);
             createTrades();
 
             // The maker answers message A, so its musigd locks the inputs of its half deposit at GetNonceShares;
             // message B never reaches the taker
             takeTheOffer();
+            Set<String> lockedBefore = lockedCoins(maker);
             handOverTheNextMessage(maker);
             taker.inbox.clear();
             assertThat(maker.trade.getTradeState()).as(describe(maker))
@@ -1223,7 +1225,6 @@ class MusigdTradeE2eTest {
                 trader.received.clear();
                 trader.inbox.clear();
             }
-            Set<String> coinsLockedBefore = lockedCoins(maker);
             createTrades();
 
             // The maker's SignDepositTx of message C reads the tip, as it starts the deposit clock (bisq-musig
@@ -1231,6 +1232,7 @@ class MusigdTradeE2eTest {
             // runs it again before the stage goes on
             maker.failNextCallOnce = "SignDepositTx";
             takeTheOffer();
+            Set<String> coinsLockedBefore = lockedCoins(maker);
             for (Trader receiver : List.of(maker, taker, maker)) {
                 handOverTheNextMessage(receiver);
             }
@@ -1289,7 +1291,6 @@ class MusigdTradeE2eTest {
             assertThat(tip).as("tip before the setups; at stage 18's deposit deadline %s musigd reclaims that trade's "
                     + "coins, which stage 20 needs unreached", committed.depositDeadline())
                     .isLessThan(committed.depositDeadline());
-            Set<String> lockedBefore = lockedCoins(maker);
             for (int cycle = 1; cycle <= 2; cycle++) {
                 for (Trader trader : List.of(maker, taker)) {
                     trader.stopChainStatusSubscription();
@@ -1299,13 +1300,14 @@ class MusigdTradeE2eTest {
                 }
                 createTrades();
                 takeTheOffer();
+                Set<String> lockedBefore = lockedCoins(maker);
                 handOverTheNextMessage(maker);
                 taker.inbox.clear();
                 assertThat(maker.trade.getTradeState()).as(describe(maker))
                         .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
                 Set<String> setupCoins = awaitSetupCoinsLocked(maker, lockedBefore, "setup " + cycle + " locks coins");
-                log.info("TC02 maker locked coins {} before the setups and {} with setup {}", lockedBefore,
-                        setupCoins, cycle);
+                log.info("TC02 maker locked coins {} before setup {} and {} with it", lockedBefore, cycle,
+                        setupCoins);
 
                 long expiryStart = maker.trade.getTakeOfferDate();
                 assertThat(MuSigSetupExpiry.endIfExpired(maker.protocol, expiryStart,
@@ -1358,10 +1360,10 @@ class MusigdTradeE2eTest {
                         makersCoinsOfCommittedSetup);
             }
             fundBothWallets();
-            Set<String> lockedBefore = lockedCoins(maker);
             createTrades();
 
             takeTheOffer();
+            Set<String> lockedBefore = lockedCoins(maker);
             for (Trader receiver : List.of(maker, taker, maker)) {
                 handOverTheNextMessage(receiver);
             }
@@ -1522,12 +1524,11 @@ class MusigdTradeE2eTest {
                 trader.inbox.clear();
             }
             Map<Trader, Set<String>> lockedBefore = new HashMap<>();
-            for (Trader trader : List.of(maker, taker)) {
-                lockedBefore.put(trader, lockedCoins(trader));
-            }
             createTrades();
 
+            lockedBefore.put(taker, lockedCoins(taker));
             takeTheOffer();
+            lockedBefore.put(maker, lockedCoins(maker));
             for (Trader receiver : List.of(maker, taker)) {
                 handOverTheNextMessage(receiver);
             }
@@ -2112,8 +2113,9 @@ class MusigdTradeE2eTest {
         return snapshot;
     }
 
-    // As the trade service follows the daemon (MuSigDaemonClosure): the event comes from the state, the role and the
-    // status only
+    // The protocol takes the event which the trade service would derive from the daemon's status (MuSigDaemonClosure):
+    // it comes from the state, the role and the status only. The production trade service does not run in this step;
+    // stage 23 runs it for a refused setup only, and MuSigTradeServiceTest covers its Warning path wiring
     private void followTheDaemon(Trader trader, String daemonState, MuSigTradeState expected) {
         MuSigDaemonTradeStatus status = MusigdE2eEnvironment.await(trader.role + " daemon in " + daemonState, WAIT,
                 () -> Optional.of(trader.tradeStatus()).filter(s -> s.state().equals(daemonState)));
@@ -2159,14 +2161,22 @@ class MusigdTradeE2eTest {
         try {
             body.run();
         } catch (Throwable e) {
-            log.error("TC02 stage '{}' failed.\n{}\n{}\n--- maker musigd log ---\n{}\n--- taker musigd log ---\n{}",
-                    name, maker.trade == null ? "" : describe(maker), taker.trade == null ? "" : describe(taker),
-                    env.logTail("maker", 40), env.logTail("taker", 40));
+            // The run's summary keeps only the first line of each stage line, so that line names the failed check
+            log.error("TC02 stage '{}' failed: {}\n{}\n{}\n--- maker musigd log ---\n{}\n--- taker musigd log ---\n{}",
+                    name, asOneLine(e), maker.trade == null ? "" : describe(maker),
+                    taker.trade == null ? "" : describe(taker), env.logTail("maker", 40), env.logTail("taker", 40));
             throw e;
         }
         log.info("TC02 stage '{}' passed (retried kept steps: maker {}, taker {})", name, maker.retriedSteps,
                 taker.retriedSteps);
         previousStagePassed = true;
+    }
+
+    // AssertJ puts expected and actual values on lines of their own
+    private static String asOneLine(Throwable e) {
+        String message = String.valueOf(e.getMessage()).replaceAll("\\s+", " ").strip();
+        String shortened = message.length() > 400 ? message.substring(0, 400) + "..." : message;
+        return e.getClass().getSimpleName() + " " + shortened;
     }
 
     @FunctionalInterface
@@ -2406,7 +2416,11 @@ class MusigdTradeE2eTest {
 
     // The coins of the trader's own setup, the inputs of its half of the DepositTx, which musigd locks at
     // GetNonceShares, once all of them are locked. They were not locked before the setup. A coin which another trade
-    // locks meanwhile is not one of them, and a coin of the setup which is not locked yet is waited for
+    // locks meanwhile is not one of them, and a coin of the setup which is not locked yet is waited for.
+    // The set locked before is read right before the step which makes the trader's GetNonceShares (the taker's take,
+    // the maker's hand-over of message A), not at the start of the stage: the chain driver of musigd releases the
+    // reserve of an earlier trade after a mined block, so a coin locked at the start of the stage can be free and taken
+    // at the selection. The read and the selection are milliseconds apart, and a release in between would still fail
     private Set<String> awaitSetupCoinsLocked(Trader trader, Set<String> lockedBefore, String description) {
         Set<String> coins = halfDepositInputs(trader);
         assertThat(coins).as("%s: the coins of the setup were locked before it %s", trader.role, lockedBefore)

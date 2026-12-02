@@ -467,6 +467,10 @@ the event queue does not store user events: the screen offers `Accept` again, fo
 reconciliation released the record (`step-failures.md` rule 11c). The replay and the finalization run
 without a user action, so a halt of trading or a raised minimum version holds them back as it holds back the user's
 acceptance; the end of the restriction resumes the trade, which fires them then (`MuSigProtocol.fireAutomaticStep`).
+A restriction which lasts longer than the warning lock of the DepositTx lets a peer whose node ignores it post the
+Warning Tx and beat the agreed payout: the funds then usually go to the Burningman receivers by the Redirect Tx, and
+to the peer by its Claim Tx when the honest node does not answer in time (known limitation in
+`docs/specifications/trade/trade-restrictions.md`, which names each outcome).
 
 After a local PSBT is created and sent, an offline or unresponsive peer leaves the trade in `CUSTOM_PAYOUT_SIGNED`. A
 valid peer rejection received after local signing also leaves it there. Before local signing, a peer rejection prevents

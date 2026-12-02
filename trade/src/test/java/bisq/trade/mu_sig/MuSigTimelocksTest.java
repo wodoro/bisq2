@@ -101,8 +101,8 @@ class MuSigTimelocksTest {
         assertThat(MuSigTimelocks.of(BitcoinNetwork.REGTEST).firstWarningTip(100)).isEqualTo(104);
     }
 
-    // ADR-0002 D5 at regtest: a Warning Tx in block 100 can be claimed from tip 104 (h_W + C - 1), and musigd sends the
-    // Redirect Tx at tip 102 at the latest (h_W + C - 1 - response margin)
+    // ADR-0002 D5 at regtest: a Warning Tx in block 100 can be claimed from tip 104 (h_W + C - 1), and musigd aims to
+    // send the Redirect Tx by tip 102 (h_W + C - 1 - response margin, a local policy of musigd)
     @Test
     void theClaimTipAndTheResponseDeadlineCountFromTheWarningTx() {
         MuSigTimelocks regtest = MuSigTimelocks.of(BitcoinNetwork.REGTEST);

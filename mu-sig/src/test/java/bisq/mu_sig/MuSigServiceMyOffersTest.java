@@ -120,7 +120,7 @@ class MuSigServiceMyOffersTest {
         IdentityService identityService = mock(IdentityService.class);
         Identity makerIdentity = mock(Identity.class, RETURNS_DEEP_STUBS);
         when(makerIdentity.getNetworkIdWithKeyPair().getKeyPair()).thenReturn(makerKeyPair);
-        when(identityService.findActiveIdentity(makerNetworkId)).thenReturn(Optional.of(makerIdentity));
+        when(identityService.findActiveIdentityById(makerNetworkId.getId())).thenReturn(Optional.of(makerIdentity));
         when(identityService.findAnyIdentityByNetworkId(makerNetworkId)).thenReturn(Optional.of(makerIdentity));
         MarketPriceService marketPriceService = mock(MarketPriceService.class);
         when(marketPriceService.getMarketPriceByCurrencyMap()).thenReturn(marketPrices);

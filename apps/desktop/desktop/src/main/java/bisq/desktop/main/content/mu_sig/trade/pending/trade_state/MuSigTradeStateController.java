@@ -81,6 +81,8 @@ import bisq.trade.mu_sig.protocol.MuSigHeldPeerMessages;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.wallet.WalletService;
 import com.google.common.annotations.VisibleForTesting;
+import javafx.beans.binding.Bindings;
+import javafx.beans.binding.BooleanBinding;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
@@ -120,6 +122,7 @@ public class MuSigTradeStateController implements Controller {
             daemonProblemPin, daemonStatusAlertPin, daemonTradeStatusPin, depositTxStatusPin, closeTradeDelayedPin,
             walletSyncingPin, depositTxConfirmationOverduePin, customPayoutAcceptancePin, ownWarningTxOutcomePin;
     private Subscription channelPin;
+    private BooleanBinding closureReadPending;
     private long tradeSelectionVersion;
     private final Optional<WalletService> walletService;
     // Read and written on the UI thread
@@ -166,6 +169,11 @@ public class MuSigTradeStateController implements Controller {
 
     @Override
     public void onActivate() {
+        closureReadPending = Bindings.createBooleanBinding(() -> {
+            MuSigTrade trade = model.getTrade().get();
+            return trade != null && model.getTradeIdsOfClosureReads().contains(trade.getId());
+        }, model.getTrade(), model.getTradeIdsOfClosureReads());
+        model.getClosureReadPending().bind(closureReadPending);
         walletService.ifPresent(wallet -> walletSyncingPin = wallet.getWalletSyncing().addObserver(syncing ->
                 UIThread.run(() -> {
                     walletSyncing = Boolean.TRUE.equals(syncing);
@@ -378,6 +386,10 @@ public class MuSigTradeStateController implements Controller {
 
     @Override
     public void onDeactivate() {
+        model.getClosureReadPending().unbind();
+        // The set of closure reads outlives this screen, so its listener goes with the screen, not with a GC
+        Optional.ofNullable(closureReadPending).ifPresent(BooleanBinding::dispose);
+        closureReadPending = null;
         if (walletSyncingPin != null) {
             walletSyncingPin.unbind();
             walletSyncingPin = null;
@@ -404,12 +416,16 @@ public class MuSigTradeStateController implements Controller {
                 new MuSigTradeDetailsController.InitData(trade, channel));
     }
 
+    // The trade and the channel are taken at the click: the user can select another trade during the read
     void onCloseTrade() {
-        MuSigPendingTTradesUtils.readClosureAndConfirmClose(model.getTrade().get(), tradeService, this::doCloseTrade);
+        MuSigTrade trade = model.getTrade().get();
+        MuSigOpenTradeChannel channel = model.getChannel().get();
+        MuSigPendingTTradesUtils.readClosureAndConfirmClose(trade, tradeService, model.getTradeIdsOfClosureReads(),
+                () -> doCloseTrade(trade, channel));
     }
 
-    private void doCloseTrade() {
-        muSigService.closeTrade(model.getTrade().get(), model.getChannel().get());
+    private void doCloseTrade(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        muSigService.closeTrade(trade, channel);
         goToTradeHistory();
     }
 
@@ -1096,7 +1112,8 @@ public class MuSigTradeStateController implements Controller {
                  OWN_CLAIM_CLOSED_TRADE,
                  PEERS_CLAIM_CLOSED_TRADE,
                  PENALTY_CLOSED_TRADE -> {
-                model.getStateInfoVBox().set(new MuSigState4TradeClosed(serviceProvider, trade, channel).getRoot());
+                model.getStateInfoVBox().set(new MuSigState4TradeClosed(serviceProvider, trade, channel,
+                        model.getTradeIdsOfClosureReads()).getRoot());
             }
             case FAILED -> {
                 model.getPhaseAndInfoVisible().set(false);

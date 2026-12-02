@@ -17,10 +17,11 @@
 
 package bisq.desktop.main.content.mu_sig.offer.draft.create_offer.amount_and_price.price;
 
-import bisq.common.util.MathUtils;
 import bisq.desktop.common.Icons;
 import bisq.desktop.common.threading.UIScheduler;
+import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.common.utils.ImageUtil;
+import bisq.desktop.common.utils.TooltipUtil;
 import bisq.desktop.common.view.View;
 import bisq.desktop.components.containers.Spacer;
 import bisq.desktop.components.containers.WizardOverlay;
@@ -55,6 +56,9 @@ import java.util.Set;
 public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceModel, MuSigCreateOfferPriceController> {
     private static final String SELECTED_MODEL_STYLE_CLASS = "selected-model";
     private static final DecimalFormat DECIMAL_FORMAT = new DecimalFormat("00");
+    // The thumb of the slider reaches 9 px above its track (mu_sig.css, .slider.price-slider .thumb). A margin of a
+    // VBox child has no CSS property, so it stays here
+    private static final double THUMB_OVERHANG = 9;
 
     private final MuSigPriceInputBox percentageInputBox;
     @Getter
@@ -65,7 +69,7 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
     private final TextInputControl triggerPriceTextInputControl;
     private final Label triggerPriceInfoLabel;
     private final Button percentagePriceButton, fixedPriceButton, closeOverlayButton;
-    private final Label warningIcon, feedbackSentence, minSliderValue, maxSliderValue;
+    private final Label warningIcon, feedbackSentence, minSliderValue, maxSliderValue, limitNoticeLabel;
     private final HBox feedbackBox;
     private final Slider slider;
     private final Hyperlink showLearnWhyButton;
@@ -113,14 +117,18 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
 
         // Input box
         percentageInputBox = new MuSigPriceInputBox(Res.get("muSig.offer.create.price.percentage.inputBoxText"),
-                MuSigPercentageText.REGEX);
+                MuSigPercentageText.FIELD_REGEX);
         percentageInputBox.setValidator(new ValidatorBase(Res.get("validation.invalidPercentage")) {
             @Override
             protected void eval() {
-                hasErrors.set(!MathUtils.isValidDouble(((TextInputControl) getSrcControl()).getText()));
+                hasErrors.set(!MuSigPercentageText.isPercentage(((TextInputControl) getSrcControl()).getText()));
             }
         });
         percentageInputBox.textInputSymbolTextProperty().set("%");
+        // The step has no height to spare in the relative price mode: the notice takes one line in the space above the
+        // slider, and a longer text is cut and shown in full in its tooltip (mu_sig.css)
+        limitNoticeLabel = new Label();
+        limitNoticeLabel.getStyleClass().addAll("trade-wizard-amount-limit-info", "mu-sig-price-limit-notice");
         VBox fieldsBox = new VBox(20, priceInputBox, percentageInputBox);
         fieldsBox.setAlignment(Pos.TOP_CENTER);
         fieldsBox.setMinWidth(340);
@@ -145,7 +153,7 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
         maxSliderValue.setAlignment(Pos.BASELINE_RIGHT);
         HBox sliderIndicators = new HBox(minSliderValue, Spacer.fillHBox(), maxSliderValue);
         VBox.setMargin(sliderIndicators, new Insets(2.5, 0, 0, 0));
-        VBox sliderBox = new VBox(2, slider, sliderIndicators);
+        VBox sliderBox = new VBox(2, limitNoticeLabel, slider, sliderIndicators);
 
         // Feedback sentence
         warningIcon = new Label();
@@ -179,7 +187,7 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
                 .buttons(closeOverlayButton)
                 .build();
 
-        VBox.setMargin(sliderBox, new Insets(22.5, 0, 0, 0));
+        VBox.setMargin(slider, new Insets(THUMB_OVERHANG - 2, 0, 0, 0));
         root.setAlignment(Pos.TOP_CENTER);
         root.getChildren().addAll(pricingModels, fieldsBox, sliderBox, triggerPriceBox, feedbackBox);
         root.getStyleClass().add("bisq-easy-trade-wizard-price-step");
@@ -200,6 +208,14 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
         percentageInputBox.conversionPriceSymbolTextProperty().set(model.getMarketCodes().get());
         percentageInputBox.initialize();
         feedbackSentence.textProperty().bind(model.getFeedbackSentence());
+        limitNoticeLabel.textProperty().bind(model.getLimitNotice());
+        limitNoticeLabel.visibleProperty().bind(model.getLimitNotice().isNotEmpty());
+        subscriptions.add(EasyBind.subscribe(limitNoticeLabel.textProperty(),
+                text -> UIThread.runOnNextRenderFrame(() -> {
+                    // The tooltip of an earlier text would stay
+                    limitNoticeLabel.setTooltip(null);
+                    TooltipUtil.showTooltipIfTruncated(limitNoticeLabel);
+                })));
         warningIcon.visibleProperty().bind(model.getShouldShowWarningIcon());
         warningIcon.managedProperty().bind(model.getShouldShowWarningIcon());
         feedbackBox.visibleProperty().bind(model.getShouldShowFeedback());
@@ -247,6 +263,8 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
         percentageInputBox.conversionPriceTextProperty().unbind();
         percentageInputBox.dispose();
         feedbackSentence.textProperty().unbind();
+        limitNoticeLabel.textProperty().unbind();
+        limitNoticeLabel.visibleProperty().unbind();
         feedbackBox.visibleProperty().unbind();
         feedbackBox.managedProperty().unbind();
         warningIcon.visibleProperty().unbind();
@@ -318,6 +336,10 @@ public class MuSigCreateOfferPriceView extends View<VBox, MuSigCreateOfferPriceM
 
     Slider priceSlider() {
         return slider;
+    }
+
+    Label limitNotice() {
+        return limitNoticeLabel;
     }
 
     TextInputControl triggerPriceInput() {

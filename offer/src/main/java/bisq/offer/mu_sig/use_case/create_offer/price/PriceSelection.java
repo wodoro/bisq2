@@ -192,22 +192,26 @@ public class PriceSelection extends LifecycleScope {
     // User input
     /* --------------------------------------------------------------------- */
 
-    public void onSetPricePercentage(double pricePercentage) {
+    /**
+     * @return the limit which the draft applied instead of the percentage, when the percentage is outside the allowed
+     * range; empty when the draft took the percentage as it is or ignored it
+     */
+    public Optional<Double> onSetPricePercentage(double pricePercentage) {
         checkArgument(Double.isFinite(pricePercentage), "pricePercentage must be finite");
         synchronized (draftLock) {
             if (model.getUseFixPrice()) {
                 // While the fixed price is authoritative the percentage is only its display
                 // deviation; accepting it as input would rewrite the fixed quote.
-                return;
+                return Optional.empty();
             }
             Market market = marketSelection.getMarket();
             if (market == null) {
-                return;
+                return Optional.empty();
             }
             Optional<PriceQuote> marketQuote = findPositiveMarketPriceQuote(market);
             if (marketQuote.isEmpty()) {
                 log.warn("Ignoring percentage input; no market price available for {}", market.getMarketCodes());
-                return;
+                return Optional.empty();
             }
             observedMarketPriceQuote = marketQuote;
             // Rounded to the same 4-decimal precision as PriceUtil.getPercentageToMarketPrice so
@@ -217,30 +221,35 @@ public class PriceSelection extends LifecycleScope {
             cookieStore.persistPricePercentage(market, clamped);
             PriceQuote candidate = PriceUtil.fromMarketPriceMarkup(marketQuote.get(), clamped);
             publishQuote(PriceLimits.clamp(candidate, PriceLimits.rangeFor(marketQuote.get())));
+            return PriceLimits.clamp(pricePercentage) != pricePercentage ? Optional.of(clamped) : Optional.empty();
         }
     }
 
-    public void onSetFixedPriceQuote(PriceQuote priceQuote) {
+    /**
+     * @return the limit which the draft applied instead of the quote, when the quote is outside the range of the market
+     * price; empty when the draft took the quote as it is or ignored it
+     */
+    public Optional<PriceQuote> onSetFixedPriceQuote(PriceQuote priceQuote) {
         checkNotNull(priceQuote, "priceQuote must not be null");
         synchronized (draftLock) {
             if (!model.getUseFixPrice()) {
                 // Quote input is only meaningful while the fixed price is authoritative.
-                return;
+                return Optional.empty();
             }
             if (priceQuote.equals(model.getPriceQuote())) {
                 // A re-commit of the unchanged value (e.g. on focus loss) is not an edit;
                 // clamping it against a range the market has moved since would rewrite the
                 // fixed offer on a no-op blur.
-                return;
+                return Optional.empty();
             }
             Market market = marketSelection.getMarket();
             if (market == null) {
-                return;
+                return Optional.empty();
             }
             Optional<PriceQuote> marketQuote = findPositiveMarketPriceQuote(market);
             if (marketQuote.isEmpty()) {
                 log.warn("Ignoring price input; no market price available for {}", market.getMarketCodes());
-                return;
+                return Optional.empty();
             }
             observedMarketPriceQuote = marketQuote;
             PriceQuote clamped = PriceLimits.clamp(priceQuote, PriceLimits.rangeFor(marketQuote.get()));
@@ -250,6 +259,7 @@ public class PriceSelection extends LifecycleScope {
             // The bounded equivalent percentage is the per-market restoration value; there is no
             // fixed-quote cookie.
             cookieStore.persistPricePercentage(market, PriceLimits.clamp(deviation));
+            return clamped.equals(priceQuote) ? Optional.empty() : Optional.of(clamped);
         }
     }
 

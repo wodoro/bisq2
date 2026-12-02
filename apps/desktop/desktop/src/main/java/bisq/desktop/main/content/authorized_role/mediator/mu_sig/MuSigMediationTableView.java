@@ -30,7 +30,7 @@ import bisq.desktop.components.controls.Switch;
 import bisq.desktop.components.overlay.Popup;
 import bisq.desktop.components.table.BisqTableColumn;
 import bisq.desktop.components.table.BisqTableView;
-import bisq.desktop.components.table.DateColumnUtil;
+import bisq.desktop.main.content.authorized_role.DisputeCaseTableColumns;
 import bisq.desktop.main.content.components.UserProfileDisplay;
 import bisq.i18n.Res;
 import com.google.common.annotations.VisibleForTesting;
@@ -288,7 +288,11 @@ class MuSigMediationTableView extends VBox {
 
     private void listItemsChanged() {
         exportHyperlink.setDisable(tableView.getItems().isEmpty());
-        numEntriesLabel.setText(Res.get("component.standardTable.numEntries", tableView.getItems().size()));
+        int numEntries = tableView.getItems().size();
+        // The shared key has no singular form, and its translations stay in use for the plural
+        numEntriesLabel.setText(numEntries == 1
+                ? Res.get("component.standardTable.numEntries.1")
+                : Res.get("component.standardTable.numEntries", numEntries));
         updateHeight();
     }
 
@@ -323,14 +327,14 @@ class MuSigMediationTableView extends VBox {
         tableView.getColumns().add(tableView.getSelectionMarkerColumn());
 
         // The columns which an agent needs first are the last ones to scroll out of view
-        tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
+        tableView.getColumns().add(DisputeCaseTableColumns.showTitleInTooltip(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
                 .title(Res.get("bisqEasy.openTrades.table.tradeId"))
                 .minWidth(85)
                 .left()
                 .comparator(Comparator.comparing(MuSigMediationCaseListItem::getTradeId))
                 .valueSupplier(MuSigMediationCaseListItem::getShortTradeId)
                 .tooltipSupplier(MuSigMediationCaseListItem::getTradeId)
-                .build());
+                .build()));
         tableView.getColumns().add(new BisqTableColumn.Builder<MuSigMediationCaseListItem>()
                 .title(Res.get("authorizedRole.disputeActor.table.maker"))
                 .minWidth(138)
@@ -354,7 +358,7 @@ class MuSigMediationTableView extends VBox {
                 .valueSupplier(item -> item.getTaker().getUserName())// For csv export
                 .build());
 
-        tableView.getColumns().add(DateColumnUtil.getDateColumn(
+        tableView.getColumns().add(DisputeCaseTableColumns.requestDateColumn(
                 Res.get("authorizedRole.disputeActor.table.header.requestDate"),
                 tableView.getSortOrder()));
 

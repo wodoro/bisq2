@@ -20,6 +20,7 @@ package bisq.desktop.main.content.authorized_role.arbitrator.mu_sig;
 import bisq.common.observable.Observable;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.components.table.BisqTableView;
+import bisq.desktop.components.table.DateTableItem;
 import bisq.desktop.main.content.authorized_role.DisputeCaseTestData;
 import bisq.desktop.main.content.authorized_role.DisputeCaseWidths;
 import bisq.desktop.main.content.components.UserProfileDisplay;
@@ -37,8 +38,10 @@ import javafx.geometry.Orientation;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollBar;
+import javafx.scene.control.TableCell;
 import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
+import javafx.scene.control.Tooltip;
 import javafx.scene.layout.Region;
 import javafx.stage.Stage;
 import org.junit.jupiter.api.AfterEach;
@@ -207,6 +210,17 @@ class MuSigArbitrationTableViewTest {
         awaitStableLayout(() -> areAllRowsShown(3, true));
     }
 
+    // The footer counts the listed cases with the plural form of the number
+    @Test
+    void theNumberOfEntriesHasItsPluralForm() {
+        show(1, DisputeCaseWidths.CARD_AT_1440, true);
+        onFx(() -> assertThat(((Label) tableView.lookup(".rich-table-num-entries")).getText()).isEqualTo("1 entry"));
+
+        onFx(() -> model.getListItems().add(openItem(1)));
+        onFx(() -> assertThat(((Label) tableView.lookup(".rich-table-num-entries")).getText())
+                .isEqualTo("2 entries"));
+    }
+
     @Test
     void theExportIsTheSameAtEachWidth() {
         show(2, DisputeCaseWidths.CARD_AT_1440, true);
@@ -289,6 +303,28 @@ class MuSigArbitrationTableViewTest {
                             .equals(((Label) node).getText()))
                     .isNotEmpty()
                     .allSatisfy(node -> assertThat(ViewSnapshots.isShownInFull((Label) node)).isTrue());
+        });
+    }
+
+    // A narrow column can cut its title or a long date of some languages
+    @Test
+    void theRequestDateAndTheTitlesOfTheNarrowColumnsHaveATooltip() {
+        show(1, DisputeCaseWidths.CARD_AT_1440, false);
+        onFx(() -> {
+            DateTableItem item = model.getListItems().getFirst();
+            assertThat(tableView.getTableView().lookupAll(".table-cell"))
+                    .extracting(node -> Optional.ofNullable(((TableCell<?, ?>) node).getTooltip()).map(Tooltip::getText))
+                    .contains(Optional.of(item.getDateString() + " " + item.getTimeString()));
+            List<String> titles = List.of(header("bisqEasy.openTrades.table.tradeId"),
+                    header("authorizedRole.disputeActor.table.header.requestDate"));
+            assertThat(tableView.getTableView().getColumns())
+                    .filteredOn(column -> column.getGraphic() instanceof Label title && titles.contains(title.getText()))
+                    .hasSize(2)
+                    .allSatisfy(column -> {
+                        Label title = (Label) column.getGraphic();
+                        assertThat(title.getTooltip()).isNotNull();
+                        assertThat(title.getTooltip().getText()).isEqualTo(title.getText());
+                    });
         });
     }
 

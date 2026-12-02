@@ -225,6 +225,30 @@ class MuSigState1bWaitForDepositTxConfirmationTest {
         });
     }
 
+    // deposit-confirmation.md rule 13: the shown screen has the deadline line only while the daemon reports a deadline
+    @Test
+    void theDepositDeadlineLineIsVisibleOnlyWithADeadline() {
+        Res.setAndApplyLanguageTag("en");
+        ExplorerService explorerService = mock(ExplorerService.class);
+        when(explorerService.getSelectedProviderBaseUrl()).thenReturn("https://explorer.example");
+        JavaFxToolkitExtension.runOnFxThread(() -> {
+            MuSigState1bWaitForDepositTxConfirmation.Controller controller = controller(explorerService, TX_ID);
+            Stage stage = ViewSnapshots.show(new StackPane(), "bisq-content-bg", 900, 420);
+            ((StackPane) stage.getScene().getRoot()).getChildren().add(controller.getView().getRoot());
+            ViewSnapshots.layout(stage.getScene());
+            assertThat(controller.getView().depositDeadline().isVisible()).isFalse();
+            assertThat(controller.getView().depositDeadline().isManaged()).isFalse();
+
+            controller.model.getTrade().setDaemonTradeStatus(waiting(800_244));
+            controller.model.getTrade().setDepositTxStatus(new MuSigDepositTxStatus(TX_ID, 0, 800_100));
+
+            assertThat(controller.getView().depositDeadline().isVisible()).isTrue();
+            assertThat(controller.getView().depositDeadline().isManaged()).isTrue();
+            assertThat(controller.getView().depositDeadline().textProperty().get()).contains("block 800244");
+            stage.hide();
+        });
+    }
+
     // deposit-confirmation.md rule 13: while musigd reports a spend of the deposit funds (RECLAIMING or RECLAIMED) and
     // the DepositTx is in no block, the headline and the info stop inviting the payment after the first confirmation,
     // so that the screen does not contradict the DEPOSIT_TIMED_OUT alert. The texts name the spend without claiming

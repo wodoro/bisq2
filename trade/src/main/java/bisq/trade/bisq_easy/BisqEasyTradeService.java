@@ -24,6 +24,7 @@ import bisq.bonded_roles.security_manager.alert.AlertService;
 import bisq.chat.bisq_easy.open_trades.BisqEasyOpenTradeChannel;
 import bisq.chat.bisq_easy.open_trades.BisqEasyOpenTradeChannelService;
 import bisq.common.application.Service;
+import bisq.common.fsm.Event;
 import bisq.common.monetary.Monetary;
 import bisq.common.observable.Pin;
 import bisq.common.observable.collection.CollectionObserver;
@@ -88,6 +89,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.annotation.Nullable;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -702,7 +704,41 @@ public class BisqEasyTradeService extends WriteWithoutDropPersistenceClient<Bisq
             hasRestrictionEnded = wasTradingRestricted && !restriction.isRestricted();
         }
         if (hasRestrictionEnded) {
+            dropQueuedMessagesOfBannedPeers();
             handleQueuedEventsOfStoredTrades();
+        }
+    }
+
+    // A message of a banned peer is dropped on arrival (onMessage). The queued messages of a trade come from its peer,
+    // and a ban can begin during a restriction, so the same rule applies to them before the end of the restriction
+    // applies them.
+    private void dropQueuedMessagesOfBannedPeers() {
+        boolean hasDropped = false;
+        for (BisqEasyProtocol protocol : protocolRegistry.getProtocols()) {
+            hasDropped |= dropQueuedMessagesIfPeerIsBanned(protocol);
+        }
+        if (hasDropped) {
+            persist();
+        }
+    }
+
+    // Under the lock of the protocol, so that no handler of the trade applies a queued message meanwhile
+    private boolean dropQueuedMessagesIfPeerIsBanned(BisqEasyProtocol protocol) {
+        synchronized (protocol) {
+            if (!bannedUserService.isUserProfileBanned(protocol.getTrade().getPeer().getNetworkId())) {
+                return false;
+            }
+            List<Class<? extends Event>> queuedMessageTypes = protocol.getModel().getEventQueue().stream()
+                    .filter(BisqEasyTradeMessage.class::isInstance)
+                    .<Class<? extends Event>>map(Event::getClass)
+                    .distinct()
+                    .toList();
+            if (queuedMessageTypes.isEmpty()) {
+                return false;
+            }
+            queuedMessageTypes.forEach(protocol::removeQueuedEvents);
+            log.warn("We drop the queued messages of trade {} as the trade peer is banned", protocol.getTrade().getId());
+            return true;
         }
     }
 

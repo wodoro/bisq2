@@ -38,9 +38,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static bisq.trade.bisq_easy.BisqEasyTradeTestData.QUOTE_AMOUNT;
 import static bisq.trade.bisq_easy.BisqEasyTradeTestData.contract;
@@ -54,6 +56,7 @@ import static bisq.trade.bisq_easy.protocol.BisqEasyTradeState.MAKER_SENT_TAKE_O
 import static bisq.trade.bisq_easy.protocol.BisqEasyTradeState.SELLER_RECEIVED_FIAT_SENT_CONFIRMATION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -71,7 +74,9 @@ class BisqEasyTradeServiceQueuedTradeMessagesTest {
     private static final String BTC_ADDRESS = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
 
     private final List<BisqEasyTradeService> services = new ArrayList<>();
+    private final Set<NetworkId> bannedPeers = ConcurrentHashMap.newKeySet();
     private ObservableSet<AuthorizedAlertData> alerts;
+    private Identity makerIdentity;
     private NetworkId makerNetworkId;
     private NetworkId takerNetworkId;
     private BisqEasyOffer offer;
@@ -80,7 +85,7 @@ class BisqEasyTradeServiceQueuedTradeMessagesTest {
     @BeforeEach
     void setUp() {
         alerts = new ObservableSet<>();
-        Identity makerIdentity = identity("maker");
+        makerIdentity = identity("maker");
         makerNetworkId = makerIdentity.getNetworkId();
         takerNetworkId = identity("taker").getNetworkId();
         offer = offer("offer-id", makerNetworkId, QUOTE_AMOUNT);
@@ -211,6 +216,48 @@ class BisqEasyTradeServiceQueuedTradeMessagesTest {
         assertEquals(1, storedTrade.getEventQueue().size());
     }
 
+    // A message of a banned peer is dropped on arrival. The end of a restriction applies the queued messages, so the
+    // same rule applies to them: the queued messages of a banned peer are dropped, not applied
+    // (rule 4 of docs/specifications/trade/queued-trade-messages.md).
+    @Test
+    void aQueuedMessageOfABannedPeerIsNotAppliedWhenARestrictionEnds() throws UnresolvableProtobufException {
+        BisqEasyTrade storedTrade = storedTradeWithQueuedConfirmFiatSent();
+        AuthorizedAlertData haltOfTrading = haltOfTrading();
+        alerts.add(haltOfTrading);
+        startServiceWith(storedTrade);
+        bannedPeers.add(takerNetworkId);
+
+        alerts.remove(haltOfTrading);
+
+        assertEquals(MAKER_SENT_TAKE_OFFER_RESPONSE__SELLER_SENT_ACCOUNT_DATA__SELLER_RECEIVED_BTC_ADDRESS,
+                storedTrade.getState());
+        assertTrue(storedTrade.getEventQueue().isEmpty());
+    }
+
+    // The drop is per trade: in the same pass the queued message of a trade whose peer is not banned is applied
+    @Test
+    void theEndOfARestrictionAppliesTheQueuedMessageOfATradeWhosePeerIsNotBanned() throws UnresolvableProtobufException {
+        BisqEasyTrade storedTrade = storedTradeWithQueuedConfirmFiatSent();
+        NetworkId otherTakerNetworkId = identity("other-taker").getNetworkId();
+        BisqEasyOffer otherOffer = offer("other-offer-id", makerNetworkId, QUOTE_AMOUNT);
+        BisqEasyTrade otherTrade = inState(sellerAsMakerTrade(contract(otherOffer, otherTakerNetworkId, Optional.empty()),
+                        makerIdentity),
+                MAKER_SENT_TAKE_OFFER_RESPONSE__SELLER_SENT_ACCOUNT_DATA__SELLER_DID_NOT_RECEIVED_BTC_ADDRESS);
+        BisqEasyTrade storedOtherTrade = storedTradeWithQueuedConfirmFiatSent(otherTrade, otherTakerNetworkId);
+        AuthorizedAlertData haltOfTrading = haltOfTrading();
+        alerts.add(haltOfTrading);
+        startServiceWith(storedTrade, storedOtherTrade);
+        bannedPeers.add(takerNetworkId);
+
+        alerts.remove(haltOfTrading);
+
+        assertEquals(MAKER_SENT_TAKE_OFFER_RESPONSE__SELLER_SENT_ACCOUNT_DATA__SELLER_RECEIVED_BTC_ADDRESS,
+                storedTrade.getState());
+        assertTrue(storedTrade.getEventQueue().isEmpty());
+        assertEquals(SELLER_RECEIVED_FIAT_SENT_CONFIRMATION, storedOtherTrade.getState());
+        assertTrue(storedOtherTrade.getEventQueue().isEmpty());
+    }
+
     // A closed trade has no protocol, so it can never apply its queued trade messages, and they can carry private data
     // of the peer (rule 8 of docs/specifications/trade/queued-trade-messages.md)
     @Test
@@ -228,32 +275,43 @@ class BisqEasyTradeServiceQueuedTradeMessagesTest {
     // A store whose write contains the state after the Bitcoin address, but still the queued confirmation which the
     // protocol processes in the next step
     private BisqEasyTrade storedTradeWithQueuedConfirmFiatSent() throws UnresolvableProtobufException {
-        bisq.trade.protobuf.Trade proto = trade.toProto(false);
+        return storedTradeWithQueuedConfirmFiatSent(trade, takerNetworkId);
+    }
+
+    private BisqEasyTrade storedTradeWithQueuedConfirmFiatSent(BisqEasyTrade openTrade, NetworkId buyerNetworkId)
+            throws UnresolvableProtobufException {
+        bisq.trade.protobuf.Trade proto = openTrade.toProto(false);
         return BisqEasyTrade.fromProto(proto.toBuilder()
                 .setState(MAKER_SENT_TAKE_OFFER_RESPONSE__SELLER_SENT_ACCOUNT_DATA__SELLER_RECEIVED_BTC_ADDRESS.name())
                 .setBisqEasyTrade(proto.getBisqEasyTrade().toBuilder().setBitcoinPaymentData(BTC_ADDRESS))
-                .addQueuedTradeMessages(confirmFiatSent().toValueProto(false))
+                .addQueuedTradeMessages(confirmFiatSent(openTrade.getId(), buyerNetworkId).toValueProto(false))
                 .build());
     }
 
-    private BisqEasyTradeService startServiceWith(BisqEasyTrade storedTrade) {
+    private BisqEasyTradeService startServiceWith(BisqEasyTrade... storedTrades) {
         ServiceProvider serviceProvider = mock(ServiceProvider.class, RETURNS_DEEP_STUBS);
         when(serviceProvider.getBondedRolesService().getAlertService().getAuthorizedAlertDataSet()).thenReturn(alerts);
         BisqEasyOpenTradeChannelService channelService = mock(BisqEasyOpenTradeChannelService.class);
         when(serviceProvider.getChatService().getBisqEasyOpenTradeChannelService()).thenReturn(channelService);
         when(channelService.getChannels()).thenReturn(new ObservableSet<>());
+        when(serviceProvider.getUserService().getBannedUserService().isUserProfileBanned(any(NetworkId.class)))
+                .thenAnswer(invocation -> bannedPeers.contains(invocation.<NetworkId>getArgument(0)));
         BisqEasyTradeService service = new BisqEasyTradeService(serviceProvider, AppType.DESKTOP);
         services.add(service);
-        service.getPersistableStore().addTrade(storedTrade);
+        Arrays.stream(storedTrades).forEach(service.getPersistableStore()::addTrade);
         service.initialize().join();
         return service;
     }
 
     private BisqEasyConfirmFiatSentMessage confirmFiatSent() {
+        return confirmFiatSent(trade.getId(), takerNetworkId);
+    }
+
+    private BisqEasyConfirmFiatSentMessage confirmFiatSent(String tradeId, NetworkId buyerNetworkId) {
         return new BisqEasyConfirmFiatSentMessage("confirm-fiat-sent",
-                trade.getId(),
+                tradeId,
                 BisqEasyProtocol.VERSION,
-                takerNetworkId,
+                buyerNetworkId,
                 makerNetworkId);
     }
 

@@ -64,6 +64,11 @@ public final class MuSigDaemonClosure {
             MuSigTradeState.BUYER_FORCE_CLOSED_TRADE,
             MuSigTradeState.SELLER_FORCE_CLOSED_TRADE,
             MuSigTradeState.CUSTOM_PAYOUT_CLOSED_TRADE);
+    // The closures of musigd (state.rs) which no Warning Tx caused
+    private static final Set<String> CLOSURES_WITHOUT_WARNING_TX = Set.of(
+            MuSigDaemonTradeStatus.COOPERATIVE_CLOSE_STATE,
+            MuSigDaemonTradeStatus.FORCED_CLOSE_STATE,
+            MuSigDaemonTradeStatus.CUSTOM_CLOSE_STATE);
 
     private MuSigDaemonClosure() {
     }
@@ -129,6 +134,18 @@ public final class MuSigDaemonClosure {
 
     public static boolean mayChangeClosure(MuSigTradeState state) {
         return CHANGEABLE_CLOSURES.contains(state);
+    }
+
+    /**
+     * Whether the status proves that the closure can no longer change: a live trade without an error state, closed
+     * without a Warning Tx, and no Warning Tx can confirm any more ({@code warningObligationsEnded}). Every other
+     * status proves nothing, also an unknown or an older one.
+     */
+    public static boolean isFinalClosureReport(MuSigDaemonTradeStatus status) {
+        return status.status() == MuSigDaemonTradeStatus.Status.LIVE
+                && status.errorState().isEmpty()
+                && CLOSURES_WITHOUT_WARNING_TX.contains(status.state())
+                && status.warningObligationsEnded();
     }
 
     private static Optional<MuSigWarningPathEvent> findWarningPathEvent(boolean isBuyer,

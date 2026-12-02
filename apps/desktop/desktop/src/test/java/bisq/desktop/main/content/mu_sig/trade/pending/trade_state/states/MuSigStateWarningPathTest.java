@@ -67,6 +67,22 @@ class MuSigStateWarningPathTest {
                         .doesNotContain("has sent"));
     }
 
+    // Regtest: a peer's Warning Tx in block 100 is claimable from tip 104. From then on the screen says that the claim
+    // is possible now, and no longer names a future block for it
+    @Test
+    void thePeersClaimWindowIsShownAsOpen() {
+        assertThat(MuSigStateWarningPath.timingText(MuSigTradeState.PEERS_WARNING_TX_SEEN,
+                warningTxIn(100, 103), Optional.of(BitcoinNetwork.REGTEST)))
+                .hasValueSatisfying(text -> assertThat(text).contains("confirmed by block 104"));
+        for (int tip : new int[]{104, 110}) {
+            assertThat(MuSigStateWarningPath.timingText(MuSigTradeState.PEERS_WARNING_TX_SEEN,
+                    warningTxIn(100, tip), Optional.of(BitcoinNetwork.REGTEST)))
+                    .hasValueSatisfying(text -> assertThat(text)
+                            .contains("can publish its Claim transaction now", "request mediation")
+                            .doesNotContain("If it has not confirmed by block"));
+        }
+    }
+
     // musigd commits its own Warning state before the own Warning Tx leaves, so the own step says "confirmed" only with
     // the height of the tx; the peer's Warning state follows a confirmed tx
     @Test
@@ -74,31 +90,32 @@ class MuSigStateWarningPathTest {
         MuSigTradeState own = MuSigTradeState.OWN_WARNING_TX_POSTED;
         assertThat(MuSigStateWarningPath.headline(own, warningTxIn(800_000, 800_002))).contains("is confirmed");
         assertThat(MuSigStateWarningPath.info(own, warningTxIn(800_000, 800_002))).contains("is on the blockchain");
-        for (MuSigDepositTxStatus unconfirmed : new MuSigDepositTxStatus[]{null,
-                new MuSigDepositTxStatus(TX_ID, 20, 800_002)}) {
+        for (Optional<MuSigDepositTxStatus> unconfirmed : List.of(Optional.<MuSigDepositTxStatus>empty(),
+                Optional.of(new MuSigDepositTxStatus(TX_ID, 20, 800_002)))) {
             assertThat(MuSigStateWarningPath.headline(own, unconfirmed)).contains("not confirmed yet");
             assertThat(MuSigStateWarningPath.info(own, unconfirmed))
                     .contains("not confirmed on the blockchain yet", "starts at its first confirmation")
                     .doesNotContain("is on the blockchain");
         }
-        assertThat(MuSigStateWarningPath.headline(MuSigTradeState.PEERS_WARNING_TX_SEEN, null))
+        assertThat(MuSigStateWarningPath.headline(MuSigTradeState.PEERS_WARNING_TX_SEEN, Optional.empty()))
                 .isEqualTo(Res.get("muSig.trade.state.warningPath.peers.headline"));
     }
 
     // Without the height of the Warning Tx or the network of musigd the screen shows no block
     @Test
     void noBlockIsShownWithoutTheWarningTxHeightOrTheNetwork() {
-        assertThat(MuSigStateWarningPath.timingText(MuSigTradeState.PEERS_WARNING_TX_SEEN, null,
+        assertThat(MuSigStateWarningPath.timingText(MuSigTradeState.PEERS_WARNING_TX_SEEN, Optional.empty(),
                 Optional.of(BitcoinNetwork.REGTEST))).isEmpty();
         assertThat(MuSigStateWarningPath.timingText(MuSigTradeState.PEERS_WARNING_TX_SEEN,
-                new MuSigDepositTxStatus(TX_ID, 20, 120), Optional.of(BitcoinNetwork.REGTEST))).isEmpty();
+                Optional.of(new MuSigDepositTxStatus(TX_ID, 20, 120)), Optional.of(BitcoinNetwork.REGTEST))).isEmpty();
         assertThat(MuSigStateWarningPath.timingText(MuSigTradeState.PEERS_WARNING_TX_SEEN,
                 warningTxIn(100, 100), Optional.empty())).isEmpty();
         assertThat(MuSigStateWarningPath.timingText(MuSigTradeState.DEPOSIT_TX_CONFIRMED,
                 warningTxIn(100, 100), Optional.of(BitcoinNetwork.REGTEST))).isEmpty();
     }
 
-    private static MuSigDepositTxStatus warningTxIn(int warningTxHeight, int tipHeight) {
-        return new MuSigDepositTxStatus(TX_ID, 20, tipHeight, List.of(), false, tipHeight - warningTxHeight + 1);
+    private static Optional<MuSigDepositTxStatus> warningTxIn(int warningTxHeight, int tipHeight) {
+        return Optional.of(new MuSigDepositTxStatus(TX_ID, 20, tipHeight, List.of(), false,
+                tipHeight - warningTxHeight + 1));
     }
 }

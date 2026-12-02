@@ -116,7 +116,7 @@ class MuSigServicePublishOfferTest {
         IdentityService identityService = mock(IdentityService.class);
         Identity makerIdentity = mock(Identity.class, RETURNS_DEEP_STUBS);
         when(makerIdentity.getNetworkIdWithKeyPair().getKeyPair()).thenReturn(makerKeyPair);
-        when(identityService.findActiveIdentity(makerNetworkId)).thenReturn(Optional.of(makerIdentity));
+        when(identityService.findActiveIdentityById(makerNetworkId.getId())).thenReturn(Optional.of(makerIdentity));
         accountService = mock(AccountService.class);
         muSigOfferService = new MuSigOfferService(createPersistenceService(), networkService, identityService,
                 mock(MarketPriceService.class), accountService);

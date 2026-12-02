@@ -37,6 +37,11 @@ final class MuSigDaemonStepRun {
             calls.run();
         } catch (RuntimeException e) {
             failure = e;
+        } catch (Error e) {
+            // The Fsm hands only an Exception to the failure policy, and an Error which leaves the step reaches only
+            // the log of the task lane: the step would leave no record and no alert. As the step failure it is a
+            // local failure, which past the commit point keeps the trade and alerts the user
+            failure = new IllegalStateException("A daemon call of the step threw an Error", e);
         }
     }
 

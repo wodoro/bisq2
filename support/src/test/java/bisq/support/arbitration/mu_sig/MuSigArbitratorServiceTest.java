@@ -26,6 +26,7 @@ import bisq.account.payment_method.fiat.FiatPaymentMethod;
 import bisq.account.payment_method.fiat.FiatPaymentRail;
 import bisq.chat.ChatMessageType;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
+import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeMessage;
 import bisq.common.market.Market;
 import bisq.common.network.AddressByTransportTypeMap;
@@ -33,6 +34,7 @@ import bisq.common.network.TransportType;
 import bisq.common.network.clear_net_address_types.LocalHostAddressTypeFacade;
 import bisq.contract.ContractService;
 import bisq.contract.mu_sig.MuSigContract;
+import bisq.i18n.Res;
 import bisq.network.identity.NetworkId;
 import bisq.offer.Direction;
 import bisq.offer.amount.spec.BaseSideFixedAmountSpec;
@@ -52,6 +54,7 @@ import bisq.user.banned.BannedUserService;
 import bisq.user.profile.UserProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.security.KeyPair;
 import java.util.List;
@@ -61,7 +64,11 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class MuSigArbitratorServiceTest {
@@ -73,6 +80,26 @@ class MuSigArbitratorServiceTest {
         when(bannedUserService.isUserProfileBanned(any(String.class))).thenReturn(false);
         when(bannedUserService.isUserProfileBanned(any(UserProfile.class))).thenReturn(false);
         when(bannedUserService.isUserProfileBanned(any(NetworkId.class))).thenReturn(false);
+    }
+
+    // The agent's own trade chat gets one line which names the requester. The lines for the traders ("You
+    // requested...", "Your trade peer requested...") are written in the trader's view and do not fit the agent
+    @Test
+    void theAgentsOwnChatGetsOneLineWhichNamesTheRequester() {
+        Res.setAndApplyLanguageTag("en");
+        MuSigOpenTradeChannelService channelService = mock(MuSigOpenTradeChannelService.class);
+        MuSigOpenTradeChannel channel = mock(MuSigOpenTradeChannel.class);
+        UserProfile requester = spy(createUserProfile(3091));
+        doReturn("nick-3091 [nym]").when(requester).getUserName();
+
+        MuSigArbitratorService.addCaseOpenedMessages(channelService, channel, requester);
+
+        ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+        verify(channelService).addArbitrationOpenedMessage(eq(channel), text.capture());
+        assertThat(text.getValue())
+                .isNotEqualTo(Res.encode("authorizedRole.arbitrator.message.toRequester"))
+                .isNotEqualTo(Res.encode("authorizedRole.arbitrator.message.toNonRequester"));
+        assertThat(Res.decode(text.getValue())).contains("nick-3091 [nym]");
     }
 
     @Test

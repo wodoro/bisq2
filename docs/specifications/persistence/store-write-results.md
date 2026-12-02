@@ -69,8 +69,8 @@ taken after the call.
    the client is held only from the copy of the store to the submit of its write, so that the
    persistence thread gets the copies in the order in which they were taken. It covers no wait for a
    write and no code of a caller. A call under a lock of the caller, for example the lock of a trade
-   protocol, returns without waiting for a write. It can wait for one copy and one submit by another
-   thread, at shutdown the copy of the hook.
+   protocol, returns without waiting for a write. It can wait for a copy and a submit of each ordered
+   write which another thread started before it, at shutdown the copy of the hook.
 3. Two writes of the store start at least one second apart. A write which would start earlier waits
    for the rest of that interval, and the calls meanwhile join it. A first call after a quiet second
    starts its write at once.

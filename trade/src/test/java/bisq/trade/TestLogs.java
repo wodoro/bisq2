@@ -17,10 +17,13 @@
 
 package bisq.trade;
 
+import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.Optional;
 
 public final class TestLogs {
     private TestLogs() {
@@ -31,5 +34,27 @@ public final class TestLogs {
         synchronized (appender) {
             return List.copyOf(appender.list);
         }
+    }
+
+    /**
+     * What the action logged, and what it threw, so that a test says whether its action may throw.
+     */
+    public record Logged(List<ILoggingEvent> events, Optional<RuntimeException> thrown) {
+    }
+
+    public static Logged logged(Runnable action) {
+        Logger rootLogger = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        rootLogger.addAppender(appender);
+        Optional<RuntimeException> thrown = Optional.empty();
+        try {
+            action.run();
+        } catch (RuntimeException e) {
+            thrown = Optional.of(e);
+        } finally {
+            rootLogger.detachAppender(appender);
+        }
+        return new Logged(loggedEvents(appender), thrown);
     }
 }

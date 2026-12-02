@@ -566,8 +566,10 @@ public class MuSigService extends LifecycleService {
 
     public void closeTrade(MuSigTrade muSigTrade, MuSigOpenTradeChannel channel) {
         checkArgument(isActivated());
-        muSigTradeService.closeTrade(muSigTrade, channel.getMyUserIdentity().getUserProfile(), channel.getPeer());
-        leavePrivateChatManager.leaveChannel(channel);
+        // A trade which an earlier close moved to the history left its channel then
+        if (muSigTradeService.closeTrade(muSigTrade, channel.getMyUserIdentity().getUserProfile(), channel.getPeer())) {
+            leavePrivateChatManager.leaveChannel(channel);
+        }
     }
 
     /* --------------------------------------------------------------------- */

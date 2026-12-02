@@ -28,9 +28,12 @@ import bisq.settings.SettingsService;
 import bisq.trade.TradeRestrictedException;
 import bisq.trade.mu_sig.MuSigArbitrationRequestFailedException;
 import bisq.trade.mu_sig.MuSigCustomPayoutSignaturePendingException;
+import bisq.trade.mu_sig.MuSigDaemonTradeStatus;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableSet;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Labeled;
@@ -118,6 +121,28 @@ class MuSigPendingTTradesUtilsTest {
                 .isEqualTo(Res.get("muSig.trade.closeTrade.info"));
     }
 
+    // musigd reports that no Warning Tx of the trade can confirm any more, so the closure can no longer change and the
+    // confirmation has the plain text. A status without that report keeps the text which says that it can change
+    @Test
+    void theCloseOfATradeWhoseWarningObligationsEndedHasThePlainText() {
+        MuSigTrade trade = MuSigDesktopTestTrades.takersTrade("offer-obligations-ended");
+        trade.markDepositSigningStarted(MuSigDesktopTestTrades.TAKE_OFFER_DATE);
+        MuSigTrade closed = inState(trade, MuSigTradeState.SELLER_CLOSED_TRADE);
+
+        closed.setDaemonTradeStatus(cooperativeClose(true));
+        assertThat(MuSigPendingTTradesUtils.closeTradeInfo(closed)).isEqualTo(Res.get("muSig.trade.closeTrade.info"));
+
+        closed.setDaemonTradeStatus(cooperativeClose(false));
+        assertThat(MuSigPendingTTradesUtils.closeTradeInfo(closed))
+                .isEqualTo(Res.get("muSig.trade.closeTrade.info.mayChange"));
+    }
+
+    private static MuSigDaemonTradeStatus cooperativeClose(boolean warningObligationsEnded) {
+        return new MuSigDaemonTradeStatus(MuSigDaemonTradeStatus.Status.LIVE, "TradeClosed:Cooperative",
+                Optional.empty(), 1, 0, MuSigDaemonTradeStatus.DepositTimeout.NONE, 0, Optional.empty(),
+                warningObligationsEnded);
+    }
+
     // The archive confirmation waits for the new read of the closure, so that a closure which musigd replaced is the
     // one which the confirmation names and the history stores
     @Test
@@ -129,14 +154,16 @@ class MuSigPendingTTradesUtilsTest {
         CompletableFuture<Void> read = new CompletableFuture<>();
         when(tradeService.rereadClosureOfClosedTrade(closed)).thenReturn(read);
         AtomicInteger archived = new AtomicInteger();
+        ObservableSet<String> tradeIdsOfClosureReads = FXCollections.observableSet();
 
-        onFx(() -> MuSigPendingTTradesUtils.readClosureAndConfirmClose(closed, tradeService,
+        onFx(() -> MuSigPendingTTradesUtils.readClosureAndConfirmClose(closed, tradeService, tradeIdsOfClosureReads,
                 archived::incrementAndGet));
         // A second click during the wait neither reads again nor stacks a second confirmation
-        onFx(() -> MuSigPendingTTradesUtils.readClosureAndConfirmClose(closed, tradeService,
+        onFx(() -> MuSigPendingTTradesUtils.readClosureAndConfirmClose(closed, tradeService, tradeIdsOfClosureReads,
                 archived::incrementAndGet));
         assertThat(popupTexts()).isEmpty();
         verify(tradeService, times(1)).rereadClosureOfClosedTrade(closed);
+        assertThat(tradeIdsOfClosureReads).containsExactly(closed.getId());
 
         doReturn(Optional.of(MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE)).when(closed).findWarningPathClosure();
         read.complete(null);
@@ -144,6 +171,9 @@ class MuSigPendingTTradesUtilsTest {
         });
 
         assertThat(popupTexts()).anyMatch(text -> text.contains("Redirect transaction"));
+        // The headline names the trade, as the user can select another trade during the wait
+        assertThat(popupTexts()).contains(Res.get("muSig.trade.closeTrade.headline", closed.getShortId()));
+        assertThat(tradeIdsOfClosureReads).isEmpty();
         assertThat(Window.getWindows().stream().filter(window -> window != stage && window.isShowing())).hasSize(1);
         onFx(() -> popupButton(Res.get("muSig.trade.closeTrade.info.actionButton")).fire());
         assertThat(archived).hasValue(1);
@@ -170,7 +200,7 @@ class MuSigPendingTTradesUtilsTest {
     // The Redirect Tx sent the funds to the Burningman receivers, so the trade is the evidence of a support case
     // (closed-trades.md rule 13a), also when the closure replaced the trade's own closure (bisq-musig ADR-0004 D6)
     @Test
-    void theCloseOfARedirectedTradeSaysThatItsDataStaysForTheArbitration() {
+    void theCloseOfARedirectedTradeSaysThatItsDataStaysAndNoReturnPathExistsYet() {
         MuSigTrade trade = MuSigDesktopTestTrades.takersTrade("offer-redirected");
         trade.markDepositSigningStarted(MuSigDesktopTestTrades.TAKE_OFFER_DATE);
 
@@ -178,7 +208,7 @@ class MuSigPendingTTradesUtilsTest {
                 MuSigTradeState.PEERS_REDIRECT_CLOSED_TRADE}) {
             assertThat(MuSigPendingTTradesUtils.closeTradeInfo(inState(trade, state))).as(state.name())
                     .isEqualTo(Res.get("muSig.trade.closeTrade.info.redirected"))
-                    .contains("arbitration")
+                    .contains("not available in this version")
                     .doesNotContain("without a payout");
         }
         MuSigTrade replaced = inState(trade, MuSigTradeState.SELLER_CLOSED_TRADE);
@@ -198,12 +228,17 @@ class MuSigPendingTTradesUtilsTest {
         CompletableFuture<Void> read = new CompletableFuture<>();
         when(tradeService.rereadClosureOfClosedTrade(closed)).thenReturn(read);
 
-        onFx(() -> MuSigPendingTTradesUtils.readClosureAndConfirmClose(closed, tradeService, () -> {
-        }, Duration.ofMillis(50)));
+        ObservableSet<String> tradeIdsOfClosureReads = FXCollections.observableSet();
+
+        onFx(() -> MuSigPendingTTradesUtils.readClosureAndConfirmClose(closed, tradeService, tradeIdsOfClosureReads,
+                () -> {
+                }, Duration.ofMillis(50)));
         WaitForAsyncUtils.waitFor(5, TimeUnit.SECONDS, () -> !popupTexts().isEmpty());
 
         assertThat(popupTexts()).anyMatch(text -> text.contains("can still change"));
         assertThat(read).isNotDone();
+        // The archive button is enabled again although the read still runs
+        assertThat(tradeIdsOfClosureReads).isEmpty();
         assertThat(MuSigPendingTTradesUtils.CLOSURE_READ_WAIT).isEqualTo(Duration.ofSeconds(5));
     }
 

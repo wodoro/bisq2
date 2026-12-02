@@ -99,7 +99,7 @@ public class MuSigOfferbookService implements Service, DataService.Listener {
     // failure is returned as a failed future, so that a caller can always remove the offer and a withdraw of several
     // offers reaches all of them. The callers log the failure.
     public CompletableFuture<BroadcastResult> publishToNetwork(MuSigOffer muSigOffer) {
-        return identityService.findActiveIdentity(muSigOffer.getMakerNetworkId())
+        return findIdentity(muSigOffer)
                 .map(identity -> withOfferMessage(muSigOffer, message ->
                         networkService.publishAuthenticatedData(message, identity.getNetworkIdWithKeyPair().getKeyPair())))
                 .orElseGet(() -> CompletableFuture.failedFuture(new RuntimeException("No identity found for networkNodeId used in the muSigOffer")));
@@ -115,7 +115,7 @@ public class MuSigOfferbookService implements Service, DataService.Listener {
     public CompletableFuture<List<BroadcastResult>> refreshMyOffers() {
         Set<MuSigOffer> offers = new HashSet<>(this.offers);
         return CompletableFutureUtils.allOf(offers.stream().map(muSigOffer ->
-                identityService.findActiveIdentity(muSigOffer.getMakerNetworkId())
+                findIdentity(muSigOffer)
                         .map(identity -> withOfferMessage(muSigOffer, message ->
                                 networkService.refreshAuthenticatedData(message, identity.getNetworkIdWithKeyPair().getKeyPair())))
                         .orElseGet(() -> CompletableFuture.failedFuture(new RuntimeException("No identity found for networkNodeId used in the muSigOffer")))));
@@ -167,7 +167,9 @@ public class MuSigOfferbookService implements Service, DataService.Listener {
         return action.apply(message);
     }
 
+    // The NetworkId of an own offer keeps the addresses of the time it was made, and the identity can have other
+    // addresses now. Its key signs the offer message, so the identity is found by the id of that key.
     private Optional<Identity> findIdentity(Offer<?, ?> offer) {
-        return identityService.findActiveIdentity(offer.getMakerNetworkId());
+        return identityService.findActiveIdentityById(offer.getMakerNetworkId().getId());
     }
 }

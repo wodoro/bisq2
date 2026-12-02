@@ -535,6 +535,18 @@ public final class MuSigTrade extends Trade<MuSigOffer, MuSigContract, MuSigTrad
     }
 
     /**
+     * Whether a closure of the Warning path can still replace the closure (MuSigDaemonClosure.mayChangeClosure). It
+     * cannot once the daemon's last trade status of this run reports that no Warning Tx of the trade can confirm any
+     * more (MuSigDaemonClosure.isFinalClosureReport).
+     */
+    public boolean mayClosureStillChange() {
+        return MuSigDaemonClosure.mayChangeClosure(getClosureState())
+                && Optional.ofNullable(daemonTradeStatus.get())
+                .filter(MuSigDaemonClosure::isFinalClosureReport)
+                .isEmpty();
+    }
+
+    /**
      * Whether the trade is in a Warning state, or the daemon's last trade status shows a Warning Tx of either trader or
      * a closure of the Warning path (MuSigDaemonTradeStatus.isOnTheWarningPath). The payment steps are refused then
      * (step-failures.md rule 13b). A missing status counts as not on the Warning path: the status is not persisted, so

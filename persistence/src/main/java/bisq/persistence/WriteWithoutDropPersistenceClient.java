@@ -265,7 +265,8 @@ public abstract class WriteWithoutDropPersistenceClient<T extends PersistableSto
      * a copy of the client taken before this one is written before it, and the write at shutdown runs and waits for
      * this write while it runs or waits. The copy and the submit run under a lock of the client, so a caller which
      * needs its copy under a lock of its own, for example the monitor of a trade protocol, calls this method under
-     * that lock, never this method first and then that lock. It does not wait for the write.
+     * that lock, never this method first and then that lock. It does not wait for the write, but it can wait for a
+     * copy and a submit of each ordered write which another thread started before it.
      */
     protected final CompletableFuture<T> persistOrdered() {
         synchronized (monitor) {

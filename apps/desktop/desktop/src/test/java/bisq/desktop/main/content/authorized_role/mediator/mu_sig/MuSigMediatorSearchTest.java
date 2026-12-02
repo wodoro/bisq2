@@ -192,6 +192,66 @@ class MuSigMediatorSearchTest {
         assertThat(selectedTradeId()).isEqualTo("trade-id-0");
     }
 
+    // Rule 19: the agent selected another case while the close confirmation of a case was shown. The close of that case
+    // keeps the selection, and only the selected case which left the list gives way to the next one
+    @Test
+    void closingACaseKeepsTheSelectionOfAnotherCase() {
+        // With three cases, the first listed case after the close is not the selected one
+        onFx(() -> mediationCases.add(mediationCase(2)));
+        select("trade-id-2");
+
+        onFx(() -> {
+            stateOf("trade-id-0").set(MediationCaseState.CLOSED);
+            controller.closeCaseHandler();
+        });
+
+        assertThat(selectedTradeId()).isEqualTo("trade-id-2");
+        assertThat(tradeIdsInTheTable()).containsExactlyInAnyOrder("trade-id-1", "trade-id-2");
+    }
+
+    // Rule 19 for a reopen in the list of the closed cases: the reopened case leaves the list, the selection of another
+    // closed case stays
+    @Test
+    void reopeningACaseKeepsTheSelectionOfAnotherCase() {
+        onFx(() -> {
+            mediationCases.add(mediationCase(2));
+            stateOf("trade-id-0").set(MediationCaseState.CLOSED);
+            stateOf("trade-id-1").set(MediationCaseState.CLOSED);
+            stateOf("trade-id-2").set(MediationCaseState.CLOSED);
+            controller.onToggleClosedCases();
+        });
+        select("trade-id-2");
+
+        onFx(() -> {
+            stateOf("trade-id-0").set(MediationCaseState.RE_OPENED);
+            controller.reOpenCaseHandler();
+        });
+
+        assertThat(selectedTradeId()).isEqualTo("trade-id-2");
+        assertThat(tradeIdsInTheTable()).containsExactlyInAnyOrder("trade-id-1", "trade-id-2");
+    }
+
+    @Test
+    void closingTheSelectedCaseSelectsTheNextOne() {
+        select("trade-id-0");
+
+        onFx(() -> {
+            stateOf("trade-id-0").set(MediationCaseState.CLOSED);
+            controller.closeCaseHandler();
+        });
+
+        assertThat(selectedTradeId()).isEqualTo("trade-id-1");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Observable<MediationCaseState> stateOf(String tradeId) {
+        return (Observable<MediationCaseState>) mediationCases.stream()
+                .filter(item -> item.getMuSigMediationRequest().getTradeId().equals(tradeId))
+                .findFirst()
+                .orElseThrow()
+                .mediationCaseStateObservable();
+    }
+
     @Test
     void theActionsOfTheHeaderAreDisabledWithoutACase() {
         search("no such case");

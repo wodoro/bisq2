@@ -264,6 +264,8 @@ class MuSigState2BuyerSendPaymentTest {
                 MuSigState2BuyerSendPayment.Controller controller = shownController();
                 assertThat(controller.getView().confirmFiatSentButton().isDisabled()).isFalse();
                 assertThat(controller.getView().warningPathHint().isVisible()).isFalse();
+                assertThat(controller.getView().confirmFiatSentButton().getAccessibleHelp()).isNull();
+                assertThat(controller.getView().quoteAmount().getIconButton().isVisible()).isTrue();
 
                 trade.setDaemonTradeStatus(liveStatus(warningState));
 
@@ -271,6 +273,16 @@ class MuSigState2BuyerSendPaymentTest {
                 // A disabled button shows no tooltip, so the reason is shown next to it
                 assertThat(controller.getView().warningPathHint().isVisible()).as(warningState).isTrue();
                 assertThat(controller.getView().warningPathHint().getText()).contains("Warning transaction");
+                // The headline no longer asks for the payment, and no copy icon offers the data for it
+                assertThat(controller.getView().headline().textProperty().get()).as(warningState)
+                        .isEqualTo(Res.get("muSig.trade.state.paymentStep.warningPath.headline"))
+                        .doesNotContain(controller.model.getFormattedNonBtcAmount());
+                assertThat(controller.getView().quoteAmount().getIconButton().isVisible()).as(warningState).isFalse();
+                assertThat(controller.getView().sellersAccountData().getIconButton().isVisible()).as(warningState)
+                        .isFalse();
+                // A screen reader reads the reason with the disabled button
+                assertThat(controller.getView().confirmFiatSentButton().getAccessibleHelp()).as(warningState)
+                        .isEqualTo(controller.getView().warningPathHint().getText());
                 // The shown step is a window of its own; the handler opens no question
                 int windows = support.numPopups();
                 controller.onConfirmFiatSent();
@@ -480,6 +492,8 @@ class MuSigState2BuyerSendPaymentTest {
                 assertThat(ViewSnapshots.isShownInFull(hint)).isTrue();
                 assertThat(ViewSnapshots.isInside(hint, scene)).isTrue();
                 assertThat(controller.get().getView().confirmFiatSentButton().isDisabled()).isEqualTo(kept);
+                // A disabled button shows no tooltip; a screen reader reads the line with the button
+                assertThat(controller.get().getView().confirmFiatSentButton().getAccessibleHelp()).isEqualTo(hint.getText());
                 ViewSnapshots.writeIfRequested(scene, "trade-payment-step-restricted-confirmation-" + (kept ? "kept" : "refused"));
             });
         }

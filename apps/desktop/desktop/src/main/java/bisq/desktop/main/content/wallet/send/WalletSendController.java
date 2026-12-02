@@ -31,6 +31,7 @@ import bisq.desktop.overlay.OverlayController;
 import bisq.i18n.Res;
 import bisq.mu_sig.MuSigService;
 import bisq.presentation.formatters.AmountFormatter;
+import bisq.wallet.SendQuestion;
 import bisq.wallet.UnknownOutcomeSend;
 import bisq.wallet.WalletCallOutcome;
 import bisq.wallet.WalletService;
@@ -125,16 +126,18 @@ public class WalletSendController implements Controller {
         }
         Coin amount = WalletSendAmountValidator.parse(model.getAmount().get()).orElseThrow();
         String address = WalletSendAddressValidator.canonical(model.getAddress().get(), muSigService.devShortcutsAllowed()).orElseThrow();
-        // An earlier payment whose outcome is not known may still be made or confirm
-        Optional<UnknownOutcomeSend> earlier = walletService.findSendToConfirm(address, amount.getValue());
-        if (earlier.isPresent()) {
-            List<UnknownOutcomeSend> others = walletService.findOtherSettledSendsTo(address, earlier.get());
-            show(withCopyAction(new Popup(), WalletSendCheckTexts.txIds(earlier.get(), others))
-                    .headline(WalletSendCheckTexts.confirmSendAgainHeadline(earlier.get(), address))
-                    .warning(WalletSendCheckTexts.confirmSendAgain(earlier.get(), others, address, amount))
+        // An earlier payment whose outcome is not known may still be made or confirm. The confirmation carries the
+        // last id of the question, so that the wallet refuses it when a payment which the question names changed later
+        Optional<SendQuestion> question = walletService.findSendQuestion(address, amount.getValue());
+        if (question.isPresent()) {
+            UnknownOutcomeSend earlier = question.get().toConfirm();
+            List<UnknownOutcomeSend> others = question.get().others();
+            show(withCopyAction(new Popup(), WalletSendCheckTexts.txIds(earlier, others))
+                    .headline(WalletSendCheckTexts.confirmSendAgainHeadline(earlier, address))
+                    .warning(WalletSendCheckTexts.confirmSendAgain(earlier, others, address, amount))
                     .useCloseButtonAsDefault()
                     .actionButtonText(Res.get("wallet.send.confirmAgain.button"))
-                    .onAction(() -> sendAfterConfirmation(earlier.get(), address, amount))
+                    .onAction(() -> sendAfterConfirmation(earlier, question.get().lastSendId(), address, amount))
                     .closeButtonText(Res.get("action.cancel")));
             return;
         }
@@ -142,11 +145,14 @@ public class WalletSendController implements Controller {
     }
 
     // The popup does not block the screen, so it can be confirmed after the screen moved on. WalletService refuses the
-    // confirmation of a send which is no longer the one to confirm.
-    private void sendAfterConfirmation(UnknownOutcomeSend earlier, String address, Coin amount) {
+    // confirmation of a send which is no longer the one to confirm, and of a question whose payments changed since.
+    private void sendAfterConfirmation(UnknownOutcomeSend earlier,
+                                       long lastSendIdOfQuestion,
+                                       String address,
+                                       Coin amount) {
         if (activated && maySend()) {
-            submit(walletService.sendToAddressAfterConfirmation(password(), address, amount.getValue(), earlier.id()),
-                    address, Optional.of(earlier));
+            submit(walletService.sendToAddressAfterConfirmation(password(), address, amount.getValue(), earlier.id(),
+                    lastSendIdOfQuestion), address, Optional.of(earlier));
         }
     }
 

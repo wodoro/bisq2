@@ -117,8 +117,14 @@ final class MusigdE2eEnvironment {
                             dir.resolve(role).resolve("musigd.stdout").toFile()));
             builder.environment().put("RUST_LOG", "info");
             Process started = builder.start();
-            // A killed daemon leaves its cookie, so only the pid tells the new one
+            // A killed daemon leaves its cookie, so only the pid tells the new one. A daemon which exits at once, for
+            // example on a held lock of its data directory, writes no cookie, so the wait fails at once with its code.
+            // await retries on a RuntimeException, so the failure is an AssertionError
             await("the cookie of the new musigd of the " + role, CLI_TIMEOUT, () -> {
+                if (!started.isAlive()) {
+                    throw new AssertionError("The new musigd of the " + role + " exited with code "
+                            + started.exitValue() + " before it wrote its cookie; see musigd.stdout");
+                }
                 try {
                     return Optional.of(MusigdCookie.read(cookieFile(role))).filter(c -> c.getPid() == started.pid());
                 } catch (MusigdCookieException e) {
