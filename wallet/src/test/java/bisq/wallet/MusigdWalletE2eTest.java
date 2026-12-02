@@ -86,7 +86,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * skipped. The test starts its own musigd in {@code wallet/} of the run directory; the maker and taker daemons of the
  * script are not used. Each stage is a test of its own, in order; a stage after a failed one is skipped. The setup
  * stage asserts the owner-only modes of the wallet files, so the class needs a musigd with {@code restrict_to_owner}
- * (bisq-musig wallet/src/persisted.rs).
+ * (bisq-musig wallet/src/persisted.rs); it was observed on an earlier musigd build of this branch, not
+ * necessarily on the current pin.
  * <p>
  * The wallet passwords and the seed words are secrets of the run: no assertion message, log line or exception text
  * of this class carries them, nor the seed and the master key derived from the words. The script scans the Gradle

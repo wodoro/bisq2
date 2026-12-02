@@ -554,8 +554,9 @@ errors in `musigd-client.md` (rules 18 to 20).
   DepositTx. What removes it: the responses stored with the trade (ADR-0004). Who decides: the bisq-musig developers.
 - **The repeated publish of rule 3 relies on musigd after a restart of both.** `PublishDepositTx` signs nothing: musigd
   combines the stored signatures and sends the same tx again. Over Core RPC a repeat after a restart of musigd succeeds,
-  with the DepositTx in the mempool and confirmed (`MusigdTradeE2eTest` stages 24 and 25). Over compact
-  block filters, where musigd sends on regtest only, it can fail for a long time (read, not run): the
+  with the DepositTx in the mempool and confirmed (`MusigdTradeE2eTest` stages 24 and 25, run against an earlier musigd build of
+  this branch, not necessarily the current pin). Over compact
+  block filters, where musigd sends on regtest only, it can fail for a long time (read in that earlier build, not run): the
   filter node keeps in memory which txs its peers fetched, and a peer which still knows the tx does not fetch it again.
   So after a restart of the node musigd answers that the publish is in doubt until a peer fetches the tx, and the taker
   reconciles and repeats until then (rule 11). Meanwhile it keeps its data and follows the Warning path, but

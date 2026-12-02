@@ -37,8 +37,8 @@ import bisq.common.bitcoin.BitcoinNetwork;
  *                          a Swap Tx sent at the swap cutoff has before the buyer's Warning Tx can confirm. Like the
  *                          response margin it is a policy value of musigd, not in the digest, so it can change in musigd
  *                          without a failing test here, and musigd keeps the margins of a stored trade. Only a value
- *                          below musigd's margin under-warns (seller-release-cutoff.md). Read in bisq-musig
- *                          `protocol/src/timelocks.rs`, later than the pin of the locks
+ *                          below musigd's margin under-warns (seller-release-cutoff.md). Read in a bisq-musig
+ *                          commit (`protocol/src/timelocks.rs`) later than the pin of the locks
  */
 public record MuSigTimelocks(int warning, int redirect, int claim, int responseMargin, int lateReleaseMargin) {
     static final MuSigTimelocks MAINNET = new MuSigTimelocks(1440, 1, 1440, 144, 144);

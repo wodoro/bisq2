@@ -99,6 +99,11 @@ defines what a node does while such an alert exists.
    ([MuSig pending setups](mu-sig-pending-setups.md) rule 8). The trade carries the failure
    `PROTOCOL_VERSION_MISMATCH` and the English text of the refusal, which the trade screen shows; a failure of its own,
    with a translated text, would need a new protobuf enum value.
+   The MuSig take and a pending setup which waits for a retried take step use the any-maker minimum version (the
+   highest of `DESKTOP` and `MOBILE_NODE`), because the rule is shared with Bisq Easy. Today only the desktop app runs
+   MuSig, so a minimum version published for `MOBILE_NODE` only also refuses desktop MuSig makers below it and ends such
+   a pending setup (coins released, `PROTOCOL_VERSION_MISMATCH`). Whether MuSig should use the desktop minimum only is
+   open for the maintainers.
 
 ## Reasons
 

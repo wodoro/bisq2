@@ -12,7 +12,7 @@ The document records facts and open questions for the maintainers. It does not d
 ## The V2 prototype in numbers
 
 - One commit with +38,293 and -11 lines in 217 files, 44 of them under a `test` directory (GitHub commit statistics). Among the files are `trade/src/main/proto/trade.proto` and `common/src/main/proto/common.proto`.
-- Its only parent is `7767b8b319` (2026-10-21). The current line was 1440 commits (1354 without merges) after that commit, counted at the base of these tests (`git log --oneline 7767b8b319..<base of these tests> | wc -l`, and the same with `--no-merges`).
+- Its only parent is `7767b8b319` (2026-10-21). The current line was 1440 commits (1354 without merges) after that commit, counted at the base of these tests, the commit of the line on which the V2 tests were written (the number of commits in `git log --oneline` from `7767b8b319` to that commit, and the same with `--no-merges`).
 - Its own status: "V2 is an isolated experiment ... The application still selects V1; full lifecycle and UI integration is unfinished. The V2 store format has not shipped" (`decisions.md:9-12`), and "Keep V1 unchanged while V2 is experimental" (`decisions.md:18`).
 - The V2 documents compare V2 with V1 at their base `7767b8b319`. So each "unlike V1" statement there describes the code of that base, not the current line. The section "Re-check of the V2 differences" checks them against the current line.
 
