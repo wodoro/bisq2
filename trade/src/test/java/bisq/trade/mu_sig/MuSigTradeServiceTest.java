@@ -7570,6 +7570,48 @@ class MuSigTradeServiceTest {
         }
     }
 
+    // Without a restriction the trade still cannot follow musigd when its Warning state maps to a state below the
+    // trade's state, as the trade only moves up (MuSigDaemonClosure.findClosureEvent). The kept payment step then
+    // must not run: it waits at the longest delay, and the alert of the Warning path tells the user. The normal flow
+    // does not reach this, as following the Warning path ends the kept step, so the test forces it: a buyer in
+    // PEERS_WARNING_TX_SEEN which still holds the record of a kept payment step, while musigd reports the buyer's own
+    // Warning state (OWN_WARNING_TX_POSTED, a lower state)
+    @Test
+    void aKeptPaymentStepWhichCannotFollowTheWarningPathWithoutARestrictionDoesNotRun() throws Exception {
+        MuSigTrade trade = createMediatedTrade(true, MuSigTradeState.PEERS_WARNING_TX_SEEN);
+        try (MediationFixture fixture = new MediationFixture(trade, true)) {
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+            int paymentCalls = fixture.rpc.partialSignaturesCalls.get();
+            fixture.rpc.tradeStatus.set(liveStatusIn("BuyersWarning"));
+            long now = System.currentTimeMillis();
+            MuSigDaemonProblem keptPaymentStep = new MuSigDaemonProblem(PaymentInitiatedEvent.class.getSimpleName(),
+                    MusigdReason.STORE_LOCKED, MusigdOutcome.NOT_APPLIED_RETRYABLE, MuSigStepDecision.RETRY, 1, now,
+                    now, Optional.empty());
+            MuSigProtocol protocol = fixture.protocol();
+            synchronized (protocol) {
+                trade.setDaemonProblem(keptPaymentStep);
+                // Arms the first retry, after 1 s
+                fixture.service.onStepKept(trade, keptPaymentStep);
+            }
+            assertThat(fixture.service.isTradeRestricted()).isFalse();
+
+            assertThat(fixture.service.followTheWarningPathBeforeTheKeptStep(protocol)).isFalse();
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.PEERS_WARNING_TX_SEEN);
+            assertThat(trade.daemonStatusAlertObservable().get()).isTrue();
+
+            // The timer runs the retry, which cannot follow either and waits again at the longest delay
+            Duration longestDelay = MuSigStepFailurePolicy.retryDelay(Integer.MAX_VALUE);
+            awaitCondition(() -> fixture.service.findStepRetryDelay(trade.getId()).equals(Optional.of(longestDelay)),
+                    Duration.ofSeconds(10));
+            fixture.service.awaitTradeTasks(Duration.ofSeconds(5));
+
+            assertThat(fixture.rpc.partialSignaturesCalls).as("the buyer's payment call").hasValue(paymentCalls);
+            assertThat(trade.findDaemonProblem()).contains(keptPaymentStep);
+            assertThat(trade.getTradeState()).isEqualTo(MuSigTradeState.PEERS_WARNING_TX_SEEN);
+            assertThat(trade.daemonStatusAlertObservable().get()).isTrue();
+        }
+    }
+
     private static Class<? extends MuSigTradeEvent> keptStepEvent(boolean isBuyer) {
         return isBuyer ? PaymentInitiatedEvent.class : PaymentReceiptConfirmedEvent.class;
     }

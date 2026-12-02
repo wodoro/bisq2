@@ -40,6 +40,7 @@ import bisq.common.observable.collection.ReadOnlyObservableSet;
 import bisq.common.threading.ExecutorFactory;
 import bisq.common.util.CompletableFutureUtils;
 import bisq.common.util.ExceptionUtil;
+import bisq.common.util.StringUtils;
 import bisq.contract.ContractService;
 import bisq.i18n.Res;
 import bisq.identity.IdentityService;
@@ -84,6 +85,7 @@ import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileIgnoredException;
 import bisq.user.profile.UserProfileService;
+import com.google.common.annotations.VisibleForTesting;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
@@ -242,7 +244,13 @@ public class MuSigService extends LifecycleService {
     @Override
     protected CompletableFuture<Boolean> doActivate() {
         return CompletableFutureUtils.allOf(logOnFailure(offerService.initializeMuSigOfferService()),
-                        logOnFailure(tradeService.initializeMuSigTradeService())
+                        logOnFailure(tradeService.initializeMuSigTradeService()
+                                .thenApply(initialized -> {
+                                    if (initialized) {
+                                        leaveChannelsOfClosedTrades();
+                                    }
+                                    return initialized;
+                                }))
                 )
                 .thenApply(list -> list.stream().allMatch(result -> result));
     }
@@ -570,6 +578,42 @@ public class MuSigService extends LifecycleService {
         if (muSigTradeService.closeTrade(muSigTrade, channel.getMyUserIdentity().getUserProfile(), channel.getPeer())) {
             leavePrivateChatManager.leaveChannel(channel);
         }
+    }
+
+    /**
+     * Completes a close which stopped after the trade moved to the history (closed-trades.md rule 6a): the node
+     * stopped before the rate-limited write of the channel store, or the leave failed. No screen offers the close of
+     * a trade which is not open, so nothing else leaves that channel. The own identity of the channel must be the
+     * user profile of the closed trade, which tells the channel of the trader from a channel of a dispute agent with
+     * the same trade ID; the dispute agent type does not, as the trader's channel takes the type of a mediation or an
+     * arbitration. The channel of an open trade is kept, also when a store written between the two steps of a close
+     * holds the trade twice.
+     */
+    @VisibleForTesting
+    void leaveChannelsOfClosedTrades() {
+        int numLeft = 0;
+        for (MuSigOpenTradeChannel channel : List.copyOf(muSigOpenTradeChannelService.getChannels())) {
+            String tradeId = channel.getTradeId();
+            try {
+                if (muSigTradeService.findOpenTrade(tradeId).isEmpty() && isChannelOfMyClosedTrade(channel)) {
+                    leavePrivateChatManager.leaveChannel(channel);
+                    numLeft++;
+                }
+            } catch (Exception e) {
+                // One failed leave stops neither the others nor the activation. Not the channel itself: its
+                // toString prints the chat messages, which can carry payment account data
+                log.warn("Leaving the channel of a closed trade failed. tradeId={}, error={}",
+                        StringUtils.sanitizeForLog(tradeId), e.getClass().getSimpleName());
+            }
+        }
+        log.info("Left {} channels of closed trades", numLeft);
+    }
+
+    private boolean isChannelOfMyClosedTrade(MuSigOpenTradeChannel channel) {
+        String myUserProfileId = channel.getMyUserIdentity().getUserProfile().getId();
+        return muSigTradeService.getClosedTrades().stream()
+                .anyMatch(closedTrade -> closedTrade.getTradeId().equals(channel.getTradeId()) &&
+                        closedTrade.getMyUserProfile().getId().equals(myUserProfileId));
     }
 
     /* --------------------------------------------------------------------- */

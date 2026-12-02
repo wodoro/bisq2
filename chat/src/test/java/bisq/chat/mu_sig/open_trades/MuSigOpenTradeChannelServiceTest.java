@@ -40,6 +40,7 @@ import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
@@ -62,9 +63,13 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -80,6 +85,7 @@ class MuSigOpenTradeChannelServiceTest {
     private static final Map<String, KeyPair> KEY_PAIRS = new ConcurrentHashMap<>();
 
     private MuSigOpenTradeChannelService service;
+    private NetworkService networkService;
     private UserIdentity makerIdentity;
     private UserProfile taker;
     private UserProfile thirdUser;
@@ -104,7 +110,8 @@ class MuSigOpenTradeChannelServiceTest {
         taker = userProfile(TAKER_PROFILE_ID);
         thirdUser = userProfile(THIRD_USER_PROFILE_ID);
 
-        service = new MuSigOpenTradeChannelService(persistenceService, mock(NetworkService.class), userService);
+        networkService = mock(NetworkService.class);
+        service = new MuSigOpenTradeChannelService(persistenceService, networkService, userService);
     }
 
     @Test
@@ -162,6 +169,32 @@ class MuSigOpenTradeChannelServiceTest {
         assertSame(firstChannel, secondChannel.get());
         assertEquals(Set.of(firstChannel), spiedService.getChannels().getUnmodifiableSet());
         assertSame(firstChannel, spiedService.findChannelByTradeId(TRADE_ID).orElseThrow());
+    }
+
+    // A leave removes the channel and tells the peer once. A second leave of the same channel, for example the
+    // startup recovery of an interrupted close next to a leave of the user, finds nothing to remove and sends nothing
+    @Test
+    void aSecondLeaveOfTheSameChannelSendsNoSecondLeaveMessage() {
+        UserIdentity me = MuSigOpenTradeMessageSenderSignatureTest.createUserIdentity("maker",
+                KeyGeneration.generateDefaultEcKeyPair());
+        UserProfile peer = MuSigOpenTradeMessageSenderSignatureTest.createUserIdentity("taker",
+                KeyGeneration.generateDefaultEcKeyPair()).getUserProfile();
+        when(networkService.confidentialSend(any(), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        MuSigOpenTradeChannel channel = service.traderFindOrCreatesChannel(TRADE_ID, me, peer, Optional.empty(),
+                Optional.empty());
+
+        // The leave line names the user, which UserProfile reads from the static profile service
+        UserProfileService userProfileService = mock(UserProfileService.class);
+        when(userProfileService.evaluateUserName(any(), any())).thenReturn("maker");
+        try (MockedStatic<UserProfileService> profileService = mockStatic(UserProfileService.class)) {
+            profileService.when(UserProfileService::getInstance).thenReturn(userProfileService);
+            service.leaveChannel(channel);
+            service.leaveChannel(channel);
+        }
+
+        verify(networkService, times(1)).confidentialSend(any(), eq(peer.getNetworkId()), any());
+        assertTrue(service.findChannelByTradeId(TRADE_ID).isEmpty());
     }
 
     // A line which the user writes carries the signature of its identity key, so that a dispute agent can check it

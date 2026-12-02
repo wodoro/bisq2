@@ -176,9 +176,21 @@ public class MuSigOpenTradeChannelService extends PrivateGroupChatChannelService
         return sendMessageReaction(message, channel, channel.getPeer(), reaction, StringUtils.createUid(), isRemoved);
     }
 
+    // The removal and the decision to send are one step under the lock of findOrCreateChannel, so that a channel which
+    // two callers leave, for example the startup recovery of an interrupted close and the user, sends its leave
+    // messages once
     @Override
     public void leaveChannel(MuSigOpenTradeChannel channel) {
-        super.leaveChannel(channel);
+        boolean removed;
+        synchronized (this) {
+            removed = getChannels().remove(channel);
+        }
+        if (!removed) {
+            // Not the channel itself: its toString prints the chat messages, which can carry payment account data
+            log.info("The trade channel was already left. tradeId={}", StringUtils.sanitizeForLog(channel.getTradeId()));
+            return;
+        }
+        persist();
 
         // We want to send a leave message even the peer has not sent any message so far (is not participant yet).
         long date = System.currentTimeMillis();

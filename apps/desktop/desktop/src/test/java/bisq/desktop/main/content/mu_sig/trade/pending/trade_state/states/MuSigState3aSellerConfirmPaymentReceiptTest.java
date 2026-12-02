@@ -391,6 +391,39 @@ class MuSigState3aSellerConfirmPaymentReceiptTest {
         });
     }
 
+    // Under a restriction the trade cannot follow the Warning path, so the step keeps its line of the restriction
+    // while the Warning hint shows. Both texts of that line say that the confirmation still counts, which is untrue
+    // on the Warning path, so only the Warning hint is shown
+    @Test
+    void theLineOfARestrictionIsHiddenWhileTheWarningPathHintShows() throws Exception {
+        when(support.muSigTradeService.isTradeRestricted()).thenReturn(true);
+        AtomicBoolean keptStep = new AtomicBoolean();
+        when(support.muSigTradeService.isStepKept(trade, PaymentReceiptConfirmedEvent.class)).thenAnswer(invocation -> keptStep.get());
+        for (boolean kept : List.of(false, true)) {
+            keptStep.set(kept);
+            trade.setDaemonTradeStatus(MuSigState2BuyerSendPaymentTest.liveStatus("SellerReadyToRelease"));
+            AtomicReference<MuSigState3aSellerConfirmPaymentReceipt.Controller> controller = new AtomicReference<>();
+            JavaFxToolkitExtension.runOnFxThread(() -> {
+                controller.set(shownController(trade));
+                controller.get().onPaymentReceiptConfirmed();
+            });
+            support.firePopupButton(Res.get("confirmation.yes"));
+            JavaFxToolkitExtension.runOnFxThread(() -> {
+                trade.setDaemonTradeStatus(MuSigState2BuyerSendPaymentTest.liveStatus("BuyersWarning"));
+                controller.get().checkRefusalByRestriction();
+                ViewSnapshots.layout(controller.get().getView().getRoot().getScene());
+                assertThat(controller.get().model.getRestrictedConfirmationHint().get()).as("kept=" + kept).isNotNull();
+                assertThat(controller.get().getView().warningPathHint().isVisible()).as("kept=" + kept).isTrue();
+                Label hint = controller.get().getView().refusedByRestrictionHint();
+                assertThat(hint.isVisible()).as("kept=" + kept).isFalse();
+                assertThat(hint.isManaged()).as("kept=" + kept).isFalse();
+                assertThat(controller.get().getView().confirmPaymentReceiptButton().getAccessibleHelp())
+                        .isEqualTo(controller.get().getView().warningPathHint().getText());
+                controller.get().onDeactivate();
+            });
+        }
+    }
+
     // Without an accepted receipt confirmation there is nothing the protocol refused: a restriction at the click is refused by
     // the trade service with its popup
     @Test

@@ -43,6 +43,7 @@ import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
 import com.google.common.annotations.VisibleForTesting;
 import de.jensd.fx.fontawesome.AwesomeIcon;
 import javafx.beans.binding.Bindings;
+import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.geometry.Insets;
@@ -375,8 +376,11 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
                     .then(warningPathHint.getText())
                     .otherwise(model.getRestrictedConfirmationHint()));
             refusedByRestrictionHint.textProperty().bind(model.getRestrictedConfirmationHint());
-            refusedByRestrictionHint.visibleProperty().bind(model.getRestrictedConfirmationHint().isNotNull());
-            refusedByRestrictionHint.managedProperty().bind(model.getRestrictedConfirmationHint().isNotNull());
+            // On the Warning path the step does not run, so the line of a restriction would tell something untrue
+            BooleanBinding restrictedConfirmationHintVisible = model.getRestrictedConfirmationHint().isNotNull()
+                    .and(model.getWarningPathHintVisible().not());
+            refusedByRestrictionHint.visibleProperty().bind(restrictedConfirmationHintVisible);
+            refusedByRestrictionHint.managedProperty().bind(restrictedConfirmationHintVisible);
         }
 
         // Without the seller's data there is nothing to copy. On the Warning path, and while the data is missing, a

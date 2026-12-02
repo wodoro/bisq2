@@ -42,6 +42,7 @@ import bisq.trade.mu_sig.MuSigWarningPathException;
 import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
 import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.binding.Bindings;
+import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleStringProperty;
@@ -513,8 +514,11 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
                     .then(warningPathHint.getText())
                     .otherwise(model.getRestrictedConfirmationHint()));
             refusedByRestrictionHint.textProperty().bind(model.getRestrictedConfirmationHint());
-            refusedByRestrictionHint.visibleProperty().bind(model.getRestrictedConfirmationHint().isNotNull());
-            refusedByRestrictionHint.managedProperty().bind(model.getRestrictedConfirmationHint().isNotNull());
+            // On the Warning path the step does not run, so the line of a restriction would tell something untrue
+            BooleanBinding restrictedConfirmationHintVisible = model.getRestrictedConfirmationHint().isNotNull()
+                    .and(model.getWarningPathHintVisible().not());
+            refusedByRestrictionHint.visibleProperty().bind(restrictedConfirmationHintVisible);
+            refusedByRestrictionHint.managedProperty().bind(restrictedConfirmationHintVisible);
             releaseTimingLine.textProperty().bind(model.getReleaseTimingLine());
             releaseTimingLine.visibleProperty().bind(model.getReleaseTimingLine().isNotNull());
             releaseTimingLine.managedProperty().bind(model.getReleaseTimingLine().isNotNull());

@@ -1827,6 +1827,43 @@ class WalletServiceUnknownOutcomeSendTest {
         assertEquals(sends, count(SendToAddressRequest.class));
     }
 
+    // The counterpart of the test above: a send to another receiver between the question and its confirmation ends as
+    // a settled send of its own, with an id after the question. The question named no payment to that receiver, so
+    // the change does not refuse the confirmed send
+    @Test
+    void aChangeOfAPaymentToAnotherReceiverBetweenTheQuestionAndItsConfirmationDoesNotRefuseTheSend()
+            throws Exception {
+        stopTwoPaymentsToOneReceiver();
+        SendQuestion question = walletService.findSendQuestion(ADDRESS, AMOUNT).orElseThrow();
+        long lastSendIdOfQuestion = question.lastSendId();
+        UnknownOutcomeSend toConfirm = question.toConfirm();
+        List<UnknownOutcomeSend> others = question.others();
+        long heldId = walletService.findSendToConfirm(OTHER_ADDRESS, AMOUNT).orElseThrow().id();
+        daemon.sendFailure = storeFailure();
+        daemon.candidates = List.of(payment(OTHER, OTHER_ADDRESS, AMOUNT));
+        daemon.ready = false;
+        assertThrows(ExecutionException.class, () -> sendAfterConfirmation(OTHER_ADDRESS, heldId)
+                .get(5, TimeUnit.SECONDS));
+        clockNanos.addAndGet(WalletService.SEND_WAIT_LIMIT.toNanos());
+        assertTrue(walletService.stopWaitingForUnknownOutcomeSend(walletService.getUnknownOutcomeSend().get()));
+        daemon.recover();
+        // A settled send which needs confirmation, not a held send which blocks every send for its own reason
+        UnknownOutcomeSend toOtherReceiver = walletService.getUnknownOutcomeSend().get();
+        assertTrue(toOtherReceiver.isPaymentTo(OTHER_ADDRESS));
+        assertTrue(toOtherReceiver.needsConfirmation());
+        assertFalse(toOtherReceiver.blocksSend());
+        assertTrue(toOtherReceiver.id() > lastSendIdOfQuestion);
+        assertTrue(walletService.getLastSendId() > lastSendIdOfQuestion);
+        assertEquals(toConfirm.id(), walletService.findSendToConfirm(ADDRESS, AMOUNT).orElseThrow().id());
+        assertEquals(others, walletService.findOtherSettledSendsTo(ADDRESS, toConfirm));
+        long sends = count(SendToAddressRequest.class);
+
+        walletService.sendToAddressAfterConfirmation(Optional.of(PASSWORD), ADDRESS, AMOUNT, toConfirm.id(),
+                lastSendIdOfQuestion).get(5, TimeUnit.SECONDS);
+
+        assertEquals(sends + 1, count(SendToAddressRequest.class));
+    }
+
     @Test
     void aListWhichShowsATransactionOfTheEarlierNamedPaymentRefusesTheSend() throws Exception {
         stopTwoPaymentsToOneReceiver();
