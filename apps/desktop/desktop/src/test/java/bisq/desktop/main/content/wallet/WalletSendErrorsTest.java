@@ -224,7 +224,7 @@ class WalletSendErrorsTest {
         assertEquals(Res.get("wallet.send.error.sendUnresolved"), WalletSendErrors.toSendFailureMessage(refused, false));
     }
 
-    // musigd refuses a send which waited 60 s for the locks of other wallet operations (bisq-musig 0a07b80,
+    // musigd refuses a send which waited 60 s for the locks of other wallet operations (bisq-musig
     // SendToAddress): DAEMON_NOT_READY, not applied. The daemon was busy, not unreachable, and nothing was sent.
     @Test
     void aSendRefusedAtTheWaitLimitSaysThatTheWalletWasBusyAndNothingWasSent() {
@@ -240,7 +240,7 @@ class WalletSendErrorsTest {
         assertFalse(WalletCallOutcome.isUnknown(busy));
     }
 
-    // bisq-musig 361659d: a restored wallet whose scan is not applied yet refuses a send with DAEMON_NOT_READY as well.
+    // bisq-musig: a restored wallet whose scan is not applied yet refuses a send with DAEMON_NOT_READY as well.
     // The reason alone cannot tell it from the wait limit, so while the wallet syncs the text names the sync, which
     // also holds for a sync which kept the wallet busy
     @Test
@@ -255,7 +255,7 @@ class WalletSendErrorsTest {
                 WalletSendErrors.toSendFailureMessage(recovering, true));
     }
 
-    // bisq-musig 361659d: a restored wallet of a daemon without a chain data source refuses a send for good with
+    // bisq-musig: a restored wallet of a daemon without a chain data source refuses a send for good with
     // ILLEGAL_STATE, whose description names --wallet-peer. The send text says that nothing was sent and gives it
     @Test
     void aSendOfAWalletWithoutAChainSourceSaysThatNothingWasSentWithTheDaemonsText() {
@@ -305,7 +305,7 @@ class WalletSendErrorsTest {
                 WalletSendErrors.toSendFailureMessage(invalidAddress, false));
     }
 
-    // The texts of musigd c6b980a for a payment the node refused, as the client receives them
+    // The texts of musigd for a payment the node refused, as the client receives them
     @Test
     void aPaymentTheNodeRefusedShowsTheNodesReasonWithoutAskingToCheckForASend() {
         String detail = "transaction " + "c".repeat(64)

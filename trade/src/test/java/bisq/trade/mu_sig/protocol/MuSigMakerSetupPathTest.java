@@ -410,7 +410,7 @@ class MuSigMakerSetupPathTest {
     }
 
     // The maker's nonce shares of the fixture, also used as the peer's by MuSigSetupWalletSyncTest
-    // As musigd 13ed411: GetNonceShares refuses a redirectReceiverBound outside 1..229, the unset 0 included, with
+    // As musigd: GetNonceShares refuses a redirectReceiverBound outside 1..229, the unset 0 included, with
     // INVALID_REQUEST before any change (ADR-0003 D4 (e))
     static NonceSharesMessage nonceSharesOfADaemonWhichRequiresTheBound(NonceSharesRequest request) {
         int bound = request.getRedirectReceiverBound();

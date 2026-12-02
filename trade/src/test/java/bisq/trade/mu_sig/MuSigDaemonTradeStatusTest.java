@@ -116,7 +116,7 @@ class MuSigDaemonTradeStatusTest {
         assertThat(status("live").isConflictingCustomPayout()).isFalse();
     }
 
-    // TradeStatus.warningObligationsEnded: a daemon without the field (bisq-musig before 5eefcec) does not send
+    // TradeStatus.warningObligationsEnded: a daemon without the field (an older musigd) does not send
     // it, and the absent field reads false, the fail-closed value
     @Test
     void warningObligationsEndedIsMappedAndFalseWhenAbsent() {
@@ -176,7 +176,7 @@ class MuSigDaemonTradeStatusTest {
         assertThat(live("TradeClosed:Penalty").isForceClosed()).isFalse();
     }
 
-    // musigd 13ed411: BuyersWarning and SellersWarning go on to TradeClosed:Penalty. No bisq2 step
+    // musigd: BuyersWarning and SellersWarning go on to TradeClosed:Penalty. No bisq2 step
     // posts a Warning Tx or answers one, so every state which follows a Warning Tx is one that the user must be told of
     @Test
     void theWarningStatesAndTheirClosuresAreOnTheWarningPath() {

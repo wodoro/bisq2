@@ -93,7 +93,7 @@ trade alone after the close timeout. This specification defines that timeout. It
     the G handler drops the message (DROP of `step-failures.md` rule 6a: no alert, no report) and requests the status
     check of rule 10, and the timeout handler completes the forced closure without a close response. Any other
     daemon state keeps the refusal (ALERT past the commit point). A failed status call is thrown instead of the
-    refusal, so the step runs again. This rests on a reading of bisq-musig 13ed411 (`rpc/src/server.rs` `close_trade`,
+    refusal, so the step runs again. This rests on a reading of bisq-musig (`rpc/src/server.rs` `close_trade`,
     `rpc/src/error.rs`), which no bisq-musig test pins.
 
 ## Residual risks

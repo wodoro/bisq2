@@ -82,7 +82,7 @@ public class WalletService implements Service {
     private static final Duration DEFAULT_REFRESH_INTERVAL = Duration.ofSeconds(30);
     // GetUnusedAddress is a local call, so a short wait shows the address soon after the first scan of the chain ended
     private static final Duration RECOVERY_RETRY_MAX_DELAY = Duration.ofSeconds(10);
-    // musigd records a send within 60 s of its arrival or never (bisq-musig 0a07b80, SendToAddress). The 5 s more cover
+    // musigd records a send within 60 s of its arrival or never (bisq-musig SendToAddress). The 5 s more cover
     // the way of the request to the daemon, on a new connection with the check of it. Until then a check which finds no
     // candidate cannot say that nothing was sent.
     static final Duration SEND_WAIT_LIMIT = Duration.ofSeconds(65);
@@ -268,7 +268,7 @@ public class WalletService implements Service {
             }
         }
 
-        // The refusals of a receive address, as musigd 361659d reports them for a wallet whose first scan of the
+        // The refusals of a receive address, as musigd reports them for a wallet whose first scan of the
         // chain is not done: after a restore, or reloaded before its first sync
         public enum MockAddressRefusal {
             NONE,
@@ -372,7 +372,7 @@ public class WalletService implements Service {
             REFUSED,
             // CALL_TIMED_OUT after the delay, without an outcome: the app cannot tell which password is in force
             UNKNOWN,
-            // STORE_FAILURE, maybe applied, after the delay, with the wallet closed, as musigd 0a07b80 answers a
+            // STORE_FAILURE, maybe applied, after the delay, with the wallet closed, as musigd answers a
             // re-key whose new and old key both fail to prove. The wallet then opens with the old or the new password.
             CLOSED;
 
@@ -952,7 +952,7 @@ public class WalletService implements Service {
 
     // Replaces the wallet password (password-protection.md, Change of the wallet password). The state, the wallet record
     // and the seed backup flag stay as they are: the wallet stays open, and its seed does not change. A failed change of
-    // unknown outcome may have closed the wallet: musigd 0a07b80 closes it when neither the new nor the old key proves
+    // unknown outcome may have closed the wallet: musigd closes it when neither the new nor the old key proves
     // after the re-key, so the state is asked from the daemon, which then shows the unlock.
     public CompletableFuture<Void> changePassword(String oldPassword, String newPassword) {
         return tracked(client.changePassword(oldPassword, newPassword).<Void>thenApply(response -> {

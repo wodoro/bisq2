@@ -200,7 +200,7 @@ errors in `musigd-client.md` (rules 18 to 20).
       queued event, so a kept payment step would call musigd for a payment of a trade which ends on the chain. The
       retry timer asks as the resume does (`retryKeptStep`); a step which waits for the follow takes the timer again.
       musigd does not release in a Warning state: it refuses the seller's key share in every state but
-      `SellerReadyToRelease` and the cooperative closure (bisq-musig c3410b2,
+      `SellerReadyToRelease` and the cooperative closure (bisq-musig,
       `my_private_key_share_for_peer_output`, pinned over all states by
       `trade_tests.rs#key_shares_are_released_only_in_the_release_states`), and its answer to the buyer carries no
       Swap Tx signature (`my_partial_signatures_on_peer_txs`, pinned over all states by
@@ -248,7 +248,7 @@ errors in `musigd-client.md` (rules 18 to 20).
     no status from musigd themselves.
     A receipt confirmation from the cutoff block on is not refused for its lateness: it needs the seller's acknowledgement of its stage, which the trade service checks after this rule (`seller-release-cutoff.md` rules 8 and 9).
 13a. musigd refuses each step of a degraded trade which signs or releases a key share with `TRADE_DEGRADED`
-    (FAILED_PRECONDITION, NOT_APPLIED_PERMANENT). At bisq-musig 13ed411 the gate is on ten handlers of
+    (FAILED_PRECONDITION, NOT_APPLIED_PERMANENT). In bisq-musig the gate is on ten handlers of
     `rpc/src/server.rs`: `GetNonceShares`, `GetPartialSignatures`, `SignDepositTx`, `PublishDepositTx`, `SignSwapTx`,
     `CloseTrade`, `PublishWarningTx`, `BumpFee`, `SignCustomPayoutTx` and `CustomCloseTrade`; a completed step is
     answered from the store before the gate. The seller's `CloseTrade` without a key share (the forced close of `close-timeouts.md`) is
@@ -521,7 +521,7 @@ errors in `musigd-client.md` (rules 18 to 20).
   with the trade once agreed, or are read from the queued message B (`fee-rate-agreement.md` rules 6 and 7), so no
   live estimate enters a rebuilt request. Another input which changes between two attempts would still give
   CONFLICTING_REPLAY. What removes it: the stored requests of ADR-0009 D4. Who decides: the bisq2 developers.
-- **An abort which waits for musigd's wallet lock keeps a thread of musigd.** musigd (read at `b348c96`) does not cancel a call which its client gave up: each `AbortTradeSetup` which waits for the wallet lock holds a thread of the blocking pool, which `GetTradeStatus` and the steps of other trades need too. The pool has the default size of its runtime (512 threads, not measured). The calls of rule 11a have a deadline of 10 s and no limit of attempts while the status reads `setup`, unlike a release (60 s, 10 attempts until the next sweep or resume). The one thread on which bisq2 calls bounds them: about six abandoned calls per minute in sum over all trades (arithmetic, not measured), and at most one per minute for one trade, as its timer waits up to 60 s. A wallet lock which is held for more than an hour with six or more refused trades at the marker could so fill the pool, and time-critical calls of other trades would wait. The peer of a trade can send the refused message, but does not control the wallet lock. The same thread delays the releases of other trades by 10 s per trade and round. What removes it: a limit of the wait for the wallet lock in musigd, which is required before real funds. Who decides: the bisq-musig developers.
+- **An abort which waits for musigd's wallet lock keeps a thread of musigd.** musigd does not cancel a call which its client gave up: each `AbortTradeSetup` which waits for the wallet lock holds a thread of the blocking pool, which `GetTradeStatus` and the steps of other trades need too. The pool has the default size of its runtime (512 threads, not measured). The calls of rule 11a have a deadline of 10 s and no limit of attempts while the status reads `setup`, unlike a release (60 s, 10 attempts until the next sweep or resume). The one thread on which bisq2 calls bounds them: about six abandoned calls per minute in sum over all trades (arithmetic, not measured), and at most one per minute for one trade, as its timer waits up to 60 s. A wallet lock which is held for more than an hour with six or more refused trades at the marker could so fill the pool, and time-critical calls of other trades would wait. The peer of a trade can send the refused message, but does not control the wallet lock. The same thread delays the releases of other trades by 10 s per trade and round. What removes it: a limit of the wait for the wallet lock in musigd, which is required before real funds. Who decides: the bisq-musig developers.
 - **A user event is retried without a bound.** A kept user action, such as the seller's payment receipt
   confirmation, runs again on the retry timer until it completes; the user cannot cancel it. What removes it: a
   bound on the retry of a user event, after which the user confirms again. Who decides: the bisq2 developers.
@@ -554,8 +554,8 @@ errors in `musigd-client.md` (rules 18 to 20).
   DepositTx. What removes it: the responses stored with the trade (ADR-0004). Who decides: the bisq-musig developers.
 - **The repeated publish of rule 3 relies on musigd after a restart of both.** `PublishDepositTx` signs nothing: musigd
   combines the stored signatures and sends the same tx again. Over Core RPC a repeat after a restart of musigd succeeds,
-  with the DepositTx in the mempool and confirmed (`MusigdTradeE2eTest` stages 24 and 25, run at `6c9022d`). Over compact
-  block filters, where musigd sends on regtest only, it can fail for a long time (read at `6c9022d`, not run): the
+  with the DepositTx in the mempool and confirmed (`MusigdTradeE2eTest` stages 24 and 25). Over compact
+  block filters, where musigd sends on regtest only, it can fail for a long time (read, not run): the
   filter node keeps in memory which txs its peers fetched, and a peer which still knows the tx does not fetch it again.
   So after a restart of the node musigd answers that the publish is in doubt until a peer fetches the tx, and the taker
   reconciles and repeats until then (rule 11). Meanwhile it keeps its data and follows the Warning path, but

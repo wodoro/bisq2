@@ -304,14 +304,14 @@ class WalletServiceUnusedAddressTest {
                 () -> walletService.getUnusedAddress().get(5, TimeUnit.SECONDS)).getCause();
     }
 
-    // bisq-musig 361659d: a wallet whose recovery scan after a restore is not applied yet
+    // bisq-musig: a wallet whose recovery scan after a restore is not applied yet
     private static StatusRuntimeException recovering() {
         return MusigdTestErrors.failure(Status.Code.UNAVAILABLE,
                 "the wallet is still scanning the chain for the history of its seed words; try again once the scan "
                         + "has finished", Reason.REASON_DAEMON_NOT_READY, Outcome.OUTCOME_NOT_APPLIED_RETRYABLE);
     }
 
-    // bisq-musig 361659d: a recovering wallet of a daemon without a chain data source, which no scan recovers
+    // bisq-musig: a recovering wallet of a daemon without a chain data source, which no scan recovers
     private static StatusRuntimeException noChainSource() {
         return MusigdTestErrors.failure(Status.Code.FAILED_PRECONDITION,
                 "the wallet has no chain data source: start musigd with --wallet-peer",

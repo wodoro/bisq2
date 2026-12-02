@@ -48,7 +48,7 @@ public class MockWalletService extends WalletService {
     public static final String MOCK_DEFAULT_PASSWORD = "Mock-Pa55word!";
     static final String MOCK_SENT_TX_ID = "69111c8de670d7a12b8c4db85c67485889b30335cdd3fd7f18924104e88e9fc3";
     static final String MOCK_REFUSED_TX_ID = "4f1c2a9d8b7e6f5a4c3b2a1908f7e6d5c4b3a29180f7e6d5c4b3a2918f7e6d5c";
-    // The descriptions of musigd's refusals of GetUnusedAddress at bisq-musig 361659d (wallet/src/error.rs Recovering,
+    // The descriptions of musigd's refusals of GetUnusedAddress in bisq-musig (wallet/src/error.rs Recovering,
     // rpc/src/bmp_wallet_service.rs NoChainSource). musigd describes a failure of unknown outcome by a fixed text, so
     // the store failure text is the mock's own. The app decides by the reason only, never by a description.
     static final String MOCK_RECOVERING_DESCRIPTION = "the wallet is still scanning the chain for the history of its "

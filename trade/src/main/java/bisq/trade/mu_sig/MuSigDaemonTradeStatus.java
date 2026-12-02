@@ -44,7 +44,7 @@ import static com.google.common.base.Preconditions.checkArgument;
  * @param customPayout    This trader's signed Custom Payout Tx, once SignCustomPayoutTx signed it (ADR-0006)
  * @param warningObligationsEnded Whether no Warning Tx of the trade can confirm any more, so its closure can no longer
  *                                be replaced by a Warning path closure (ADR-0004 D6). False from a daemon without the
- *                                field (bisq-musig before 5eefcec, such as 14f58e0) and for {@link #unknown()}. Kept
+ *                                field (an older musigd) and for {@link #unknown()}. Kept
  *                                as the daemon sends it, not combined with status or errorState: which of them a
  *                                decision needs as well is the rule of that decision. The daemon sends true only for a
  *                                live trade whose chain snapshot has no alert. Alerts that it keeps in memory only end
@@ -116,7 +116,7 @@ public record MuSigDaemonTradeStatus(Status status,
     /**
      * TradeStatus.customPayout. The status is the daemon's memory of its own signature. It survives a restart of
      * bisq2 and of the daemon: the daemon stores the last known send outcome with the trade, so sendState reads after
-     * a restart as before it (since bisq-musig 14f58e0).
+     * a restart as before it.
      *
      * @param finalized Whether CustomCloseTrade verified the peer's signatures and stored the signed tx
      */

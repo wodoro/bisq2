@@ -342,7 +342,7 @@ class WalletServiceGrpcTest {
         }
     }
 
-    // When neither key of a failed re-key proves, musigd 0a07b80 closes the wallet and fails with STORE_FAILURE,
+    // When neither key of a failed re-key proves, musigd closes the wallet and fails with STORE_FAILURE,
     // maybe applied. The app must not keep showing an open wallet: it asks the daemon at once, shows the unlock, and the
     // wallet opens with the password which the file is on, the old or the new one (password-protection.md, Change of
     // the wallet password).
@@ -2326,7 +2326,7 @@ class WalletServiceGrpcTest {
         private volatile StreamObserver<IsWalletReadyResponse> heldWalletReadyReply;
         private volatile StatusRuntimeException changePasswordFailure;
         private volatile boolean changePasswordUnsuccessful;
-        // musigd 0a07b80 closes the wallet when neither key of a failed re-key proves
+        // musigd closes the wallet when neither key of a failed re-key proves
         private volatile boolean changePasswordFailureClosesTheWallet;
         // The passwords which open a closed wallet; after such a failure either one can be the one the file is on
         private volatile Set<String> openingPasswords = Set.of("Wallet-Pa55!");

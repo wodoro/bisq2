@@ -90,8 +90,8 @@ public class WalletSendErrors {
                     Optional<String> detail = findDetailText(walletException);
                     return switch (walletException.getReason()) {
                         // On a send, DAEMON_NOT_READY is the daemon's wait limit for the locks of other wallet
-                        // operations (bisq-musig 0a07b80, SendToAddress): the daemon was busy, not unreachable. A
-                        // restored wallet whose scan is not applied yet gives the same reason (bisq-musig 361659d), so
+                        // operations (bisq-musig SendToAddress): the daemon was busy, not unreachable. A
+                        // restored wallet whose scan is not applied yet gives the same reason (bisq-musig wallet/src/error.rs Recovering), so
                         // while the wallet syncs the text names the sync
                         case DAEMON_UNAVAILABLE, CLIENT_NOT_READY -> Optional.of(daemonReason
                                 .map(reason -> switch (reason) {

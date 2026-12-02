@@ -3884,7 +3884,7 @@ class MuSigTradeServiceTest {
         }
     }
 
-    // A daemon before bisq-musig c6b980a answers UNIMPLEMENTED: one call, which changes nothing of the trade
+    // A daemon without AbortTradeSetup answers UNIMPLEMENTED: one call, which changes nothing of the trade
     @Test
     void aDaemonWithoutTheCallIsAskedOnceAndTheTradeStaysAsItIs() throws Exception {
         MuSigTrade storedTrade = storedFailedTrade(TradeProtocolFailure.SETUP_EXPIRED, false);
@@ -15336,7 +15336,7 @@ class MuSigTradeServiceTest {
         }
 
         // AbortTradeSetup: the answers in order, an AbortTradeSetupResponse or a StatusRuntimeException, the last one
-        // repeating. Without one UNIMPLEMENTED, as a daemon before bisq-musig c6b980a, so other tests stay as they were
+        // repeating. Without one UNIMPLEMENTED, as a daemon without the call, so other tests stay as they were
         private final Queue<Object> abortAnswers = new ConcurrentLinkedQueue<>();
         // Runs at each AbortTradeSetup before its answer, as what musigd does before it serves the call
         private final AtomicReference<Runnable> atAbort = new AtomicReference<>(() -> {

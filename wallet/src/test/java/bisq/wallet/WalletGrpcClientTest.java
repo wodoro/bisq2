@@ -144,7 +144,7 @@ class WalletGrpcClientTest {
         assertEquals(WalletException.Reason.CALL_TIMED_OUT, walletException.getReason());
     }
 
-    // musigd records a send within 60 s of its arrival or never (bisq-musig 0a07b80, SendToAddress), and the
+    // musigd records a send within 60 s of its arrival or never (bisq-musig SendToAddress), and the
     // broadcast follows the record. A deadline below that would end a send which the daemon still makes cleanly, or
     // turn its clean refusal at the wait limit into an unknown outcome.
     @Test
@@ -926,7 +926,7 @@ class WalletGrpcClientTest {
         assertEquals(Optional.of(MusigdOutcome.MAYBE_APPLIED), exception.getDaemonOutcome());
     }
 
-    // musigd c6b980a's refusal of a payment by the node, as status_from sends it: the description of
+    // musigd's refusal of a payment by the node, as status_from sends it: the description of
     // BroadcastRejected, the txid in the detail and in the x-broadcast-failed-txid trailer. The client must read it as
     // taken back (no recorded transaction, the stated outcome), and the dev-mode mock must give the same exception.
     @ParameterizedTest

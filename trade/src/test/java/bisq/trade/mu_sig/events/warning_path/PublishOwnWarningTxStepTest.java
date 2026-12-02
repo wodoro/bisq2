@@ -281,7 +281,7 @@ class PublishOwnWarningTxStepTest {
         verify(blockingStub, times(1)).publishWarningTx(any(PublishWarningTxRequest.class));
     }
 
-    // The failure of e2e run 1 on 6bbee4afe0: musigd did not answer within the deadline, without an ErrorDetail. The
+    // The failure of an e2e run: musigd did not answer within the deadline, without an ErrorDetail. The
     // call may have applied, so the step is not retried and the trade asks for the daemon's status
     @Test
     void aDeadlineWithoutDaemonDetailsIsMaybePostedAndAsksForTheStatus() throws UnresolvableProtobufException {

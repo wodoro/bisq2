@@ -21,7 +21,7 @@ import java.util.Optional;
 
 /**
  * Why musigd gave no receive address, as far as the app acts on it (wallet-state.md, Receive address while the wallet
- * recovers). Read only for a failure of {@code GetUnusedAddress}: there, at bisq-musig 361659d, {@code DAEMON_NOT_READY}
+ * recovers). Read only for a failure of {@code GetUnusedAddress}: there, in bisq-musig, {@code DAEMON_NOT_READY}
  * comes only from a wallet whose first scan of the chain is not applied yet (after a restore, or a wallet reloaded
  * before its first sync), and {@code ILLEGAL_STATE} only from such a wallet of a daemon without a chain data source,
  * which no scan recovers. Other calls give these reasons for other causes.

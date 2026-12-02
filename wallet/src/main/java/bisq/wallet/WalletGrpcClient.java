@@ -87,7 +87,7 @@ public class WalletGrpcClient implements Service {
     private static final Metadata.Key<String> BROADCAST_FAILED_TXID =
             Metadata.Key.of("x-broadcast-failed-txid", Metadata.ASCII_STRING_MARSHALLER);
     private static final Pattern TX_ID = Pattern.compile("[0-9a-f]{64}");
-    // musigd records a send within 60 s of its arrival or never, and then broadcasts it (bisq-musig 0a07b80,
+    // musigd records a send within 60 s of its arrival or never, and then broadcasts it (bisq-musig
     // SendToAddress). The deadline is above both, so it does not end a send which the daemon still makes, and the
     // daemon's own refusal at its wait limit arrives as a stated not-applied outcome, not as a timeout.
     static final Duration SEND_DEADLINE = Duration.ofSeconds(90);

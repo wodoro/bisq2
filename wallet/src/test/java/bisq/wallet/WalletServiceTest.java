@@ -241,7 +241,7 @@ class WalletServiceTest {
                 .sendToAddress(Optional.empty(), "bcrt1qaddress", 10_000L, OptionalLong.empty()).get());
     }
 
-    // As WalletGrpcClient reports musigd c6b980a's BROADCAST_REJECTED: no recorded transaction to rebroadcast
+    // As WalletGrpcClient reports musigd's BROADCAST_REJECTED: no recorded transaction to rebroadcast
     @Test
     void aRejectingMockReportsThePaymentTheNodeRefused() {
         WalletException refusal = sendRefusal(WalletService.Config.MockSendRefusal.REJECTED);
@@ -266,7 +266,7 @@ class WalletServiceTest {
         assertTrue(refusal.getUnbroadcastTxId().isEmpty());
     }
 
-    // musigd 0a07b80's refusal of a send at its wait limit, as WalletGrpcClient reports it
+    // musigd's refusal of a send at its wait limit, as WalletGrpcClient reports it
     @Test
     void aBusyMockReportsTheWaitLimitOfTheDaemon() {
         WalletException refusal = sendRefusal(WalletService.Config.MockSendRefusal.BUSY);

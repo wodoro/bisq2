@@ -86,7 +86,7 @@ class MuSigSetupReleaseTest {
         assertThat(answer.error()).isPresent();
     }
 
-    // musigd-client.md rules 19 and 20: a daemon before bisq-musig c6b980a has no AbortTradeSetup, so a repeat would not
+    // musigd-client.md rules 19 and 20: a daemon without AbortTradeSetup (an older musigd) has no such call, so a repeat would not
     // change its answer. An error of the transport and a reason unknown to bisq2 may have applied, so they are repeated
     @Test
     void onlyADaemonWithoutTheCallEndsTheReleaseWithoutAReason() {

@@ -1081,7 +1081,7 @@ class MusigdTradeE2eTest {
     // post the seller's Warning Tx either: it refuses without applying, and its trade never moves to the Warning path.
     // Message F is not delivered, so the buyer does not close and the seller's daemon starts in SellerReadyToRelease.
     // The stage does not show that musigd excludes the state itself: musigd checks the timelock, then the inputs, then
-    // the state (rpc/src/server.rs publish_warning_tx, the same at 14f58e0, 9678f94 and c6b980a), and once its chain
+    // the state (rpc/src/server.rs publish_warning_tx), and once its chain
     // engine saw the seller's own sweep of its payout output (chain_watch.rs PayoutSweep(Seller)), due before the
     // Warning Tx is valid, an input is spent and the refusal is INPUTS_SPENT. The ILLEGAL_STATE refusal from
     // SellerReadyToRelease with unspent inputs needs a daemon test in bisq-musig
@@ -1093,7 +1093,7 @@ class MusigdTradeE2eTest {
             int depositHeight = openTradesUntilTheDepositIsConfirmed();
             taker.protocol.handle(new PaymentInitiatedEvent());
             pumpMessages();
-            // The seller's SignSwapTx of its release reads the tip (bisq-musig 361659d, sign_swap_tx). One answer
+            // The seller's SignSwapTx of its release reads the tip (bisq-musig sign_swap_tx). One answer
             // of a chain backend without a tip keeps the step, and the retry after the confirmation runs it again,
             // as the trade service does; message F stays undelivered on purpose
             maker.failNextCallOnce = "SignSwapTx";
@@ -1228,7 +1228,7 @@ class MusigdTradeE2eTest {
             createTrades();
 
             // The maker's SignDepositTx of message C reads the tip, as it starts the deposit clock (bisq-musig
-            // 361659d, sign_deposit_tx). One answer of a chain backend without a tip keeps the step, and the hand-over
+            // sign_deposit_tx). One answer of a chain backend without a tip keeps the step, and the hand-over
             // runs it again before the stage goes on
             maker.failNextCallOnce = "SignDepositTx";
             takeTheOffer();
@@ -1453,7 +1453,7 @@ class MusigdTradeE2eTest {
 
         // The replay of message C reads no tip, unlike the taker's publish after its restart: the restarted daemon
         // watches the reloaded live trade again from its store, and the deposit clock of the trade already runs, so
-        // SignDepositTx skips the tip and GetPartialSignatures never reads it (bisq-musig 361659d, sign_deposit_tx,
+        // SignDepositTx skips the tip and GetPartialSignatures never reads it (bisq-musig sign_deposit_tx,
         // durable_trades.rs track). No retry follows, and the request counts below stay exact
         maker.protocol.continueTrade(() -> false);
 
@@ -1943,7 +1943,7 @@ class MusigdTradeE2eTest {
     }
 
     // Mines up to the tip one block at a time, each seen by the trader's chain watch: after a burst of blocks the chain
-    // engine of musigd 14f58e0 stalled in two of two runs (it fetched the same blocks at each tick and never reported a
+    // engine of an earlier musigd stalled in two of two runs (it fetched the same blocks at each tick and never reported a
     // sync), which is not what these stages test
     private void mineOneByOneUpTo(Trader trader, int tip) {
         while (env.blockCount() < tip) {
@@ -2018,7 +2018,7 @@ class MusigdTradeE2eTest {
                     trader.protocol.handle(new PublishOwnWarningTxEvent());
                     attempts[0]++;
                     MuSigOwnWarningTxOutcome result = trader.trade.ownWarningTxOutcomeObservable().get();
-                    // At 14f58e0 the chain status stream and PublishWarningTx read the same chain watch of the
+                    // In musigd the chain status stream and PublishWarningTx read the same chain watch of the
                     // trade, and mineOneByOneUpTo waited for the snapshot at the tip. So a first TX_NOT_YET_VALID
                     // here is unexpected; it points to a reorg or a changed timelock, not to a lag of the engine
                     log.info("TC02 {} own Warning Tx outcome {} at attempt {}", trader.role, result, attempts[0]);
@@ -2240,7 +2240,7 @@ class MusigdTradeE2eTest {
     }
 
     // The taker's take for a stage which hands the setup messages over one at a time. Its InitTrade reads the wallet's
-    // checkpoint, not the chain backend (bisq-musig 361659d), so it is not kept for CHAIN_BACKEND_UNAVAILABLE; the
+    // checkpoint, not the chain backend (bisq-musig), so it is not kept for CHAIN_BACKEND_UNAVAILABLE; the
     // retry and the fail-fast run here as after every other hand-over, for uniformity
     private void takeTheOffer() {
         taker.protocol.handle(new MuSigTakeOfferEvent());
@@ -2250,7 +2250,7 @@ class MusigdTradeE2eTest {
     // Hands the next message in the receiver's inbox over, as the network would, and then runs a step which its handling
     // kept for the chain backend again, so that the next message is in the peer's inbox before the stage polls it. Of
     // the setup steps, SignDepositTx (the maker's on message C, the taker's on D) and the taker's PublishDepositTx read
-    // the tip (bisq-musig 361659d); GetNonceShares and GetPartialSignatures do not, so the hand-overs of A and B retry
+    // the tip (bisq-musig); GetNonceShares and GetPartialSignatures do not, so the hand-overs of A and B retry
     // for uniformity only
     private void handOverTheNextMessage(Trader receiver) {
         TradeMessage message = receiver.inbox.poll();

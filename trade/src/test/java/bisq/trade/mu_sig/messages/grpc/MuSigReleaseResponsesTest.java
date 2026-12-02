@@ -27,7 +27,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-// The release responses of musigd at bisq-musig e158655: optional key shares, no Swap Tx in SignSwapTx, and
+// The release responses of musigd: optional key shares, no Swap Tx in SignSwapTx, and
 // the Swap Tx or Penalty Tx of a CloseTrade.
 class MuSigReleaseResponsesTest {
     @Test
