@@ -203,9 +203,10 @@ errors in `musigd-client.md` (rules 18 to 20).
       `SellerReadyToRelease` and the cooperative closure (bisq-musig c3410b2,
       `my_private_key_share_for_peer_output`, pinned over all states by
       `trade_tests.rs#key_shares_are_released_only_in_the_release_states`), and its answer to the buyer carries no
-      Swap Tx signature (`my_partial_signatures_on_peer_txs`, a reading which no bisq-musig test of a Warning state
-      pins; the test of that guard covers `Deposit` and `BuyerReadyToRelease` only). The step then fails instead of
-      ending. After a restart of the app a kept
+      Swap Tx signature (`my_partial_signatures_on_peer_txs`, pinned over all states by
+      `trade_tests.rs#the_buyer_sends_its_swap_partial_signature_only_when_ready_to_release`). A refused release
+      records no release tip in any state (`server.rs#a_refused_release_records_no_release_tip_in_any_state`). The
+      step then fails instead of ending. After a restart of the app a kept
       payment step keeps only its record, as a user action has no persisted form, and the record would stay until the
       first chain snapshot follows. A status on the Warning path is followed first, which ends the kept step and its
       record (`warning-path.md` rule 7). If the trade cannot follow, the step does not run, and the alert of
