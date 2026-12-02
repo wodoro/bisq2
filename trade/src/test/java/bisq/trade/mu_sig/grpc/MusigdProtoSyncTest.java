@@ -41,9 +41,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * docs/specifications/trade/mu-sig/musigd-client.md.
  */
 class MusigdProtoSyncTest {
-    // bisq-network/bisq-musig feat/musig-completion with API minor 1 (the 60 s limit of a new custom payout signature
-    // and the status "unsettled"); its protos are identical to those of 43716b5
-    static final String MUSIG_COMMIT = "1e82d665e72978dc1ac6065154cf4cda0de10763";
+    // The head of the bisq-musig MuSig completion pull request (API 1.1: the 60 s limit of a new custom
+    // payout signature and the status "unsettled"). Its protos differ from those of the pin before it in
+    // comments only.
+    static final String MUSIG_COMMIT = "33ee8f82d22e31ead7e6b524b4aad89c3e7858ea";
 
     private static final String LICENSE_HEADER = """
             /*
@@ -88,19 +89,19 @@ class MusigdProtoSyncTest {
     @Test
     void rpcProtoIsTheUpstreamFileOfThePinnedCommit() throws IOException {
         assertThat(upstreamHash(Path.of("src/main/proto/rpc.proto"), RPC_PROTO_EDITS))
-                .isEqualTo("81709d66f3bf6d9bccb46379fc4a974c0d7658d7c21e25b06ad682acb9dc026d");
+                .isEqualTo("c11a41184718c9b76b21a78c51a9c1733cce37b2e278d31f706dce31da7c4d9b");
     }
 
     @Test
     void walletProtoIsTheUpstreamBmpWalletProtoOfThePinnedCommit() throws IOException {
         assertThat(upstreamHash(Path.of("../wallet/src/main/proto/wallet.proto"), WALLET_PROTO_EDITS))
-                .isEqualTo("35ed4900c9dcad4c636fe58e327b2c09fbdd0aa35b1b4632ac1d2fff5214adac");
+                .isEqualTo("d657f03a4fd51038f60efb2e9b9a850b16a4c710d0c192112ccbc4870d7e4a76");
     }
 
     @Test
     void daemonProtoIsByteIdenticalToTheUpstreamFileOfThePinnedCommit() throws IOException {
         assertThat(upstreamHash(Path.of("../wallet/src/main/proto/daemon.proto"), List.of()))
-                .isEqualTo("d918c415db3b304d2f61176baef1c21814e29dddfd11aa25ad279efb184f76cc");
+                .isEqualTo("918ee256a23c23af4579908aa6ae8a984ccea994b33bf242671f32c672b548cc");
     }
 
     // The hashes are the pins; the commit id names them for a reader. A resync which updates one and not the other, or
