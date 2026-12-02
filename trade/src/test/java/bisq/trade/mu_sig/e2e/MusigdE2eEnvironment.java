@@ -251,6 +251,14 @@ final class MusigdE2eEnvironment {
         }
     }
 
+    List<String> logLines(String role) {
+        try {
+            return Files.readAllLines(logFile(role), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     static <T> T await(String what, Duration timeout, Supplier<Optional<T>> check) {
         long deadline = System.nanoTime() + timeout.toNanos();
         RuntimeException lastError = null;

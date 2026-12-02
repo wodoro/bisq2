@@ -242,6 +242,8 @@ class MusigdTradeE2eTest {
     private static final long QUOTE_AMOUNT = TRADE_AMOUNT * 35;
     private static final double DEPOSIT_FRACTION = 0.25;
     private static final Duration WAIT = Duration.ofSeconds(90);
+    // bisq-musig rpc/src/chain_driver.rs RESERVE_RELEASED_LOG, logged with the released coin as coin=<txid>:<vout>
+    private static final String RESERVE_RELEASED_LOG = "Redirect reserve released.";
     // An input of the unsigned tx in the output of decodepsbt
     private static final Pattern PSBT_INPUT = Pattern.compile(
             "\"txid\"\\s*:\\s*\"([0-9a-f]{64})\"\\s*,\\s*\"vout\"\\s*:\\s*(\\d+)");
@@ -1164,14 +1166,14 @@ class MusigdTradeE2eTest {
             // The maker answers message A, so its musigd locks the inputs of its half deposit at GetNonceShares;
             // message B never reaches the taker
             takeTheOffer();
-            Set<String> lockedBefore = lockedCoins(maker);
+            LockSnapshot lockedBefore = lockSnapshot(maker);
             handOverTheNextMessage(maker);
             taker.inbox.clear();
             assertThat(maker.trade.getTradeState()).as(describe(maker))
                     .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
             assertThat(maker.tradeStatus().status()).isEqualTo(MuSigDaemonTradeStatus.Status.SETUP);
             Set<String> setupCoins = awaitSetupCoinsLocked(maker, lockedBefore, "the maker's setup locks coins");
-            log.info("TC02 maker locked coins {} before the setup and {} with it", lockedBefore, setupCoins);
+            log.info("TC02 maker locked coins {} before the setup and {} with it", lockedBefore.coins(), setupCoins);
 
             // The setup expiry sweep's end (mu-sig-pending-setups.md rule 5), and the taker's end on its report
             long expiryStart = maker.trade.getTakeOfferDate();
@@ -1232,7 +1234,7 @@ class MusigdTradeE2eTest {
             // runs it again before the stage goes on
             maker.failNextCallOnce = "SignDepositTx";
             takeTheOffer();
-            Set<String> coinsLockedBefore = lockedCoins(maker);
+            LockSnapshot coinsLockedBefore = lockSnapshot(maker);
             for (Trader receiver : List.of(maker, taker, maker)) {
                 handOverTheNextMessage(receiver);
             }
@@ -1300,13 +1302,13 @@ class MusigdTradeE2eTest {
                 }
                 createTrades();
                 takeTheOffer();
-                Set<String> lockedBefore = lockedCoins(maker);
+                LockSnapshot lockedBefore = lockSnapshot(maker);
                 handOverTheNextMessage(maker);
                 taker.inbox.clear();
                 assertThat(maker.trade.getTradeState()).as(describe(maker))
                         .isEqualTo(MuSigTradeState.MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES);
                 Set<String> setupCoins = awaitSetupCoinsLocked(maker, lockedBefore, "setup " + cycle + " locks coins");
-                log.info("TC02 maker locked coins {} before setup {} and {} with it", lockedBefore, cycle,
+                log.info("TC02 maker locked coins {} before setup {} and {} with it", lockedBefore.coins(), cycle,
                         setupCoins);
 
                 long expiryStart = maker.trade.getTakeOfferDate();
@@ -1363,7 +1365,7 @@ class MusigdTradeE2eTest {
             createTrades();
 
             takeTheOffer();
-            Set<String> lockedBefore = lockedCoins(maker);
+            LockSnapshot lockedBefore = lockSnapshot(maker);
             for (Trader receiver : List.of(maker, taker, maker)) {
                 handOverTheNextMessage(receiver);
             }
@@ -1372,7 +1374,7 @@ class MusigdTradeE2eTest {
             assertThat(maker.trade.getTradeState()).as(describe(maker))
                     .isEqualTo(MuSigTradeState.MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX);
             Set<String> tradeCoins = awaitSetupCoinsLocked(maker, lockedBefore, "the maker's trade locks coins");
-            log.info("TC02 maker locked coins {} before this trade and {} with it", lockedBefore, tradeCoins);
+            log.info("TC02 maker locked coins {} before this trade and {} with it", lockedBefore.coins(), tradeCoins);
 
             SendAccountPayloadAndDepositTxMessage garbage = new SendAccountPayloadAndDepositTxMessage(
                     StringUtils.createUid(),
@@ -1523,12 +1525,12 @@ class MusigdTradeE2eTest {
                 trader.received.clear();
                 trader.inbox.clear();
             }
-            Map<Trader, Set<String>> lockedBefore = new HashMap<>();
+            Map<Trader, LockSnapshot> lockedBefore = new HashMap<>();
             createTrades();
 
-            lockedBefore.put(taker, lockedCoins(taker));
+            lockedBefore.put(taker, lockSnapshot(taker));
             takeTheOffer();
-            lockedBefore.put(maker, lockedCoins(maker));
+            lockedBefore.put(maker, lockSnapshot(maker));
             for (Trader receiver : List.of(maker, taker)) {
                 handOverTheNextMessage(receiver);
             }
@@ -1555,7 +1557,7 @@ class MusigdTradeE2eTest {
                 setupCoins.put(trader, awaitSetupCoinsLocked(trader, lockedBefore.get(trader),
                         "the setup locks coins of the " + trader.role));
                 log.info("TC02 {} locked coins {} before the setup and {} with it", trader.role,
-                        lockedBefore.get(trader), setupCoins.get(trader));
+                        lockedBefore.get(trader).coins(), setupCoins.get(trader));
             }
             assertThat(taker.inbox).isEmpty();
 
@@ -2414,17 +2416,41 @@ class MusigdTradeE2eTest {
                 .collect(Collectors.toSet());
     }
 
+    // The locked coins of the trader's wallet, and the number of lines of its musigd log, read before the coins
+    private record LockSnapshot(Set<String> coins, int logLines) {
+    }
+
+    // Read right before the step which makes the trader's GetNonceShares (the taker's take, the maker's hand-over of
+    // message A). The log is read first, so that a release logged after its read can have happened after the coins
+    // were read, and none logged before it can
+    private LockSnapshot lockSnapshot(Trader trader) {
+        int logLines = env.logLines(trader.role).size();
+        return new LockSnapshot(lockedCoins(trader), logLines);
+    }
+
     // The coins of the trader's own setup, the inputs of its half of the DepositTx, which musigd locks at
-    // GetNonceShares, once all of them are locked. They were not locked before the setup. A coin which another trade
-    // locks meanwhile is not one of them, and a coin of the setup which is not locked yet is waited for.
-    // The set locked before is read right before the step which makes the trader's GetNonceShares (the taker's take,
-    // the maker's hand-over of message A), not at the start of the stage: the chain driver of musigd releases the
-    // reserve of an earlier trade after a mined block, so a coin locked at the start of the stage can be free and taken
-    // at the selection. The read and the selection are milliseconds apart, and a release in between would still fail
-    private Set<String> awaitSetupCoinsLocked(Trader trader, Set<String> lockedBefore, String description) {
+    // GetNonceShares, once all of them are locked. A coin which another trade locks meanwhile is not one of them,
+    // and a coin of the setup which is not locked yet is waited for.
+    // A coin of the setup which was locked at the snapshot is accepted only once the musigd log shows, after the
+    // snapshot, the release of that coin's hold (bisq-musig RESERVE_RELEASED_LOG). musigd's chain driver ends the hold
+    // of an earlier trade's Redirect reserve at a sync after the block which makes its closure final, and a stage which
+    // mines a block can take the snapshot before that sync and the selection after it. Any other coin locked at the
+    // snapshot fails: the wallet selected a coin while another trade held it
+    private Set<String> awaitSetupCoinsLocked(Trader trader, LockSnapshot before, String description) {
         Set<String> coins = halfDepositInputs(trader);
-        assertThat(coins).as("%s: the coins of the setup were locked before it %s", trader.role, lockedBefore)
-                .noneMatch(lockedBefore::contains);
+        for (String coin : coins) {
+            if (before.coins().contains(coin)) {
+                Pattern released = Pattern.compile(Pattern.quote(RESERVE_RELEASED_LOG) + ".*\\bcoin="
+                        + Pattern.quote(coin) + "(?![0-9])");
+                MusigdE2eEnvironment.await(trader.role + ": coin " + coin + " of the setup was locked at the snapshot "
+                                + before.coins() + "; waiting for musigd to log the release of its hold after it", WAIT,
+                        () -> Optional.of(env.logLines(trader.role))
+                                .filter(lines -> lines.subList(Math.min(before.logLines(), lines.size()), lines.size())
+                                        .stream().anyMatch(line -> released.matcher(line).find())));
+                log.info("TC02 {} setup took coin {}, whose Redirect reserve hold musigd released after the snapshot",
+                        trader.role, coin);
+            }
+        }
         MusigdE2eEnvironment.await(description, WAIT, () -> Optional.of(lockedCoins(trader))
                 .filter(locked -> locked.containsAll(coins)));
         return coins;
