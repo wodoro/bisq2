@@ -106,11 +106,15 @@ trade alone after the close timeout. This specification defines that timeout. It
   timelock values.
 
 - **The buyer waits for the seller's SwapTx.** If the seller never publishes it, the buyer's trade stays open and the
-  check repeats every hour. The buyer then needs mediation or the buyer's own exit paths of ADR-0001 (WarningTx and
-  RedirectTx), which the dispute work adds. What removes it: that work. Who decides: the bisq2 developers.
+  check repeats every hour. The buyer then needs mediation or posts the own WarningTx (`warning-path.md` rules 20 to
+  26), which ends the trade on the Warning path. Neither starts by itself: the buyer decides. The cause stays while a
+  seller's musigd does not send the SwapTx of rule 7, for example because it is offline or has no chain engine. Who
+  decides: the bisq2 developers.
 
 - **A forced closure is provisional in the daemon.** musigd (`protocol/src/state.rs`, ADR-0004 D6) lets
   `TradeClosed:Forced` change to a response closure when the SwapTx did not confirm before the peer's WarningTx.
   bisq2 reads the closure of a closed trade again at each start while the user has not moved it to the history
-  (`warning-path.md` rules 10 and 11), but not while the node runs and not after the move to the history. What removes
-  it: a status read of closed trades. Who decides: the bisq2 developers.
+  (`warning-path.md` rules 10 and 11). While the node runs it reads it only when the closed trade screen shows the
+  trade and before the archive confirmation (`MuSigTradeService.rereadClosureOfClosedTrade`), and never after the move
+  to the history. What removes it: a status read of closed trades while the node runs. Who decides: the bisq2
+  developers.

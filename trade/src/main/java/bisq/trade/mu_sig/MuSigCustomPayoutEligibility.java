@@ -140,8 +140,8 @@ public final class MuSigCustomPayoutEligibility {
      * damaged, as every replay of it fails before its call. A replay which musigd refused as a conflicting replay does
      * not count either: it is kept with the alert and can never record the signature. For all of these the rejection
      * is the trader's way on in bisq2, as accepting again gives the same refusal. It does not finish the trade: musigd
-     * in CustomPayoutSigned closes only with the signed payout or on the Warning path, and bisq2 does not post a
-     * Warning Tx yet (warning-path.md), so such a trade waits for that step or for support. A doubt does not outlast
+     * in CustomPayoutSigned closes only with the signed payout or on the Warning path, so such a trade waits for the
+     * trader's own Warning Tx (warning-path.md rule 20) or for support. A doubt does not outlast
      * such a payout either: once musigd reports it, the reconciliation ends the doubt, and a failed replay of it is no
      * alert in doubt ({@link #hasUnrecordableSignature}).
      */

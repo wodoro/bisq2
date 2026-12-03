@@ -201,8 +201,7 @@ rate of the trade (`TradeStatus.customPayout.feeRate`, the rate of the replay's 
 of that rate. musigd refuses a replay whose request differs from the signed one (`CONFLICTING_REPLAY`), so these do
 not hold the rejection back, and rejecting (with arbitration where an arbitrator exists) is the trader's way on in
 bisq2. It does not finish the trade: musigd in `CustomPayoutSigned` closes only with the signed payout or on the
-Warning path, and bisq2 does not post a Warning Tx yet (`warning-path.md`), so such a trade waits for that step or for
-support. The cases are:
+Warning path, so such a trade waits for the trader's own Warning Tx (`warning-path.md` rule 20) or for support. The cases are:
 
 * a daemon signature with other payouts or at another rate (the trade never replaces its stored mediation result, so
   it comes from other trade data, for example a restored data directory);

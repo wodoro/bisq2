@@ -182,8 +182,9 @@ specification defines how bisq2 learns the confirmation and what it shows.
    entry can match a label word in one language and not in another. The match also misses data which the seller wrote
    in another form than the ban entry: the matcher only trims each entry and ignores case, so the same IBAN with
    spaces, or a name with two spaces, a non-breaking space or a zero-width character, does not match. The seller
-   writes its own account data, so a banned seller can avoid the match this way. Where Bisq Easy only warns, a match
-   here refuses the payment.
+   writes its own account data, so a banned seller can avoid the match this way. On a match Bisq Easy disables the
+   payment button, reports the seller and cancels the trade (`BuyerState2a`). A MuSig trade has a deposit and cannot
+   be canceled, so a match here refuses the payment.
    The check uses the `BANNED_ACCOUNT_DATA` alerts which the node holds at the call. The alert service has no signal
    that it has received all alerts of the network, so a node which does not hold a ban alert yet, for example a new
    node before its first inventory of the network data, lets the payment pass. "Fail closed" above means only the
