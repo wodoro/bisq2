@@ -42,9 +42,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class MusigdProtoSyncTest {
     // The head of the bisq-musig MuSig completion pull request (API 1.1: the 60 s limit of a new custom
-    // payout signature and the status "unsettled"). Its protos differ from those of the pin before it in
-    // comments only.
-    static final String MUSIG_COMMIT = "33ee8f82d22e31ead7e6b524b4aad89c3e7858ea";
+    // payout signature and the status "unsettled"). Its protos are those of the pin before it, 33ee8f8, whose
+    // protos differ from those of its own predecessor in comments only.
+    static final String MUSIG_COMMIT = "8cb2c8e191542ae3f5a78636362c91882426974e";
 
     private static final String LICENSE_HEADER = """
             /*
